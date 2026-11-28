@@ -22,18 +22,25 @@ impl Payload {
     }
 }
 
-pub(super) fn parse_and_elide(raw: &str) -> Payload {
-    match serde_json::from_str::<Value>(raw) {
-        Ok(mut value) => {
-            redact_call_details(&mut value);
-            elide_long_strings(&mut value);
-            if raw.len() > MAX_RECORD_BYTES {
-                elide_bulk_members(&mut value);
-            }
-            Payload(value)
-        }
-        Err(_) => Payload(json!({ "_unparsed": true, "bytes": raw.len() })),
+pub(super) fn parse(raw: &str) -> Payload {
+    Payload(
+        serde_json::from_str(raw)
+            .unwrap_or_else(|_| json!({ "_unparsed": true, "bytes": raw.len() })),
+    )
+}
+
+pub(super) fn redact_and_elide(payload: &mut Payload, bytes: usize) {
+    redact_call_details(&mut payload.0);
+    elide_long_strings(&mut payload.0);
+    if bytes > MAX_RECORD_BYTES {
+        elide_bulk_members(&mut payload.0);
     }
+}
+
+pub(super) fn parse_and_elide(raw: &str) -> Payload {
+    let mut payload = parse(raw);
+    redact_and_elide(&mut payload, raw.len());
+    payload
 }
 
 // Call briefs and delivery capabilities belong to their private call store,
@@ -124,7 +131,20 @@ pub(super) fn redact_rpc_payload(payload: &mut Payload, method: Option<&str>, re
     let Value::Object(map) = &mut payload.0 else {
         return;
     };
-    if (request && method == Some("dictation/host/result"))
+    if matches!(
+        (request, method),
+        (true, Some("visual/state/write"))
+            | (false, Some("visual/state/read" | "visual/state/write"))
+    ) {
+        let field = if request { "params" } else { "result" };
+        if let Some(Value::Object(value)) = map.get_mut(field) {
+            let bytes = value
+                .remove("json")
+                .and_then(|json| json.as_str().map(str::len));
+            value.retain(|key, _| matches!(key.as_str(), "threadId" | "title" | "revision"));
+            value.insert("bytes".into(), json!(bytes));
+        }
+    } else if (request && method == Some("dictation/host/result"))
         || (!request && method == Some("dictation/transcribe"))
     {
         let field = if request { "params" } else { "result" };

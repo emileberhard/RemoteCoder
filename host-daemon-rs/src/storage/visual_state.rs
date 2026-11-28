@@ -223,15 +223,20 @@ impl VisualStateStore {
             });
         }
         let json = json.to_owned();
-        self.update(thread, title, move |record, _, _| {
-            record.value =
-                RawValue::from_string(json).map_err(|_| VisualStateError::InvalidJson)?;
-            record.revision = record
-                .revision
-                .checked_add(1)
-                .ok_or_else(|| io::Error::other("visual state revision exhausted"))?;
-            Ok(())
-        })
+        self.update(
+            thread,
+            title,
+            private_state::write_json,
+            move |record, _, _| {
+                record.value =
+                    RawValue::from_string(json).map_err(|_| VisualStateError::InvalidJson)?;
+                record.revision = record
+                    .revision
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("visual state revision exhausted"))?;
+                Ok(())
+            },
+        )
         .await
         .map(|(state, ())| state)
     }
@@ -241,23 +246,28 @@ impl VisualStateStore {
         thread: &str,
         title: &str,
     ) -> Result<Publication, VisualStateError> {
-        self.update(thread, title, |record, path, files| {
-            let mut other = Vec::new();
-            for file in files {
-                if file.path() != path
-                    && let Some((candidate, _)) = read_record(&file.path())?
-                    && candidate.publications > 0
-                {
-                    other.push((candidate.updated_at, candidate.title));
+        self.update(
+            thread,
+            title,
+            private_state::write_json,
+            |record, path, files| {
+                let mut other = Vec::new();
+                for file in files {
+                    if file.path() != path
+                        && let Ok(Some((candidate, _))) = read_record(&file.path())
+                        && candidate.publications > 0
+                    {
+                        other.push((candidate.updated_at, candidate.title));
+                    }
                 }
-            }
-            other.sort_unstable_by(|left, right| right.cmp(left));
-            record.publications = record.publications.saturating_add(1);
-            Ok(Publication {
-                count: record.publications,
-                other_titles: other.into_iter().take(8).map(|(_, title)| title).collect(),
-            })
-        })
+                other.sort_unstable_by(|left, right| right.cmp(left));
+                record.publications = record.publications.saturating_add(1);
+                Ok(Publication {
+                    count: record.publications,
+                    other_titles: other.into_iter().take(8).map(|(_, title)| title).collect(),
+                })
+            },
+        )
         .await
         .map(|(_, publication)| publication)
     }
@@ -266,6 +276,7 @@ impl VisualStateStore {
         &self,
         thread: &str,
         title: &str,
+        commit: impl FnOnce(&Path, &Record) -> anyhow::Result<()> + Send + 'static,
         mutate: impl FnOnce(&mut Record, &Path, Vec<fs::DirEntry>) -> Result<T, VisualStateError>
         + Send
         + 'static,
@@ -284,6 +295,7 @@ impl VisualStateStore {
                     limit: MAX_VISUALS_PER_THREAD,
                 });
             }
+            let accounted = *total;
             let updated = private_state::transaction(
                 &path,
                 "visual state has no directory",
@@ -297,7 +309,9 @@ impl VisualStateStore {
                     let result = mutate(record, &path, files)?;
                     record.updated_at = crate::time::rfc3339_millis(crate::time::unix_seconds());
                     let new_size = serde_json::to_vec(record)?.len() as u64 + 1;
-                    if new_size > *old_size && *total - *old_size + new_size > MAX_TOTAL_BYTES {
+                    if new_size > *old_size
+                        && accounted.saturating_sub(*old_size) + new_size > MAX_TOTAL_BYTES
+                    {
                         return Err(VisualStateError::HostFull {
                             limit: MAX_TOTAL_BYTES,
                         }
@@ -305,9 +319,17 @@ impl VisualStateStore {
                     }
                     Ok(((result, *old_size, new_size), true))
                 },
-                |path, (record, _)| private_state::write_json(path, record),
+                |path, (record, old_size)| {
+                    let result = commit(path, record);
+                    if result.is_err()
+                        && let Ok(metadata) = fs::metadata(path)
+                    {
+                        *total = total.saturating_sub(*old_size) + metadata.len();
+                    }
+                    result
+                },
             );
-            if updated.is_err() && !exists && !path.try_exists()? {
+            if updated.is_err() && !exists && matches!(path.try_exists(), Ok(false)) {
                 let _ = fs::remove_file(path.with_extension("lock"));
                 let _ = fs::remove_dir(&directory);
             }
@@ -316,7 +338,7 @@ impl VisualStateStore {
                     .downcast::<VisualStateError>()
                     .unwrap_or_else(|error| io::Error::other(error).into())
             })?;
-            *total = *total - old_size + new_size;
+            *total = total.saturating_sub(old_size) + new_size;
             let record = read_record(&path)?
                 .ok_or_else(|| io::Error::other("visual state write disappeared"))?
                 .0;
@@ -375,7 +397,7 @@ impl VisualStateStore {
             })?;
             let retired = tempfile::tempdir_in(&store.root)?;
             fs::rename(directory, retired.path().join("forgotten"))?;
-            *total -= size;
+            *total = total.saturating_sub(size);
             fs::File::open(&store.root)?.sync_all()?;
             retired.close()?;
             Ok(())
@@ -441,6 +463,43 @@ mod tests {
         assert_eq!(
             store.read("fork", "Plan").await.unwrap().json.as_deref(),
             Some(r#"{"ticked":[2]}"#)
+        );
+    }
+
+    #[tokio::test]
+    async fn reconciles_quota_when_directory_sync_fails_after_rename() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = VisualStateStore::open(directory.path().join("visual-state")).unwrap();
+        let error = store
+            .update(
+                "source",
+                "Plan",
+                |path, record| {
+                    private_state::write_json_with_sync(path, record, |_| {
+                        Err(io::Error::other("test sync failed"))
+                    })
+                },
+                |record, _, _| {
+                    record.revision = 1;
+                    record.value = RawValue::from_string("true".into()).unwrap();
+                    Ok(())
+                },
+            )
+            .await;
+        assert!(matches!(error, Err(VisualStateError::Unavailable(_))));
+        let state = store.read("source", "Plan").await.unwrap();
+        assert_eq!(state.json.as_deref(), Some("true"));
+        assert_eq!(
+            *store.total.lock().unwrap(),
+            fs::metadata(state.path).unwrap().len()
+        );
+        assert_eq!(
+            store
+                .write("source", "Plan", "false")
+                .await
+                .unwrap()
+                .revision,
+            2
         );
     }
 

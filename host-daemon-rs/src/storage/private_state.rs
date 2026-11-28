@@ -81,6 +81,14 @@ pub(crate) fn transaction<D, T>(
 }
 
 pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    write_json_with_sync(path, value, sync_directory)
+}
+
+pub(super) fn write_json_with_sync(
+    path: &Path,
+    value: &impl Serialize,
+    sync: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<()> {
     let parent = path.parent().context("state path has no parent")?;
     let temporary = write_temporary(path, |file| {
         serde_json::to_writer(&mut *file, value)?;
@@ -88,20 +96,30 @@ pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
         Ok(())
     })
     .with_context(|| format!("persisting {}", path.display()))?;
-    commit(&temporary, path, parent).with_context(|| format!("persisting {}", path.display()))
+    commit(&temporary, path, parent, sync).with_context(|| format!("persisting {}", path.display()))
 }
 
 pub(crate) fn replace(path: &Path, contents: &[u8]) -> Result<()> {
     let parent = path.parent().context("state path has no parent")?;
     let temporary = write_temporary(path, |file| Ok(file.write_all(contents)?))
         .with_context(|| format!("replacing {}", path.display()))?;
-    commit(&temporary, path, parent).with_context(|| format!("replacing {}", path.display()))
+    commit(&temporary, path, parent, sync_directory)
+        .with_context(|| format!("replacing {}", path.display()))
 }
 
-fn commit(temporary: &Path, path: &Path, parent: &Path) -> Result<()> {
+fn sync_directory(path: &Path) -> std::io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+fn commit(
+    temporary: &Path,
+    path: &Path,
+    parent: &Path,
+    sync: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<()> {
     let result = (|| -> Result<()> {
         std::fs::rename(temporary, path)?;
-        File::open(parent)?.sync_all()?;
+        sync(parent)?;
         Ok(())
     })();
     if result.is_err() {

@@ -300,7 +300,7 @@ impl ToolCall {
                 .await
                 .map(|value| value.json.map(|_| value.path))
                 .map_err(|_| ()),
-            (None, None) => Ok(None),
+            (None, None) => Err(()),
         };
         match crate::storage::visual_preview::render(&published.hash, &published.bytes, state).await
         {

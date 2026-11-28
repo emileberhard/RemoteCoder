@@ -4,8 +4,8 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 use super::payload::{
-    Payload, elide_oversized_event, insert_kind, notification_identity, parse_and_elide,
-    redact_call_details, redact_rpc_payload, rpc_thread_id, string_field,
+    Payload, elide_oversized_event, insert_kind, notification_identity, parse, parse_and_elide,
+    redact_and_elide, redact_call_details, redact_rpc_payload, rpc_thread_id, string_field,
 };
 use super::{
     Admitted, JOURNAL_CAP_BYTES, MAX_PENDING_REQUESTS, MAX_REVIEW_RECORD_BYTES, Record,
@@ -272,7 +272,7 @@ impl Writer {
                 )
             }
             Record::RpcRequest { client_id, payload } => {
-                let mut parsed = parse_and_elide(&payload);
+                let mut parsed = parse(&payload);
                 let method = string_field(&parsed, "method");
                 let id = parsed.value().get("id").cloned();
                 if let (Some(method), Some(id)) = (method.as_ref(), id.as_ref())
@@ -282,6 +282,7 @@ impl Writer {
                         .remember(client_id, id, method.clone(), monotonic);
                 }
                 redact_rpc_payload(&mut parsed, method.as_deref(), true);
+                redact_and_elide(&mut parsed, payload.len());
                 if method.as_deref() == Some("command/exec") {
                     let argument_count = parsed
                         .value()
@@ -310,9 +311,9 @@ impl Writer {
                 )
             }
             Record::RpcResponse { client_id, payload } => {
-                let mut parsed = parse_and_elide(&payload);
+                let mut parsed = parse(&payload);
                 let id = parsed.value().get("id").cloned();
-                let error = parsed.value().get("error").cloned();
+                let ok = parsed.value().get("error").is_none();
                 let matched = client_id
                     .zip(id.as_ref().and_then(RequestId::from_json))
                     .and_then(|(client_id, id)| self.pending.take(client_id, &id));
@@ -325,6 +326,7 @@ impl Writer {
                         .round()
                 });
                 redact_rpc_payload(&mut parsed, method.as_deref(), false);
+                redact_and_elide(&mut parsed, payload.len());
                 if method.as_deref() == Some("command/exec") {
                     parsed = Payload(json!({ "id": id, "bytes": payload.len() }));
                 }
@@ -335,7 +337,7 @@ impl Writer {
                         "method": method,
                         "id": id,
                         "clientId": client_id,
-                        "ok": error.is_none(),
+                        "ok": ok,
                         "elapsedMs": elapsed_ms,
                         "payload": parsed.take(),
                     }),
@@ -508,6 +510,44 @@ mod tests {
             ),
         }));
         assert!(!unmatched.to_string().contains(secret));
+    }
+
+    #[test]
+    fn visual_state_rpc_journals_only_metadata() {
+        let mut writer = Writer::new(PathBuf::new(), 1);
+        for (id, method, secret) in [
+            (1, "visual/state/write", r#""short secret å""#.to_owned()),
+            (
+                2,
+                "visual/state/read",
+                format!(r#""{}""#, "private".repeat(20_000)),
+            ),
+        ] {
+            let request = writer.render(Admitted::now(Record::RpcRequest {
+                client_id: 3,
+                payload: Arc::from(json!({"id": id, "method": method,
+                    "params": if id == 1 { json!({"threadId": "thread", "title": "Plan", "json": secret}) }
+                    else { json!({"threadId": "thread", "title": "Plan"}) }
+                }).to_string()),
+            }));
+            if id == 1 {
+                assert_eq!(
+                    request["payload"]["params"],
+                    json!({"threadId":"thread","title":"Plan","bytes":secret.len()})
+                );
+            }
+            let response = writer.render(Admitted::now(Record::RpcResponse {
+                client_id: Some(3),
+                payload: Arc::from(json!({"id": id, "result": {
+                    "title": "Plan", "revision": 7, "json": secret, "path": "/private/state.json"
+                }}).to_string()),
+            }));
+            assert_eq!(response["method"], method);
+            assert_eq!(
+                response["payload"]["result"],
+                json!({"title":"Plan","revision":7,"bytes":secret.len()})
+            );
+        }
     }
 
     #[test]
