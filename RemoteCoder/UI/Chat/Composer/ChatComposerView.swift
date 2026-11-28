@@ -1319,8 +1319,10 @@ struct ChatComposerPreview: View {
         <section data-rc-label="Day 1"><strong>Day 1</strong><p>Train, lunch and the canal walk.</p><label><input type="checkbox" checked> Train booked</label></section>
         <section data-rc-label="Day 2 card"><strong>Day 2</strong><p>Botanical garden and the design museum.</p><label><input type="checkbox"> Pack lunch</label></section>
         """
+        let olderHTML = html.replacingOccurrences(of: "Two days in Copenhagen", with: "Copenhagen weekend")
+        let earlierReference = try await Self.storePreviewDocument(Data(olderHTML.utf8), hostID: screen.hostID, store: visualServices.documents)
         let reference = try await Self.storePreviewDocument(Data(html.utf8), hostID: screen.hostID, store: visualServices.documents)
-        let earlier = VisualVersion(reference: reference, itemID: "visual-preview-earlier")
+        let earlier = VisualVersion(reference: earlierReference, itemID: "visual-preview-earlier")
         let latest = VisualVersion(reference: reference, itemID: "visual-preview-latest")
         let catalog = VisualCatalog(visuals: [Visual(title: title, earlier: [earlier], latest: latest)], coversNewestHistory: true)
         let row = VisualRow(title: title, turnID: nil, version: latest, placement: .latest)
