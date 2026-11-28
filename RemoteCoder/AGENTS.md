@@ -892,13 +892,10 @@ entrypoint linked above.
     serial worker, source and state matching, retirement, deadlines and bounds
     together.
   - `dev-tools/AGENTS.md` documents the streaming-motion measurement.
-- **HTML visuals.** `docs/html-visuals.md` owns the contract. Successful canonical
-  tool items carry `rcVisual` and project a `publishedVisual` boundary without
-  an authored assistant message. Within the loaded turn, the latest successful
-  publication with exactly the same title replaces its earlier automatic row;
-  a completed standalone assistant embed claims its named digest. The gateway
-  owns publication success and the publisher owns title validation. Keep placements
-  memoized per item and include publication rows in warming and near demand.
+- **HTML visuals.** [HTML visuals](../docs/html-visuals.md) owns the contract.
+  Canonical `rcVisual` tool items are projected by `VisualCatalog` from loaded
+  publication history. The newest publication of a title has a live row and
+  earlier turns have an earlier-version row. Old embeds are stripped.
   The workspace
   `HTMLVisualRenderer` owns what windows share: page admission, the raster
   budget and the snapshot, height and raster caches. Each `ChatScreenModel`
@@ -911,12 +908,11 @@ entrypoint linked above.
   - A `WebPage` backs at most one `WebView`. Only the host that claimed a
     preparation surface renders it; never render a shared page from a second
     view.
-  - Replies (`remotecoder.send`) have one owner per screen, `HTMLVisualReplies`
-    on `ChatScreenModel`, and dispatch like question replies. Answered state is
-    `HTMLVisualReplyIndex`, derived from projected history and unknown without
-    the newest page; never persist it separately. A reply key needs the
-    publishing turn id: publication rows carry it, and message embeds read the
-    `htmlVisualTurnID` environment value set by their bubble.
+  - `VisualStateStore` caches acknowledged JSON text off the transcript path.
+    Lost connectivity invalidates known state. `VisualViewerModel` owns one
+    viewer per window. `VisualTouches` owns transient send context and
+    `ComposerAttachment` owns pins. Typed sends, page sends and fix requests
+    attach context through the same dispatch preparation.
   - Each instance owns its user content controller from `rcVisual` registration.
     Page retirement removes that handler before clearing the page; failed creation
     also unregisters it. Bridge callbacks capture capabilities, never view values

@@ -186,3 +186,13 @@ including a saved-plan retry, rechecks target columns before copying source
 files. A state-62 source cannot import into a state-61 host: it fails before
 writes and requires the owning native runtime to upgrade the target first.
 Native package approval checks only the named current schema pair.
+
+### Inline HTML visual history
+
+- `remotecoder_visual_reply_v1` reads as ordinary message text in native and
+  web history. Remove once retained history and active Codex declarations no
+  longer contain or advertise the marker.
+- Standalone Markdown `rc-visual:` embeds are stripped. Remove once retained
+  history no longer includes legacy embeds.
+- `window.remotecoder.sent` returns constant null. Remove once retained pages
+  and active Codex tool declarations no longer refer to it.

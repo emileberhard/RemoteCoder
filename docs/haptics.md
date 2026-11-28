@@ -432,3 +432,14 @@ attach to a real view. The Pragmatic Programmer topics 26 and 28 inform explicit
 resource ownership and hiding platform dispatch behind the service boundary.
 Generator submission is measurable in software; physical onset and perceived
 feel remain separate device acceptance.
+
+## Visuals
+
+| Interaction | Event |
+| --- | --- |
+| Open a visual or ask to fix a script error | `buttonPress` on touch-down |
+| Toggle Point | `toggleOn` or `toggleOff` |
+| Add a pin | `selection`, or `refused` at nine pins |
+| Remove a pin | `buttonPress` |
+| Send from a page or send a fix request | `commit` on local acceptance, `refused` on rejection |
+| Follow a new version or fold an earlier publication | Silent |

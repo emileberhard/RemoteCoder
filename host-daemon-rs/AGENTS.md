@@ -578,13 +578,13 @@ blocks startup or provider journal retirement.
   rank. The sessions README owns the provider and result shapes.
 - `host/info` returns the gateway process's `homeDirectory`, physical `hostname`,
   `automationsAuthority`, `speechAvailable`, `fleetLiveActivity`, `claudeQueue`,
-  `claudeItemFork`, `codexItemFork`, `conversationSearch` and `conversationSearchByMeaning` capabilities, and
+  `claudeItemFork`, `codexItemFork`, `conversationSearch`, `conversationSearchByMeaning` and `visualState` capabilities, and
   `internalBattery` from the macOS power source list or Linux `power_supply` batteries
   outside scope `Device`; a failed read omits it. These are the
   authoritative inputs for client feature availability and physical-host routing.
   Missing capabilities stay unknown/unavailable, never guessed from a display
   name. It is the only way a client learns the home directory; `command/exec` serves
-  user-typed shell commands alone.
+  user-typed shell commands and live native HTML visuals.
 - One owner (`src/gateway/activity.rs`) computes that snapshot and gives each
   distinct content a `revision`. It is seeded from wall-clock milliseconds at the
   gateway process's first publish and increases by one for each distinct content,
@@ -2091,6 +2091,10 @@ Claude. The `RC_CLAUDE_*` settings are in
   results for both provider item shapes; it never injects assistant messages or
   writes a second publication store. Keep projection idempotent and limited to
   the exact tool, successful terminal status and canonical returned embed.
+  `storage::visual_state` owns the per-thread title record, publication count,
+  saved value and revision. `visual/state/write` broadcasts the revision pointer
+  once after commit. Fork and delete lifecycles copy and remove these records.
+  `storage::visual_skill` installs the shared provider guide at startup.
   Local images are found
   only by `storage::visual_bundle` and prepared only by
   `storage::visual_images`, the sole `sips` caller. Keep its invariants: a
