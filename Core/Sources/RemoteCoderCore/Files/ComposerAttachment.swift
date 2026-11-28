@@ -5,11 +5,12 @@ struct ComposerAttachment: Identifiable, Sendable, Codable, Equatable {
         case text(String)
         case legacyImage(CodexImageAttachment)
         case file(ComposerFileAttachment)
+        case visualPin(VisualPin)
 
         private enum CodingKeys: String, CodingKey {
             case text
             case legacyImage = "image"
-            case file
+            case file, visualPin
         }
     }
 
@@ -28,23 +29,27 @@ struct ComposerAttachment: Identifiable, Sendable, Codable, Equatable {
         switch content {
         case .text(let value):
             return value
-        case .legacyImage, .file:
+        case .legacyImage, .file, .visualPin:
             return nil
         }
+    }
+
+    var visualPin: VisualPin? {
+        if case .visualPin(let pin) = content { pin } else { nil }
     }
 
     var file: ComposerFileAttachment? {
         switch content {
         case .file(let value):
             return value
-        case .text, .legacyImage:
+        case .text, .legacyImage, .visualPin:
             return nil
         }
     }
 
     var isReadyToSend: Bool {
         switch content {
-        case .text: true
+        case .text, .visualPin: true
         case .file(let file): file.uploaded != nil
         case .legacyImage: false
         }

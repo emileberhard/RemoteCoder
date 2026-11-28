@@ -8,6 +8,7 @@ enum RoutedGatewayEvent: Sendable {
     case archive(threadID: String, archived: Bool, sequence: UInt64?)
     case marks(ConversationMarks)
     case favorites(DirectoryFavorites)
+    case visualState(VisualStateChange)
     case preferences(PreferenceDocument)
     case settings(CodexAppServerV2.ThreadSettingsUpdatedNotification, sequence: UInt64?)
     case threadChanged(threadID: String, sequence: UInt64?)
@@ -33,7 +34,7 @@ enum RoutedGatewayEvent: Sendable {
         case .tokenUsage(_, let sequence), .historyInvalidated(_, _, let sequence),
              .archive(_, _, let sequence), .settings(_, let sequence), .threadChanged(_, let sequence): sequence
         case .turnEvent(let event): event.sequence
-        case .threadName, .queueChanged, .marks, .favorites, .preferences, .warning, .providerHealth, .activity, .fleetLiveActivity: nil
+        case .threadName, .queueChanged, .marks, .favorites, .visualState, .preferences, .warning, .providerHealth, .activity, .fleetLiveActivity: nil
         }
     }
 }
@@ -129,6 +130,8 @@ enum GatewayNotificationRouting {
             return .marks(marks)
         case .directoryFavoritesChanged(let favorites):
             return .favorites(favorites)
+        case .visualStateChanged(let change):
+            return .visualState(change)
         case .preferencesChanged(let preferences):
             return .preferences(preferences)
         case .threadTokenUsageUpdated(let usage):

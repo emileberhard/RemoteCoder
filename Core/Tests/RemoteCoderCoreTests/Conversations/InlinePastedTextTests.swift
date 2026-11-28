@@ -67,8 +67,6 @@ struct InlinePastedTextTests {
                 #expect(document.expandedText == fixture.expanded, "\(fixture.name)")
                 #expect(document.summary == fixture.summary, "\(fixture.name)")
                 #expect(document.pasted == fixture.entries, "\(fixture.name)")
-                #expect(parsed?.visualReplies == fixture.visualReplies ?? [], "\(fixture.name)")
-                #expect(UserMessageText(fixture.prompt).visualReplies == fixture.visualReplies ?? [], "\(fixture.name)")
                 if fixture.visualReplies == nil {
                     #expect(InlinePastedText.parse(document.prompt)?.content == document, "\(fixture.name)")
                 }
@@ -91,6 +89,8 @@ struct InlinePastedTextTests {
         let entries: [PastedTextPromptBlock.Entry]
         let literal: Bool?
         let runs: [ComposerDocumentContent.Run]?
-        let visualReplies: [HTMLVisualReply]?
+        let visualReplies: [LegacyReply]?
+
+        struct LegacyReply: Decodable {}
     }
 }

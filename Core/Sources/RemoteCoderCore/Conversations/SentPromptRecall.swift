@@ -32,7 +32,7 @@ extension ChatMessage {
     }
 
     var restorableComposerContent: ComposerDocumentContent? {
-        guard visualReplies.isEmpty, attachments.allSatisfy({ attachment in
+        guard attachments.allSatisfy({ attachment in
             if case .text = attachment.content { true } else { false }
         }) else { return nil }
         return composerContent

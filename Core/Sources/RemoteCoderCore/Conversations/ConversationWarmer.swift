@@ -138,8 +138,7 @@ final class ConversationWarmer {
         var seen = Set<String>()
         return window.turns.reversed().flatMap { $0.entries.reversed() }.flatMap { entry -> [HTMLVisualReference] in
             if let visual = entry.item.publishedVisual { return [visual.reference] }
-            guard case .agentMessage(_, let text, _, _, _) = entry.item else { return [] }
-            return HTMLVisualReference.references(inMarkdown: text)
+            return []
         }.filter { seen.insert($0.digest).inserted }
     }
 }

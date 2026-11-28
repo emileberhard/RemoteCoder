@@ -330,7 +330,10 @@ struct ConversationState: Sendable {
     var compactionBaselineTurns: Set<String> = []
     var compactionSequence: UInt64?
 
-    init(conversationID: UUID, threadID: String? = nil, ownerID: UUID = UUID()) {
+    let hostID: UUID?
+
+    init(conversationID: UUID, threadID: String? = nil, ownerID: UUID = UUID(), hostID: UUID? = nil) {
+        self.hostID = hostID
         self.conversationID = conversationID
         self.threadID = threadID
         self.ownerID = ownerID
@@ -640,10 +643,10 @@ struct ConversationState: Sendable {
         let steers = turns[turnID]?.order.compactMap { UUID(uuidString: $0).flatMap { submissions[$0] } }
             .filter { $0.message.wasSteered && $0.status == .accepted && $0.turnID == turnID } ?? []
         guard steers.count > 1 else { return steers.first }
-        let visualReplies = steers.flatMap(\.message.visualReplies)
+        let visualContexts = steers.flatMap(\.message.visualContexts)
         let message = ChatMessage(role: .user, text: steers.map(\.message.text).joined(separator: "\n"),
                                   attachments: steers.flatMap(\.message.attachments),
-                                  visualReplies: visualReplies)
+                                  visualContexts: visualContexts)
         for steer in steers { submissionNotDispatched(steer.message.id) }
         submit(message, input: steers.map(\.input).joined(separator: "\n"))
         return submissions[message.id]

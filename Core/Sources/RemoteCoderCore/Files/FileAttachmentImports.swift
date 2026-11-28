@@ -191,7 +191,7 @@ final class FileAttachmentImports {
             stagingDrafts[image.id] = draft.id
             pending.append(Import(id: image.id, draft: draft, source: .deferred(.inOwnDirectory { try await Self.write(image) }),
                                   onUploadFailure: onUploadFailure))
-        case .file, .text:
+        case .file, .text, .visualPin:
             return
         }
         uploads[attachment.id] = .uploading(fraction: fraction(of: attachment.id))

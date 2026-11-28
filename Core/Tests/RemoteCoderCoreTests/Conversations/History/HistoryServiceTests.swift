@@ -494,7 +494,7 @@ struct HistoryServiceTests {
         case .historyEdge(let edge): "edge:\(edge.id)"
         case .turnOutcome(let outcome): "outcome:\(outcome.turnID)"
         case .viewedMedia(let media): "viewed-media:\(media.path)"
-        case .publishedVisual(let visual): "published-visual:\(visual.publication.reference.digest)"
+        case .visual(let visual): "published-visual:\(visual.version.reference.digest)"
         case .compaction(let marker): "compaction:\(marker.compaction.itemID ?? marker.id)"
         }
     }

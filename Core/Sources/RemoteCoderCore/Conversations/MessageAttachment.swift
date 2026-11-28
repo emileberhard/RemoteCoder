@@ -108,7 +108,7 @@ struct UserMessageText: Sendable {
     let pasted: [PastedTextPromptBlock.Entry]
     let filePaths: [String]
     let inline: ComposerDocumentContent?
-    let visualReplies: [HTMLVisualReply]
+    let visualContexts: [VisualContext]
 
     init(_ text: String) {
         let files = AttachedFilesPromptBlock.parse(text)
@@ -120,7 +120,7 @@ struct UserMessageText: Sendable {
         body = decoded?.runs.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined() ?? paste?.body ?? remaining
         pasted = decoded?.pasted ?? paste?.entries ?? []
         filePaths = files?.paths ?? []
-        visualReplies = parsed?.visualReplies ?? []
+        visualContexts = parsed?.visualContexts ?? []
     }
 
     var preview: String {

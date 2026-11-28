@@ -12,6 +12,7 @@ extension GatewayClient {
         var codexItemFork: Bool? = nil
         var conversationSearch: Bool? = nil
         var conversationSearchByMeaning: Bool? = nil
+        var visualState: Bool? = nil
         var internalBattery: Bool? = nil
     }
 
@@ -33,6 +34,29 @@ extension GatewayClient {
 
     func readHostInfo() async throws -> HostInfoResponse {
         try await callDecodable(method: "host/info", params: encodeToJSONValue(GatewayRequestParams.Empty()), timeout: timeouts.request)
+    }
+
+    func readVisualState(_ id: VisualID) async throws -> VisualState {
+        struct Request: Encodable { let threadId: String; let title: String }
+        return try await callDecodable(method: "visual/state/read",
+            params: encodeToJSONValue(Request(threadId: id.conversation.threadID, title: id.title)),
+            timeout: timeouts.request)
+    }
+
+    func writeVisualState(_ id: VisualID, json: String) async throws -> VisualState {
+        struct Request: Encodable { let threadId: String; let title: String; let json: String }
+        return try await callDecodable(method: "visual/state/write",
+            params: encodeToJSONValue(Request(threadId: id.conversation.threadID, title: id.title, json: json)),
+            timeout: timeouts.request)
+    }
+
+    func execCommand(_ argv: [String], cwd: String, timeout: Duration) async throws -> CodexAppServerV2.CommandExecResponse {
+        let parts = timeout.components
+        let milliseconds = min(120_000, max(1, parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000))
+        let params = CodexAppServerV2.CommandExecParams(command: argv, cwd: cwd, timeoutMs: milliseconds,
+            outputBytesCap: 1024 * 1024)
+        return try await callDecodable(method: "command/exec", params: encodeToJSONValue(params),
+            timeout: .milliseconds(milliseconds) + .seconds(5))
     }
 
     func readActiveTurns() async throws -> CodexGatewayDaemon.ActiveTurnsResponse {

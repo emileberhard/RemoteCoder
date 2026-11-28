@@ -81,6 +81,7 @@ enum ServerNotification: Sendable {
     case threadClosed(threadID: String)
     case threadQueueChanged(threadID: String)
     case conversationMarksChanged(ConversationMarks)
+    case visualStateChanged(VisualStateChange)
     case directoryFavoritesChanged(DirectoryFavorites)
     case preferencesChanged(PreferenceDocument)
     case questionsChanged(QuestionsChanged)
@@ -106,7 +107,7 @@ extension ServerNotification {
         case .turnPlanUpdated(let text), .turnDiffUpdated(let text): text.address
         case .threadTokenUsageUpdated(let usage): TurnAddress(threadID: usage.threadId, turnID: usage.turnId)
         case .threadStarted, .threadStatusChanged, .threadSettingsUpdated, .threadNameUpdated, .threadHistoryInvalidated, .threadArchived, .threadClosed,
-             .threadQueueChanged, .conversationMarksChanged, .directoryFavoritesChanged, .preferencesChanged, .questionsChanged, .daemonReady, .callChanged, .gatewayWarning, .providerHealthChanged, .activeTurnsChanged, .fleetLiveActivityChanged, .transportError, .unknown,
+             .threadQueueChanged, .conversationMarksChanged, .directoryFavoritesChanged, .visualStateChanged, .preferencesChanged, .questionsChanged, .daemonReady, .callChanged, .gatewayWarning, .providerHealthChanged, .activeTurnsChanged, .fleetLiveActivityChanged, .transportError, .unknown,
              .malformed: nil
         }
     }
@@ -257,6 +258,8 @@ extension ServerNotification {
             return .conversationMarksChanged(try params(ConversationMarks.self, in: frame))
         case "directory/favorites/changed":
             return .directoryFavoritesChanged(try params(DirectoryFavorites.self, in: frame))
+        case "visual/state/changed":
+            return .visualStateChanged(try params(VisualStateChange.self, in: frame))
         case "preferences/changed":
             return .preferencesChanged(try params(PreferenceDocument.self, in: frame))
         case "thread/closed":

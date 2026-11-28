@@ -4,6 +4,7 @@ import Testing
 
 struct VisualPublicationTests: ConversationHistoryFixtures {
     private let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    private let hostID = UUID()
     private var embed: String { "![Chart](rc-visual:\(digest))" }
 
     private func publication(_ type: String, id: String = "publication", title: String = "Chart", referenceDigest: String? = nil) throws -> CodexAppServerV2.ThreadItem {
@@ -18,7 +19,7 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
     @Test(arguments: ["mcpToolCall", "dynamicToolCall"])
     func successfulPublicationIsVisibleWithoutAnAuthoredReplyAndSurvivesHistoryAndCheckpoint(type: String) throws {
         let item = try publication(type)
-        var live = ConversationState(conversationID: UUID(), threadID: "thread")
+        var live = ConversationState(conversationID: UUID(), threadID: "thread", hostID: hostID)
         live.apply(try event("item/completed", item: item, ordinal: 1))
         live.apply(try GatewayEventFixture.turn(.object(["threadId": .string("thread"), "turn": .object([
             "id": .string("turn"), "status": .string("completed")])]), method: "turn/completed"))
@@ -27,37 +28,20 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         #expect(snapshot.messages.isEmpty)
         #expect(!snapshot.items.contains { if case .turnOutcome = $0 { true } else { false } })
         #expect(snapshot.forkBoundaries.isEmpty)
-        var historical = ConversationState(conversationID: live.conversationID, threadID: "thread")
+        var historical = ConversationState(conversationID: live.conversationID, threadID: "thread", hostID: hostID)
         historical.merge(history(items: [item], status: .completed))
         #expect(ConversationProjection.project(historical).items.map(\.id) == snapshot.items.map(\.id))
         let stored = try JSONEncoder().encode(live.checkpoint)
-        var restored = ConversationState(conversationID: live.conversationID, threadID: "thread")
+        var restored = ConversationState(conversationID: live.conversationID, threadID: "thread", hostID: hostID)
         restored.restore(try JSONDecoder().decode(ConversationState.Checkpoint.self, from: stored))
         #expect(ConversationProjection.project(restored).items.map(\.id) == snapshot.items.map(\.id))
     }
 
-    @Test func onlyCompletedStandaloneAssistantPlacementReplacesTheAutomaticRow() throws {
-        let item = try publication("mcpToolCall")
-        let cases = [(embed, true), ("  " + embed, true), ("    " + embed, true),
-                     ("```markdown\n\(embed)\n```", false), ("~~~~\n\(embed)\n~~~~", false),
-                     ("See \(embed) here", false), ("[Chart](rc-visual:\(digest))", false),
-                     ("rc-visual:\(digest)", false), ("![Chart](rc-visual:abc)", false),
-                     ("![a[b](rc-visual:\(digest))", false), ("![a[b]](rc-visual:\(digest))", true)]
-        for (text, placed) in cases {
-            var state = ConversationState(conversationID: UUID(), threadID: "thread")
-            state.apply(try event("item/completed", item: item, ordinal: 1))
-            let answer = CodexAppServerV2.ThreadItem.agentMessage(id: "answer", text: text)
-            state.apply(try event("item/started", item: answer, ordinal: 2))
-            var memo = ConversationProjection.Memo()
-            #expect(ConversationProjection.project(state, memo: &memo).items.map(\.id).contains("published-visual-publication"))
-            state.apply(try event("item/completed", item: answer, ordinal: 2))
-            let snapshot = ConversationProjection.project(state, memo: &memo)
-            #expect(snapshot.items.map(\.id).contains("published-visual-publication") == !placed)
-            #expect(snapshot.messages.first?.text == text)
-        }
-        var userExample = ConversationState(conversationID: UUID(), threadID: "thread")
-        userExample.merge(history(items: [.userMessage(id: "user", content: [.text(text: embed, textElements: [])]), item]))
-        #expect(ConversationProjection.project(userExample).items.map(\.id).contains("published-visual-publication"))
+    @Test func oldEmbedHasNoPlacementAuthority() throws {
+        var state = ConversationState(conversationID: UUID(), threadID: "thread", hostID: hostID)
+        state.merge(history(items: [try publication("mcpToolCall"), .agentMessage(id: "answer", text: embed)]))
+        let items = ConversationProjection.project(state).items
+        #expect(items.contains { $0.id == "published-visual-publication" })
     }
 
     @Test func publicationMetadataValidatesTheReferenceAtDecodeAndSurvivesReencoding() throws {
@@ -78,7 +62,7 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
     }
 
     @Test func placementInAnotherTurnCannotHideANewPublication() throws {
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        var state = ConversationState(conversationID: UUID(), threadID: "thread", hostID: hostID)
         state.merge(history(items: [.agentMessage(id: "prior", text: embed)], turnID: "prior"))
         state.apply(try event("item/completed", item: publication("dynamicToolCall"), ordinal: 1))
         #expect(ConversationProjection.project(state).items.map(\.id).contains("published-visual-publication"))
@@ -97,21 +81,20 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         let draft = try publication(type, id: "draft")
         let fixed = try publication(type, id: "fixed", referenceDigest: String(repeating: "b", count: 64))
         let other = try publication(type, id: "other", title: "Other")
-        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        var state = ConversationState(conversationID: UUID(), threadID: "thread", hostID: hostID)
         state.merge(history(items: [draft, fixed, other], status: .completed))
         let rows = ConversationProjection.project(state).items.map(\.id)
         #expect(!rows.contains("published-visual-draft"))
         #expect(rows.contains("published-visual-fixed"))
         #expect(rows.contains("published-visual-other"))
-        state.apply(try event("item/completed", item: .agentMessage(id: "answer", text: embed), ordinal: 4))
-        let reused = ConversationProjection.project(state)
-        #expect(reused.messages.contains { $0.text == embed })
-        #expect(reused.items.map(\.id).contains("published-visual-fixed"))
-        state.apply(try event("item/completed", item: .agentMessage(id: "answer", text:
-            "![Fixed](rc-visual:\(String(repeating: "b", count: 64)))"), ordinal: 4))
-        let placed = ConversationProjection.project(state).items.map(\.id)
-        #expect(!placed.contains("published-visual-fixed"))
-        #expect(!placed.contains("published-visual-draft"))
-        #expect(placed.contains("published-visual-other"))
+        let first = ConversationProjection.project(state)
+        #expect(first.visuals.visual(titled: "Chart")?.versions.map(\.itemID) == ["draft", "fixed"])
+        let later = try publication(type, id: "again", referenceDigest: String(repeating: "c", count: 64))
+        state.merge(history(items: [later], turnID: "later", status: .completed))
+        let next = ConversationProjection.project(state)
+        let placements = next.items.compactMap { if case .visual(let row) = $0 { row } else { nil } }
+        #expect(placements.first { $0.itemID == "fixed" }?.placement == .earlier)
+        #expect(placements.first { $0.itemID == "again" }?.placement == .latest)
+        #expect(placements.first { $0.itemID == "other" }?.placement == .latest)
     }
 }

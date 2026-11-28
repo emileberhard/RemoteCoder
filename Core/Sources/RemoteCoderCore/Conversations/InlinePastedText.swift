@@ -97,29 +97,33 @@ enum InlinePastedText {
     static let end = "\n</remotecoder_pasted_text_v2>"
     static let literalStart = "<remotecoder_literal_text_v2 bytes=\""
     static let literalEnd = "\n</remotecoder_literal_text_v2>"
+    static let visualContextStart = "<remotecoder_visual_v1 bytes=\""
+    static let visualContextEnd = "\n</remotecoder_visual_v1>"
+    static let maximumPageSendBytes = 16 * 1024
     static let visualReplyStart = "<remotecoder_visual_reply_v1 turn=\""
     static let visualReplyEnd = "\n</remotecoder_visual_reply_v1>"
 
     struct Parsed: Equatable {
         let content: ComposerDocumentContent
-        let visualReplies: [HTMLVisualReply]
+        let visualContexts: [VisualContext]
     }
 
     fileprivate static func encodeText(_ text: String) -> String {
         guard ["<remotecoder_pasted_text_v1>", "<remotecoder_pasted_text_v2", "<remotecoder_literal_text_v2",
-               "<remotecoder_visual_reply_v1", AttachedFilesPromptBlock.render([])].contains(where: text.contains) else { return text }
+               "<remotecoder_visual_reply_v1", "<remotecoder_visual_v1", AttachedFilesPromptBlock.render([])].contains(where: text.contains) else { return text }
         return "\(literalStart)\(text.utf8.count)\">\n\(text)\(literalEnd)"
     }
 
-    static func visualReply(_ reply: HTMLVisualReply) -> String {
-        "\(visualReplyStart)\(reply.key.turnID)\" visual=\"\(reply.key.digest)\" bytes=\"\(reply.text.utf8.count)\">\n\(reply.text)\(visualReplyEnd)"
+    static func visualContext(_ context: VisualContext) -> String? {
+        guard context.isValid, let data = try? JSONEncoder().encode(context) else { return nil }
+        return "\(visualContextStart)\(data.count)\">\n\(String(decoding: data, as: UTF8.self))\(visualContextEnd)"
     }
 
     static func parse(_ text: String) -> Parsed? {
         var cursor = text.startIndex
         var search = cursor
         var runs: [ComposerDocumentContent.Run] = []
-        var visualReplies: [HTMLVisualReply] = []
+        var visualContexts: [VisualContext] = []
         var ids: Set<UUID> = []
         var recognized = false
         let byteCount = text.utf8.count
@@ -139,14 +143,29 @@ enum InlinePastedText {
                 guard let (literal, end) = parseLiteral(in: text, after: header, byteCount: byteCount) else { continue }
                 run = .text(literal)
                 next = end
+            } else if tail.hasPrefix(visualContextStart) {
+                let header = text.index(marker.lowerBound, offsetBy: visualContextStart.count)
+                guard let (payload, end) = parseLengthMarked(in: text, after: header, closing: visualContextEnd, byteCount: byteCount),
+                      !payload.contains("\n"),
+                      let context = try? JSONDecoder().decode(VisualContext.self, from: Data(payload.utf8)),
+                      context.isValid else { continue }
+                visualContexts.append(context)
+                run = .text("")
+                next = end
             } else if tail.hasPrefix(visualReplyStart) {
                 let header = text.index(marker.lowerBound, offsetBy: visualReplyStart.count)
                 guard let (reply, end) = parseVisualReply(in: text, after: header, byteCount: byteCount) else { continue }
-                visualReplies.append(reply)
-                run = .text(reply.text)
+                run = .text(reply)
                 next = end
             } else { continue }
-            if cursor < marker.lowerBound { runs.append(.text(String(text[cursor..<marker.lowerBound]))) }
+            if cursor < marker.lowerBound {
+                let prefix = String(text[cursor..<marker.lowerBound])
+                if tail.hasPrefix(visualContextStart) {
+                    runs.append(.text(prefix.replacing(/[ \t\r\n]+$/, with: "")))
+                } else {
+                    runs.append(.text(prefix))
+                }
+            }
             runs.append(run)
             recognized = true
             cursor = next
@@ -154,27 +173,36 @@ enum InlinePastedText {
         }
         guard recognized else { return nil }
         if cursor < text.endIndex { runs.append(.text(String(text[cursor...]))) }
-        return Parsed(content: ComposerDocumentContent(runs: runs), visualReplies: visualReplies)
+        if !visualContexts.isEmpty, case .text(let last) = runs.last {
+            runs[runs.count - 1] = .text(last.replacing(/[ \t\r\n]+$/, with: ""))
+        }
+        return Parsed(content: ComposerDocumentContent(runs: runs), visualContexts: visualContexts)
     }
 
-    private static func parseVisualReply(in text: String, after start: String.Index, byteCount: Int) -> (HTMLVisualReply, String.Index)? {
-        let header = text[start...].prefix(HTMLVisualReplyKey.maximumTurnIDBytes + 100)
+    private static func parseVisualReply(in text: String, after start: String.Index, byteCount: Int) -> (String, String.Index)? {
+        let header = text[start...].prefix(228)
         guard let visual = header.range(of: "\" visual=\""),
               let bytes = header[visual.upperBound...].range(of: "\" bytes=\""),
               let headerEnd = header[bytes.upperBound...].range(of: "\">\n"),
-              let key = HTMLVisualReplyKey(turnID: String(header[..<visual.lowerBound]),
-                                           digest: String(header[visual.upperBound..<bytes.lowerBound])),
+              let turn = Optional(header[..<visual.lowerBound]), !turn.isEmpty, turn.utf8.count <= 128,
+              turn.utf8.allSatisfy({ (33...126).contains($0) && $0 != 34 && $0 != 60 && $0 != 62 }),
+              HTMLVisualReference.isDigest(String(header[visual.upperBound..<bytes.lowerBound])),
               let (payload, next) = parsePayload(in: text, start: headerEnd.upperBound,
                   lengthText: String(header[bytes.upperBound..<headerEnd.lowerBound]), end: visualReplyEnd, byteCount: byteCount),
-              let reply = HTMLVisualReply(key: key, text: payload) else { return nil }
-        return (reply, next)
+              !payload.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              payload.utf8.count <= maximumPageSendBytes else { return nil }
+        return (payload, next)
     }
 
     private static func parseLiteral(in text: String, after start: String.Index, byteCount: Int) -> (String, String.Index)? {
+        parseLengthMarked(in: text, after: start, closing: literalEnd, byteCount: byteCount)
+    }
+
+    private static func parseLengthMarked(in text: String, after start: String.Index, closing: String, byteCount: Int) -> (String, String.Index)? {
         let header = text[start...].prefix(14)
         guard let headerEnd = header.range(of: "\">\n") else { return nil }
         let lengthText = String(header[..<headerEnd.lowerBound])
-        return parsePayload(in: text, start: headerEnd.upperBound, lengthText: lengthText, end: literalEnd, byteCount: byteCount)
+        return parsePayload(in: text, start: headerEnd.upperBound, lengthText: lengthText, end: closing, byteCount: byteCount)
     }
 
     private static func parseEntry(in text: String, after start: String.Index, byteCount: Int) -> (PastedTextPromptBlock.Entry, String.Index)? {

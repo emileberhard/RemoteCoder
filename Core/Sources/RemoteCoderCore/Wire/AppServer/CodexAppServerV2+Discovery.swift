@@ -57,6 +57,8 @@ extension CodexAppServerV2 {
     struct CommandExecParams: Encodable, Sendable, Hashable {
         let command: [String]
         let cwd: String?
+        var timeoutMs: Int64? = nil
+        var outputBytesCap: Int? = nil
     }
 
     struct CommandExecResponse: Codable, Sendable, Hashable {

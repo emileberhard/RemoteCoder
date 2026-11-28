@@ -17,7 +17,7 @@ struct ConversationSnapshot: Sendable {
     /// Derived from the host replica and local delivery receipts, never a viewport.
     var pendingQuestion: QuestionPrompt? = nil
     var compaction: ConversationCompaction? = nil
-    var visualReplies = HTMLVisualReplyIndex.unknown
+    var visuals = VisualCatalog.empty
     var canPrefetchOlder = false
     var presentationRows = TranscriptPresentationRows(rowIDs: [])
 }
@@ -65,7 +65,7 @@ enum ConversationProjection {
             let hasQuestions: Bool
             let userContentIDs: Set<String>
             let presentationRowIDs: Set<String>
-            let visualPlacements: [String: VisualPlacement]
+            let publications: [PublishedVisual]
         }
 
         fileprivate struct Row: Sendable {
@@ -79,11 +79,6 @@ enum ConversationProjection {
             let base: MessageEditBase
         }
 
-        fileprivate struct VisualPlacement: Sendable {
-            let text: String
-            let references: [HTMLVisualReference]
-        }
-
         fileprivate struct UserContent: Sendable {
             let source: [CodexAppServerV2.UserInput]
             let parsesVoice: Bool
@@ -91,7 +86,7 @@ enum ConversationProjection {
             let attachments: [MessageAttachment]
             let inline: InlineMessageContent?
             let replies: [QuestionReply]?
-            let visualReplies: [HTMLVisualReply]
+            let visualContexts: [VisualContext]
             let voiceMessages: [RealtimeVoiceMessagePresentation]
         }
 
@@ -179,6 +174,9 @@ enum ConversationProjection {
         var prompts = state.questionPrompts
         let pendingQuestion = prompts.values.filter(\.isPending).min { ($0.record?.ordinal ?? 0) < ($1.record?.ordinal ?? 0) }
         let threadID = state.threadID ?? state.conversationID.uuidString
+        let address = state.hostID.map { ConversationAddress(hostID: $0, threadID: threadID) }
+        var publications: [PublishedVisual] = []
+        var visualIndices: [Int] = []
         if let edge = state.window?.olderEdge { rows.append(Memo.Row(item: .historyEdge(edge))) }
         for turnID in state.order {
             guard let turn = state.turns[turnID], let stamp = state.turns.stamp(of: turnID) else { continue }
@@ -186,7 +184,7 @@ enum ConversationProjection {
             if let reused = reusable[turnID], reused.stamp == stamp {
                 entry = reused
             } else {
-                entry = projectTurn(turn, stamp: stamp, previous: reusable[turnID], state: state, threadID: threadID, deliveries: deliveries, userContents: &userContents)
+                entry = projectTurn(turn, stamp: stamp, state: state, threadID: threadID, address: address, deliveries: deliveries, userContents: &userContents)
                 projectedTurnCount += 1
             }
             entries[turnID] = entry
@@ -219,6 +217,7 @@ enum ConversationProjection {
             } else {
                 rows.append(contentsOf: entry.rows)
             }
+            publications.append(contentsOf: entry.publications)
             messages.append(contentsOf: entry.messages)
             timelines.append(contentsOf: entry.timelines)
             forkBoundaries.merge(entry.forkBoundaries) { current, _ in current }
@@ -248,16 +247,34 @@ enum ConversationProjection {
             rows.remove(at: index)
             rows.insert(end, at: insertion)
         }
+        let catalog: VisualCatalog
+        if let address {
+            catalog = VisualCatalog.assemble(conversation: address, publications: publications,
+                                             coversNewestHistory: state.hasVerifiedNewestHistory)
+            if !publications.isEmpty {
+                for index in rows.indices {
+                    if case .visual = rows[index].item { visualIndices.append(index) }
+                }
+                for index in visualIndices {
+                    guard case .visual(var row) = rows[index].item,
+                          catalog.visual(titled: row.visual.title)?.latest != row.version else { continue }
+                    row.placement = .earlier
+                    rows[index].item = .visual(row)
+                }
+            }
+        } else {
+            catalog = .empty
+        }
         return ConversationSnapshot(conversationID: state.conversationID, ownerID: state.ownerID, threadID: state.threadID,
                                     revision: state.revision, messages: messages, timelines: timelines, items: rows.map(\.item),
                                     lastTurnCompletedAt: state.lastTurnCompletedAt,
                                     forkBoundaries: forkBoundaries, editBases: editBases, questionPrompts: prompts, questionCoverage: state.questions?.coverage ?? .unavailable, pendingQuestion: pendingQuestion, compaction: state.compaction,
-                                    visualReplies: HTMLVisualReplyIndex(messages: messages, includesNewest: state.hasVerifiedNewestHistory),
+                                    visuals: catalog,
                                     canPrefetchOlder: state.window.map { $0.olderEdge != nil && $0.hasRoomToPrefetch } ?? false,
                                     presentationRows: presentationRows)
     }
 
-    private static func projectTurn(_ turn: ConversationState.Turn, stamp: UInt64, previous: Memo.Entry?, state: ConversationState, threadID: String,
+    private static func projectTurn(_ turn: ConversationState.Turn, stamp: UInt64, state: ConversationState, threadID: String, address: ConversationAddress?,
                                     deliveries: [UUID: Memo.DeliveryInput], userContents: inout [String: Memo.UserContent]) -> Memo.Entry {
         var rows: [Memo.Row] = []
         var messages: [ChatMessage] = []
@@ -266,24 +283,14 @@ enum ConversationProjection {
         var editCandidate: Memo.EditCandidate?
         var hasQuestions = false
         let ids = orderedVisibleIDs(in: turn, state: state)
-        var latestPublication: [String: String] = [:]
+        var latestPublication: [Data: String] = [:]
+        var publications: [PublishedVisual] = []
         for id in ids {
-            if let visual = turn.items[id]?.value.publishedVisual { latestPublication[visual.title] = id }
+            guard let publication = turn.items[id]?.value.publishedVisual else { continue }
+            latestPublication[Data(publication.title.utf8)] = id
+            publications.append(PublishedVisual(title: publication.title, version: VisualVersion(
+                reference: publication.reference, itemID: id, turnID: turn.id)))
         }
-        var visualPlacements: [String: Memo.VisualPlacement] = [:]
-        if !latestPublication.isEmpty {
-            for id in ids {
-                guard let record = turn.items[id], record.completed,
-                      case .agentMessage(_, let text, _, _, _) = record.value else { continue }
-                if let cached = previous?.visualPlacements[id], cached.text == text {
-                    visualPlacements[id] = cached
-                } else {
-                    visualPlacements[id] = Memo.VisualPlacement(text: text,
-                        references: HTMLVisualReference.standaloneReferences(inMarkdown: text))
-                }
-            }
-        }
-        let placedVisuals = Set(visualPlacements.values.flatMap(\.references))
         let turnID = turn.id
         let jobID = GatewayNotificationRouting.jobID(threadID: threadID, turnID: turnID)
         let showsTurn = state.showsTurn(turn)
@@ -416,11 +423,12 @@ enum ConversationProjection {
                 endsWithRunningCompaction = false
                 if let publication = record.value.publishedVisual {
                     hasReply = true
-                    if latestPublication[publication.title] == id, !placedVisuals.contains(publication.reference) {
+                    if let address, latestPublication[Data(publication.title.utf8)] == id {
                         flush(before: record.date, terminal: false)
-                        let visual = PublishedVisual(itemID: record.value.id,
-                            turnID: ConversationState.isLocalTurnID(turnID) ? nil : turnID, publication: publication)
-                        append(.publishedVisual(visual), from: record)
+                        let version = VisualVersion(reference: publication.reference, itemID: id, turnID: turnID)
+                        let visual = VisualRow(visual: VisualID(conversation: address, title: publication.title),
+                                               version: version, placement: .latest)
+                        append(.visual(visual), from: record)
                         precedingBoundary = (visual.rowID, record.date ?? .distantPast)
                     }
                 }
@@ -455,7 +463,7 @@ enum ConversationProjection {
                           hasQuestions: hasQuestions,
                           userContentIDs: Set(ids.filter { id in
                               if case .userMessage = turn.items[id]?.value { true } else { false }
-                          }), presentationRowIDs: presentationRowIDs, visualPlacements: visualPlacements)
+                          }), presentationRowIDs: presentationRowIDs, publications: publications)
     }
 
     private static func outcome(of turn: ConversationState.Turn, hasReply: Bool) -> TurnOutcome? {
@@ -544,7 +552,7 @@ enum ConversationProjection {
             text = QuestionReply.displayText(entries.map(\.reply))
         }
         let result = Memo.UserContent(source: content, parsesVoice: parsesVoice, text: text, attachments: attachments,
-            inline: prepared.inline.map(InlineMessageContent.init), replies: replies, visualReplies: prepared.visualReplies,
+            inline: prepared.inline.map(InlineMessageContent.init), replies: replies, visualContexts: prepared.visualContexts,
             voiceMessages: voiceMessages)
         cache[id] = result
         return result
@@ -557,7 +565,7 @@ enum ConversationProjection {
         let clientID: UUID?
         let attachments: [MessageAttachment]
         let questionReplies: [QuestionReply]?
-        let visualReplies: [HTMLVisualReply]
+        let visualContexts: [VisualContext]
         let inline: InlineMessageContent?
         switch record.value {
         case .userMessage(_, let content, let clientId, _):
@@ -576,7 +584,7 @@ enum ConversationProjection {
                 }
                 inline = local.inlineContent
                 questionReplies = local.questionReplies
-                visualReplies = local.visualReplies
+                visualContexts = local.visualContexts
             } else {
                 let prepared = userContent(content, id: record.value.id, parsesVoice: record.localMessage == nil && clientId == nil,
                                            cache: &userContents)
@@ -584,7 +592,7 @@ enum ConversationProjection {
                 attachments = prepared.attachments
                 inline = prepared.inline
                 questionReplies = prepared.replies
-                visualReplies = prepared.visualReplies
+                visualContexts = prepared.visualContexts
             }
         case .agentMessage(_, let value, _, _, _):
             role = .codex
@@ -593,7 +601,7 @@ enum ConversationProjection {
             attachments = []
             inline = nil
             questionReplies = nil
-            visualReplies = []
+            visualContexts = []
         default: return nil
         }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return nil }
@@ -606,7 +614,7 @@ enum ConversationProjection {
                            canonicalTurnID: ConversationState.isLocalTurnID(turnID) ? nil : turnID,
                            canonicalItemID: record.completed ? record.value.id : nil,
                            questionReplies: questionReplies,
-                           visualReplies: visualReplies,
+                           visualContexts: visualContexts,
                            isStreaming: role == .codex && !record.completed)
     }
 }

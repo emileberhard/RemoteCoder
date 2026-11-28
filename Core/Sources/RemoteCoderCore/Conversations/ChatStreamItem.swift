@@ -8,7 +8,7 @@ enum ChatStreamItem: Identifiable, Sendable, Equatable {
     case historyEdge(HistoryEdge)
     case turnOutcome(TurnOutcome)
     case viewedMedia(ViewedMedia)
-    case publishedVisual(PublishedVisual)
+    case visual(VisualRow)
     case compaction(CompactionMarker)
 
     static func questionRowID(itemID: String) -> String { "question-\(itemID)" }
@@ -29,7 +29,7 @@ enum ChatStreamItem: Identifiable, Sendable, Equatable {
             return "outcome-\(outcome.turnID)"
         case .viewedMedia(let media):
             return media.rowID
-        case .publishedVisual(let visual):
+        case .visual(let visual):
             return visual.rowID
         case .compaction(let marker):
             return marker.id
@@ -50,14 +50,6 @@ struct ViewedMedia: Sendable, Equatable {
     let caption: String
 
     var rowID: String { "viewed-media-\(itemID)-\(index)" }
-}
-
-struct PublishedVisual: Sendable, Equatable {
-    let itemID: String
-    let turnID: String?
-    let publication: HTMLVisualPublication
-
-    var rowID: String { "published-visual-\(itemID)" }
 }
 
 struct TurnOutcome: Sendable, Equatable {

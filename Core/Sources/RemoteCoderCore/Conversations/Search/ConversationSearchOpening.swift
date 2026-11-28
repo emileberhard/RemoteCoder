@@ -21,7 +21,7 @@ extension ConversationSearchLocation {
                 case .message(let message) where message.canonicalItemID == itemId: return Reveal(rowID: item.id)
                 case .question(let question) where question.itemID == itemId: return Reveal(rowID: item.id)
                 case .viewedMedia(let media) where media.itemID == itemId: return Reveal(rowID: item.id)
-                case .publishedVisual(let visual) where visual.itemID == itemId: return Reveal(rowID: item.id)
+                case .visual(let visual) where visual.itemID == itemId: return Reveal(rowID: item.id)
                 case .compaction(let marker) where marker.compaction.itemID == itemId: return Reveal(rowID: item.id)
                 case .activity(let event) where event.id == eventID: return Reveal(rowID: item.id)
                 case .timeline(let group):
@@ -37,7 +37,7 @@ extension ConversationSearchLocation {
             switch item {
             case .message(let message): return message.canonicalTurnID == turnId
             case .question(let question): return question.turnID == turnId
-            case .publishedVisual(let visual): return visual.turnID == turnId
+            case .visual(let visual): return visual.turnID == turnId
             case .compaction(let marker): return marker.compaction.turnID == turnId
             case .turnOutcome(let outcome): return outcome.turnID == turnId
             default: return false
