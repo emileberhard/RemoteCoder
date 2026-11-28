@@ -16,7 +16,7 @@ async function turn(provider, thread, prompt, number) {
         ? ["turn", "--service-tier", "standard", "--prompt", prompt]
         : ["claude-turn", "--model", "sonnet", prompt];
     if (thread) command.push("--resume", thread);
-    command.push("--cwd", lab.path("work"), "--purpose", "probe", "--event-log", log);
+    command.push("--cwd", lab.path("work"), "--purpose", "probe", "--timeout", "180", "--event-log", log);
     const child = Bun.spawn([join(root, "dev-tools/rc-gateway"), "--host", "127.0.0.1", "--port",
         String(lab.port), "--scheme", "ws", "--no-ssh-env", "--local-config", lab.path("no-app-config.json"),
         ...command], {
@@ -33,7 +33,11 @@ async function turn(provider, thread, prompt, number) {
     const events = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
     const identity = events.find(event => event.type === "turn.started");
     assert(identity?.thread_id && identity.turn_id, "turn did not report exact identity");
-    return { events, threadId: identity.thread_id, turnId: identity.turn_id };
+    return {
+        events: events.filter(event => event.params?.threadId === identity.thread_id),
+        threadId: identity.thread_id,
+        turnId: identity.turn_id,
+    };
 }
 
 function containsString(value, test) {
@@ -65,7 +69,9 @@ async function verify(provider) {
     entry.title1 = one?.rcVisual.title ?? null;
     entry.title2 = two?.rcVisual.title ?? null;
     entry.keptTitle = !!one && one.rcVisual.title === two?.rcVisual.title;
-    entry.updatedResult = !!two && containsString(two, text => text.includes("Updated ") && text.includes("(publication 2"));
+    const isUpdate = text => /Updated .+ \(publication (?:[2-9]|[1-9][0-9]+) in this conversation\)/.test(text);
+    entry.updatedResult = !!two && [two, ...second.events.map(event => event.params?.item)]
+        .some(item => item?.id === two.id && containsString(item, isUpdate));
     const publishEvent = first.events.findIndex(event =>
         containsString(event, value => value === "publish_visual" || value === "mcp__remotecoder__publish_visual"));
     entry.skillRead = publishEvent > 0 && first.events.slice(0, publishEvent).some(event =>

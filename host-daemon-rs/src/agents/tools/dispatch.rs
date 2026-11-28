@@ -234,14 +234,10 @@ impl ToolCall {
         caller: &Caller,
     ) -> ToolOutcome {
         let mut audit = published.audit;
-        let mut content = vec![
-            ToolContent::Text {
-                text: "Shown inline automatically.".into(),
-            },
-            ToolContent::Text {
-                text: published.embed,
-            },
-        ];
+        let mut content = vec![ToolContent::Text {
+            text: published.embed,
+        }];
+        let mut lines = Vec::new();
         let mut state_file = None;
         if let (Some(store), Some(thread)) = (&gateway.visual_state, &caller.thread_id) {
             match store.record_publication(thread, &published.title).await {
@@ -265,7 +261,7 @@ impl ToolCall {
                         }
                         text
                     };
-                    content.push(ToolContent::Text { text });
+                    lines.push(text);
                     state_file = Some(store.path(thread, &published.title));
                 }
                 Err(error) => {
@@ -284,27 +280,27 @@ impl ToolCall {
                 }
             }
         }
-        content.push(ToolContent::Text {
-            text: format!(
-                "Stored copy: {} (read-only; copy it to edit later)",
-                published.path.display()
-            ),
-        });
+        lines.push(format!(
+            "Stored copy: {} (read-only; copy it to edit later)",
+            published.path.display()
+        ));
         if let Some(path) = &state_file {
-            content.push(ToolContent::Text {
-                text: format!(
-                    "State file: {} (read-only; the page writes it with save())",
-                    path.display()
-                ),
-            });
+            lines.push(format!(
+                "State file: {} (read-only; the page writes it with save())",
+                path.display()
+            ));
         }
-        let state = match &caller.thread_id {
-            Some(thread) => match gateway.read_visual_state(thread, &published.title).await {
-                Ok(value) if value.json.is_some() || value.path.is_file() => Ok(Some(value.path)),
-                Ok(_) => Ok(None),
-                Err(_) => Err(()),
-            },
-            None => Ok(None),
+        content.push(ToolContent::Text {
+            text: lines.join("\n"),
+        });
+        let state = match (state_file, &caller.thread_id) {
+            (Some(path), _) => Ok(Some(path)),
+            (None, Some(thread)) => gateway
+                .read_visual_state(thread, &published.title)
+                .await
+                .map(|value| value.json.map(|_| value.path))
+                .map_err(|_| ()),
+            (None, None) => Ok(None),
         };
         match crate::storage::visual_preview::render(&published.hash, &published.bytes, state).await
         {

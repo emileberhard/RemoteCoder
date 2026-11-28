@@ -4588,15 +4588,7 @@
     "expanded": "Quiz: 1 B, 2 D 🎯",
     "summary": "Quiz: 1 B, 2 D 🎯",
     "entries": [],
-    "visualReplies": [
-      {
-        "key": {
-          "turnID": "019a5f2e-7c1d-7b3a-9f00-0123456789ab",
-          "digest": "9d98ce221dd52eccf27cad6a01bcd49b14d3d718a9eeeb3be94f0e231a5787ae"
-        },
-        "text": "Quiz: 1 B, 2 D 🎯"
-      }
-    ]
+    "legacyVisualReply": true
   },
   {
     "name": "visual reply merged with a typed steer",
@@ -4604,15 +4596,7 @@
     "expanded": "Quiz: 1 B, 2 D 🎯\nAlso check the README",
     "summary": "Quiz: 1 B, 2 D 🎯\nAlso check the README",
     "entries": [],
-    "visualReplies": [
-      {
-        "key": {
-          "turnID": "019a5f2e-7c1d-7b3a-9f00-0123456789ab",
-          "digest": "9d98ce221dd52eccf27cad6a01bcd49b14d3d718a9eeeb3be94f0e231a5787ae"
-        },
-        "text": "Quiz: 1 B, 2 D 🎯"
-      }
-    ]
+    "legacyVisualReply": true
   },
   {
     "name": "visual reply carrying reserved tags",
@@ -4620,15 +4604,7 @@
     "expanded": "Keep <remotecoder_pasted_text_v2 id=\"77777777-2222-3333-4444-555555555555\" bytes=\"3\">\nabc\n</remotecoder_pasted_text_v2> as typed",
     "summary": "Keep <remotecoder_pasted_text_v2 id=\"77777777-2222-3333-4444-555555555555\" bytes=\"3\">\nabc\n</remotecoder_pasted_text_v2> as typed",
     "entries": [],
-    "visualReplies": [
-      {
-        "key": {
-          "turnID": "019a5f2e-7c1d-7b3a-9f00-0123456789ab",
-          "digest": "9d98ce221dd52eccf27cad6a01bcd49b14d3d718a9eeeb3be94f0e231a5787ae"
-        },
-        "text": "Keep <remotecoder_pasted_text_v2 id=\"77777777-2222-3333-4444-555555555555\" bytes=\"3\">\nabc\n</remotecoder_pasted_text_v2> as typed"
-      }
-    ]
+    "legacyVisualReply": true
   },
   {
     "name": "visual reply with an invalid digest",

@@ -2533,7 +2533,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     func openVisual(_ row: VisualRow, sourceFrame: CGRect?) {
-        guard let visual = visualID(titled: row.title), visuals.visual(titled: row.title) != nil else { return }
+        guard let visual = visualID(titled: row.title),
+              visuals.visual(titled: row.title)?.versions.contains(row.version) == true else { return }
         viewer.open(row, visual: visual, sourceFrame: sourceFrame)
     }
 
@@ -2604,9 +2605,16 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                     throw VisualStateError.refused("The conversation has no working directory.")
                 }
                 let started = ContinuousClock.now
-                let result = try await gateway.execCommand(command.argv, cwd: cwd, timeout: command.timeout)
-                AppLogger(category: "Visual").notice("run title=\(visual.title) version=\(version.reference.digest) program=\(command.argv.first ?? "") exit=\(result.exitCode) duration=\(String(describing: started.duration(to: .now)))")
-                return VisualCommandResult(exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr)
+                let logger = AppLogger(category: "Visual")
+                let identity = "title=\(visual.title) version=\(version.reference.digest) program=\(command.argv.first ?? "")"
+                do {
+                    let result = try await gateway.execCommand(command.argv, cwd: cwd, timeout: command.timeout)
+                    logger.notice("run \(identity) exit=\(result.exitCode) duration=\(String(describing: started.duration(to: .now)))")
+                    return VisualCommandResult(exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr)
+                } catch {
+                    logger.notice("run \(identity) exit=unknown duration=\(String(describing: started.duration(to: .now)))")
+                    throw error
+                }
             },
             report: { [weak self] event in
                 if case .error(let message) = event { self?.touches.recordError(message, on: visual, version: version) }

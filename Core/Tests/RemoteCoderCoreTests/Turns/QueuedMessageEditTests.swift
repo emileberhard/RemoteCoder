@@ -10,8 +10,10 @@ struct QueuedMessageEditTests {
         fixture.drafts.setContent(.init(runs: [.text("Typed")]), in: fixture.draft)
         let queued = try await queue("Later", in: fixture)
 
+        let pin = VisualPin(title: "Trip plan", version: String(repeating: "a", count: 64),
+                            label: "Day 2", selector: "#day-two")
         fixture.dispatcher.editQueued(messageID: queued.id, conversationID: fixture.conversationID, threadID: fixture.turn.threadID,
-                                      content: try #require(queued.restorableComposerContent), into: fixture.draft)
+                                      content: try #require(queued.restorableComposerContent), pins: [pin], into: fixture.draft)
         await fixture.dispatcher.drain()
 
         #expect(fixture.drafts.document(for: fixture.draft).content.expandedText == "Typed\n\nLater")
@@ -19,6 +21,7 @@ struct QueuedMessageEditTests {
         let saved = try await ComposerDraftPersistence.open(directory: fixture.temporary.storage.root.appending(path: "drafts"))
             .load(destination: ComposerDraftStore.Destination.thread(fixture.turn.threadID).key)
         #expect(saved?.snapshot.content.expandedText == "Typed\n\nLater")
+        #expect(saved?.snapshot.attachments.compactMap(\.visualPin) == [pin])
         let checkpoint = try await coldCheckpoint(fixture)
         #expect(checkpoint?.submissions[queued.id] == nil)
         await fixture.close()
@@ -31,7 +34,7 @@ struct QueuedMessageEditTests {
         await fixture.socket.setDeletes(false)
 
         fixture.dispatcher.editQueued(messageID: queued.id, conversationID: fixture.conversationID, threadID: fixture.turn.threadID,
-                                      content: try #require(queued.restorableComposerContent), into: fixture.draft)
+                                      content: try #require(queued.restorableComposerContent), pins: [], into: fixture.draft)
         await fixture.dispatcher.drain()
 
         #expect(fixture.drafts.document(for: fixture.draft).content.expandedText == "Typed")
@@ -47,7 +50,7 @@ struct QueuedMessageEditTests {
         _ = await fixture.drafts.retire()
 
         fixture.dispatcher.editQueued(messageID: queued.id, conversationID: fixture.conversationID, threadID: fixture.turn.threadID,
-                                      content: try #require(queued.restorableComposerContent), into: fixture.draft)
+                                      content: try #require(queued.restorableComposerContent), pins: [], into: fixture.draft)
         await fixture.dispatcher.drain()
 
         let row = await fixture.session.snapshot().messages.first { $0.id == queued.id }

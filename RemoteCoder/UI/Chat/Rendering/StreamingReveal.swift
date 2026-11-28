@@ -155,7 +155,7 @@ private extension RenderedMarkdownBlock.Content {
         case .codeBlock: .code
         case .mermaid: .mermaid
         case .table: .table
-        case .images, .htmlVisual: nil
+        case .images: nil
         }
     }
 
@@ -163,7 +163,7 @@ private extension RenderedMarkdownBlock.Content {
         switch self {
         case .heading(_, let content), .paragraph(let content), .quote(let content): [content]
         case .bulletList(let items): items.map(\.content)
-        case .images, .htmlVisual, .codeBlock, .mermaid, .table: nil
+        case .images, .codeBlock, .mermaid, .table: nil
         }
     }
 }

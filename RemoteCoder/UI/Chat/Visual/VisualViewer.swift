@@ -180,7 +180,8 @@ private struct VisualViewerPage: View {
         .task(id: Pointing(on: screen.viewer.presented?.pointing == true, pins: pins, ready: instance.status == .live)) {
             guard instance.status == .live, let page = instance.page else { return }
             await HTMLVisualWebContent.setPointing(screen.viewer.presented?.pointing == true, pins: pins.compactMap {
-                $0.visualPin.map { ["label": $0.label, "selector": $0.selector] }
+                attachment in
+                attachment.visualPin.map { ["id": attachment.id.uuidString, "label": $0.label, "selector": $0.selector] }
             }, on: page)
         }
         .modifier(HostFileNestedPresentation(opener: screen.target.fileOpener, scope: surface))

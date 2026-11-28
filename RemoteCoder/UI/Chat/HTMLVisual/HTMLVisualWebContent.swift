@@ -312,6 +312,7 @@ final class HTMLVisualWebContent {
             };
             let layer, dim;
             const anchors = new Map();
+            let pinIDs = new Set(), pendingAnchor;
             const placed = new WeakMap();
             globalThis.rcPoint = (enabled,pins) => {
                 pointing = enabled;
@@ -325,12 +326,17 @@ final class HTMLVisualWebContent {
                 }
                 dim.hidden = !pointing;
                 layer.replaceChildren();
+                const visibleIDs = new Set(pins.map(pin => pin.id));
+                for (const id of anchors.keys()) if (!visibleIDs.has(id)) anchors.delete(id);
+                const added = pins.find(pin => !pinIDs.has(pin.id) && pin.selector === pendingAnchor?.selector);
+                if (added) anchors.set(added.id,pendingAnchor.point);
+                pendingAnchor = undefined;
                 for (const [index,pin] of pins.entries()) {
                     let target;
                     try { target = document.querySelector(pin.selector); } catch { continue; }
                     if (!target) continue;
                     const rect = target.getBoundingClientRect();
-                    const anchor = anchors.get(pin.selector);
+                    const anchor = anchors.get(pin.id);
                     const x = rect.left + rect.width * (anchor?.x ?? 0.85);
                     const y = rect.top + rect.height * (anchor?.y ?? 0.15);
                     const marker = document.createElement('button');
@@ -342,10 +348,10 @@ final class HTMLVisualWebContent {
                     marker.style.top = (y + scrollY) + 'px';
                     placed.set(marker,index+1);
                     layer.append(marker);
-                    if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+                    if (!pinIDs.has(pin.id) && !matchMedia('(prefers-reduced-motion: reduce)').matches)
                         marker.animate([{scale:0.7,opacity:0},{scale:1,opacity:1}],{duration:160});
                 }
-                anchors.clear();
+                pinIDs = visibleIDs;
             };
             addEventListener('click', event => {
                 if (!event.isTrusted || !(event.target instanceof Element)) return;
@@ -360,7 +366,8 @@ final class HTMLVisualWebContent {
                 const label = element.closest('[data-rc-label]')?.getAttribute('data-rc-label')
                     || element.closest('[aria-label]')?.getAttribute('aria-label') || element.textContent.trim() || element.localName;
                 const rect = element.getBoundingClientRect();
-                if (rect.width && rect.height) anchors.set(path,{x:(event.clientX-rect.left)/rect.width,y:(event.clientY-rect.top)/rect.height});
+                pendingAnchor = rect.width && rect.height ? {selector:path,point:{
+                    x:(event.clientX-rect.left)/rect.width,y:(event.clientY-rect.top)/rect.height}} : undefined;
                 report('pin',{label:[...label].slice(0,80).join(''),selector:path});
             },true);
         })();

@@ -81,7 +81,7 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         let fixed = try publication(type, id: "fixed", referenceDigest: String(repeating: "b", count: 64))
         let other = try publication(type, id: "other", title: "Other")
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
-        state.merge(history(items: [draft, fixed, other], status: .completed))
+        state.merge(history(items: [draft, other, fixed], status: .completed))
         let rows = ConversationProjection.project(state).items.map(\.id)
         #expect(!rows.contains("published-visual-draft"))
         #expect(rows.contains("published-visual-fixed"))
@@ -96,4 +96,42 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         #expect(placements.first { $0.itemID == "again" }?.placement == .latest)
         #expect(placements.first { $0.itemID == "other" }?.placement == .latest)
     }
+
+    @Test func partialWindowFoldsOnlyLoadedVersionsAfterEvictingTheTail() throws {
+        let first = try publication("mcpToolCall", id: "first")
+        let second = try publication("mcpToolCall", id: "second", referenceDigest: String(repeating: "b", count: 64))
+        let tail = try publication("mcpToolCall", id: "tail", referenceDigest: String(repeating: "c", count: 64))
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        state.merge(history(items: [tail], turnID: "tail-turn", status: .completed))
+        #expect(ConversationProjection.project(state).visuals.coversNewestHistory)
+        #expect(ConversationProjection.project(state).visuals.visual(titled: "Chart")?.latest.itemID == "tail")
+        let window = GatewayHistoryService.ConversationSnapshot.fixture(
+            wire: entries([second], turnID: "second-turn") + entries([first], turnID: "first-turn"),
+            turns: [summary("second-turn", status: .completed), summary("first-turn", status: .completed)],
+            newer: "next-page", placement: .reset, base: state.window)
+        state.merge(window)
+        let snapshot = ConversationProjection.project(state)
+        #expect(!snapshot.visuals.coversNewestHistory)
+        #expect(snapshot.visuals.visual(titled: "Chart")?.versions.map(\.itemID) == ["first", "second"])
+        let rows = snapshot.items.compactMap { if case .visual(let row) = $0 { row } else { nil } }
+        #expect(rows.map(\.itemID) == ["first", "second"])
+        #expect(rows.map(\.placement) == [.earlier, .latest])
+    }
+
+    @Test func textDeltaReusesSettledVisualRowsAndTheirCatalog() throws {
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        state.merge(history(items: [try publication("mcpToolCall", id: "first")],
+                            turnID: "published", status: .completed))
+        state.apply(try event("item/started", item: .agentMessage(id: "answer", text: "Before"), ordinal: 2))
+        var memo = ConversationProjection.Memo()
+        let before = ConversationProjection.project(state, memo: &memo)
+        state.apply(try agentDelta(" after"))
+        let after = ConversationProjection.project(state, memo: &memo)
+        #expect(after.messages.last?.text == "Before after")
+        #expect(memo.projectedTurnCount == 1)
+        #expect(after.visuals == before.visuals)
+        #expect(after.items.filter { if case .visual = $0 { true } else { false } }
+            == before.items.filter { if case .visual = $0 { true } else { false } })
+    }
+
 }

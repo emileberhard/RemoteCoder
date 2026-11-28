@@ -14,7 +14,8 @@ struct TranscriptScrollRenderingTests {
             ChatMessage(role: .user, text: "Reading row \(index).")
         }
         await fixture.show(messages)
-        let reference = try #require(HTMLVisualReference(url: try #require(URL(string: "rc-visual:" + String(repeating: "a", count: 64)))))
+        let url = try #require(URL(string: "rc-visual:" + String(repeating: "a", count: 64)))
+        let reference = try #require(HTMLVisualReference(url: url))
         let version = VisualVersion(reference: reference, itemID: "original")
         var publication = VisualRow(title: "Trip plan", turnID: "first-turn", version: version, placement: .latest)
         fixture.items.insert(.visual(publication), at: 3)

@@ -1403,7 +1403,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
                 guard message.attachments.isEmpty, let rendered = renderedMessages?[message.id] else { return false }
                 return rendered.blocks.allSatisfy { block in
                     switch block.content {
-                    case .images, .mermaid, .htmlVisual: false
+                    case .images, .mermaid: false
                     default: true
                     }
                 }

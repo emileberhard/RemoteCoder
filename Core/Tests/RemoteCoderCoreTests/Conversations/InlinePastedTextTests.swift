@@ -59,7 +59,7 @@ struct InlinePastedTextTests {
             from: ProtocolFixtures.data(at: "attachments/pasted-text-v2-cases.json"))
         for fixture in fixtures {
             let parsed = InlinePastedText.parse(fixture.prompt)
-            if fixture.entries.isEmpty && fixture.literal != true && fixture.visualReplies == nil {
+            if fixture.entries.isEmpty && fixture.literal != true && fixture.legacyVisualReply != true {
                 #expect(parsed == nil, "\(fixture.name)")
                 #expect(UserMessageText(fixture.prompt).body == fixture.prompt, "\(fixture.name)")
             } else {
@@ -67,7 +67,7 @@ struct InlinePastedTextTests {
                 #expect(document.expandedText == fixture.expanded, "\(fixture.name)")
                 #expect(document.summary == fixture.summary, "\(fixture.name)")
                 #expect(document.pasted == fixture.entries, "\(fixture.name)")
-                if fixture.visualReplies == nil {
+                if fixture.legacyVisualReply != true {
                     #expect(InlinePastedText.parse(document.prompt)?.content == document, "\(fixture.name)")
                 }
             }
@@ -89,8 +89,6 @@ struct InlinePastedTextTests {
         let entries: [PastedTextPromptBlock.Entry]
         let literal: Bool?
         let runs: [ComposerDocumentContent.Run]?
-        let visualReplies: [LegacyReply]?
-
-        struct LegacyReply: Decodable {}
+        let legacyVisualReply: Bool?
     }
 }

@@ -533,7 +533,7 @@ struct StreamingRenderingTests {
             case .bulletList(let items): "list \(items.map(\.level))"
             case .paragraph: "p"
             case .quote: "quote"
-            case .images, .codeBlock, .mermaid, .htmlVisual, .table: "other"
+            case .images, .codeBlock, .mermaid, .table: "other"
             }
             return "\(kind): " + block.inlines.map { String($0.characters) }.joined(separator: " | ")
         }
@@ -567,7 +567,7 @@ extension RenderedMarkdownBlock {
         switch content {
         case .heading(_, let content), .paragraph(let content), .quote(let content): [content]
         case .codeBlock(_, _, let presentation): [presentation.content]
-        case .images, .mermaid, .htmlVisual: []
+        case .images, .mermaid: []
         case .bulletList(let items): items.map(\.content)
         case .table(let headers, _, let rows, _): headers + rows.flatMap { $0 }
         }
