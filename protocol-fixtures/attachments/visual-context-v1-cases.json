@@ -1,0 +1,168 @@
+[
+  {
+    "name": "multibyte fields",
+    "prompt": "Shorten pin 1\n\n<remotecoder_visual_v1 bytes=\"309\">\n{\"title\":\"Resa 🚆\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":true,\"sent\":false,\"pins\":[{\"n\":1,\"label\":\"Dag 2\",\"selector\":\"main > section:nth-of-type(2)\"}],\"errors\":[\"TypeError: Å\"],\"state\":{\"revision\":7,\"path\":\"/home/user/.remote-coder/visual-state/example.json\"}}\n</remotecoder_visual_v1>",
+    "contexts": [
+      {
+        "title": "Resa 🚆",
+        "version": "abababababababababababababababababababababababababababababababab",
+        "open": true,
+        "sent": false,
+        "pins": [
+          {
+            "n": 1,
+            "label": "Dag 2",
+            "selector": "main > section:nth-of-type(2)"
+          }
+        ],
+        "errors": [
+          "TypeError: Å"
+        ],
+        "state": {
+          "revision": 7,
+          "path": "/home/user/.remote-coder/visual-state/example.json"
+        }
+      }
+    ],
+    "summary": "Shorten pin 1"
+  },
+  {
+    "name": "maximum field sizes",
+    "prompt": "Check it\n\n<remotecoder_visual_v1 bytes=\"4039\">\n{\"title\":\"åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":true,\"sent\":false,\"pins\":[{\"n\":1,\"label\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"selector\":\"main > div\"},{\"n\":2,\"label\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"selector\":\"main > div\"},{\"n\":3,\"label\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"selector\":\"main > div\"},{\"n\":4,\"label\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"selector\":\"main > div\"},{\"n\":5,\"label\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"selector\":\"main > div\"},{\"n\":6,\"label\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"selector\":\"main > div\"},{\"n\":7,\"label\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"selector\":\"main > div\"},{\"n\":8,\"label\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"selector\":\"main > div\"},{\"n\":9,\"label\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"selector\":\"main > div\"}],\"errors\":[\"åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå\",\"åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå\",\"åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå\",\"åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå\",\"åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå\"],\"state\":{\"revision\":7,\"path\":\"/home/user/.remote-coder/visual-state/example.json\"}}\n</remotecoder_visual_v1>",
+    "contexts": [
+      {
+        "title": "åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå",
+        "version": "abababababababababababababababababababababababababababababababab",
+        "open": true,
+        "sent": false,
+        "pins": [
+          {
+            "n": 1,
+            "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "selector": "main > div"
+          },
+          {
+            "n": 2,
+            "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "selector": "main > div"
+          },
+          {
+            "n": 3,
+            "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "selector": "main > div"
+          },
+          {
+            "n": 4,
+            "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "selector": "main > div"
+          },
+          {
+            "n": 5,
+            "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "selector": "main > div"
+          },
+          {
+            "n": 6,
+            "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "selector": "main > div"
+          },
+          {
+            "n": 7,
+            "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "selector": "main > div"
+          },
+          {
+            "n": 8,
+            "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "selector": "main > div"
+          },
+          {
+            "n": 9,
+            "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "selector": "main > div"
+          }
+        ],
+        "errors": [
+          "åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå",
+          "åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå",
+          "åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå",
+          "åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå",
+          "åååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååååå"
+        ],
+        "state": {
+          "revision": 7,
+          "path": "/home/user/.remote-coder/visual-state/example.json"
+        }
+      }
+    ],
+    "summary": "Check it"
+  },
+  {
+    "name": "after pasted text",
+    "prompt": "<remotecoder_pasted_text_v2 id=\"77777777-2222-3333-4444-555555555555\" bytes=\"12\">\nfirst\nsecond\n</remotecoder_pasted_text_v2>\n\n<remotecoder_visual_v1 bytes=\"309\">\n{\"title\":\"Resa 🚆\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":true,\"sent\":false,\"pins\":[{\"n\":1,\"label\":\"Dag 2\",\"selector\":\"main > section:nth-of-type(2)\"}],\"errors\":[\"TypeError: Å\"],\"state\":{\"revision\":7,\"path\":\"/home/user/.remote-coder/visual-state/example.json\"}}\n</remotecoder_visual_v1>",
+    "contexts": [
+      {
+        "title": "Resa 🚆",
+        "version": "abababababababababababababababababababababababababababababababab",
+        "open": true,
+        "sent": false,
+        "pins": [
+          {
+            "n": 1,
+            "label": "Dag 2",
+            "selector": "main > section:nth-of-type(2)"
+          }
+        ],
+        "errors": [
+          "TypeError: Å"
+        ],
+        "state": {
+          "revision": 7,
+          "path": "/home/user/.remote-coder/visual-state/example.json"
+        }
+      }
+    ],
+    "summary": "[Pasted text]"
+  },
+  {
+    "name": "two blocks",
+    "prompt": "Done\n\n<remotecoder_visual_v1 bytes=\"309\">\n{\"title\":\"Resa 🚆\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":true,\"sent\":false,\"pins\":[{\"n\":1,\"label\":\"Dag 2\",\"selector\":\"main > section:nth-of-type(2)\"}],\"errors\":[\"TypeError: Å\"],\"state\":{\"revision\":7,\"path\":\"/home/user/.remote-coder/visual-state/example.json\"}}\n</remotecoder_visual_v1>\n\n<remotecoder_visual_v1 bytes=\"142\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[],\"errors\":[]}\n</remotecoder_visual_v1>",
+    "contexts": [
+      {
+        "title": "Resa 🚆",
+        "version": "abababababababababababababababababababababababababababababababab",
+        "open": true,
+        "sent": false,
+        "pins": [
+          {
+            "n": 1,
+            "label": "Dag 2",
+            "selector": "main > section:nth-of-type(2)"
+          }
+        ],
+        "errors": [
+          "TypeError: Å"
+        ],
+        "state": {
+          "revision": 7,
+          "path": "/home/user/.remote-coder/visual-state/example.json"
+        }
+      },
+      {
+        "title": "Budget",
+        "version": "abababababababababababababababababababababababababababababababab",
+        "open": false,
+        "sent": true,
+        "pins": [],
+        "errors": []
+      }
+    ],
+    "summary": "Done"
+  },
+  {
+    "name": "malformed byte count",
+    "prompt": "<remotecoder_visual_v1 bytes=\"310\">\n{\"title\":\"Resa 🚆\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":true,\"sent\":false,\"pins\":[{\"n\":1,\"label\":\"Dag 2\",\"selector\":\"main > section:nth-of-type(2)\"}],\"errors\":[\"TypeError: Å\"],\"state\":{\"revision\":7,\"path\":\"/home/user/.remote-coder/visual-state/example.json\"}}\n</remotecoder_visual_v1>",
+    "contexts": [],
+    "summary": "<remotecoder_visual_v1 bytes=\"310\">\n{\"title\":\"Resa 🚆\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":true,\"sent\":false,\"pins\":[{\"n\":1,\"label\":\"Dag 2\",\"selector\":\"main > section:nth-of-type(2)\"}],\"errors\":[\"TypeError: Å\"],\"state\":{\"revision\":7,\"path\":\"/home/user/.remote-coder/visual-state/example.json\"}}\n</remotecoder_visual_v1>"
+  }
+]
