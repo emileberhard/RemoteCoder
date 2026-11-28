@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 import WebKit
 
@@ -33,7 +34,7 @@ enum VisualPageReport: Sendable {
 struct VisualPageChannel {
     let send: @MainActor (String) async throws -> Void
     let load: @MainActor () async throws -> String?
-    let save: @MainActor (String) async throws -> Void
+    let save: @MainActor (String) -> Task<Void, any Error>
     let run: @MainActor (VisualCommand) async throws -> VisualCommandResult
     let report: @MainActor (VisualPageReport) -> Void
 
@@ -205,6 +206,7 @@ final class HTMLVisualWebContent {
             for (const [type,counts] of Object.entries(activates))
                 addEventListener(type,event => { if (event.isTrusted && counts(event)) gesture = performance.now(); },true);
 
+            const pageKinds = new Set(['send','load','save','run','error','pin','unpin']);
             document.addEventListener('rcvisualrequest', async event => {
                 let request;
                 try { request = JSON.parse(event.detail); } catch { return; }
@@ -212,6 +214,7 @@ final class HTMLVisualWebContent {
                 if (!Number.isSafeInteger(id)) return;
                 const finish = (value,error) => document.dispatchEvent(new CustomEvent('rcvisualresult',
                     {detail:JSON.stringify({id,value,error})}));
+                if (!pageKinds.has(request.kind)) return finish(null,'Unauthorized visual message.');
                 const isSend = request.kind === 'send';
                 if (isSend) {
                     if (performance.now() - gesture > 5000) return finish(null,'Sending needs a tap.');
@@ -229,7 +232,7 @@ final class HTMLVisualWebContent {
 
     private static let pageScript = """
         (() => {
-            let sequence = 0, saveTimer, nextSave, lastPost = -Infinity, lastSave = Promise.resolve(), pointing = false;
+            let sequence = 0, saveTimer, nextSave, lastPost = -Infinity, loading, pointing = false;
             const pending = new Map();
             const request = (kind, fields = {}) => new Promise((resolve,reject) => {
                 const id = ++sequence;
@@ -247,13 +250,11 @@ final class HTMLVisualWebContent {
             const post = () => {
                 clearTimeout(saveTimer);
                 const save = nextSave;
-                if (!save) return lastSave;
+                if (!save) return;
                 nextSave = undefined;
                 lastPost = performance.now();
-                lastSave = request('save', {json:save.json});
-                lastSave.then(() => save.waiters.forEach(waiter => waiter.resolve()),
+                request('save', {json:save.json}).then(() => save.waiters.forEach(waiter => waiter.resolve()),
                     error => save.waiters.forEach(waiter => waiter.reject(error)));
-                return lastSave;
             };
             const save = value => {
                 let json;
@@ -265,22 +266,29 @@ final class HTMLVisualWebContent {
                     nextSave.json = json;
                     nextSave.waiters.push({resolve,reject});
                     clearTimeout(saveTimer);
-                    saveTimer = setTimeout(() => post().catch(() => {}), Math.max(0, 50 - (performance.now() - lastPost)));
+                    saveTimer = setTimeout(() => post(), Math.max(0, 50 - (performance.now() - lastPost)));
                 });
             };
             let running = 0;
             Object.defineProperty(window,'remotecoder',{value:Object.freeze({
                 async send(text) {
                     if (typeof text !== 'string') throw new TypeError('send requires a string.');
-                    if (nextSave) await new Promise((resolve,reject) => nextSave.waiters.push({resolve,reject}));
+                    post();
                     await request('send',{text});
                 },
-                load: async () => { const json = await request('load'); return json === null ? null : JSON.parse(json); },
+                load: () => loading ??= request('load')
+                    .then(json => json === null ? null : JSON.parse(json))
+                    .finally(() => { loading = undefined; }),
                 save,
                 async run(argv, options = {}) {
                     if (running >= 4) throw new Error('This page already has four commands running.');
                     running++;
-                    try { return await request('run',{argv,cwd:options.cwd,timeoutMs:options.timeoutMs}); } finally { running--; }
+                    try {
+                        const timeoutMs = options?.timeoutMs;
+                        if (timeoutMs != null && !Number.isFinite(timeoutMs))
+                            throw new TypeError('run timeoutMs must be a finite number.');
+                        return await request('run',{argv,cwd:options?.cwd,timeoutMs});
+                    } finally { running--; }
                 },
                 sent: null
             })});
@@ -288,8 +296,8 @@ final class HTMLVisualWebContent {
                 dispatchEvent(new CustomEvent('remotecoderstate',{detail:json === null ? null : JSON.parse(json)}));
                 document.dispatchEvent(new Event('rcvisualstateapplied'));
             };
-            addEventListener('pagehide', () => post().catch(() => {}));
-            document.addEventListener('visibilitychange', () => { if (document.hidden) post().catch(() => {}); });
+            addEventListener('pagehide', () => post());
+            document.addEventListener('visibilitychange', () => { if (document.hidden) post(); });
             const report = (op, fields) => request(op,fields).catch(() => {});
             const reported = new Set();
             const reportError = raw => {
@@ -520,6 +528,24 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
             return replyHandler(nil, nil)
         default: break
         }
+        if op == "save" {
+            guard let json = value["json"] as? String else {
+                return replyHandler(nil, "save requires a JSON value.")
+            }
+            guard json.utf8.count <= 256 * 1024 else {
+                return replyHandler(nil, "Visual state exceeds 256 KiB.")
+            }
+            let saving = channel.save(json)
+            Task {
+                do {
+                    try await saving.value
+                    replyHandler(nil, nil)
+                } catch {
+                    replyHandler(nil, error.localizedDescription)
+                }
+            }
+            return
+        }
         if op == "run" {
             guard running < 4 else { return replyHandler(nil, "This page already has four commands running.") }
             running += 1
@@ -530,25 +556,31 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
                 switch op {
                 case "send":
                     guard let text = value["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                          text.utf8.count <= 16 * 1024 else { throw VisualPageChannel.Unavailable() }
+                          text.utf8.count <= 16 * 1024 else {
+                        return replyHandler(nil, "send requires non-empty text of at most 16 KiB.")
+                    }
                     try await channel.send(text)
                     replyHandler(nil, nil)
                 case "load":
                     replyHandler(try await channel.load() as Any? ?? NSNull(), nil)
-                case "save":
-                    guard let json = value["json"] as? String, json.utf8.count <= 256 * 1024 else {
-                        throw VisualPageChannel.Unavailable()
-                    }
-                    try await channel.save(json)
-                    replyHandler(nil, nil)
                 case "run":
-                    let timeout = value["timeoutMs"] as? Int ?? 120_000
-                    guard let argv = value["argv"] as? [String], let program = argv.first, !program.isEmpty,
-                          value["cwd"] == nil || value["cwd"] is String else {
-                        throw VisualPageChannel.Unavailable()
+                    guard let argv = value["argv"] as? [String], let program = argv.first, !program.isEmpty else {
+                        return replyHandler(nil, "run requires an array of strings with a non-empty command.")
                     }
-                    let result = try await channel.run(VisualCommand(argv: argv, cwd: value["cwd"] as? String,
-                        timeout: .milliseconds(max(1, min(timeout, 120_000)))))
+                    let cwd = value["cwd"] as? String
+                    if let raw = value["cwd"], !(raw is NSNull), cwd == nil {
+                        return replyHandler(nil, "run cwd must be a string.")
+                    }
+                    var timeout = 120_000.0
+                    if let raw = value["timeoutMs"], !(raw is NSNull) {
+                        guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                              number.doubleValue.isFinite else {
+                            return replyHandler(nil, "run timeoutMs must be a finite number.")
+                        }
+                        timeout = max(1, min(number.doubleValue, 120_000))
+                    }
+                    let result = try await channel.run(VisualCommand(argv: argv, cwd: cwd,
+                        timeout: .milliseconds(timeout)))
                     replyHandler(["exitCode": result.exitCode, "stdout": result.stdout, "stderr": result.stderr], nil)
                 default: throw VisualPageChannel.Unavailable()
                 }

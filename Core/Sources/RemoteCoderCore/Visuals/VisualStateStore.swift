@@ -25,9 +25,25 @@ actor VisualStateStore {
     typealias Writer = @Sendable (VisualID, String) async throws -> VisualState
 
     private struct Pending {
+        let id = UUID()
         let json: String
         let origin: SurfaceID
-        var waiters: [CheckedContinuation<Result<VisualState, VisualStateError>, Never>]
+        let waiters: [AsyncStream<Result<VisualState, VisualStateError>>.Continuation]
+    }
+
+    struct SaveReceipt: Sendable {
+        fileprivate let results: AsyncStream<Result<VisualState, VisualStateError>>
+
+        func value() async throws(VisualStateError) -> VisualState {
+            var iterator = results.makeAsyncIterator()
+            guard let result = await iterator.next() else { throw .unavailable }
+            return try result.get()
+        }
+    }
+
+    private struct Listener {
+        let id = UUID()
+        let continuation: AsyncStream<VisualState>.Continuation
     }
 
     static let maximumVisuals = 64
@@ -35,13 +51,14 @@ actor VisualStateStore {
     private let write: Writer
     private var cache: [VisualID: VisualState] = [:]
     private var recent: [VisualID] = []
-    private var listeners: [VisualID: [SurfaceID: AsyncStream<VisualState>.Continuation]] = [:]
+    private var listeners: [VisualID: [SurfaceID: Listener]] = [:]
     private var lastVisible: [VisualID: VisualState] = [:]
     private var pending: [VisualID: Pending] = [:]
     private var timers: [VisualID: Task<Void, Never>] = [:]
     private var writing: [VisualID: Pending] = [:]
-    private var flushes: [VisualID: Task<Result<VisualState, VisualStateError>, Never>] = [:]
+    private var flushes: [VisualID: Task<Void, Never>] = [:]
     private var pendingChanges: [VisualID: Int] = [:]
+    private var changeReads: [VisualID: Task<Void, Never>] = [:]
     private var reads: [VisualID: Task<VisualState, any Error>] = [:]
     private var generation: UInt64 = 0
     private var connected = true
@@ -53,46 +70,50 @@ actor VisualStateStore {
 
     func load(_ id: VisualID) async throws(VisualStateError) -> VisualState {
         guard connected else { throw .unavailable }
-        if let state = cache[id] {
+        if let state = cache[id], state.revision >= (pendingChanges[id] ?? 0) {
             remember(id)
             return visible(id, base: state)
         }
-        return try await refresh(id, notify: false)
+        return try await refresh(id, notify: false, atLeast: pendingChanges[id] ?? 0)
     }
 
     func known(in conversation: ConversationAddress) -> [VisualID: VisualState] {
-        cache.filter { $0.key.conversation == conversation }
+        cache.filter { $0.key.conversation == conversation && $0.value.revision >= (pendingChanges[$0.key] ?? 0) }
     }
 
-    func known(_ id: VisualID) -> VisualState? { cache[id] }
+    func known(_ id: VisualID) -> VisualState? {
+        guard let state = cache[id], state.revision >= (pendingChanges[id] ?? 0) else { return nil }
+        return state
+    }
 
     func save(_ json: String, for id: VisualID, from surface: SurfaceID) async throws(VisualStateError) -> VisualState {
-        _ = try await load(id)
-        guard connected, let base = cache[id] else { throw .unavailable }
-        guard pending[id, default: Pending(json: json, origin: surface, waiters: [])].waiters.count < Self.maximumVisuals else {
-            throw .refused("This visual has too many pending saves.")
-        }
-        let result: Result<VisualState, VisualStateError> = await withCheckedContinuation { continuation in
-            let waiters = (pending[id]?.waiters ?? []) + [continuation]
-            pending[id] = Pending(json: json, origin: surface, waiters: waiters)
-            publish(visible(id, base: base), for: id, excluding: surface)
-            schedule(id)
-        }
-        return try result.get()
+        try await stageSave(json, for: id, from: surface).value()
     }
 
-    func flush(_ conversation: ConversationAddress) async throws(VisualStateError) {
+    func stageSave(_ json: String, for id: VisualID, from surface: SurfaceID) throws(VisualStateError) -> SaveReceipt {
+        guard connected else { throw .unavailable }
+        let waiters = pending[id]?.waiters ?? []
+        guard waiters.count < Self.maximumVisuals else {
+            throw .refused("This visual has too many pending saves.")
+        }
+        let (stream, continuation) = AsyncStream.makeStream(of: Result<VisualState, VisualStateError>.self,
+                                                            bufferingPolicy: .bufferingNewest(1))
+        pending[id] = Pending(json: json, origin: surface, waiters: waiters + [continuation])
+        if let base = cache[id] { publish(visible(id, base: base), for: id, excluding: surface) }
+        schedule(id)
+        return SaveReceipt(results: stream)
+    }
+
+    func flush(_ conversation: ConversationAddress) async {
         let ids = Set(pending.keys).union(writing.keys).filter { $0.conversation == conversation }
         for id in ids {
-            while pending[id] != nil || writing[id] != nil {
-                if let result = await flushOne(id) { _ = try result.get() }
-            }
+            while pending[id] != nil || writing[id] != nil { await flushOne(id) }
         }
     }
 
     func flushAll() async {
         for conversation in Set(pending.keys.map(\.conversation) + writing.keys.map(\.conversation)) {
-            try? await flush(conversation)
+            await flush(conversation)
         }
     }
 
@@ -100,29 +121,39 @@ actor VisualStateStore {
         timers[id]?.cancel()
         timers[id] = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-            _ = await self?.flushOne(id)
+            await self?.flushOne(id)
         }
     }
 
-    private func flushOne(_ id: VisualID) async -> Result<VisualState, VisualStateError>? {
+    private func flushOne(_ id: VisualID) async {
         if let existing = flushes[id] { return await existing.value }
         timers.removeValue(forKey: id)?.cancel()
-        guard let batch = pending.removeValue(forKey: id) else { return nil }
+        guard let batch = pending.removeValue(forKey: id) else { return }
         writing[id] = batch
-        let fence = generation
         let operation = Task { [write] in
             let result: Result<VisualState, VisualStateError>
-            do { result = .success(try await write(id, batch.json)) }
-            catch { result = .failure(.refused(error.localizedDescription)) }
-            return finish(result, for: id, fence: fence)
+            do {
+                _ = try await load(id)
+                try Task.checkCancellation()
+                if let base = cache[id] {
+                    publish(visible(id, base: base), for: id, excluding: pending[id]?.origin ?? batch.origin)
+                }
+                result = .success(try await write(id, batch.json))
+            } catch let error as VisualStateError {
+                result = .failure(error)
+            } catch GatewayClient.ClientError.serverError(let message, let code) where code == -32602 || code == -32001 {
+                result = .failure(.refused(message))
+            } catch {
+                result = .failure(.unavailable)
+            }
+            finish(result, for: id, batchID: batch.id)
         }
         flushes[id] = operation
-        return await operation.value
+        await operation.value
     }
 
-    private func finish(_ result: Result<VisualState, VisualStateError>, for id: VisualID,
-                        fence: UInt64) -> Result<VisualState, VisualStateError> {
-        guard fence == generation, let batch = writing.removeValue(forKey: id) else { return .failure(.unavailable) }
+    private func finish(_ result: Result<VisualState, VisualStateError>, for id: VisualID, batchID: UUID) {
+        guard writing[id]?.id == batchID, let batch = writing.removeValue(forKey: id) else { return }
         flushes[id] = nil
         if case .success(let state) = result, state.revision > (cache[id]?.revision ?? -1) {
             store(state, for: id)
@@ -130,25 +161,27 @@ actor VisualStateStore {
         if let current = cache[id] {
             if case .failure = result { publish(visible(id, base: current), for: id, excluding: nil) }
         }
-        if let revision = pendingChanges.removeValue(forKey: id) {
-            Task { await changed(id, revision: revision) }
-        }
+        if let revision = pendingChanges[id] { changed(id, revision: revision) }
         if pending[id] != nil { schedule(id) }
-        for waiter in batch.waiters { waiter.resume(returning: result) }
-        return result
+        for waiter in batch.waiters {
+            waiter.yield(result)
+            waiter.finish()
+        }
     }
 
     func updates(for id: VisualID, to surface: SurfaceID) -> AsyncStream<VisualState> {
         let (stream, continuation) = AsyncStream.makeStream(of: VisualState.self, bufferingPolicy: .bufferingNewest(1))
-        listeners[id, default: [:]][surface] = continuation
+        let listener = Listener(continuation: continuation)
+        listeners[id, default: [:]].updateValue(listener, forKey: surface)?.continuation.finish()
         continuation.onTermination = { [weak self] _ in
-            Task { await self?.stop(id, surface: surface) }
+            Task { await self?.stop(id, surface: surface, registration: listener.id) }
         }
         if let state = cache[id] { lastVisible[id] = visible(id, base: state) }
         return stream
     }
 
-    private func stop(_ id: VisualID, surface: SurfaceID) {
+    private func stop(_ id: VisualID, surface: SurfaceID, registration: UUID) {
+        guard listeners[id]?[surface]?.id == registration else { return }
         listeners[id]?[surface] = nil
         if listeners[id]?.isEmpty == true {
             listeners[id] = nil
@@ -157,24 +190,47 @@ actor VisualStateStore {
         trim()
     }
 
-    func changed(_ id: VisualID, revision: Int) async {
-        guard connected, revision > (cache[id]?.revision ?? -1) else { return }
-        if writing[id] != nil {
-            pendingChanges[id] = max(pendingChanges[id] ?? 0, revision)
+    func changed(_ id: VisualID, revision: Int) {
+        guard connected else { return }
+        let minimum = max(pendingChanges[id] ?? 0, revision)
+        if (cache[id]?.revision ?? -1) >= minimum {
+            pendingChanges[id] = nil
             return
         }
-        guard listeners[id] != nil || pending[id] != nil else {
-            cache[id] = nil
-            recent.removeAll { $0 == id }
+        guard listeners[id] != nil || pending[id] != nil || writing[id] != nil || reads[id] != nil else {
+            dropCached(id)
+            pendingChanges[id] = nil
             return
         }
-        _ = try? await refresh(id, notify: true, atLeast: revision)
+        pendingChanges[id] = minimum
+        guard writing[id] == nil, changeReads[id] == nil else { return }
+        changeReads[id] = Task { await fetchChanges(id) }
+    }
+
+    private func fetchChanges(_ id: VisualID) async {
+        defer { if !Task.isCancelled { changeReads[id] = nil } }
+        while let minimum = pendingChanges[id], !Task.isCancelled {
+            let shared = reads[id] != nil
+            let refreshed: Bool
+            do {
+                _ = try await refresh(id, notify: true, atLeast: minimum)
+                refreshed = true
+            } catch {
+                refreshed = false
+            }
+            if Task.isCancelled { return }
+            if (cache[id]?.revision ?? -1) >= (pendingChanges[id] ?? 0) {
+                pendingChanges[id] = nil
+                return
+            }
+            if !refreshed, !shared, pendingChanges[id] == minimum { return }
+        }
     }
 
     func connectionLost() {
         generation &+= 1
         connected = false
-        let active = Set(cache.keys).union(pending.keys).union(writing.keys).union(reads.keys)
+        let active = Set(cache.keys).union(pending.keys).union(writing.keys).union(reads.keys).union(changeReads.keys).union(pendingChanges.keys)
         for id in active { invalidate(id) }
     }
 
@@ -188,23 +244,31 @@ actor VisualStateStore {
     }
 
     func forget(_ conversation: ConversationAddress) {
-        let active = Set(cache.keys).union(listeners.keys).union(pending.keys).union(writing.keys).union(reads.keys)
+        let active = Set(cache.keys).union(listeners.keys).union(pending.keys).union(writing.keys).union(reads.keys).union(changeReads.keys).union(pendingChanges.keys)
         for id in active where id.conversation == conversation {
-            listeners.removeValue(forKey: id)?.values.forEach { $0.finish() }
+            listeners.removeValue(forKey: id)?.values.forEach { $0.continuation.finish() }
             lastVisible[id] = nil
             invalidate(id)
         }
     }
 
     private func invalidate(_ id: VisualID) {
+        changeReads.removeValue(forKey: id)?.cancel()
         reads.removeValue(forKey: id)?.cancel()
         timers.removeValue(forKey: id)?.cancel()
         flushes.removeValue(forKey: id)?.cancel()
         for batch in [pending.removeValue(forKey: id), writing.removeValue(forKey: id)].compactMap({ $0 }) {
-            for waiter in batch.waiters { waiter.resume(returning: .failure(.unavailable)) }
+            for waiter in batch.waiters {
+                waiter.yield(.failure(.unavailable))
+                waiter.finish()
+            }
         }
-        cache[id] = nil
+        dropCached(id)
         pendingChanges[id] = nil
+    }
+
+    private func dropCached(_ id: VisualID) {
+        cache[id] = nil
         recent.removeAll { $0 == id }
     }
 
@@ -220,13 +284,13 @@ actor VisualStateStore {
         switch result {
         case .success(let next) where next.revision >= minimum: state = next
         case .success, .failure:
-            if cache[id].map({ $0.revision < minimum }) == true { invalidate(id) }
+            if cache[id].map({ $0.revision < minimum }) == true { dropCached(id) }
             throw .unavailable
         }
         if cache[id].map({ $0.revision < state.revision }) ?? true { store(state, for: id) }
         let value = visible(id, base: cache[id] ?? state)
-        if notify { publish(value, for: id, excluding: nil) }
-        else if lastVisible[id] == nil, listeners[id] != nil { lastVisible[id] = value }
+        if notify { publish(value, for: id, excluding: pending[id]?.origin) }
+        else if lastVisible[id] == nil, listeners[id] != nil { lastVisible[id] = cache[id] ?? state }
         return value
     }
 
@@ -258,7 +322,7 @@ actor VisualStateStore {
         guard let live = listeners[id] else { return }
         let previous = lastVisible.updateValue(state, forKey: id)
         guard previous?.json != state.json || (previous == nil && state.json != nil) else { return }
-        for (surface, continuation) in live where surface != origin { continuation.yield(state) }
+        for (surface, continuation) in live where surface != origin { continuation.continuation.yield(state) }
     }
 }
 

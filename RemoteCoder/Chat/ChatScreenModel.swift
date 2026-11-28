@@ -789,13 +789,13 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private func enqueue(_ resolved: ResolvedDispatchMessage, draft: ComposerDraft, threadID: String) async throws {
         let feedback = target.feedbackForCurrentConversation()
         let conversationID = currentConversationID
-        let pins = draft.attachments.compactMap(\.visualPin)
+        let visualContext = captureVisualContext(pins: draft.attachments.compactMap(\.visualPin))
         try await connectOnceForSend()
         guard let outgoing = drafts.beginSending(draft) else { throw CancellationError() }
         var saved = false
         defer { if !saved { drafts.returnToComposer(outgoing) } }
-        let address = openAddress
-        let contexts = try await visualContexts(at: address, pins: pins, source: nil, fixing: false)
+        let visualBatch = await visualContexts(from: visualContext)
+        let contexts = visualBatch.contexts
         let prepared = await Self.prepareDispatch(resolved, contexts: contexts)
         let userMessage = ChatMessage(role: .user, text: prepared.body,
                                       attachments: prepared.attachments, inlineContent: prepared.inline, visualContexts: contexts)
@@ -810,7 +810,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         catch { throw MessageSaveError(underlying: error) }
         drafts.submitted(outgoing, conversationID: conversationID)
         saved = true
-        if let address { touches.clear(address) }
+        touches.accepted(visualBatch)
         try await requireDispatchAdmission(userMessage.id, in: session)
         if currentConversationID == conversationID { observe(session) }
         target.dispatcher.queue(messageID: userMessage.id, conversationID: conversationID, threadID: threadID,
@@ -1003,8 +1003,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let feedback = target.feedbackForCurrentConversation()
         let conversationID = currentConversationID
         let sessionID = activeSessionID
-        let address = openAddress
-        let pins = visualSource == nil ? draft.attachments.compactMap(\.visualPin) : []
+        let pins: [VisualPin]
+        if case .composed = resolved.content { pins = draft.attachments.compactMap(\.visualPin) }
+        else { pins = [] }
+        let visualContext = captureVisualContext(pins: pins, source: visualSource, fixing: fixing)
         let threadTarget: TurnDispatcher.ThreadTarget = sessionID.map { .existing($0) }
             ?? draft.newChat?.forkPoint.map { .fork($0) } ?? .start
         // A send that lands in an already-running turn is a steer, not a new turn.
@@ -1025,7 +1027,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
         var saved = false
         defer { if !saved, let outgoing { drafts.returnToComposer(outgoing) } }
-        let contexts = try await visualContexts(at: address, pins: pins, source: visualSource, fixing: fixing)
+        let visualBatch = await visualContexts(from: visualContext)
+        let contexts = visualBatch.contexts
         let prepared = await Self.prepareDispatch(resolved, contexts: contexts)
         let userMessage = ChatMessage(
             role: .user,
@@ -1049,7 +1052,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         catch { throw MessageSaveError(underlying: error) }
         if let outgoing { drafts.submitted(outgoing, conversationID: conversationID) }
         saved = true
-        if let address { touches.clear(address) }
+        touches.accepted(visualBatch)
         logger.notice("send shown=\(String(describing: started.duration(to: shown))) saved=\(String(describing: started.duration(to: .now))) steer=\(isSteering)")
         try await requireDispatchAdmission(userMessage.id, in: session)
         if currentConversationID == conversationID { observe(session) }
@@ -1073,7 +1076,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private func turnSettings(model: ModelOption) -> TurnDispatcher.Settings {
         TurnDispatcher.Settings(model: model, reasoning: reasoningSelection,
                                 serviceTier: serviceTierOverride, speedState: speedState,
-                                workingDirectory: workingDirectory, selectionRevision: settingsSelectionRevision)
+                                workingDirectory: turnWorkingDirectory, selectionRevision: settingsSelectionRevision)
     }
 
     private func resolvedMessageForDispatch() -> ResolvedDispatchMessage {
@@ -1105,7 +1108,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             prompt = ComposerDocumentContent(runs: [.text(text)]).prompt
             body = text
         }
-        let annotated = ([prompt] + contexts.compactMap(InlinePastedText.visualContext)).joined(separator: "\n\n")
+        let annotated = ((prompt.isEmpty ? [] : [prompt]) + contexts.compactMap(InlinePastedText.visualContext)).joined(separator: "\n\n")
         let text = AttachedFilesPromptBlock.append(to: annotated, paths: resolved.fileAttachments.map(\.path))
         let attachments = pasted + resolved.fileAttachments.map {
                 MessageAttachment(id: ChatMessage.deterministicID(for: "file:\($0.path)"), content: .file($0))
@@ -2548,16 +2551,33 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             placement: visual.latest == version ? .latest : .earlier), sourceFrame: nil)
     }
 
-    private func visualContexts(at address: ConversationAddress?, pins: [VisualPin],
-                                source: (VisualID, VisualVersion)?, fixing: Bool) async throws -> [VisualContext] {
-        guard let address, target.supportsVisualState else { return [] }
-        let open = viewer.resolve(in: visuals).flatMap { selection in
-            visualID(titled: selection.visual.title).map { ($0, selection.version) }
+    private struct VisualContextCapture {
+        let address: ConversationAddress
+        let open: (VisualID, VisualVersion)?
+        let sent: (VisualID, VisualVersion)?
+        let fixing: (VisualID, VisualVersion)?
+        let pins: [VisualPin]
+        let catalog: VisualCatalog
+    }
+
+    private func captureVisualContext(pins: [VisualPin], source: (VisualID, VisualVersion)? = nil,
+                                      fixing: Bool = false) -> VisualContextCapture? {
+        guard let address = openAddress, target.supportsVisualState else { return nil }
+        let catalog = visuals
+        let open = viewer.resolve(in: catalog).map { selection in
+            (VisualID(conversation: address, title: selection.visual.title), selection.version)
         }
-        try await target.visualStates.flush(address)
-        let known = await target.visualStates.known(in: address)
-        return touches.contexts(for: address, open: open, sent: fixing ? nil : source,
-            fixing: fixing ? source : nil, pins: pins, catalog: visuals, known: known)
+        return VisualContextCapture(address: address, open: open, sent: fixing ? nil : source,
+                                    fixing: fixing ? source : nil, pins: pins, catalog: catalog)
+    }
+
+    private func visualContexts(from capture: VisualContextCapture?) async -> VisualTouches.Batch {
+        guard let capture else { return VisualTouches.Batch(contexts: []) }
+        for registration in touches.registrations(in: capture.address) { _ = await registration.result }
+        await target.visualStates.flush(capture.address)
+        let known = await target.visualStates.known(in: capture.address)
+        return touches.contexts(for: capture.address, open: capture.open, sent: capture.sent, fixing: capture.fixing,
+                                pins: capture.pins, catalog: capture.catalog, known: known)
     }
 
     func sendFromVisual(_ text: String, visual: VisualID, version: VisualVersion, fixing: Bool = false) async throws {
@@ -2582,7 +2602,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                      report: @escaping @MainActor (VisualPageReport) -> Void) -> VisualPageChannel {
         let states = target.visualStates
         let gateway = target.gatewayClient
-        let folder = workingDirectory
         return VisualPageChannel(
             send: { [weak self] text in
                 guard let self else { throw VisualStateError.unavailable }
@@ -2593,15 +2612,20 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 return try await states.load(visual).json
             },
             save: { [weak self] json in
-                guard self?.target.supportsVisualState == true else { throw VisualStateError.unavailable }
-                _ = try await states.save(json, for: visual, from: surface)
-                self?.touches.recordSave(visual, version: version)
+                guard let self, target.supportsVisualState else { return Task { throw VisualStateError.unavailable } }
+                let previous = touches.registration(for: visual)
+                let registration = Task {
+                    _ = await previous?.result
+                    return try await states.stageSave(json, for: visual, from: surface)
+                }
+                touches.recordSave(visual, version: version, registration: registration)
+                return Task { _ = try await registration.value.value() }
             },
-            run: { command in
+            run: { [weak self] command in
                 let cwd: String
                 if let path = command.cwd, path.hasPrefix("/") {
                     cwd = path
-                } else if let folder {
+                } else if let folder = self?.visualTurnDirectory(for: visual.conversation) {
                     cwd = command.cwd.map { URL(filePath: $0, relativeTo: URL(filePath: folder, directoryHint: .isDirectory)).standardizedFileURL.path }
                         ?? folder
                 } else {
@@ -2625,6 +2649,16 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             })
     }
 
+    private func visualTurnDirectory(for address: ConversationAddress) -> String? {
+        address == openAddress ? turnWorkingDirectory : nil
+    }
+
+    private var turnWorkingDirectory: String? {
+        guard let activeConversation else { return workingDirectory }
+        guard activeConversation.id == openThreadID, !activeConversation.cwd.isEmpty else { return nil }
+        return activeConversation.cwd
+    }
+
     func addVisualPin(to visual: VisualID, version: VisualVersion, label: String, selector: String) {
         guard visual.conversation == openAddress, acceptsConversationInput else { return }
         let digest = version.reference.digest
@@ -2638,7 +2672,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             return
         }
         attachments.append(ComposerAttachment(id: UUID(), content: .visualPin(
-            VisualPin(title: visual.title, version: digest, label: String(label.prefix(80)), selector: selector))))
+            VisualPin(title: visual.title, version: digest, label: String(label.unicodeScalars.prefix(80)), selector: selector))))
         composerAttachments = attachments
         target.feedbackForCurrentConversation()(.selection)
     }

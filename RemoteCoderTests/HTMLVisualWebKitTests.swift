@@ -317,7 +317,7 @@ struct HTMLVisualWebKitTests {
         let reference = try reference(html)
         var saves: [String] = []
         let channel = VisualPageChannel(send: { _ in Issue.record("A programmatic send escaped the trusted gesture guard") },
-            load: { #"{"done":[2]}"# }, save: { saves.append($0) },
+            load: { #"{"done":[2]}"# }, save: { json in Task { saves.append(json) } },
             run: { command in
                 #expect(command.argv == ["git", "status"])
                 #expect(command.timeout == .seconds(120))
@@ -344,6 +344,55 @@ struct HTMLVisualWebKitTests {
         await HTMLVisualWebContent.deliverState(json: #"{"done":[4]}"#, to: page)
         let changed = try await page.callJavaScript("return document.body.dataset.changed;", contentWorld: .page) as? String
         #expect(changed == "4")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func pageWorldCannotPostTrustedLinkOrOpenMessages() async throws {
+        let html = "<body>Visual</body>"
+        let reference = try reference(html)
+        var opened = 0
+        let page = try await webContent.make(reference: reference, theme: theme, channel: nil,
+            onEvent: { _ in }, open: { _ in opened += 1 })
+        let hosted = try await host(page, opacity: 1)
+        defer { hosted.close(); page.stopLoading() }
+        try await HTMLVisualWebContent.load(page, html: html, reference: reference)
+        let errors = try await page.callJavaScript("""
+            function probe(request) {
+                return new Promise(resolve => {
+                    document.addEventListener('rcvisualresult', event => {
+                        resolve(JSON.parse(event.detail).error);
+                    }, {once: true});
+                    document.dispatchEvent(new CustomEvent('rcvisualrequest', {detail: JSON.stringify(request)}));
+                });
+            }
+            return [await probe({id: 700, kind: 'link', url: 'https://example.invalid/'}),
+                    await probe({id: 701, kind: 'open', url: 'data:text/plain,hello', name: 'hello.txt',
+                                 frame: [0, 0, 30, 30]})];
+            """, contentWorld: .page) as? [String]
+        #expect(errors == Array(repeating: "Unauthorized visual message.", count: 2))
+        #expect(opened == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func sendPostsPendingSaveBeforeRequestingTheMessage() async throws {
+        let html = "<body>Visual</body>"
+        let reference = try reference(html)
+        let channel = VisualPageChannel(send: { _ in Issue.record("Missing gesture") }, load: { nil },
+            save: { _ in Task { try await Task.sleep(for: .seconds(1)) } },
+            run: { _ in throw VisualPageChannel.Unavailable() }, report: { _ in })
+        let page = try await webContent.make(reference: reference, theme: theme, channel: channel,
+            onEvent: { _ in }, open: { _ in })
+        let hosted = try await host(page, opacity: 1)
+        defer { hosted.close(); page.stopLoading() }
+        try await HTMLVisualWebContent.load(page, html: html, reference: reference)
+        let result = try await page.callJavaScript("""
+            const order = [];
+            document.addEventListener('rcvisualrequest', event => order.push(JSON.parse(event.detail).kind));
+            void remotecoder.save({score: 4}).catch(() => {});
+            const sending = remotecoder.send('Continue').catch(error => error.message);
+            return [order.join(','), await sending];
+            """, contentWorld: .page) as? [String]
+        #expect(result == ["save,send", "Sending needs a tap."])
     }
 
     private func reference(_ source: String) throws -> HTMLVisualReference {

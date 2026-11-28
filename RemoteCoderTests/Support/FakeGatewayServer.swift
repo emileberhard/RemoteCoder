@@ -88,6 +88,25 @@ actor FakeGatewayServer {
     private var holdsAgents = false
     private var heldAgents: CheckedContinuation<Void, Never>?
 
+    private var heldMethod: String?
+    private var heldRequest: CheckedContinuation<Void, Never>?
+    private var servesVisuals = false
+    private var visualStates: [String: JSONValue] = [:]
+    private var refusesVisualWrites = false
+
+    func holdRequest(_ method: String) { heldMethod = method }
+    var hasHeldRequest: Bool { heldRequest != nil }
+
+    func releaseRequest() {
+        heldMethod = nil
+        heldRequest?.resume()
+        heldRequest = nil
+    }
+
+    func serveVisuals() { servesVisuals = true }
+
+    func refuseVisualWrites() { refusesVisualWrites = true }
+
     func holdAgents() { holdsAgents = true }
 
     func releaseAgents() {
@@ -206,6 +225,7 @@ actor FakeGatewayServer {
     }
 
     func stop() {
+        releaseRequest()
         releaseHeldTailPage()
         releaseHeldPage()
         peers.values.forEach { $0.connection.cancel() }
@@ -498,6 +518,9 @@ actor FakeGatewayServer {
         recordedRequests.append(Request(method: method, params: .object(params)))
         if recordedRequests.count > 512 { recordedRequests.removeFirst(recordedRequests.count - 512) }
         requestWaiters.removeValue(forKey: method)?.forEach { $0.resume() }
+        if method == heldMethod, heldRequest == nil {
+            await withCheckedContinuation { heldRequest = $0 }
+        }
         if method == "conversation/agents/list", holdsAgents {
             await withCheckedContinuation { heldAgents = $0 }
         }
@@ -526,8 +549,25 @@ actor FakeGatewayServer {
             } catch { Self.recordUnlessPeerLeft(error) }
             return
         }
+        let visualThread = params["threadId"]?.stringValue ?? ""
+        let visualTitle = params["title"]?.stringValue ?? ""
+        let visualKey = visualThread + "/" + visualTitle
+        var visual = visualStates[visualKey]?.objectValue ?? [
+            "title": .string(visualTitle), "revision": .number(0), "json": .null, "path": .string("/state/" + visualKey),
+        ]
+        if method == "visual/state/write", !refusesVisualWrites {
+            if case .number(let revision) = visual["revision"] { visual["revision"] = .number(revision + 1) }
+            visual["json"] = params["json"]
+            visualStates[visualKey] = .object(visual)
+        }
         var result: JSONValue? = switch method {
         case "initialize": .object([:])
+        case "host/info" where servesVisuals: .object(["homeDirectory": .string("/home/test"), "visualState": .bool(true)])
+        case "visual/state/read" where servesVisuals, "visual/state/write" where servesVisuals: .object(visual)
+        case "command/exec" where servesVisuals: .object(["exitCode": .number(0), "stdout": .string("clean"), "stderr": .string("")])
+        case "thread/queue/add" where servesVisuals: .object(["queuedSubmission": .object([
+            "id": .string("queued-message"), "clientUserMessageId": params["clientUserMessageId"] ?? .null,
+        ])])
         case "conversation/subscriptions/set": .object([:])
         case "conversation/metadata/read": .object(["entries": metadata])
         case "conversation/agents/list": .object(["agents": .array([]), "revision": .string("1"), "warnings": .array([])])
@@ -553,6 +593,9 @@ actor FakeGatewayServer {
             await withCheckedContinuation { heldThreadList = $0; threadListArrival?.resume(); threadListArrival = nil }
         }
         var failure: JSONValue?
+        if method == "visual/state/write", refusesVisualWrites {
+            failure = .object(["code": .number(-32001), "message": .string("Saved state is full")])
+        }
         if let history, method == "thread/items/list" || method == "thread/turns/list" {
             if method == "thread/items/list", params["cursor"] == nil { tailReads += 1 }
             if failsTailReads, params["cursor"] == nil {

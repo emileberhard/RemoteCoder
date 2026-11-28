@@ -132,7 +132,7 @@ private struct PreviewRun {
             channel: VisualPageChannel(
                 send: { _ in throw PreviewError("preview") },
                 load: { try state.value() },
-                save: { _ in throw PreviewError("preview") },
+                save: { _ in Task { throw PreviewError("preview") } },
                 run: { _ in recorder.runCalls += 1; throw PreviewError("preview") },
                 report: { _ in }
             ), onEvent: { _ in }, open: { _ in }) { controller in

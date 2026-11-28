@@ -41,7 +41,8 @@ again whenever it comes back on screen.
 
 ## Page API: window.remotecoder
 - await send(text): only after a tap. The text becomes the user's next message, so make it
-  self-contained ("Chose option B: the cheaper flight").
+  self-contained ("Chose option B: the cheaper flight"). A pending save flushes before
+  the message is sent. If the save is refused, its promise rejects and the message still sends.
 - await load(): the saved JSON value, or null when nothing was saved. It rejects when the
   host cannot be reached; then show the page without saved state, never as empty.
 - await save(value): replaces the saved value (up to 256 KiB). Pass the value itself, not a
@@ -50,7 +51,9 @@ again whenever it comes back on screen.
 - "remotecoderstate" event on window: event.detail is the new value when another device
   or another open copy of the page changed it. Re-render from it.
 - await run(argv, {cwd, timeoutMs}): runs a command on the host in the conversation's
-  folder and resolves {exitCode, stdout, stderr}. argv is an array of strings, as in
+  folder and resolves {exitCode, stdout, stderr}. Relative cwd is resolved against the
+  conversation folder when the command runs. If the folder is unknown, pass an absolute cwd.
+  argv is an array of strings, as in
   run(["git","status"]); there is no shell, so use ["sh","-c","..."] for pipes. timeoutMs is
   at most 120000. Use it for live data (git status, a
   script, a file read). Run read-only commands on load; put commands with effects behind

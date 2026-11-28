@@ -2,9 +2,22 @@ import Foundation
 
 @MainActor
 final class VisualTouches {
+    typealias Registration = Task<VisualStateStore.SaveReceipt, any Error>
+
+    struct Batch {
+        let contexts: [VisualContext]
+        fileprivate var carried: [VisualID: UUID]
+
+        init(contexts: [VisualContext], carried: [VisualID: UUID] = [:]) {
+            self.contexts = contexts
+            self.carried = carried
+        }
+    }
+
     private struct Touch {
+        var id = UUID()
         var version: VisualVersion
-        var saved = false
+        var registration: Registration?
         var errors: [String] = []
     }
 
@@ -16,6 +29,7 @@ final class VisualTouches {
     private func record(_ id: VisualID, version: VisualVersion, change: (inout Touch) -> Void) {
         let address = id.conversation
         var touch = touches[address]?[id] ?? Touch(version: version)
+        touch.id = UUID()
         touch.version = version
         change(&touch)
         touches[address, default: [:]][id] = touch
@@ -30,8 +44,14 @@ final class VisualTouches {
         if recent.count > Self.maximumConversations, let oldest = recent.first { clear(oldest) }
     }
 
-    func recordSave(_ visual: VisualID, version: VisualVersion) {
-        record(visual, version: version) { $0.saved = true }
+    func recordSave(_ visual: VisualID, version: VisualVersion, registration: Registration) {
+        record(visual, version: version) { $0.registration = registration }
+    }
+
+    func registration(for visual: VisualID) -> Registration? { touches[visual.conversation]?[visual]?.registration }
+
+    func registrations(in address: ConversationAddress) -> [Registration] {
+        touches[address]?.values.compactMap(\.registration) ?? []
     }
 
     func recordError(_ message: String, on visual: VisualID, version: VisualVersion) {
@@ -47,17 +67,18 @@ final class VisualTouches {
 
     func contexts(for conversation: ConversationAddress, open: (VisualID, VisualVersion)?,
                   sent: (VisualID, VisualVersion)?, fixing: (VisualID, VisualVersion)?,
-                  pins: [VisualPin], catalog: VisualCatalog, known: [VisualID: VisualState]) -> [VisualContext] {
+                  pins: [VisualPin], catalog: VisualCatalog, known: [VisualID: VisualState]) -> Batch {
         let candidates: [VisualID]
         if let source = sent ?? fixing {
             candidates = [source.0]
         } else {
-            candidates = (order[conversation] ?? []).filter { touches[conversation]?[$0]?.saved == true }
+            candidates = (order[conversation] ?? []).filter { touches[conversation]?[$0]?.registration != nil }
                 + pins.map { VisualID(conversation: conversation, title: $0.title) }
                 + [open?.0].compactMap { $0 }
         }
         var seen: Set<VisualID> = []
-        return Array(candidates.reversed().filter { seen.insert($0).inserted }
+        var carried: [VisualID: UUID] = [:]
+        let contexts: [VisualContext] = Array(candidates.reversed().filter { seen.insert($0).inserted }
             .prefix(VisualContext.maximumPerMessage)).reversed().compactMap { id in
             let touch = touches[conversation]?[id]
             let matchingPins = pins.filter { $0.title.utf8.elementsEqual(id.title.utf8) }
@@ -69,14 +90,25 @@ final class VisualTouches {
             let state = known[id].flatMap { value in
                 value.json == nil ? nil : VisualContext.StatePointer(revision: value.revision, path: value.path)
             }
+            if let touch { carried[id] = touch.id }
             return VisualContext(title: id.title, version: version, open: open?.0 == id, sent: sent?.0 == id,
                 pins: matchingPins.prefix(VisualContext.maximumPins).enumerated().map {
                     .init(n: $0.offset + 1, label: $0.element.label, selector: $0.element.selector)
                 }, errors: touch?.errors ?? [], state: state)
         }
+        return Batch(contexts: contexts, carried: carried)
     }
 
-    func clear(_ conversation: ConversationAddress) {
+    func accepted(_ batch: Batch) {
+        for (visual, stamp) in batch.carried where touches[visual.conversation]?[visual]?.id == stamp {
+            let conversation = visual.conversation
+            touches[conversation]?[visual] = nil
+            order[conversation]?.removeAll { $0 == visual }
+            if touches[conversation]?.isEmpty == true { clear(conversation) }
+        }
+    }
+
+    private func clear(_ conversation: ConversationAddress) {
         touches[conversation] = nil
         order[conversation] = nil
         recent.removeAll { $0 == conversation }

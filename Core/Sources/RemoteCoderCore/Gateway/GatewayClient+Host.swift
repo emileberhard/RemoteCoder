@@ -55,8 +55,7 @@ extension GatewayClient {
         let milliseconds = min(120_000, max(1, parts.seconds * 1000 + parts.attoseconds / 1_000_000_000_000_000))
         let params = CodexAppServerV2.CommandExecParams(command: argv, cwd: cwd, timeoutMs: milliseconds,
             outputBytesCap: 1024 * 1024)
-        return try await callDecodable(method: "command/exec", params: encodeToJSONValue(params),
-            timeout: .milliseconds(milliseconds) + .seconds(5))
+        return try await execCommand(params, deadline: .milliseconds(milliseconds) + .seconds(5))
     }
 
     func readActiveTurns() async throws -> CodexGatewayDaemon.ActiveTurnsResponse {
@@ -105,11 +104,12 @@ extension GatewayClient {
             command: command,
             cwd: cwd
         )
-        return try await callDecodable(
-            method: "command/exec",
-            params: encodeToJSONValue(params),
-            timeout: timeouts.commandExec
-        )
+        return try await execCommand(params, deadline: timeouts.commandExec)
+    }
+
+    private func execCommand(_ params: CodexAppServerV2.CommandExecParams,
+                             deadline: Duration) async throws -> CodexAppServerV2.CommandExecResponse {
+        try await callDecodable(method: "command/exec", params: encodeToJSONValue(params), timeout: deadline)
     }
 
     func readDirectory(path: String) async throws -> CodexAppServerV2.FsReadDirectoryResponse {
