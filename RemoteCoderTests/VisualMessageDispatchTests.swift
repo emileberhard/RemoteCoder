@@ -30,13 +30,20 @@ struct VisualMessageDispatchTests {
         await gateway.holdRequest("initialize")
         await screen.target.gatewayClient.disconnect()
         await screen.target.gatewayConnectivityChanged(.disconnected)
-        let sending = Task { if queue { await screen.queue() } else { await screen.send() } }
+        let draft = try #require(screen.currentDraft)
+        let document = try #require(screen.composerDocument)
+        let resolved = ChatScreenModel.ResolvedDispatchMessage(content: .composed(document.content), fileAttachments: [])
+        let sending = Task {
+            if queue { return await screen.queue() }
+            try await screen.dispatch(resolved, draft: draft, interactionMode: .text)
+            return true
+        }
         defer { sending.cancel() }
         try #require(await waitUntil { await gateway.hasHeldRequest })
         try #require(await waitUntil { screen.connectingForSendNotice != nil })
         _ = try await present("other", title: "Other visual", digit: "b", on: screen)
         await gateway.releaseRequest()
-        #expect(await sending.value)
+        #expect(try await sending.value)
         let method = queue ? "thread/queue/add" : "turn/start"
         let (thread, prompt) = try await delivered(method, through: gateway)
         #expect(thread == "source")
