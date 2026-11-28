@@ -278,6 +278,9 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             }
             #if os(iOS)
             .onChange(of: rowPresentations.sourceIdentity, initial: true) { visibility.sourceMembershipChanged() }
+            .onChange(of: visualPlacements(in: rows)) { before, after in
+                preserveReadingAfterFold(from: before, to: after, in: rows)
+            }
             .task(id: scrollToRow?.token) { await revealRequestedRow() }
             #endif
             .onChange(of: readyRowRequest, initial: true) { _, token in
@@ -806,6 +809,24 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
 
     #if os(iOS)
     private func readingTarget() -> TranscriptReadingTarget? { visibility.readingTarget() }
+
+    private func visualPlacements(in rows: [TranscriptRow]) -> [String: VisualRow.Placement] {
+        Dictionary(uniqueKeysWithValues: rows.compactMap { row in
+            guard case .content(.visual(let visual)) = row.kind else { return nil }
+            return (row.id, visual.placement)
+        })
+    }
+
+    private func preserveReadingAfterFold(from before: [String: VisualRow.Placement],
+                                          to after: [String: VisualRow.Placement], in rows: [TranscriptRow]) {
+        guard !follow.isFollowingLatest, !follow.isUserScrolling, historyRead == nil, !position.isRestoring,
+              let anchor = readingPosition.anchor ?? visibility.readingAnchor(),
+              let target = TranscriptReadingTarget(anchor),
+              rows.prefix(while: { $0.id != target.rowID }).contains(where: {
+                  before[$0.id] == .latest && after[$0.id] == .earlier
+              }) else { return }
+        position.scrollTo(id: target.rowID, anchor: target.anchor)
+    }
     #endif
 
     private func applyRowRequest() {
@@ -1349,8 +1370,10 @@ final class TranscriptVisibility {
         readingCapture.setFrame(frame, rowID: rowID)
     }
 
+    fileprivate func readingAnchor() -> TranscriptReadingAnchor? { readingCapture.readingTarget() }
+
     fileprivate func readingTarget() -> TranscriptReadingTarget? {
-        readingCapture.readingTarget().flatMap(TranscriptReadingTarget.init)
+        readingAnchor().flatMap(TranscriptReadingTarget.init)
     }
 
     fileprivate func canTrimReadingPrefix(_ rows: ArraySlice<TranscriptRow>) -> Bool {

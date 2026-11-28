@@ -58,7 +58,7 @@ test("old standalone visual embeds are omitted from rendered Markdown", () => {
   const embed = `![Chart](rc-visual:${"a".repeat(64)})`;
   expect(renderMarkdown(embed)).toBe("");
   expect(renderMarkdown(`Before\n${embed}\nAfter`)).toContain("After");
-  expect(renderMarkdown(" `" + embed + "`")).toContain("rc-visual:");
+  expect(renderMarkdown(` \`${embed}\``)).toContain("rc-visual:");
 });
 
 test("local file URLs retain host paths, escaped filenames, line targets and image references", () => {

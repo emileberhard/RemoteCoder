@@ -145,7 +145,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     #if DEBUG
-    func showVisualPreview(_ catalog: VisualCatalog) { visuals = catalog }
+    func showVisualPreview(_ catalog: VisualCatalog, threadID: String) {
+        visuals = catalog
+        activeSessionID = threadID
+    }
     #endif
 
     func present(_ alert: ScreenAlert) {

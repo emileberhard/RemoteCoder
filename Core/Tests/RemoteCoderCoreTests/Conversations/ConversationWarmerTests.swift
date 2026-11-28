@@ -157,11 +157,11 @@ struct ConversationWarmingCoverageTests {
     private static let threads = ["first", "second", "plain"].map { ConversationHeader.historyFixture(id: $0) }
 
     private static func fixture() -> WarmingFixture {
-        WarmingFixture(gateway: VisualTailGateway(text: { [firstDigest, secondDigest] threadID in
+        WarmingFixture(gateway: VisualTailGateway(digest: { [firstDigest, secondDigest] threadID in
             switch threadID {
-            case "first": "![First](rc-visual:\(firstDigest))"
-            case "second": "![Second](rc-visual:\(secondDigest))"
-            default: "No visual in this answer."
+            case "first": firstDigest
+            case "second": secondDigest
+            default: nil
             }
         }))
     }
@@ -250,7 +250,7 @@ private struct WarmingFixture {
     let gateway: VisualTailGateway
     let host = WarmingHost()
 
-    init(gateway: VisualTailGateway = VisualTailGateway(text: "Compare ![Chart](rc-visual:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855) and ![Chart](rc-visual:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855)")) {
+    init(gateway: VisualTailGateway = VisualTailGateway(digest: { _ in "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" })) {
         self.gateway = gateway
         let hostID = UUID()
         sessions = ConversationSessions(hostID: hostID,
@@ -293,21 +293,28 @@ private final class WarmingHost: ConversationWarmingHost {
 
 private actor VisualTailGateway: CodexHistoryGateway {
     let historyHostID = "warming-host"
-    let text: @Sendable (String) -> String
+    let digest: @Sendable (String) -> String?
     private(set) var itemReads = 0
 
-    init(text: String) { self.init(text: { _ in text }) }
-
-    init(text: @escaping @Sendable (String) -> String) {
-        self.text = text
+    init(digest: @escaping @Sendable (String) -> String?) {
+        self.digest = digest
     }
 
     func historyPageData(method: String, params: JSONValue) throws -> Data {
         if method == "thread/items/list" {
             itemReads += 1
             let threadID = params.objectValue?["threadId"]?.stringValue ?? ""
+            let item: CodexAppServerV2.ThreadItem
+            if let digest = digest(threadID), let url = URL(string: "rc-visual:" + digest),
+               let reference = HTMLVisualReference(url: url) {
+                item = .mcpToolCall(id: "visual", server: "remotecoder", tool: "publish_visual", status: .completed,
+                    arguments: .object(["title": .string("Chart")]), result: nil, error: nil,
+                    durationMs: 4, media: [], visual: .init(reference: reference, title: "Chart"))
+            } else {
+                item = .agentMessage(id: "answer", text: "No visual in this answer.")
+            }
             return try JSONEncoder().encode(WarmingEnvelope(result: CodexAppServerV2.ThreadItemsListResponse(
-                data: [.init(turnId: "turn", item: .agentMessage(id: "answer", text: text(threadID)), startedAtOrdinal: 1, isComplete: true)],
+                data: [.init(turnId: "turn", item: item, startedAtOrdinal: 1, isComplete: true)],
                 nextCursor: nil, backwardsCursor: nil)))
         }
         guard method == "thread/turns/list" else { throw CancellationError() }

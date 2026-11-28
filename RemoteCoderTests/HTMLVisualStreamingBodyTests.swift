@@ -1,4 +1,3 @@
-import Observation
 import SwiftUI
 import Testing
 import UIKit
@@ -43,14 +42,11 @@ struct HTMLVisualStreamingBodyTests {
 }
 
 @MainActor
-@Observable
 private final class MixedReplyFixture {
-    var captureAllowed = true
     var message = ChatMessage(role: .codex,
         text: "## Settled heading\n\n![Visual](rc-visual:" + String(repeating: "a", count: 64) + ")\n\nLive tail",
         isStreaming: true)
     let rendered = RenderedMessageStore()
-    let visibility = TranscriptVisibility()
     let counter = MarkdownBlockBodyCounter()
 }
 
@@ -60,7 +56,6 @@ private struct MixedReplyView: View {
     var body: some View {
         ChatBubble(message: fixture.message, renderedMessages: fixture.rendered, onFork: nil, onEditAsFork: nil, onCountChanges: nil, deliveryActions: nil)
             .environment(\.markdownBlockBodyCounter, fixture.counter)
-            .environment(\.htmlVisualCaptureAllowed, fixture.captureAllowed)
             .frame(width: 320)
     }
 }

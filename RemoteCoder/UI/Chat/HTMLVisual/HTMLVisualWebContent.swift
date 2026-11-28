@@ -208,9 +208,10 @@ final class HTMLVisualWebContent {
             document.addEventListener('rcvisualrequest', async event => {
                 let request;
                 try { request = JSON.parse(event.detail); } catch { return; }
-                if (!Number.isSafeInteger(request?.id)) return;
+                const id = request?.id;
+                if (!Number.isSafeInteger(id)) return;
                 const finish = (value,error) => document.dispatchEvent(new CustomEvent('rcvisualresult',
-                    {detail:JSON.stringify({id:request.id,value,error})}));
+                    {detail:JSON.stringify({id,value,error})}));
                 const isSend = request.kind === 'send';
                 if (isSend) {
                     if (performance.now() - gesture > 5000) return finish(null,'Sending needs a tap.');

@@ -89,7 +89,8 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         let first = ConversationProjection.project(state)
         #expect(first.visuals.visual(titled: "Chart")?.versions.map(\.itemID) == ["draft", "fixed"])
         let later = try publication(type, id: "again", referenceDigest: String(repeating: "c", count: 64))
-        state.merge(history(items: [later], turnID: "later", status: .completed))
+        state.merge(.fixture(wire: entries([later], turnID: "later") + entries([draft, other, fixed], turnID: "turn"),
+                             turns: [summary("later", status: .completed), summary("turn", status: .completed)]))
         let next = ConversationProjection.project(state)
         let placements = next.items.compactMap { if case .visual(let row) = $0 { row } else { nil } }
         #expect(placements.first { $0.itemID == "fixed" }?.placement == .earlier)

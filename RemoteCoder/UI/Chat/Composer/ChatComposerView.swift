@@ -1144,6 +1144,13 @@ struct ComposerTile<Content: View>: View {
 #if DEBUG
 enum ComposerPreviewState: String, CaseIterable {
     case folded, typing, draft, visualRows, visualViewer
+
+    static var visualLaunchState: Self? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: "-visual-object-preview"), arguments.indices.contains(flag + 1),
+              let state = Self(rawValue: arguments[flag + 1]), state == .visualRows || state == .visualViewer else { return nil }
+        return state
+    }
 }
 
 #Preview("Composer", arguments: [ComposerPreviewState.folded, .typing, .draft]) { state in
@@ -1211,7 +1218,6 @@ struct ChatComposerPreview: View {
         screen.selectModel(Self.model, for: nil)
         screen.selectReasoning(.effort(.high), for: nil)
         screen.selectSpeed(.standard, for: nil)
-        if state == .visualViewer { screen.input = "Make day 2 shorter" }
         if state == .draft {
             screen.input = "Make the composer more compact while reading, and expand it smoothly when I start typing."
         }
@@ -1318,13 +1324,17 @@ struct ChatComposerPreview: View {
         let latest = VisualVersion(reference: reference, itemID: "visual-preview-latest")
         let catalog = VisualCatalog(visuals: [Visual(title: title, earlier: [earlier], latest: latest)], coversNewestHistory: true)
         let row = VisualRow(title: title, turnID: nil, version: latest, placement: .latest)
-        screen.showVisualPreview(catalog)
+        screen.showVisualPreview(catalog, threadID: "visual-preview")
         visualRows = [VisualRow(title: title, turnID: nil, version: earlier, placement: .earlier), row]
         previewVisibility.setVisibleRowIDs(Set(visualRows.map(\.rowID)))
         if state == .visualViewer {
-            let address = ConversationAddress(hostID: screen.hostID, threadID: "visual-preview")
-            screen.viewer.open(row, visual: VisualID(conversation: address, title: title), sourceFrame: nil)
+            screen.openVisual(row, sourceFrame: nil)
             screen.viewer.setPointing(true)
+            let deadline = ContinuousClock.now + .seconds(3)
+            while screen.currentDraft == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            screen.input = "Make day 2 shorter"
             screen.composerAttachments = [ComposerAttachment(id: UUID(), content: .visualPin(
                 VisualPin(title: title, version: reference.digest, label: "Day 2 card", selector: "section:nth-of-type(2)")))]
         }
