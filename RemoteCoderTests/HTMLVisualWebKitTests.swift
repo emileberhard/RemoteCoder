@@ -317,12 +317,13 @@ struct HTMLVisualWebKitTests {
         let reference = try reference(html)
         var saves: [String] = []
         var loads = 0
+        var timeouts: [Duration] = []
         let channel = VisualPageChannel(send: { _ in Issue.record("A programmatic send escaped the trusted gesture guard") },
             load: { loads += 1; return #"{"done":[2]}"# }, save: { json in Task { saves.append(json) } },
             run: { command in
                 #expect(command.argv == ["git", "status"])
                 #expect(command.cwd == nil)
-                #expect([Duration.seconds(120), .milliseconds(21.5)].contains(command.timeout))
+                timeouts.append(command.timeout)
                 return VisualCommandResult(exitCode: 0, stdout: "clean", stderr: "")
             }, report: { _ in })
         let page = try await webContent.make(reference: reference, theme: theme, channel: channel,
@@ -346,6 +347,7 @@ struct HTMLVisualWebKitTests {
             ];
             """, contentWorld: .page) as? [String]
         #expect(optionCases == ["clean", "clean", "run timeoutMs must be a finite number."])
+        #expect(timeouts == [.seconds(120), .seconds(120), .milliseconds(21.5)])
         let blocked = try await page.callJavaScript(
             "return await remotecoder.send('blocked').catch(error => error.message);", contentWorld: .page) as? String
         #expect(blocked == "Sending needs a tap.")

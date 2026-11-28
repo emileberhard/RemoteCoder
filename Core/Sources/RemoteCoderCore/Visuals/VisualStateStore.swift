@@ -173,8 +173,9 @@ actor VisualStateStore {
         let (stream, continuation) = AsyncStream.makeStream(of: VisualState.self, bufferingPolicy: .bufferingNewest(1))
         let listener = Listener(continuation: continuation)
         listeners[id, default: [:]].updateValue(listener, forKey: surface)?.continuation.finish()
+        let registration = listener.id
         continuation.onTermination = { [weak self] _ in
-            Task { await self?.stop(id, surface: surface, registration: listener.id) }
+            Task { await self?.stop(id, surface: surface, registration: registration) }
         }
         if let state = cache[id] { lastVisible[id] = visible(id, base: state) }
         return stream
