@@ -74,7 +74,7 @@ renderer.code = ({ text, lang, raw }) => {
   return `<div class="code-block"><div class="code-toolbar"><span>${escapeHtml(requested || "Code")}</span><button type="button" data-copy-code="true">Copy</button></div><pre><code>${content}</code></pre></div>`;
 };
 const parser = new Marked({ renderer, gfm: true, breaks: false });
-const visualLine = /^ {0,3}!\[((?:\\.|[^\\\]\n])*)\]\((rc-visual:[^\s)]*)\)[ \t]*(?:\n+|$)/;
+const visualLine = /^ {0,3}!\[((?:\\.|[^\\\]\n])*)\]\((rc-visual:[0-9a-f]{64})\)[ \t]*(?:\n+|$)/;
 parser.use({
   extensions: [
     {
@@ -95,11 +95,8 @@ parser.use({
             }
           : undefined;
       },
-      renderer({ title, href }) {
-        const digest = /^rc-visual:([0-9a-f]{64})$/.exec(href)?.[1];
-        return digest
-          ? `<div class="html-visual" data-visual-digest="${digest}" data-visual-title="${escapeHtml(title)}"></div>`
-          : `<p class="html-visual-unavailable">${escapeHtml(title || "Visual")} is unavailable.</p>`;
+      renderer() {
+        return "";
       },
     },
   ],

@@ -1,8 +1,6 @@
 import { memo, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { webBuild } from "../../../gateway";
 import { browserDiagrams } from "../../../platform/diagrams";
-import { browserVisuals } from "../../../platform/visuals";
 import { DiagramThemeContext } from "../../design-system/appearance";
 import { imageMimeType } from "../../files/preview";
 import { HostImagePreview } from "./viewed-media";
@@ -88,20 +86,6 @@ export const MarkdownBlock = memo(function MarkdownBlock({
       for (const lifetime of lifetimes) lifetime.dispose();
     };
   }, [html, terminal, dark]);
-  useEffect(() => {
-    const element = root.current;
-    if (!element || !html) return;
-    const lifetimes = Array.from(element.querySelectorAll<HTMLElement>("[data-visual-digest]"), (block) =>
-      browserVisuals.mount(
-        block,
-        `/api/hosts/${encodeURIComponent(hostId)}/visuals/${block.dataset.visualDigest}${webBuild ? `?v=${encodeURIComponent(webBuild)}` : ""}`,
-        block.dataset.visualTitle || "Visual",
-      ),
-    );
-    return () => {
-      for (const lifetime of lifetimes) lifetime.dispose();
-    };
-  }, [html, hostId]);
   return (
     <>
       <div ref={root} className="markdown-block" dangerouslySetInnerHTML={{ __html: html }} />

@@ -27,12 +27,74 @@ const opaqueBlocks: Block[] = [
     nonblank: true,
   },
 ];
-const blocks = [reply, ...opaqueBlocks];
+const context: Block = {
+  start: '<remotecoder_visual_v1 bytes="',
+  header: new RegExp(`^${length}`),
+  end: "\n</remotecoder_visual_v1>",
+  maximumBytes: Number.MAX_SAFE_INTEGER,
+  nonblank: true,
+};
+const blocks = [context, reply, ...opaqueBlocks];
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
-export function visualReplyText(text: string) {
+export type VisualContext = {
+  title: string;
+  version: string;
+  open: boolean;
+  sent: boolean;
+  pins: { n: number; label: string; selector: string }[];
+  errors: string[];
+  state?: { revision: number; path: string };
+};
+
+function decodeContext(text: string): VisualContext | undefined {
+  if (text.includes("\n")) return;
+  let value: VisualContext;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (
+    !value ||
+    typeof value.title !== "string" ||
+    !value.title.trim() ||
+    encoder.encode(value.title).length > 200 ||
+    /\p{Cc}/u.test(value.title) ||
+    typeof value.version !== "string" ||
+    !/^[0-9a-f]{64}$/.test(value.version) ||
+    typeof value.open !== "boolean" ||
+    typeof value.sent !== "boolean" ||
+    !Array.isArray(value.pins) ||
+    value.pins.length > 9 ||
+    !value.pins.every(
+      (pin, index) =>
+        pin &&
+        pin.n === index + 1 &&
+        typeof pin.label === "string" &&
+        [...pin.label].length <= 80 &&
+        typeof pin.selector === "string",
+    ) ||
+    !Array.isArray(value.errors) ||
+    value.errors.length > 5 ||
+    !value.errors.every((error) => typeof error === "string" && encoder.encode(error).length <= 500)
+  )
+    return;
+  if (
+    value.state &&
+    (!Number.isSafeInteger(value.state.revision) ||
+      value.state.revision <= 0 ||
+      typeof value.state.path !== "string" ||
+      !value.state.path.startsWith("/"))
+  )
+    return;
+  return value;
+}
+
+export function parseVisualContexts(text: string) {
   let result = "";
+  const contexts: VisualContext[] = [];
   let cursor = 0;
   let found = nextBlock(text, 0);
   while (found) {
@@ -40,10 +102,17 @@ export function visualReplyText(text: string) {
     if (parsed && found.block === reply) {
       result += text.slice(cursor, found.index) + parsed.text;
       cursor = parsed.next;
+    } else if (parsed && found.block === context) {
+      const decoded = decodeContext(parsed.text);
+      if (decoded) {
+        contexts.push(decoded);
+        result += text.slice(cursor, found.index).trimEnd();
+        cursor = parsed.next;
+      }
     }
     found = nextBlock(text, parsed ? parsed.next : found.index + 1);
   }
-  return result + text.slice(cursor);
+  return { text: result + text.slice(cursor), contexts };
 }
 
 function nextBlock(text: string, from: number) {

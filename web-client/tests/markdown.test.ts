@@ -54,21 +54,11 @@ test("Mermaid fence completion respects indentation, delimiter and length while 
   expect(complete).not.toContain("<script>");
   expect(complete).toContain("&lt;script&gt;");
 });
-test("an rc-visual image on its own line becomes a visual block", () => {
-  const digest = "a".repeat(64);
-  const visual = `<div class="html-visual" data-visual-digest="${digest}" data-visual-title="Chart"></div>`;
-  expect(renderMarkdown(`Here is the chart:\n![Chart](rc-visual:${digest})\nIt rose.`)).toBe(
-    `<p>Here is the chart:</p>\n${visual}<p>It rose.</p>\n`,
-  );
-  expect(renderMarkdown(`\`\`\`\n![Chart](rc-visual:${digest})\n\`\`\``)).not.toContain("data-visual-digest");
-  expect(renderMarkdown(`![a\\[b\\]\\\\c](rc-visual:${digest})`)).toBe(
-    `<div class="html-visual" data-visual-digest="${digest}" data-visual-title="a[b]\\c"></div>`,
-  );
-  expect(renderMarkdown(`![Chart <1>](rc-visual:${digest})`)).toBe(
-    `<div class="html-visual" data-visual-digest="${digest}" data-visual-title="Chart &lt;1&gt;"></div>`,
-  );
-  expect(renderMarkdown(`![Chart](rc-visual:${"A".repeat(64)})`)).toContain("html-visual-unavailable");
-  expect(renderMarkdown(`See ![Chart](rc-visual:${digest}) here`)).not.toContain("data-visual-digest");
+test("old standalone visual embeds are omitted from rendered Markdown", () => {
+  const embed = `![Chart](rc-visual:${"a".repeat(64)})`;
+  expect(renderMarkdown(embed)).toBe("");
+  expect(renderMarkdown(`Before\n${embed}\nAfter`)).toContain("After");
+  expect(renderMarkdown(" `" + embed + "`")).toContain("rc-visual:");
 });
 
 test("local file URLs retain host paths, escaped filenames, line targets and image references", () => {

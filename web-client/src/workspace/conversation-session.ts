@@ -31,7 +31,6 @@ export type Row = {
   entry: Entry;
   revision: number;
   markdown?: MarkdownBlocks;
-  visualPlacements?: string[];
   livePrefix?: boolean;
   delivery?: "sending" | "admitted" | "uncertain" | "failed";
   error?: string;
@@ -701,7 +700,6 @@ export class ConversationSession {
       entry: value,
       revision,
       markdown: old?.markdown,
-      visualPlacements: old?.visualPlacements,
       livePrefix: livePrefix ?? (!complete && old?.livePrefix === true),
     };
     conversation.bytes += bytes - (index >= 0 ? (old?.bytes ?? 0) : 0);
@@ -823,15 +821,7 @@ export class ConversationSession {
     const index = conversation.rows.findIndex((row) => row.entry.item.id === id.slice(separator + 1));
     const row = conversation.rows[index];
     if (!row || row.revision !== result.revision) return;
-    const visualPlacements =
-      row.entry.isComplete === true && row.entry.item.type === "agentMessage"
-        ? result.blocks.flatMap((block) =>
-            [...block.matchAll(/<div class="html-visual" data-visual-digest="([0-9a-f]{64})"/g)].flatMap(
-              (match) => (match[1] ? [match[1]] : []),
-            ),
-          )
-        : [];
-    conversation.rows[index] = { ...row, markdown: result, visualPlacements };
+    conversation.rows[index] = { ...row, markdown: result };
     this.publish(true);
   }
   ingest(notification: Frame) {

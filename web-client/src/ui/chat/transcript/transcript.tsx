@@ -168,7 +168,7 @@ export function Transcript({ conversation }: { conversation: Conversation }) {
   const questions = conversation.questions;
   const marks = workspace.conversationMarks(conversation.address)?.marks;
   const changeView = marks?.threads[conversation.address.threadId]?.changesView;
-  const renderRow = (row: Row, reply = false, visual?: VisualPublication) => (
+  const renderRow = (row: Row, reply = false, visual?: VisualPublication & { earlier: boolean }) => (
     <div
       key={visual ? `published-visual-${row.entry.item.id}` : row.entry.item.id}
       data-transcript-anchor={visual ? `visual-${row.entry.item.id}` : row.entry.item.id}

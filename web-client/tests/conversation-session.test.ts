@@ -265,17 +265,17 @@ test("an unknown Claude prefix never appends missing live text to an incomplete 
   expect(workspace.selectedConversation?.rows[0]?.entry.item).toMatchObject({ text: "Known missing tail" });
 });
 
-test("successful publication stays visible until a completed rendered answer claims its placement", async () => {
+test("publication placement follows history even when an old embed arrives", async () => {
   const { renderMarkdown } = await import("../src/markdown");
   const { timelineSegments } = await import("../src/ui/chat/transcript/timeline-segments");
   const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   const embed = `![Chart](rc-visual:${digest})`;
   for (const type of ["mcpToolCall", "dynamicToolCall"]) {
-    for (const [text, placed] of [
-      [embed, true],
-      [`\`\`\`\n${embed}\n\`\`\``, false],
-      [`See ${embed} here`, false],
-      [`rc-visual:${digest}`, false],
+    for (const text of [
+      embed,
+      `\`\`\`\n${embed}\n\`\`\``,
+      `See ${embed} here`,
+      `rc-visual:${digest}`,
     ] as const) {
       const { workspace, harness } = await setup();
       await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
@@ -318,7 +318,7 @@ test("successful publication stays visible until a completed rendered answer cla
         turnId: "t",
         item: { type: "agentMessage", id: "answer", text },
       });
-      expect(automatic()).toEqual(placed ? [] : ["publication"]);
+      expect(automatic()).toEqual(["publication"]);
       harness.emit("item/completed", {
         threadId: "shared",
         turnId: "next",
@@ -371,65 +371,10 @@ test("same-title revisions replace drafts within their turn and preserve publish
       (segment) => (segment.kind === "row" && segment.visual ? [segment.row.entry.item.id] : []),
     );
     expect(automatic).toEqual(["fixed", "other", "format", "later"]);
+    const earlier = timelineSegments(workspace.selectedConversation?.rows ?? [], false).flatMap((segment) =>
+      segment.kind === "row" && segment.visual?.earlier ? [segment.row.entry.item.id] : [],
+    );
+    expect(earlier).toEqual(["fixed"]);
     expect(workspace.selectedConversation?.error).toBeUndefined();
   }
-});
-
-test("retained rendered placement survives a completed-item upsert until deferred rendering replaces it", async () => {
-  const { renderMarkdown } = await import("../src/markdown");
-  const { timelineSegments } = await import("../src/ui/chat/transcript/timeline-segments");
-  const { workspace, harness } = await setup();
-  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
-  const pending = new Map<string, { source: string; revision: number }>();
-  workspace.setRenderer({
-    update(id, source, revision) {
-      pending.set(id, { source, revision });
-    },
-    append() {},
-    remove() {},
-    dispose() {},
-  });
-  const digest = "a".repeat(64);
-  harness.emit("item/completed", {
-    threadId: "shared",
-    turnId: "t",
-    item: {
-      type: "dynamicToolCall",
-      id: "publication",
-      namespace: "remotecoder",
-      tool: "publish_visual",
-      status: "completed",
-      success: true,
-      arguments: {},
-      rcVisual: { digest, title: "Chart" },
-    },
-  });
-  const answer = (text: string) =>
-    harness.emit("item/completed", {
-      threadId: "shared",
-      turnId: "t",
-      item: { type: "agentMessage", id: "answer", text },
-    });
-  const automatic = () =>
-    timelineSegments(workspace.selectedConversation?.rows ?? [], false).some(
-      (segment) => segment.kind === "row" && segment.visual !== undefined,
-    );
-  const finishRender = () => {
-    for (const [id, { source, revision }] of pending)
-      workspace.markdownReady(id, { revision, blocks: [renderMarkdown(source)] });
-    pending.clear();
-  };
-  const embed = `![Chart](rc-visual:${digest})`;
-  answer(embed);
-  expect(automatic()).toBe(true);
-  finishRender();
-  expect(automatic()).toBe(false);
-  answer(embed);
-  expect(pending.size).toBe(1);
-  expect(automatic()).toBe(false);
-  finishRender();
-  answer("Revised answer without an embed");
-  expect(automatic()).toBe(false);
-  finishRender();
-  expect(automatic()).toBe(true);
 });

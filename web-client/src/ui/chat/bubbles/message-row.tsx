@@ -17,7 +17,7 @@ import { memo } from "react";
 import type { Address, QuestionRecord, VisualPublication } from "../../../protocol/boundary";
 import { parseAttachedFiles } from "../../../workspace/attached-files";
 import type { Row } from "../../../workspace/conversation-session";
-import { visualReplyText } from "../../../workspace/visual-replies";
+import { parseVisualContexts } from "../../../workspace/visual-context";
 import { downloadFile } from "../../files/download";
 import { basename } from "../../formatting";
 import { useRun, useWorkspace } from "../../workspace-context";
@@ -48,13 +48,18 @@ export const MessageRow = memo(function MessageRow({
   cwd: string;
   question?: QuestionRecord;
   questionReady: boolean;
-  visual?: VisualPublication;
+  visual?: VisualPublication & { earlier: boolean };
 }) {
   const workspace = useWorkspace();
   const run = useRun();
   const hostId = address.hostId;
   const item = row.entry.item;
-  if (visual) return <PublishedVisual visual={visual} hostId={hostId} />;
+  if (visual)
+    return visual.earlier ? (
+      <p className="agent-label">{visual.title} · earlier version</p>
+    ) : (
+      <PublishedVisual visual={visual} hostId={hostId} />
+    );
   if (item.type === "hookPrompt") return null;
   if (item.type === "userMessage")
     return (
@@ -83,7 +88,9 @@ export const MessageRow = memo(function MessageRow({
         <div className="message-actions">
           <CopyButton
             text={item.content
-              .flatMap((input) => (input.type === "text" ? [parseAttachedFiles(input.text).body] : []))
+              .flatMap((input) =>
+                input.type === "text" ? [parseVisualContexts(parseAttachedFiles(input.text).body).text] : [],
+              )
               .join("\n\n")}
           />
         </div>
@@ -348,15 +355,21 @@ export const MessageRow = memo(function MessageRow({
 
 function UserText({ text, hostId, cwd }: { text: string; hostId: string; cwd: string }) {
   const { body, paths } = parseAttachedFiles(text);
+  const parsed = parseVisualContexts(body);
   return (
     <div>
       {body && (
         <p>
           {body.startsWith("<send_user_message_question_reply>")
             ? "Answered the agent’s question"
-            : visualReplyText(body)}
+            : parsed.text}
         </p>
       )}
+      {parsed.contexts.map((visual, index) => (
+        <span className="attachment-link" key={index}>
+          {visual.title}
+        </span>
+      ))}
       {paths.map((path) => (
         <HostAttachment key={path} path={path} hostId={hostId} cwd={cwd} />
       ))}
