@@ -11,7 +11,8 @@ struct TranscriptScrollRenderingTests {
     @Test func foldingVisualAboveReaderPreservesItsPosition() async throws {
         let fixture = TranscriptScrollFixture()
         let messages = (0..<18).map { index in
-            ChatMessage(role: .user, text: "Reading row \(index).")
+            let text = index <= 9 ? "Reading row \(index)." : "Reading row \(index).\n\nOne more detail.\n\nA final detail."
+            return ChatMessage(role: .user, text: text)
         }
         await fixture.show(messages)
         let url = try #require(URL(string: "rc-visual:" + String(repeating: "a", count: 64)))
@@ -31,14 +32,18 @@ struct TranscriptScrollRenderingTests {
         try await settle(scroll)
         fixture.readingPosition.capture(scope: fixture.readingScope)
         let before = try #require(fixture.readingPosition.anchor)
+        try #require(messages.dropFirst(3).contains { ChatStreamItem.message($0).id == before.rowID })
         let height = scroll.contentSize.height
+        let offset = scroll.contentOffset.y
+        try #require(height - (offset + scroll.bounds.height - scroll.adjustedContentInset.bottom) > 50)
         publication.placement = .earlier
         fixture.items[3] = .visual(publication)
         try await settle(scroll)
         fixture.readingPosition.capture(scope: fixture.readingScope)
         let after = try #require(fixture.readingPosition.anchor)
-        #expect(height - scroll.contentSize.height > 50, "The visual above the reader must actually shrink.")
-        #expect(before.rowID == reader)
+        let removedHeight = height - scroll.contentSize.height
+        #expect(removedHeight > 50, "The visual above the reader must actually shrink.")
+        #expect(abs(offset - scroll.contentOffset.y - removedHeight) < 2)
         #expect(after.rowID == before.rowID)
         #expect(abs(after.rowOffset - before.rowOffset) < 2)
     }
