@@ -118,6 +118,7 @@ pub(crate) enum OwnedRoute {
     Questions,
     Metadata,
     Marks,
+    VisualState,
     Favorites,
     Preferences,
     Projects,
@@ -623,6 +624,18 @@ const METHOD_SPECS: &[MethodSpec] = &[
     spec!(
         "conversation/marks/update",
         Marks,
+        Some(RequestLifetime::Command),
+        0
+    ),
+    spec!(
+        "visual/state/read",
+        VisualState,
+        Some(RequestLifetime::Query),
+        0
+    ),
+    spec!(
+        "visual/state/write",
+        VisualState,
         Some(RequestLifetime::Command),
         0
     ),

@@ -9,4 +9,6 @@ mod visual_bundle;
 mod visual_html;
 mod visual_images;
 pub(crate) mod visual_preview;
+pub(crate) mod visual_skill;
+pub(crate) mod visual_state;
 pub(crate) mod visuals;

@@ -103,6 +103,8 @@ fn inline_text(text: &str, pasted_text: impl for<'a> Fn(&'a str) -> &'a str) -> 
     const START: &str = "<remotecoder_pasted_text_v2 id=\"";
     const LITERAL: &str = "<remotecoder_literal_text_v2 bytes=\"";
     const LITERAL_END: &str = "\n</remotecoder_literal_text_v2>";
+    const VISUAL_CONTEXT: &str = "<remotecoder_visual_v1 bytes=\"";
+    const VISUAL_CONTEXT_END: &str = "\n</remotecoder_visual_v1>";
     const VISUAL_REPLY: &str = "<remotecoder_visual_reply_v1 turn=\"";
     let mut literal = 0;
     let mut search = 0;
@@ -126,6 +128,16 @@ fn inline_text(text: &str, pasted_text: impl for<'a> Fn(&'a str) -> &'a str) -> 
                 continue;
             };
             (literal, start + LITERAL.len() + end)
+        } else if let Some(marked) = marked.strip_prefix(VISUAL_CONTEXT) {
+            let Some((payload, end)) = inline_payload(marked, VISUAL_CONTEXT_END) else {
+                continue;
+            };
+            if payload.contains('\n')
+                || !serde_json::from_str::<Value>(payload).is_ok_and(|value| value.is_object())
+            {
+                continue;
+            }
+            ("", start + VISUAL_CONTEXT.len() + end)
         } else if let Some(marked) = marked.strip_prefix(VISUAL_REPLY) {
             let Some((reply, end)) = visual_reply(marked) else {
                 continue;
@@ -206,4 +218,21 @@ fn inline_payload<'a>(marked: &'a str, end: &str) -> Option<(&'a str, usize)> {
         payload.get(..bytes)?,
         marked.len() - payload.len() + bytes + end.len(),
     ))
+}
+
+#[cfg(test)]
+#[test]
+fn visual_contexts_do_not_enter_prompt_summaries() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../protocol-fixtures/attachments/visual-context-v1-cases.json"
+    ))
+    .unwrap();
+    for case in cases {
+        assert_eq!(
+            prompt_summary(case["prompt"].as_str().unwrap()),
+            case["summary"].as_str().unwrap(),
+            "{}",
+            case["name"]
+        );
+    }
 }

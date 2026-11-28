@@ -1,0 +1,80 @@
+---
+name: remotecoder-visuals
+description: How to animate, save state in, wire up and update inline HTML visuals in RemoteCoder (publish_visual). Read before a page that animates, saves state, sends, runs commands or updates an earlier visual.
+---
+
+# Visuals in RemoteCoder
+
+A visual is one HTML page shown inline in the conversation. It is an object named by its
+title. Publish the same title again to update it: the user sees one visual that changed,
+and the older version stays reachable. The tool description holds the basics (when to use
+a visual, widths, theme variables); this file holds the rest.
+
+## Update or add
+Update when the user asks for a change to something you already showed, or when you report
+progress on the same plan, board or checklist. Keep the title exactly; "Trip plan" stays
+"Trip plan", never "Trip plan, updated". Put dates, versions and status inside the page.
+The publish result tells you whether you updated a visual or made a new one, and lists the
+other titles in the conversation. If it says "new" and the title you meant is in that
+list, publish again with that exact title. Within one turn the user sees only your last
+publish of a title. Add a new title only for a different subject.
+Say in one sentence what changed; do not repeat the content in text.
+
+## Work from a file
+Write the page to an HTML file and publish it with path. To change a visual, edit that
+file and publish again; do not write the whole page out again. If you no longer have the
+file, copy the stored version named in the publish result and edit the copy.
+
+## Size and text
+Inline height follows content. Reserve sizes for network media. Past about 6,000pt the
+inline view stops and the rest shows in the viewer. Size text in em or var(--rc-font-size)
+and use --rc-font-family. The viewer shows the same page full size, so one layout must
+work at both sizes. The viewer loads a fresh copy of the page: only what you save() carries
+over from the inline copy.
+
+## Motion and snapshots
+JS and CSS animation runs on live pages. A still snapshot stands in while scrolling or
+off screen, so make paused frames read well and respect prefers-reduced-motion. Snapshots
+drop gradient-stop alpha, so keep stops opaque. A page is rebuilt and its scripts run
+again whenever it comes back on screen.
+
+## Page API: window.remotecoder
+- await send(text): only after a tap. The text becomes the user's next message, so make it
+  self-contained ("Chose option B: the cheaper flight").
+- await load(): the saved JSON value, or null when nothing was saved. It rejects when the
+  host cannot be reached; then show the page without saved state, never as empty.
+- await save(value): replaces the saved value (up to 256 KiB). Call it when the user
+  changes something worth keeping: ticked items, a chosen tab, form input, an answer.
+- "remotecoderstate" event on window: event.detail is the new value when another device
+  or another open copy of the page changed it. Re-render from it.
+- await run(argv, {cwd, timeoutMs}): runs a command on the host in the conversation's
+  folder and resolves {exitCode, stdout, stderr}. Use it for live data (git status, a
+  script, a file read). Run read-only commands on load; put commands with effects behind
+  a tap, because the page reloads whenever it comes back on screen.
+
+State belongs to the visual, not to a version: design the value so a later version of the
+page can still read it. In the publish preview load() gives the real saved value, so the
+render shows what the user will see; save(), send() and run() reject there, so render a
+placeholder for live data.
+
+## Reading state yourself
+The publish result gives the state file path. Read it to see what the user did (its
+"value" field). To change what a visual shows, edit the page file and publish again; the
+saved state carries over.
+
+## What the user's message tells you
+A message can end with remotecoder_visual_v1 blocks: one JSON object per visual with title,
+version, open (they are looking at it now), sent (the text came from a tap in the page),
+pins (numbered parts they pointed at: a label and a CSS selector), errors (uncaught script
+errors on their device) and state (revision and file path). "Pin 1" in their text is
+pins[0]. Pins refer to the block's version, which can be older than your latest. Fix reported errors by publishing the same title.
+
+## Images, libraries and the network
+Use absolute local image paths in <img src>; publishing embeds and downscales them (HEIC
+included). A visual is at most 2 MiB after embedding. https loads work, including
+libraries from a CDN and embedded pages; history reopens offline, so degrade gracefully
+and inline what must always work.
+
+## Keeping a visual
+The user can share the page from the viewer. When they ask you to keep it, publish it
+where they asked (for example with the ark skill) and say where it lives.

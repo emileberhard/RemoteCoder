@@ -105,6 +105,7 @@ impl Gateway {
                 self.claude_settings.router.is_some(),
                 self.serves_claude_queue(),
                 self.conversation_search_provider.is_some(),
+                self.visual_state.is_some(),
             ),
             OwnedRoute::ModelList => self.model_list(params).await,
             OwnedRoute::Rename => self.rename_thread(&params).await,
@@ -143,6 +144,7 @@ impl Gateway {
             OwnedRoute::Devices => self.devices_rpc(method, params).await,
             OwnedRoute::Metadata => self.metadata_rpc(method, params).await,
             OwnedRoute::Marks => self.marks_rpc(method, params).await,
+            OwnedRoute::VisualState => self.visual_state_rpc(method, params).await,
             OwnedRoute::Favorites => self.favorites_rpc(method, params).await,
             OwnedRoute::Preferences => self.preferences_rpc(method, params).await,
             OwnedRoute::Projects => self.projects_rpc(params).await,
@@ -325,6 +327,11 @@ impl Gateway {
         let recorded = match method {
             "thread/deleted" => {
                 self.forget_finished_turn(thread_id).await;
+                if let Some(store) = &self.visual_state
+                    && let Err(error) = store.forget_thread(thread_id).await
+                {
+                    self.journal.runtime("visual_state", json!({"outcome":"forget_failed", "threadId":thread_id, "error":error.to_string()}));
+                }
                 self.marks.forget(thread, now).await
             }
             _ => return,
@@ -1808,6 +1815,7 @@ fn host_info(
     speech_available: bool,
     claude_queue: bool,
     conversation_search_by_meaning: bool,
+    visual_state: bool,
 ) -> RpcResult {
     let paths = crate::config::HostPaths::from_env()
         .map_err(|error| RpcError::new(RpcCode::Internal, format!("{error:#}")))?;
@@ -1836,6 +1844,7 @@ fn host_info(
         conversation_search_by_meaning,
         claude_queue,
         claude_item_fork: true,
+        visual_state,
         codex_item_fork: true,
         internal_battery: crate::platform::battery::internal_battery(),
     }))

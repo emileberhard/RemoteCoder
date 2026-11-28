@@ -107,6 +107,7 @@ impl Gateway {
         .map_err(anyhow::Error::from)
         .and_then(|copied| copied)
         .map_err(failed)?;
+        self.copy_visual_state(source_thread, &thread_id).await;
         self.journal.runtime(
             "thread_forked",
             json!({

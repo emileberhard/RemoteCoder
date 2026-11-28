@@ -298,6 +298,7 @@ mod external_auth;
 mod external_providers;
 mod provider_fallback;
 mod provider_health;
+mod visual_state;
 pub(crate) use external_auth::ExternalAuth;
 mod lifecycle;
 mod takeover;
@@ -358,6 +359,7 @@ pub(crate) struct Gateway {
     shutdown_receipt: Option<crate::runtime::shutdown_receipt::ShutdownReceipt>,
     metadata: crate::conversations::ConversationMetadataStore,
     marks: crate::conversation_marks::ConversationMarksStore,
+    pub(crate) visual_state: Option<crate::storage::visual_state::VisualStateStore>,
     favorites: Option<crate::directory_favorites::DirectoryFavoritesStore>,
     tool_media: Option<crate::storage::tool_media::ToolMediaStore>,
     preferences: Option<crate::user_preferences::UserPreferencesStore>,
@@ -492,6 +494,18 @@ impl Gateway {
                 directory: directory.to_path_buf(),
                 handoff_records: directory.join("conversation-handoffs.json"),
             });
+        let visual_state = turn_state_path.as_deref().and_then(Path::parent).and_then(|root| {
+            if let Err(error) = crate::storage::visual_skill::install(root) {
+                journal.runtime("visual_state", serde_json::json!({"outcome":"skill_install_failed","error":error.to_string()}));
+            }
+            match crate::storage::visual_state::VisualStateStore::open(root.join("visual-state")) {
+                Ok(store) => Some(store),
+                Err(error) => {
+                    journal.runtime("visual_state", serde_json::json!({"outcome":"open_failed","error":error.to_string()}));
+                    None
+                }
+            }
+        });
         let favorites = turn_state_path
             .as_deref()
             .and_then(Path::parent)
@@ -614,6 +628,7 @@ impl Gateway {
             recovery_store: recovery_path.map(RecoveryStore::new),
             metadata: crate::conversations::ConversationMetadataStore::new(metadata_path),
             marks: crate::conversation_marks::ConversationMarksStore::new(marks_location),
+            visual_state,
             favorites,
             tool_media,
             preferences,

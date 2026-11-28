@@ -74,9 +74,7 @@ impl PublishVisual {
             }
         }
         ensure!(
-            !self.title.trim().is_empty()
-                && self.title.len() <= MAX_TITLE_BYTES
-                && !self.title.chars().any(char::is_control),
+            valid_title(&self.title),
             "publish_visual title must contain 1–200 UTF-8 bytes without control characters"
         );
         Ok(())
@@ -134,6 +132,7 @@ impl PublishVisual {
             .await?
         };
         audit["visualBytes"] = json!(bytes.len());
+        let directory = paths.state("visuals");
         let (hash, bytes) = blocking(move || {
             validate_html(&bytes).map_err(|error| {
                 match error.downcast::<super::visual_html::Rejection>() {
@@ -148,11 +147,19 @@ impl PublishVisual {
         .await?;
         Ok(Published {
             embed: embed(&title, &hash),
+            path: directory.join(format!("{hash}.html")),
+            title,
             audit,
             hash,
             bytes,
         })
     }
+}
+
+pub(crate) fn valid_title(title: &str) -> bool {
+    !title.trim().is_empty()
+        && title.len() <= MAX_TITLE_BYTES
+        && !title.chars().any(char::is_control)
 }
 
 pub(crate) fn embed(title: &str, hash: &str) -> String {
@@ -165,6 +172,8 @@ pub(crate) fn embed(title: &str, hash: &str) -> String {
 
 pub(crate) struct Published {
     pub(crate) embed: String,
+    pub(crate) title: String,
+    pub(crate) path: PathBuf,
     pub(crate) audit: Value,
     pub(crate) hash: String,
     pub(crate) bytes: Vec<u8>,

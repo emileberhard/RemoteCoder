@@ -41,6 +41,9 @@ pub(super) fn fork_note(source: &Value, end: ForkEnd) -> Result<String> {
 impl Gateway {
     pub(super) async fn note_client_fork(&self, source_id: &str, result: &Value, end: ForkEnd) {
         let target = result.pointer("/thread/id").and_then(Value::as_str);
+        if let Some(target) = target {
+            self.copy_visual_state(source_id, target).await;
+        }
         let injected = tokio::time::timeout(std::time::Duration::from_secs(3), async {
             let thread = target.context("fork response has no thread id")?;
             let source = self.call_control("thread/read", json!({"threadId": source_id, "includeTurns": false})).await?;

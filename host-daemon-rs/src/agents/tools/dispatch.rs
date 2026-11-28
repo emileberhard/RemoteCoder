@@ -228,16 +228,72 @@ impl ToolCall {
         }
     }
 
-    async fn previewed(published: crate::storage::visuals::Published) -> ToolOutcome {
+    async fn previewed(
+        published: crate::storage::visuals::Published,
+        gateway: &Gateway,
+        caller: &Caller,
+    ) -> ToolOutcome {
         let mut audit = published.audit;
         let mut content = vec![
             ToolContent::Text {
-                text: "Shown inline automatically; your answer needs no embed. Check the preview, then give the key point. Republishing with the same title replaces it in this turn. To show this version again in a later answer, put the embed below on its own line.".into(),
+                text: "Shown inline automatically.".into(),
             },
             ToolContent::Text {
                 text: published.embed,
             },
         ];
+        if let (Some(store), Some(thread)) = (&gateway.visual_state, &caller.thread_id) {
+            match store.record_publication(thread, &published.title).await {
+                Ok(publication) => {
+                    let title = json!(published.title);
+                    let text = if publication.count > 1 {
+                        format!(
+                            "Updated {title} (publication {} in this conversation). Its saved state carries over.",
+                            publication.count
+                        )
+                    } else {
+                        let mut text = format!("New visual {title}.");
+                        if !publication.other_titles.is_empty() {
+                            let titles = publication
+                                .other_titles
+                                .iter()
+                                .map(|title| json!(title).to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            text.push_str(&format!(" Other visuals in this conversation: {titles}. If you meant to update one of them, publish again with its exact title."));
+                        }
+                        text
+                    };
+                    content.push(ToolContent::Text { text });
+                    content.push(ToolContent::Text {
+                        text: format!(
+                            "State file: {}",
+                            store.path(thread, &published.title).display()
+                        ),
+                    });
+                }
+                Err(error) => {
+                    let outcome = if matches!(
+                        error,
+                        crate::storage::visual_state::VisualStateError::HostFull { .. }
+                    ) {
+                        "host_full"
+                    } else {
+                        "publication_record_failed"
+                    };
+                    gateway.journal().runtime(
+                        "visual_state",
+                        json!({"outcome":outcome, "threadId":thread, "error":error.to_string()}),
+                    );
+                }
+            }
+        }
+        content.push(ToolContent::Text {
+            text: format!(
+                "Stored copy: {} (read-only; copy it to edit later)",
+                published.path.display()
+            ),
+        });
         match crate::storage::visual_preview::render(&published.hash, &published.bytes).await {
             Ok(preview) => {
                 audit["preview"] = preview.audit;
@@ -266,7 +322,7 @@ impl ToolCall {
     async fn run(self, gateway: &Arc<Gateway>, caller: &Caller) -> ToolOutcome {
         match self {
             ToolCall::PublishVisual(visual) => match visual.publish().await {
-                Ok(published) => Self::previewed(published).await,
+                Ok(published) => Self::previewed(published, gateway, caller).await,
                 Err(error) => ToolOutcome::error(format!("Could not publish visual: {error}"))
                     .with_detail(error.audit()),
             },

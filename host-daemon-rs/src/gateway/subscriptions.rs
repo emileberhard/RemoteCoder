@@ -93,6 +93,7 @@ fn audience(message: &Value) -> Audience<'_> {
             | "conversation/marks/changed"
             | "directory/favorites/changed"
             | "preferences/changed"
+            | "visual/state/changed"
             | "daemon/activeTurnsChanged"
             | "daemon/ready"
             | "account/updated"
