@@ -1239,7 +1239,7 @@ struct ChatComposerPreview: View {
                     }
                     #if os(iOS)
                     .overlay {
-                        if state == .visualViewer, let entry = screen.viewer.presented {
+                        if let entry = screen.viewer.presented {
                             VisualViewerLayer(screen: screen, source: entry.sourceFrame)
                         }
                     }
