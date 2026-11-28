@@ -601,7 +601,18 @@ struct ChatComposerView: View {
                         .transition(.scale(scale: 0.8).combined(with: .opacity))
                     }
                     ForEach(screen.composerAttachments) { attachment in
-                        if let content = ComposerMediaTile.Content(attachment.content) {
+                        if let pin = attachment.visualPin {
+                            let number = screen.composerAttachments.prefix { $0.id != attachment.id }
+                                .filter { $0.visualPin?.title.utf8.elementsEqual(pin.title.utf8) == true }.count + 1
+                            Button { screen.removeAttachment(attachment) } label: {
+                                Label("\(number) · \(pin.label)", systemImage: "pin")
+                                    .lineLimit(1).padding(.horizontal, 12).padding(.vertical, 8)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("Pin \(number), \(pin.label)")
+                            .accessibilityHint("Removes pin")
+                            .transition(.opacity)
+                        } else if let content = ComposerMediaTile.Content(attachment.content) {
                             ComposerMediaTile(attachment: content,
                                 stagedCopy: attachment.file.flatMap(screen.target.fileImports.stagedCopy),
                                 uploadState: screen.fileUploads[attachment.id],

@@ -1,9 +1,7 @@
 import SwiftUI
 
 struct ConversationDetailsPresentation: ViewModifier {
-    let workspace: ChatWorkspaceModel
     let screen: ChatScreenModel
-    @Binding var isInspectorPresented: Bool
     let changeReview: ChangeReviewModel?
     @Binding var isReviewingChanges: Bool
     let onAddReviewComments: (String) -> Bool

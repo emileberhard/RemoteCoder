@@ -81,21 +81,10 @@ final class RenderedMessageStore {
         tailIsReady(messages)
     }
 
-    func htmlVisualReferences(in messages: some Sequence<ChatMessage>) -> [HTMLVisualReference] {
-        messages.flatMap { message -> [HTMLVisualReference] in
-            guard let rendered = entries[message.id]?.rendered, rendered.containsHTMLVisual else { return [] }
-            return rendered.blocks.compactMap { block in
-                guard case .htmlVisual(let url, _) = block.content else { return nil }
-                return HTMLVisualReference(url: url)
-            }
-        }
-    }
-
     func htmlVisualReferences(in rows: some Sequence<TranscriptRow>) -> [HTMLVisualReference] {
         rows.flatMap { row -> [HTMLVisualReference] in
-            if case .content(.publishedVisual(let visual)) = row.kind { return [visual.publication.reference] }
-            guard let message = row.message else { return [] }
-            return htmlVisualReferences(in: [message])
+            if case .content(.visual(let visual)) = row.kind, visual.placement == .latest { return [visual.version.reference] }
+            return []
         }
     }
 

@@ -12,7 +12,6 @@ struct RenderedMessage: Sendable {
     var reveal = StreamingReveal.settled
 
     var blocks: [RenderedMarkdownBlock] { document.blocks }
-    var containsHTMLVisual: Bool { document.containsHTMLVisual }
 
     static func render(text: String, inline: InlineMessageContent?, isStreaming: Bool, previous: RenderedMessage?,
                        highlighting: inout SyntaxHighlightCache) -> RenderedMessage {
@@ -58,8 +57,6 @@ private extension RenderedMarkdownBlock.Content {
         case .bulletList(let items):
             items.map { String(repeating: "  ", count: $0.level) + "• " + String($0.content.characters) }
                 .joined(separator: "\n")
-        case .htmlVisual(_, let title):
-            title
         case .images(let images):
             images.map(\.alt).joined(separator: "\n")
         case .codeBlock(_, let code, _):

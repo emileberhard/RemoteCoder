@@ -940,10 +940,9 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         case .viewedMedia(let media):
             ViewedMediaRow(media: media)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        case .publishedVisual(let visual):
-            HTMLVisualInline(url: visual.publication.reference.url, title: visual.publication.title)
+        case .visual(let visual):
+            VisualTranscriptRow(row: visual)
                 .environment(\.transcriptBlockIndex, 0)
-                .environment(\.htmlVisualTurnID, visual.turnID)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .compaction(let marker):
             #if os(macOS)
@@ -1497,7 +1496,7 @@ struct TranscriptRow: Identifiable, Equatable {
 
     var isReadingTarget: Bool {
         switch kind {
-        case .activity, .content(.activity), .content(.message), .content(.question), .content(.compaction), .content(.publishedVisual): true
+        case .activity, .content(.activity), .content(.message), .content(.question), .content(.compaction), .content(.visual): true
         default: false
         }
     }

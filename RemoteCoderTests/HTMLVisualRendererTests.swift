@@ -1283,8 +1283,8 @@ struct HTMLVisualRendererTests {
                 preparation: HTMLVisualPreparation(renderer: fixture.renderer))
             let message = ChatMessage(role: .codex, text: "![Compact visual](\(fixture.url.absoluteString))")
             let items = published
-                ? [ChatStreamItem.publishedVisual(PublishedVisual(itemID: "publication", turnID: nil,
-                    publication: HTMLVisualPublication(reference: fixture.reference, title: "Compact visual")))]
+                ? [ChatStreamItem.visual(VisualRow(visual: VisualID(conversation: ConversationAddress(hostID: hostID, threadID: "compact-visual"),
+                    title: "Compact visual"), version: VisualVersion(reference: fixture.reference, itemID: "publication", turnID: "turn"), placement: .latest))]
                 : [ChatStreamItem.message(message)]
             let conversationID = UUID()
             let snapshot = ConversationSnapshot(conversationID: conversationID, ownerID: conversationID,
@@ -1669,7 +1669,7 @@ private final class RendererLifecycleFixture {
         let identity = ObjectIdentifier(instance)
         tasks[identity] = Task { [renderer, reference, key, weak self] in
             await renderer.run(instance, reference: reference, key: key, document: document,
-                replies: .detached(sent: nil), open: { _ in Issue.record("Renderer fixture must not open links") },
+                channel: nil, open: { _ in Issue.record("Renderer fixture must not open links") },
                 onPinChange: { [weak self] active in self?.pins[identity, default: []].append(active) })
         }
     }

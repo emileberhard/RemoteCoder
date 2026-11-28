@@ -12,18 +12,10 @@ struct StreamingRenderingTests {
                                       highlighting: &highlighting)
     }
 
-    @Test func htmlVisualsHaveTheirOwnStableBlockAcrossStreamingChunks() throws {
-        let digest = String(repeating: "a", count: 64)
-        let source = "The key result.\n![Comparison](rc-visual:" + digest + ")\nThe reply continues."
+    @Test func legacyVisualEmbedsDisappearAcrossStreamingChunks() throws {
+        let source = "The key result.\n![Comparison](rc-visual:" + String(repeating: "a", count: 64) + ")\nThe reply continues."
         let final = render(source, streaming: false)
-        #expect(final.containsHTMLVisual)
-        #expect(final.blocks.count == 3)
-        guard case .htmlVisual(let url, let title) = final.blocks[1].content else {
-            Issue.record("Expected an HTML visual block"); return
-        }
-        #expect(url.absoluteString == "rc-visual:" + digest)
-        #expect(title == "Comparison")
-        #expect(final.plainText == "The key result.\n\nComparison\n\nThe reply continues.")
+        #expect(final.plainText == "The key result.\n\nThe reply continues.")
         var previous: RenderedMessage?
         var partial = ""
         for character in source {
@@ -31,15 +23,12 @@ struct StreamingRenderingTests {
             previous = render(partial, previous: previous)
         }
         let streamed = render(source, previous: previous, streaming: false)
-        #expect(streamed.containsHTMLVisual)
         #expect(Self.shape(streamed.blocks) == Self.shape(final.blocks))
-        let extended = render(source + " More detail.", previous: streamed)
-        #expect(streamed.blocks[1] == extended.blocks[1])
-        let code = render("```markdown\n![Comparison](rc-visual:" + digest + ")\n```", streaming: false)
-        #expect(!code.containsHTMLVisual)
-        guard case .codeBlock = code.blocks[0].content else {
+        let code = render("\`\`\`markdown\n" + source + "\n\`\`\`", streaming: false)
+        guard case .codeBlock = try #require(code.blocks.first).content else {
             Issue.record("A code sample must remain copyable code"); return
         }
+        #expect(code.plainText == source)
     }
 
     @Test func headingReservesItsKindBeforeTextArrives() throws {
@@ -214,19 +203,6 @@ struct StreamingRenderingTests {
         let prose = try #require(blocks[2].inlines.first)
         #expect(String(prose.characters) == "See Chart here")
         #expect(prose.runs.contains { $0.link == chart && String(prose[$0.range].characters) == "Chart" })
-    }
-
-    @Test(arguments: [("Chart", true), ("a[b", false), ("a[b]", true), ("a|b", true)], [false, true])
-    func visualPlacementMatchesRenderedImages(label: (String, Bool), afterTable: Bool) throws {
-        let digest = String(repeating: "a", count: 64)
-        let embed = "![\(label.0)](rc-visual:\(digest))"
-        let source = (afterTable ? "| Column |\n| --- |\n" : "") + embed
-        let rendered = render(source, streaming: false).blocks.compactMap { block -> HTMLVisualReference? in
-            guard case .htmlVisual(let url, _) = block.content else { return nil }
-            return HTMLVisualReference(url: url)
-        }
-        #expect(rendered == HTMLVisualReference.standaloneReferences(inMarkdown: source))
-        #expect(rendered.count == (label.1 ? 1 : 0))
     }
 
     @Test(arguments: ["\n", "\r\n", "\r", "\u{2028}"])
@@ -577,7 +553,6 @@ struct StreamingRenderingTests {
             case .mermaid(let source, let isComplete): "mermaid \(isComplete) \(source)"
             case .table(let headers, let alignments, let rows, let counts):
                 "table \(headers.count) \(alignments) \(rows.map(\.count)) \(counts)"
-            case .htmlVisual(let url, let title): "visual \(url) \(title)"
             case .images(let images): "images \(images.map(\.url))"
             case .paragraph: "paragraph"
             case .quote: "quote"

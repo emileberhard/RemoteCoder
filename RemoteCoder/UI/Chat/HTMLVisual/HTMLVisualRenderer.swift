@@ -31,7 +31,7 @@ final class HTMLVisualSnapshot {
 @Observable
 @MainActor
 final class HTMLVisualInstance: Identifiable {
-    enum Surface: String { case inline, expanded }
+    enum Surface: String { case inline, viewer }
     struct AdmissionDemand: Equatable {
         let active: Bool
         let rowVisible: Bool
@@ -68,14 +68,15 @@ final class HTMLVisualInstance: Identifiable {
     @ObservationIgnored var onCaptureFinished: () -> Void = {}
     @ObservationIgnored var captureAllowed = false
     @ObservationIgnored var onPinChange: (Bool) -> Void = { _ in }
-    @ObservationIgnored var replies: HTMLVisualReplyChannel?
+    @ObservationIgnored var channel: VisualPageChannel?
+    @ObservationIgnored var dialogs: HTMLVisualDialogs?
     @ObservationIgnored var admissionDemand: AdmissionDemand?
     @ObservationIgnored var activity: HTMLVisualPageActivity?
 
     var rowVisible: Bool { admissionDemand?.rowVisible == true }
     var occurrenceVisible: Bool? { admissionDemand?.occurrenceVisible }
 
-    var pinned: Bool { interacting || surface == .expanded }
+    var pinned: Bool { interacting || surface == .viewer }
 
     init(surface: Surface) {
         self.surface = surface
@@ -444,7 +445,7 @@ final class HTMLVisualRenderer {
 
     func run(_ instance: HTMLVisualInstance, reference: HTMLVisualReference, key: HTMLVisualLayoutKey,
              document: @escaping @MainActor () async throws -> String,
-             replies: HTMLVisualReplyChannel,
+             channel: VisualPageChannel?, dialogs: HTMLVisualDialogs? = nil,
              open: @escaping @MainActor (HTMLVisualOpenRequest) -> Void,
              onPinChange: @escaping @MainActor (Bool) -> Void) async {
         instance.operationGeneration += 1
@@ -456,7 +457,7 @@ final class HTMLVisualRenderer {
         guard !Task.isCancelled, instance.operationGeneration == generation else { return }
         let operation = Task {
             await performRun(instance, reference: reference, key: key, document: document,
-                             replies: replies, open: open, onPinChange: onPinChange)
+                             channel: channel, dialogs: dialogs, open: open, onPinChange: onPinChange)
         }
         instance.operation = operation
         await withTaskCancellationHandler { await operation.value } onCancel: { operation.cancel() }
@@ -465,13 +466,14 @@ final class HTMLVisualRenderer {
 
     private func performRun(_ instance: HTMLVisualInstance, reference: HTMLVisualReference, key: HTMLVisualLayoutKey,
                             document: @escaping @MainActor () async throws -> String,
-                            replies: HTMLVisualReplyChannel,
+                            channel: VisualPageChannel?, dialogs: HTMLVisualDialogs? = nil,
                             open: @escaping @MainActor (HTMLVisualOpenRequest) -> Void,
                             onPinChange: @escaping @MainActor (Bool) -> Void) async {
         let key = instance.key ?? key
         guard key.digest == reference.digest else { return }
         instance.onPinChange = onPinChange
-        instance.replies = replies
+        instance.channel = channel
+        instance.dialogs = dialogs
         let id = UUID()
         instance.requestID = id
         instance.pendingHeight = nil
@@ -480,7 +482,7 @@ final class HTMLVisualRenderer {
         instance.height = instance.snapshot?.height ?? 180
         instance.status = .waiting
         let kind: HTMLVisualPageAdmission.Kind = instance.preparing ? .preparation
-            : instance.userSelected || instance.surface == .expanded ? .selected : .automatic
+            : instance.userSelected || instance.surface == .viewer ? .selected : .automatic
         do {
             try await acquire(id, kind: kind)
             try Task.checkCancellation()
@@ -530,7 +532,9 @@ final class HTMLVisualRenderer {
             if instance.failure == nil { instance.status = .suspended }
             instance.onPinChange(instance.pinned)
             instance.onPinChange = { _ in }
-            instance.replies = nil
+            instance.channel = nil
+            instance.dialogs?.cancel()
+            instance.dialogs = nil
             instance.activity = nil
         }
         release(id)
@@ -544,12 +548,6 @@ final class HTMLVisualRenderer {
         instance.capturedImage = nil
         instance.snapshot = snapshot(for: key)
         refresh(instance)
-    }
-
-    func refreshSent(_ instance: HTMLVisualInstance) {
-        guard let page = instance.page, let replies = instance.replies else { return }
-        let sent = replies.sent()
-        Task { try? await HTMLVisualWebContent.update(page, sent: sent) }
     }
 
     func beginResize(_ instance: HTMLVisualInstance) {
@@ -570,7 +568,7 @@ final class HTMLVisualRenderer {
             do {
                 while let next = instance.key, instance.page === page {
                     let revision = instance.revision
-                    try await HTMLVisualWebContent.apply(page, theme: next.theme, scrolling: instance.surface == .expanded)
+                    try await HTMLVisualWebContent.apply(page, theme: next.theme, scrolling: instance.surface == .viewer)
                     try Task.checkCancellation()
                     guard instance.page === page else { return }
                     if instance.revision == revision {
@@ -661,14 +659,9 @@ final class HTMLVisualRenderer {
         defer { signposter.endInterval("HTMLVisualPageStartup", interval) }
         let html = try await document()
         try Task.checkCancellation()
-        guard let key = instance.key, let replies = instance.replies else { throw CancellationError() }
+        guard let key = instance.key else { throw CancellationError() }
         let page = try await webContent.make(reference: reference, theme: key.theme,
-            replies: HTMLVisualReplyChannel(sent: replies.sent, send: { [weak instance] text in
-                guard let instance, instance.requestID == requestID, instance.page != nil else {
-                    throw HTMLVisualReplyChannel.Unavailable()
-                }
-                try await replies.send(text)
-            }),
+            channel: instance.channel, dialogs: instance.dialogs,
             onEvent: { [weak self, weak instance] event in
                 guard let self, let instance, instance.requestID == requestID, instance.page != nil else { return }
                 switch event {
@@ -693,14 +686,13 @@ final class HTMLVisualRenderer {
         instance.page = page
         do {
             try await HTMLVisualWebContent.load(page, html: html, reference: reference)
-            try await HTMLVisualWebContent.update(page, sent: replies.sent())
         } catch {
             page.stopLoading()
             throw error
         }
         try Task.checkCancellation()
         while let latest = instance.key {
-            try await HTMLVisualWebContent.apply(page, theme: latest.theme, scrolling: instance.surface == .expanded)
+            try await HTMLVisualWebContent.apply(page, theme: latest.theme, scrolling: instance.surface == .viewer)
             if !instance.preparing { try await HTMLVisualWebContent.awaitPaint(page) }
             try Task.checkCancellation()
             if instance.key == latest { break }

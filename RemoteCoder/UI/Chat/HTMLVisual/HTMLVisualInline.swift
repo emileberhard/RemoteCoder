@@ -33,9 +33,12 @@ struct HTMLVisualInline: View {
     #endif
     let url: URL
     let title: String
+    var row: VisualRow? = nil
+    @Environment(\.visualScreen) private var screen
+    @State private var surface = UUID()
+    @State private var issues = VisualPageIssues()
+    @State private var dialogs = HTMLVisualDialogs()
     @Environment(\.htmlVisualSource) private var source
-    @Environment(\.htmlVisualReplies) private var replies
-    @Environment(\.htmlVisualTurnID) private var turnID
     @Environment(\.htmlVisualTheme) private var theme
     @Environment(\.htmlVisualCaptureAllowed) private var captureAllowed
     @Environment(\.htmlVisualSnapshotsOnly) private var snapshotsOnly
@@ -57,36 +60,13 @@ struct HTMLVisualInline: View {
     @State private var occurrenceVisible = false
     #endif
     @State private var inlineAnchor = HTMLVisualFrameAnchor()
-    @State private var expandedAnchor = HTMLVisualFrameAnchor()
-    @State private var expandedScope = UUID()
     @State private var width: CGFloat = 360
     @State private var layoutWidth: Int?
     @State private var pendingWidth: Int?
     @State private var presented = PresentedRaster()
     @State private var retry = 0
-    @State private var expansionRetry = 0
     @State private var inlineSnapshot: HTMLVisualSnapshot?
-    @State private var presentation: Presentation = .inline
-    private var expansion: HTMLVisualInstance? {
-        switch presentation {
-        case .inline: nil
-        case .expanded(let expansion), .dismissing(let expansion): expansion
-        }
-    }
-    private var presentedExpansion: Binding<HTMLVisualInstance?> {
-        Binding(get: {
-            if case .expanded(let expansion) = presentation { return expansion }
-            return nil
-        }, set: { value in
-            if value == nil, case .expanded(let expansion) = presentation { presentation = .dismissing(expansion) }
-        })
-    }
-
     private var reference: HTMLVisualReference? { HTMLVisualReference(url: url) }
-    private var replyKey: HTMLVisualReplyKey? {
-        guard let turnID, let reference else { return nil }
-        return HTMLVisualReplyKey(turnID: turnID, digest: reference.digest)
-    }
     private var visible: Bool { surfaceVisibility.isVisible }
     private var key: HTMLVisualLayoutKey? {
         guard let reference, let theme, let width = layoutWidth ?? source?.preparation.layoutContext.width else { return nil }
@@ -223,16 +203,18 @@ struct HTMLVisualInline: View {
                     .accessibilityLabel("Interact with \(title)")
                 }
             }
-            if measuredHeight > inlineHeight {
-                Button("Expand") {
-                    if case .inline = presentation { presentation = .expanded(HTMLVisualInstance(surface: .expanded)) }
+            if let row, let screen {
+                VisualCaption(row: row, issues: issues, screen: screen) {
+                    if let page = instance.page {
+                        do { try await HTMLVisualWebContent.flushPendingSave(on: page) }
+                        catch { screen.present(.conversation(error.localizedDescription)); return }
+                    }
+                    guard screen.openAddress == row.visual.conversation else { return }
+                    screen.viewer.open(row)
                 }
-                .scaledFont(.caption)
-                .appButtonFeedback()
-                .frame(minHeight: ControlMetrics.minimumTarget * interfaceScale)
-                .accessibilityLabel("Expand \(title)")
             }
         }
+        .visualZoomSource(row?.rowID)
         #if os(iOS)
         .modifier(HTMLVisualOccurrenceVisibility(isVisible: $occurrenceVisible))
         #endif
@@ -314,11 +296,6 @@ struct HTMLVisualInline: View {
             guard let value else { return }
             inlineSnapshot = source?.renderer.snapshot(for: value)
             source?.renderer.update(instance, key: value)
-            if let expansion { source?.renderer.update(expansion, key: value) }
-        }
-        .onChange(of: replies?.sent(for: replyKey)) { _, _ in
-            source?.renderer.refreshSent(instance)
-            if let expansion { source?.renderer.refreshSent(expansion) }
         }
         .onChange(of: instance.snapshot.map(ObjectIdentifier.init)) { _, _ in
             if instance.key == key { inlineSnapshot = instance.snapshot }
@@ -331,7 +308,12 @@ struct HTMLVisualInline: View {
             let index = blockIndex
             await source.renderer.run(instance, reference: reference, key: key,
                 document: { try await source.documents.document(reference) },
-                replies: replies?.channel(for: replyKey) ?? .detached(sent: nil),
+                channel: row.flatMap { row in
+                    let issues = issues
+                    return screen?.pageChannel(for: row.visual, version: row.version, surface: surface) { event in
+                        if case .error(let message) = event { issues.record(message, row: row) }
+                    }
+                }, dialogs: dialogs,
                 open: { [inlineAnchor, files, openURL] in
                     Self.open($0, files: files, openURL: openURL, anchor: inlineAnchor, scope: nil)
                 },
@@ -339,55 +321,19 @@ struct HTMLVisualInline: View {
                     if let index { presentation?.setPinned(pinned, for: .htmlVisual(index)) }
                 })
         }
-        .task(id: ExpansionIdentity(expansion: expansion.map(ObjectIdentifier.init), active: visible && scenePhase == .active,
-            retry: expansionRetry)) {
-            guard visible, scenePhase == .active, let expansion, let reference, let key, let source else { return }
-            await source.renderer.run(expansion, reference: reference, key: key,
-                document: { try await source.documents.document(reference) },
-                replies: replies?.channel(for: replyKey) ?? .detached(sent: nil),
-                open: { [expandedAnchor, expandedScope, files, openURL] request in
-                    if case .link(let url) = request, RemoteCoderDeepLinks.conversation(from: url) != nil {
-                        presentation = .dismissing(expansion)
-                    }
-                    Self.open(request, files: files, openURL: openURL, anchor: expandedAnchor, scope: expandedScope)
-                },
-                onPinChange: { _ in })
+        .task(id: instance.page.map(ObjectIdentifier.init)) {
+            guard let screen, let row, let page = instance.page else { return }
+            for await state in await screen.target.visualStates.updates(for: row.visual, to: surface) {
+                guard !Task.isCancelled else { return }
+                await HTMLVisualWebContent.deliverState(json: state.json, to: page)
+            }
         }
-        .onChange(of: expansion != nil) { _, expanded in
-            if let blockIndex { rowPresentation?.setPinned(expanded, for: .htmlVisualExpansion(blockIndex)) }
-        }
+        .modifier(VisualDialogPresentation(dialogs: dialogs))
         .onDisappear {
-            if expansion == nil, let blockIndex { rowPresentation?.setPinned(false, for: .htmlVisual(blockIndex)) }
-        }
-        .sheet(item: presentedExpansion, onDismiss: {
-            if case .dismissing = presentation { presentation = .inline }
-        }) { expansion in
-            expanded(expansion).modifier(HostFileNestedPresentation(opener: files?.fileOpener, scope: expandedScope))
-                .chatPresentationDiagnostics("sheet-html")
+            if let blockIndex { rowPresentation?.setPinned(false, for: .htmlVisual(blockIndex)) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("html-visual")
-    }
-
-    private func expanded(_ expansion: HTMLVisualInstance) -> some View {
-        NavigationStack {
-            Group {
-                if let page = expansion.page {
-                    web(page, anchor: expandedAnchor).opacity(expansion.status == .live ? 1 : 0)
-                } else { placeholder(for: expansion) { expansionRetry += 1 } }
-            }
-            .navigationTitle(title)
-            .inlineNavigationTitle()
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done", systemImage: "xmark") { presentation = .dismissing(expansion) }
-                        .labelStyle(.iconOnly).appIconButtonFeedback()
-                }
-            }
-        }
-        #if os(macOS)
-        .frame(minWidth: 640 * interfaceScale, minHeight: 480 * interfaceScale)
-        #endif
     }
 
     private func web(_ page: WebPage, anchor: HTMLVisualFrameAnchor) -> some View {
@@ -400,7 +346,7 @@ struct HTMLVisualInline: View {
             .htmlVisualFrameAnchor(anchor)
     }
 
-    private static func open(_ request: HTMLVisualOpenRequest, files: ChatImageSource?, openURL: OpenURLAction,
+    static func open(_ request: HTMLVisualOpenRequest, files: ChatImageSource?, openURL: OpenURLAction,
                              anchor: HTMLVisualFrameAnchor, scope: UUID?) {
         switch request {
         case .link(let url):
@@ -479,18 +425,6 @@ struct HTMLVisualInline: View {
     private struct PrefetchIdentity: Equatable {
         let url: URL
         let source: ObjectIdentifier?
-    }
-
-    private struct ExpansionIdentity: Equatable {
-        let expansion: ObjectIdentifier?
-        let active: Bool
-        let retry: Int
-    }
-
-    private enum Presentation {
-        case inline
-        case expanded(HTMLVisualInstance)
-        case dismissing(HTMLVisualInstance)
     }
 
     private struct Identity: Equatable {

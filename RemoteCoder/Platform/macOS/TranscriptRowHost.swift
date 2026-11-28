@@ -20,7 +20,7 @@ struct TranscriptHostEnvironment: Equatable {
     let isEnabled: Bool
     let imageSource: ChatImageSource?
     let htmlVisualSource: HTMLVisualSource?
-    let htmlVisualReplies: ObjectIdentifier?
+    let visualScreen: ObjectIdentifier?
     let htmlVisualTheme: HTMLVisualTheme?
     let htmlVisualCaptureAllowed: Bool
     let htmlVisualSnapshotsOnly: Bool
@@ -46,7 +46,7 @@ struct TranscriptHostEnvironment: Equatable {
         isEnabled = environment.isEnabled
         imageSource = environment.chatImageSource
         htmlVisualSource = environment.htmlVisualSource
-        htmlVisualReplies = environment.htmlVisualReplies.map(ObjectIdentifier.init)
+        visualScreen = environment.visualScreen.map(ObjectIdentifier.init)
         htmlVisualTheme = environment.htmlVisualTheme
         htmlVisualCaptureAllowed = environment.htmlVisualCaptureAllowed
         htmlVisualSnapshotsOnly = environment.htmlVisualSnapshotsOnly
@@ -74,41 +74,25 @@ final class TranscriptLogicalRow {
     let presentation: TranscriptRowPresentation
     var height: CGFloat
 
-    init(inputs: TranscriptRowInputs, presentations: TranscriptRowPresentations, rendered: RenderedMessage?,
-         width: CGFloat, scale: CGFloat, htmlVisualTheme: HTMLVisualTheme?, htmlVisualRenderer: HTMLVisualRenderer?) {
+    init(inputs: TranscriptRowInputs, presentations: TranscriptRowPresentations, width: CGFloat, scale: CGFloat, htmlVisualTheme: HTMLVisualTheme?, htmlVisualRenderer: HTMLVisualRenderer?) {
         self.inputs = inputs
         presentation = TranscriptRowPresentation(store: presentations, rowID: inputs.row.id)
         if let message = inputs.row.message {
             let charactersPerLine = max(24, width / (7 * scale))
             height = min(1_600 * scale, max(48 * scale,
                 ceil(CGFloat(message.text.utf8.count) / charactersPerLine) * 18 * scale + 32 * scale))
-            if let rendered {
-                var visualBytes = 0
-                var visualHeight: CGFloat = 0
-                for block in rendered.blocks {
-                    guard case .htmlVisual(let url, let title) = block.content,
-                          let reference = HTMLVisualReference(url: url), let htmlVisualTheme else { continue }
-                    let key = HTMLVisualLayoutKey(digest: reference.digest, width: max(1, Int(width.rounded())), theme: htmlVisualTheme)
-                    visualBytes += url.absoluteString.utf8.count + title.utf8.count + 6
-                    visualHeight += min(HTMLVisualInlineHeight.limit(interfaceScale: scale), CGFloat(htmlVisualRenderer?.height(for: key) ?? 180))
-                        + MarkdownBlockView.spacing * scale
-                }
-                if visualHeight > 0 {
-                    let textLines = ceil(CGFloat(max(0, message.text.utf8.count - visualBytes)) / charactersPerLine)
-                    height = max(32 * scale, textLines * 18 * scale + 32 * scale) + visualHeight
-                }
-            }
             height += CGFloat(message.attachments.count) * (ComposerMetrics.attachmentTileHeight * scale + 12)
         } else {
             switch inputs.row.kind {
             case .activity, .content(.activity): height = 56 * scale
             case .content(.question): height = 260 * scale
             case .content(.viewedMedia): height = 240 * scale
-            case .content(.publishedVisual(let visual)):
-                if let htmlVisualTheme {
-                    let key = HTMLVisualLayoutKey(digest: visual.publication.reference.digest,
+            case .content(.visual(let visual)):
+                if visual.placement == .earlier { height = 30 * scale }
+                else if let htmlVisualTheme {
+                    let key = HTMLVisualLayoutKey(digest: visual.version.reference.digest,
                         width: max(1, Int(width.rounded())), theme: htmlVisualTheme)
-                    height = min(HTMLVisualInlineHeight.limit(interfaceScale: scale), CGFloat(htmlVisualRenderer?.height(for: key) ?? 180))
+                    height = min(HTMLVisualInlineHeight.limit(interfaceScale: scale), CGFloat(htmlVisualRenderer?.height(for: key) ?? 180)) + 28 * scale
                 } else { height = 180 }
             default: height = 40 * scale
             }

@@ -46,12 +46,7 @@ struct ChatBubble: View {
         #endif
         messageView
             .transcriptPerfFeature("contextMenu") { view in
-                let menu = ChatBubbleContextMenu(owner: menuOwner)
-                if renderedMessages[message.id]?.containsHTMLVisual == true {
-                    view.environment(\.chatBubbleMenuOwner, menuOwner)
-                } else {
-                    view.modifier(menu)
-                }
+                view.modifier(ChatBubbleContextMenu(owner: menuOwner))
             }
     }
 }
@@ -104,7 +99,6 @@ private extension ChatBubble {
             } else if message.role == .codex {
                 PreparedAssistantContent(messageID: message.id, renderedMessages: renderedMessages)
                     .equatable()
-                    .environment(\.htmlVisualTurnID, message.canonicalTurnID)
             } else {
                 userContent
             }
@@ -250,7 +244,6 @@ private struct PreparedMessageText: View {
 }
 
 extension EnvironmentValues {
-    @Entry var chatBubbleMenuOwner: ChatBubbleMenuOwner?
 }
 
 @MainActor
@@ -300,7 +293,6 @@ struct ChatBubbleContextMenu: ViewModifier {
             ChatBubbleOwnedPreview(owner: owner)
                 .environment(themeStore)
                 .environment(\.transcriptRowPresentation, nil)
-                .environment(\.chatBubbleMenuOwner, nil)
         }
     }
 }
@@ -394,11 +386,7 @@ private struct ChatBubbleContextPreview: View {
             if let inline {
                 Text(inline.contextPreview).lineLimit(8)
             } else if let rendered = renderedMessages[messageID] {
-                if rendered.containsHTMLVisual {
-                    Text(rendered.plainText).lineLimit(8)
-                } else {
-                    MarkdownBlocksView(blocks: Array(rendered.blocks.prefix(4)), reveal: .settled)
-                }
+                MarkdownBlocksView(blocks: Array(rendered.blocks.prefix(4)), reveal: .settled)
             } else {
                 Text(text).lineLimit(8)
             }

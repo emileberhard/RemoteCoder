@@ -63,7 +63,7 @@ struct ConversationTranscriptView: View {
         .environment(\.chatImageSource, ChatImageSource(screen: screen))
             .environment(\.htmlVisualSource, HTMLVisualSource(hostID: screen.hostID, documents: screen.htmlVisualDocuments,
                 renderer: screen.htmlVisualRenderer, preparation: screen.htmlVisualPreparation))
-            .environment(\.htmlVisualReplies, screen.htmlVisualReplies)
+            .environment(\.visualScreen, screen)
         .onChange(of: ObjectIdentifier(screen)) { [screen, workspace] _, _ in
             openURLAction = Self.makeOpenURLAction(screen: screen, workspace: workspace)
             agentOpener.hostID = screen.hostID

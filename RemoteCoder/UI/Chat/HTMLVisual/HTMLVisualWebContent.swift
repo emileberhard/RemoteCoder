@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import WebKit
 
 enum HTMLVisualEvent {
@@ -12,16 +13,33 @@ enum HTMLVisualOpenRequest {
     case embedded(EmbeddedFileRequest, frame: CGRect)
 }
 
-struct HTMLVisualReplyChannel {
-    let sent: @MainActor () -> [String]?
-    let send: @MainActor (String) async throws -> Void
+struct VisualCommand: Sendable {
+    let argv: [String]
+    let cwd: String?
+    let timeout: Duration
+}
 
-    static func detached(sent: [String]?) -> Self {
-        Self(sent: { sent }, send: { _ in throw Unavailable() })
-    }
+struct VisualCommandResult: Sendable {
+    let exitCode: Int
+    let stdout: String
+    let stderr: String
+}
+
+enum VisualPageReport: Sendable {
+    case error(String)
+    case pin(label: String, selector: String)
+    case unpin(Int)
+}
+
+struct VisualPageChannel {
+    let send: @MainActor (String) async throws -> Void
+    let load: @MainActor () async throws -> String?
+    let save: @MainActor (String) async throws -> Void
+    let run: @MainActor (VisualCommand) async throws -> VisualCommandResult
+    let report: @MainActor (VisualPageReport) -> Void
 
     struct Unavailable: LocalizedError {
-        var errorDescription: String? { "This visual can't send messages here." }
+        var errorDescription: String? { "Visual page API is unavailable here." }
     }
 }
 
@@ -29,7 +47,7 @@ struct HTMLVisualReplyChannel {
 final class HTMLVisualWebContent {
     private let websiteDataStore = WKWebsiteDataStore.nonPersistent()
 
-    func make(reference: HTMLVisualReference, theme: HTMLVisualTheme, replies: HTMLVisualReplyChannel,
+    func make(reference: HTMLVisualReference, theme: HTMLVisualTheme, channel: VisualPageChannel?, dialogs: HTMLVisualDialogs? = nil,
               onEvent: @escaping @MainActor (HTMLVisualEvent) -> Void,
               open: @escaping @MainActor (HTMLVisualOpenRequest) -> Void,
               onRegistration: (WKUserContentController) -> Void = { _ in }) async throws -> WebPage {
@@ -42,29 +60,36 @@ final class HTMLVisualWebContent {
         let origin = try Self.baseURL(for: reference)
         var configuration = WebPage.Configuration()
         configuration.websiteDataStore = websiteDataStore
-        configuration.deviceSensorAuthorization = .init(decision: .deny)
+        configuration.deviceSensorAuthorization = .init { permission, frame, _ in
+            switch permission {
+            case .deviceOrientationAndMotion: frame.isMainFrame ? .grant : .prompt
+            case .mediaCapture: .deny
+            @unknown default: .prompt
+            }
+        }
         configuration.allowsAirPlayForMediaPlayback = false
         #if os(iOS)
         configuration.mediaPlaybackBehavior = .allowsInlinePlayback
         #endif
         let controller = configuration.userContentController
-        let bridge = HTMLVisualBridge(origin: origin, onEvent: onEvent, open: open, send: replies.send)
+        let bridge = HTMLVisualBridge(origin: origin, onEvent: onEvent, open: open, channel: channel)
         controller.addScriptMessageHandler(bridge, contentWorld: .defaultClient, name: "rcVisual")
         onRegistration(controller)
         do {
             let themeScript = try await Self.prepareThemeScript(theme)
-            let replyScript = try Self.replyScript(sent: replies.sent())
             try Task.checkCancellation()
             controller.addUserScript(WKUserScript(source: themeScript,
                 injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
-            controller.addUserScript(WKUserScript(source: replyScript,
+            controller.addUserScript(WKUserScript(source: Self.channelScript,
                 injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
             controller.addUserScript(WKUserScript(source: Self.pageScript,
                 injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
             controller.addUserScript(WKUserScript(source: Self.layoutScript,
                 injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+            let presenter: any WebPage.DialogPresenting
+            if let dialogs { presenter = dialogs } else { presenter = UnpresentedDialogs() }
             return WebPage(configuration: configuration, navigationDecider: HTMLVisualNavigation(origin: origin),
-                           dialogPresenter: HTMLVisualDialogs())
+                           dialogPresenter: presenter)
         } catch {
             controller.removeScriptMessageHandler(forName: "rcVisual", contentWorld: .defaultClient)
             throw error
@@ -148,9 +173,18 @@ final class HTMLVisualWebContent {
             """, arguments: ["variables": variables, "scrolling": scrolling], contentWorld: .defaultClient)
     }
 
-    static func update(_ page: WebPage, sent: [String]?) async throws {
-        try await page.callJavaScript("globalThis.rcVisualSetSent?.(sent)", arguments: ["sent": sent ?? NSNull()],
-                                      contentWorld: .defaultClient)
+    static func deliverState(json: String?, to page: WebPage) async {
+        _ = try? await page.callJavaScript("globalThis.rcDeliverState?.(json)",
+            arguments: ["json": json as Any? ?? NSNull()], contentWorld: .page)
+    }
+
+    static func flushPendingSave(on page: WebPage) async throws {
+        try await page.callJavaScript("await globalThis.rcFlushSave?.()", contentWorld: .page)
+    }
+
+    static func setPointing(_ pointing: Bool, pins: [[String: String]], on page: WebPage) async {
+        _ = try? await page.callJavaScript("globalThis.rcPoint?.(pointing,pins)",
+            arguments: ["pointing": pointing, "pins": pins], contentWorld: .page)
     }
 
     static func awaitPaint(_ page: WebPage) async throws {
@@ -169,73 +203,162 @@ final class HTMLVisualWebContent {
 
     private static let contentSecurityPolicy = "sandbox allow-scripts allow-same-origin allow-forms; default-src * wss: data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'"
 
-    private static func replyScript(sent: [String]?) throws -> String {
-        guard let initial = String(data: try JSONEncoder().encode(sent), encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
-        return """
-            (() => {
-                let sent = \(initial);
-                let gesture = -Infinity, sending = false;
-                const announce = () => document.dispatchEvent(new CustomEvent('rcvisualsent',{detail:JSON.stringify(sent)}));
-                globalThis.rcVisualSetSent = value => { sent = value; announce(); };
-                const activates = {pointerdown: event => event.pointerType === 'mouse', click: () => true,
-                                   keydown: event => event.key !== 'Escape'};
-                for (const [type,counts] of Object.entries(activates))
-                    addEventListener(type,event => { if (event.isTrusted && counts(event)) gesture = performance.now(); },true);
-                document.addEventListener('rcvisualsentrequest',announce);
-                document.addEventListener('rcvisualsend',async event => {
-                    let request;
-                    try { request = JSON.parse(event.detail); } catch { return; }
-                    if (!Number.isSafeInteger(request?.id)) return;
-                    const finish = error => document.dispatchEvent(new CustomEvent('rcvisualsendresult',{detail:JSON.stringify({id:request.id,error})}));
-                    const text = typeof request.text === 'string' ? request.text : '';
-                    if (!text.trim()) return finish('There is nothing to send.');
-                    if (new TextEncoder().encode(text).length > \(HTMLVisualReply.maximumBytes)) return finish('The message is longer than 16 KB.');
-                    if (performance.now() - gesture > 5000) return finish('Sending needs a tap.');
-                    if (sending) return finish('This visual is still sending a message.');
+    private static let channelScript = """
+        (() => {
+            let gesture = -Infinity, sending = false;
+            const activates = {pointerdown: event => event.pointerType === 'mouse', click: () => true,
+                               keydown: event => event.key !== 'Escape'};
+            for (const [type,counts] of Object.entries(activates))
+                addEventListener(type,event => { if (event.isTrusted && counts(event)) gesture = performance.now(); },true);
+
+            document.addEventListener('rcvisualrequest', async event => {
+                let request;
+                try { request = JSON.parse(event.detail); } catch { return; }
+                if (!Number.isSafeInteger(request?.id)) return;
+                const finish = (value,error) => document.dispatchEvent(new CustomEvent('rcvisualresult',
+                    {detail:JSON.stringify({id:request.id,value,error})}));
+                const isSend = request.op === 'send';
+                if (isSend) {
+                    if (performance.now() - gesture > 5000) return finish(null,'Sending needs a tap.');
+                    if (sending) return finish(null,'This visual is still sending a message.');
                     gesture = -Infinity;
                     sending = true;
-                    try { await window.webkit.messageHandlers.rcVisual.postMessage({kind:'send',text}); finish(null); }
-                    catch (error) { finish(String(error?.message ?? error)); }
-                    finally { sending = false; }
-                });
-                announce();
-            })();
-            """
-    }
+                }
+                delete request.id;
+                try { finish(await window.webkit.messageHandlers.rcVisual.postMessage(request),null); }
+                catch (error) { finish(null,String(error?.message ?? error)); }
+                finally { if (isSend) sending = false; }
+            });
+        })();
+        """
 
     private static let pageScript = """
         (() => {
-            let sent = null, sentJSON = 'null', sequence = 0;
+            let sequence = 0, saveTimer, nextSave, activeSave = Promise.resolve(), pointing = false;
             const pending = new Map();
-            document.addEventListener('rcvisualsent',event => {
-                let value;
-                try { value = JSON.parse(event.detail); } catch { return; }
-                if (value !== null && !Array.isArray(value) || event.detail === sentJSON) return;
-                sent = value;
-                sentJSON = event.detail;
-                dispatchEvent(new Event('remotecodersent'));
+            const request = (op, fields = {}) => new Promise((resolve,reject) => {
+                const id = ++sequence;
+                pending.set(id, {resolve,reject});
+                document.dispatchEvent(new CustomEvent('rcvisualrequest',{detail:JSON.stringify({id,op,...fields})}));
             });
-            document.addEventListener('rcvisualsendresult',event => {
+            document.addEventListener('rcvisualresult',event => {
                 let result;
                 try { result = JSON.parse(event.detail); } catch { return; }
-                const settle = pending.get(result?.id);
-                if (!settle) return;
+                const waiter = pending.get(result?.id);
+                if (!waiter) return;
                 pending.delete(result.id);
-                settle(result.error);
+                if (result.error) waiter.reject(new Error(result.error)); else waiter.resolve(result.value);
             });
-            const remotecoder = Object.freeze({
-                send(text) {
-                    if (typeof text !== 'string') return Promise.reject(new TypeError('remotecoder.send takes a string.'));
-                    return new Promise((resolve,reject) => {
-                        const id = ++sequence;
-                        pending.set(id,error => error ? reject(new Error(error)) : resolve());
-                        document.dispatchEvent(new CustomEvent('rcvisualsend',{detail:JSON.stringify({id,text})}));
-                    });
+            const flush = () => {
+                clearTimeout(saveTimer);
+                const save = nextSave;
+                if (!save) return activeSave;
+                nextSave = undefined;
+                const write = activeSave.catch(() => {}).then(() => request('save', {json:save.json}));
+                activeSave = write;
+                write.then(() => save.waiters.forEach(waiter => waiter.resolve()),
+                    error => save.waiters.forEach(waiter => waiter.reject(error)));
+                return write;
+            };
+            const save = value => {
+                let json;
+                try { json = JSON.stringify(value); } catch (error) { return Promise.reject(error); }
+                if (typeof json !== 'string') return Promise.reject(new TypeError('save requires a JSON value.'));
+                if (new TextEncoder().encode(json).length > 262144) return Promise.reject(new Error('Visual state exceeds 256 KiB.'));
+                return new Promise((resolve,reject) => {
+                    if (!nextSave) nextSave = {json,waiters:[]};
+                    nextSave.json = json;
+                    nextSave.waiters.push({resolve,reject});
+                    clearTimeout(saveTimer);
+                    saveTimer = setTimeout(() => flush().catch(() => {}),250);
+                });
+            };
+            let running = 0;
+            Object.defineProperty(window,'remotecoder',{value:Object.freeze({
+                send: text => request('send',{text}),
+                load: async () => { const json = await request('load'); return json === null ? null : JSON.parse(json); },
+                save,
+                async run(argv, options = {}) {
+                    if (running >= 4) throw new Error('This page already has four commands running.');
+                    running++;
+                    try { return await request('run',{argv,cwd:options.cwd,timeoutMs:options.timeoutMs}); } finally { running--; }
                 },
-                get sent() { return sent && [...sent]; }
+                sent: null
+            })});
+            globalThis.rcFlushSave = flush;
+            globalThis.rcDeliverState = json => dispatchEvent(new CustomEvent('remotecoderstate',
+                {detail:json === null ? null : JSON.parse(json)}));
+            addEventListener('pagehide', () => flush().catch(() => {}));
+            document.addEventListener('visibilitychange', () => { if (document.hidden) flush().catch(() => {}); });
+            const report = (op, fields) => request(op,fields).catch(() => {});
+            addEventListener('error', event => {
+                if (event.message) report('error',{message:String(event.message).slice(0,500)});
             });
-            Object.defineProperty(window,'remotecoder',{value:remotecoder});
-            document.dispatchEvent(new Event('rcvisualsentrequest'));
+            addEventListener('unhandledrejection', event => report('error',{message:String(event.reason).slice(0,500)}));
+
+            const selector = element => {
+                const parts = [];
+                for (let node = element; node && node !== document.documentElement; node = node.parentElement) {
+                    const name = CSS.escape(node.localName);
+                    if (node.id) { parts.unshift('#' + CSS.escape(node.id)); break; }
+                    const siblings = [...(node.parentElement?.children ?? [])].filter(sibling => sibling.localName === node.localName);
+                    parts.unshift(name + (siblings.length > 1 ? ':nth-of-type(' + (siblings.indexOf(node)+1) + ')' : ''));
+                }
+                return parts.join(' > ');
+            };
+            let layer, dim;
+            const anchors = new Map();
+            const placed = new WeakMap();
+            globalThis.rcPoint = (enabled,pins) => {
+                pointing = enabled;
+                if (!layer) {
+                    if (!pointing && !pins.length) return;
+                    layer = document.createElement('div');
+                    layer.style.cssText='position:absolute;inset:0;pointer-events:none;z-index:2147483647';
+                    dim = document.createElement('div');
+                    dim.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.08);pointer-events:none;z-index:2147483646';
+                    document.body.append(dim,layer);
+                }
+                dim.hidden = !pointing;
+                layer.replaceChildren();
+                for (const [index,pin] of pins.entries()) {
+                    let target;
+                    try { target = document.querySelector(pin.selector); } catch { continue; }
+                    if (!target) continue;
+                    const rect = target.getBoundingClientRect();
+                    const anchor = anchors.get(pin.selector);
+                    const x = rect.left + rect.width * (anchor?.x ?? 0.85);
+                    const y = rect.top + rect.height * (anchor?.y ?? 0.15);
+                    const marker = document.createElement('button');
+                    marker.type = 'button';
+                    marker.textContent = index + 1;
+                    marker.setAttribute('aria-label','Pin '+(index+1)+', '+pin.label);
+                    marker.style.cssText='position:absolute;pointer-events:auto;border:0;border-radius:50%;width:26px;height:26px;transform:translate(-50%,-50%);color:white;background:var(--rc-accent);padding:0';
+                    marker.style.left = (x + scrollX) + 'px';
+                    marker.style.top = (y + scrollY) + 'px';
+                    placed.set(marker,index+1);
+                    layer.append(marker);
+                    if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+                        marker.animate([{scale:0.7,opacity:0},{scale:1,opacity:1}],{duration:160});
+                }
+                anchors.clear();
+            };
+            addEventListener('click', event => {
+                if (!event.isTrusted || !(event.target instanceof Element)) return;
+                const n = placed.get(event.target);
+                if (!pointing && !n) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                if (n) { report('unpin',{n}); return; }
+                const element = event.target;
+                const path = selector(element);
+                if (!path) return;
+                const label = element.closest('[data-rc-label]')?.getAttribute('data-rc-label')
+                    || element.closest('[aria-label]')?.getAttribute('aria-label') || element.textContent.trim() || element.localName;
+                const rect = element.getBoundingClientRect();
+                if (rect.width && rect.height) anchors.set(path,{x:(event.clientX-rect.left)/rect.width,y:(event.clientY-rect.top)/rect.height});
+                report('pin',{label:[...label].slice(0,80).join(''),selector:path});
+            },true);
         })();
         """
 
@@ -334,32 +457,84 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
     private let origin: URL
     private let onEvent: @MainActor (HTMLVisualEvent) -> Void
     private let open: @MainActor (HTMLVisualOpenRequest) -> Void
-    private let send: @MainActor (String) async throws -> Void
+    private let channel: VisualPageChannel?
+    private var running = 0
     private var lastInteraction = false
 
     init(origin: URL, onEvent: @escaping @MainActor (HTMLVisualEvent) -> Void,
          open: @escaping @MainActor (HTMLVisualOpenRequest) -> Void,
-         send: @escaping @MainActor (String) async throws -> Void) {
+         channel: VisualPageChannel?) {
         self.origin = origin
         self.onEvent = onEvent
         self.open = open
-        self.send = send
+        self.channel = channel
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
-        guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.host == origin.host,
-              let value = message.body as? [String: Any], value.count <= 4,
-              let kind = value["kind"] as? String else { return replyHandler(nil, nil) }
-        guard kind == "send" else {
+        guard message.frameInfo.isMainFrame, let url = message.frameInfo.request.url,
+              url.host == origin.host, url.scheme == origin.scheme, url.port == origin.port,
+              let value = message.body as? [String: Any], value.count <= 4 else {
+            return replyHandler(nil, "Unauthorized visual message.")
+        }
+        if let kind = value["kind"] as? String {
             receive(kind, value)
             return replyHandler(nil, nil)
         }
-        guard let text = value["text"] as? String else { return replyHandler(nil, "A visual can send only text.") }
-        Task { [send] in
+        guard let op = value["op"] as? String, let channel else {
+            return replyHandler(nil, VisualPageChannel.Unavailable().localizedDescription)
+        }
+        switch op {
+        case "error":
+            if let message = value["message"] as? String {
+                let bytes = message.utf8
+                var end = bytes.index(bytes.startIndex, offsetBy: min(500, bytes.count))
+                while end.samePosition(in: message.unicodeScalars) == nil { end = bytes.index(before: end) }
+                channel.report(.error(String(decoding: bytes[..<end], as: UTF8.self)))
+            }
+            return replyHandler(nil, nil)
+        case "pin":
+            if let label = value["label"] as? String, let selector = value["selector"] as? String {
+                channel.report(.pin(label: label, selector: selector))
+            }
+            return replyHandler(nil, nil)
+        case "unpin":
+            if let n = value["n"] as? Int { channel.report(.unpin(n)) }
+            return replyHandler(nil, nil)
+        default: break
+        }
+        if op == "run" {
+            guard running < 4 else { return replyHandler(nil, "This page already has four commands running.") }
+            running += 1
+        }
+        Task {
+            defer { if op == "run" { running -= 1 } }
             do {
-                try await send(text)
-                replyHandler(nil, nil)
+                switch op {
+                case "send":
+                    guard let text = value["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          text.utf8.count <= 16 * 1024 else { throw VisualPageChannel.Unavailable() }
+                    try await channel.send(text)
+                    replyHandler(nil, nil)
+                case "load":
+                    replyHandler(try await channel.load() as Any? ?? NSNull(), nil)
+                case "save":
+                    guard let json = value["json"] as? String, json.utf8.count <= 256 * 1024 else {
+                        throw VisualPageChannel.Unavailable()
+                    }
+                    try await channel.save(json)
+                    replyHandler(nil, nil)
+                case "run":
+                    let timeout = value["timeoutMs"] as? Int ?? 120_000
+                    guard let argv = value["argv"] as? [String], let program = argv.first, !program.isEmpty,
+                          timeout > 0, value["cwd"] == nil || value["cwd"] is String else {
+                        throw VisualPageChannel.Unavailable()
+                    }
+                    let result = try await channel.run(VisualCommand(argv: argv, cwd: value["cwd"] as? String,
+                        timeout: .milliseconds(min(timeout, 120_000))))
+                    replyHandler(["exitCode": result.exitCode, "stdout": result.stdout, "stderr": result.stderr], nil)
+                default: throw VisualPageChannel.Unavailable()
+                }
             } catch {
                 replyHandler(nil, error.localizedDescription)
             }
@@ -421,7 +596,64 @@ private final class HTMLVisualNavigation: WebPage.NavigationDeciding {
     }
 }
 
-private struct HTMLVisualDialogs: WebPage.DialogPresenting {
+@Observable @MainActor
+final class HTMLVisualDialogs: WebPage.DialogPresenting {
+    enum Kind { case alert, confirm, prompt, files(multiple: Bool, directories: Bool) }
+
+    struct Request: Identifiable {
+        let id = UUID()
+        let kind: Kind
+        let message: String
+    }
+
+    private(set) var request: Request?
+    var response = ""
+    private var completion: CheckedContinuation<Answer, Never>?
+    private enum Answer { case cancel, accept(String), files([URL]) }
+
+    func accept() { complete(.accept(response)) }
+    func choose(_ urls: [URL]) { complete(.files(urls)) }
+    func cancel() { complete(.cancel) }
+
+    private func complete(_ answer: Answer) {
+        let continuation = completion
+        completion = nil
+        request = nil
+        continuation?.resume(returning: answer)
+    }
+
+    private func present(_ kind: Kind, message: String, response: String = "") async -> Answer {
+        guard request == nil else { return .cancel }
+        self.response = response
+        return await withCheckedContinuation { completion in
+            self.completion = completion
+            request = Request(kind: kind, message: message)
+        }
+    }
+
+    func handleJavaScriptAlert(message: String, initiatedBy frame: WebPage.FrameInfo) async {
+        _ = await present(.alert, message: message)
+    }
+
+    func handleJavaScriptConfirm(message: String, initiatedBy frame: WebPage.FrameInfo) async -> WebPage.JavaScriptConfirmResult {
+        if case .accept = await present(.confirm, message: message) { return .ok }
+        return .cancel
+    }
+
+    func handleJavaScriptPrompt(message: String, defaultText: String?, initiatedBy frame: WebPage.FrameInfo) async -> WebPage.JavaScriptPromptResult {
+        if case .accept(let value) = await present(.prompt, message: message, response: defaultText ?? "") { return .ok(value) }
+        return .cancel
+    }
+
+    func handleFileInputPrompt(parameters: WKOpenPanelParameters, initiatedBy frame: WebPage.FrameInfo) async -> WebPage.FileInputPromptResult {
+        if case .files(let urls) = await present(.files(multiple: parameters.allowsMultipleSelection,
+            directories: parameters.allowsDirectories), message: "") { return .selected(urls) }
+        return .cancel
+    }
+}
+
+
+private struct UnpresentedDialogs: WebPage.DialogPresenting {
     func handleJavaScriptAlert(message: String, initiatedBy frame: WebPage.FrameInfo) async { }
     func handleJavaScriptConfirm(message: String, initiatedBy frame: WebPage.FrameInfo) async -> WebPage.JavaScriptConfirmResult { .cancel }
     func handleJavaScriptPrompt(message: String, defaultText: String?, initiatedBy frame: WebPage.FrameInfo) async -> WebPage.JavaScriptPromptResult { .cancel }

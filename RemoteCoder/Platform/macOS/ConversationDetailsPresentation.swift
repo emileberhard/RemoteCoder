@@ -1,27 +1,35 @@
 #if os(macOS)
 import SwiftUI
 
+enum ConversationInspectorContent: String {
+    case details, changeReview, visual
+}
+
 struct ConversationDetailsPresentation: ViewModifier {
     let workspace: ChatWorkspaceModel
     let screen: ChatScreenModel
-    @Binding var isInspectorPresented: Bool
+    @Binding var inspector: ConversationInspectorContent?
     let changeReview: ChangeReviewModel?
-    @Binding var isReviewingChanges: Bool
     let onAddReviewComments: (String) -> Bool
 
     func body(content: Content) -> some View {
-        content
-            .inspector(isPresented: $isInspectorPresented) {
-                if isReviewingChanges, let changeReview {
+        content.inspector(isPresented: Binding(get: { inspector != nil }, set: { if !$0 { inspector = nil } })) {
+            switch inspector {
+            case .visual:
+                VisualViewer(screen: screen)
+                    .inspectorColumnWidth(min: 360, ideal: 560, max: 1_000)
+            case .changeReview:
+                if let changeReview {
                     ChangeReviewView(model: changeReview, remoteHomePath: screen.target.remoteHomePath,
                                      canAddComments: screen.acceptsReviewComments, onAddComments: onAddReviewComments)
                         .inspectorColumnWidth(min: 360, ideal: 560, max: 1_000)
                         .onDisappear { changeReview.stop() }
-                } else {
-                    ConversationInspector(workspace: workspace, screen: screen)
-                        .inspectorColumnWidth(min: 240, ideal: 300, max: 420)
                 }
+            case .details, nil:
+                ConversationInspector(workspace: workspace, screen: screen)
+                    .inspectorColumnWidth(min: 240, ideal: 300, max: 420)
             }
+        }
     }
 }
 

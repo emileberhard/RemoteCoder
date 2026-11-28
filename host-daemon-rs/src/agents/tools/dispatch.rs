@@ -294,7 +294,22 @@ impl ToolCall {
                 published.path.display()
             ),
         });
-        match crate::storage::visual_preview::render(&published.hash, &published.bytes).await {
+        let saved_state = if let Some(thread) = &caller.thread_id {
+            gateway
+                .read_visual_state(thread, &published.title)
+                .await
+                .ok()
+        } else {
+            None
+        };
+        match crate::storage::visual_preview::render(
+            &published.hash,
+            &published.bytes,
+            saved_state.as_ref(),
+            caller.thread_id.is_some(),
+        )
+        .await
+        {
             Ok(preview) => {
                 audit["preview"] = preview.audit;
                 content.push(ToolContent::Text {

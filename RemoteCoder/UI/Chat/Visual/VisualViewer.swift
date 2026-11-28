@@ -1,0 +1,160 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import WebKit
+
+struct VisualViewer: View {
+    let screen: ChatScreenModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group { viewerContent }.htmlVisualEnvironment()
+    }
+
+    @ViewBuilder private var viewerContent: some View {
+        if let selection = screen.viewer.resolve(in: screen.visuals) {
+            VStack(spacing: 0) {
+                HStack {
+                    Button("Close", systemImage: "chevron.down") { screen.viewer.close() }
+                        .labelStyle(.iconOnly)
+                    Spacer()
+                    if selection.visual.versions.count > 1 || !screen.visuals.coversNewestHistory {
+                        Menu(selection.visual.id.title) {
+                            Button(screen.visuals.coversNewestHistory ? "Latest" : "Newest loaded") {
+                                screen.viewer.show(version: nil)
+                            }
+                            ForEach(Array(selection.visual.earlier.enumerated()), id: \.element) { index, version in
+                                Button("Version \(index + 1)") { screen.viewer.show(version: version) }
+                            }
+                        }
+                    } else { Text(selection.visual.id.title).font(.headline).lineLimit(1) }
+                    Spacer()
+                    let pointing = screen.viewer.presented?.pointing == true
+                    Button("Point", systemImage: pointing ? "scope" : "viewfinder") {
+                        screen.viewer.setPointing(!pointing)
+                        HapticService.shared.play(pointing ? .toggleOff : .toggleOn)
+                    }
+                    .labelStyle(.iconOnly)
+                    .tint(pointing ? .accentColor : .secondary)
+                    .accessibilityAddTraits(pointing ? .isSelected : [])
+                    share(selection.version, title: selection.visual.id.title)
+                }
+                .padding(12)
+                .buttonStyle(.borderless)
+                VisualViewerPage(screen: screen, visual: selection.visual.id, version: selection.version)
+                    .id(selection.version)
+                    .transition(.opacity)
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: selection.version)
+        }
+    }
+
+    @ViewBuilder private func share(_ version: VisualVersion, title: String) -> some View {
+        VisualShare(documents: screen.htmlVisualDocuments, version: version, title: title)
+
+    }
+}
+
+private struct VisualViewerPage: View {
+    let screen: ChatScreenModel
+    let visual: VisualID
+    let version: VisualVersion
+    @Environment(\.htmlVisualTheme) private var theme
+    @Environment(\.openURL) private var openURL
+    @State private var instance = HTMLVisualInstance(surface: .viewer)
+    @State private var surface = UUID()
+    @State private var anchor = HTMLVisualFrameAnchor()
+    @State private var width = 360
+    @State private var issues = VisualPageIssues()
+    @State private var dialogs = HTMLVisualDialogs()
+
+    private var pins: [ComposerAttachment] {
+        screen.composerAttachments.filter {
+            $0.visualPin?.title.utf8.elementsEqual(visual.title.utf8) == true && $0.visualPin?.version == version.reference.digest
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let page = instance.page {
+                WebView(page).webViewContentBackground(.hidden).htmlVisualFrameAnchor(anchor)
+                    .opacity(instance.status == .live ? 1 : 0)
+            } else if case .unavailable = instance.status {
+                ContentUnavailableView("Visual no longer available", systemImage: "rectangle.slash")
+            } else {
+                ProgressView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: Int.self, of: { max(1, Int($0.size.width.rounded())) }) { width = $0 }
+        .onChange(of: layoutKey) { _, key in
+            if let key { screen.htmlVisualRenderer.update(instance, key: key) }
+        }
+        .task(id: theme != nil) {
+            guard let layoutKey else { return }
+            let row = VisualRow(visual: visual, version: version, placement: .latest)
+            let issues = issues
+            let channel = screen.pageChannel(for: visual, version: version, surface: surface) { event in
+                guard screen.viewer.resolve(in: screen.visuals)?.version == version else { return }
+                switch event {
+                case .pin(let label, let selector):
+                    guard screen.viewer.presented?.pointing == true else { return }
+                    screen.addVisualPin(to: visual, version: version, label: label, selector: selector)
+                case .unpin(let number):
+                    let pins = screen.composerAttachments.filter {
+                        $0.visualPin?.title.utf8.elementsEqual(visual.title.utf8) == true
+                            && $0.visualPin?.version == version.reference.digest
+                    }
+                    if number > 0, number <= pins.count { screen.removeAttachment(pins[number - 1]) }
+                case .error(let message): issues.record(message, row: row)
+                }
+            }
+            let documents = screen.htmlVisualDocuments
+            await screen.htmlVisualRenderer.run(instance, reference: version.reference, key: layoutKey,
+                document: { try await documents.document(version.reference) }, channel: channel, dialogs: dialogs,
+                open: { [files = ChatImageSource(screen: screen), openURL, anchor, surface] in
+                    HTMLVisualInline.open($0, files: files, openURL: openURL, anchor: anchor, scope: surface)
+                }, onPinChange: { _ in })
+        }
+        .task(id: instance.page.map(ObjectIdentifier.init)) {
+            guard let page = instance.page else { return }
+            for await state in await screen.target.visualStates.updates(for: visual, to: surface) {
+                guard !Task.isCancelled else { return }
+                await HTMLVisualWebContent.deliverState(json: state.json, to: page)
+            }
+        }
+        .task(id: Pointing(on: screen.viewer.presented?.pointing == true, pins: pins, ready: instance.status == .live)) {
+            guard instance.status == .live, let page = instance.page else { return }
+            await HTMLVisualWebContent.setPointing(screen.viewer.presented?.pointing == true, pins: pins.compactMap {
+                $0.visualPin.map { ["label": $0.label, "selector": $0.selector] }
+            }, on: page)
+        }
+        .modifier(HostFileNestedPresentation(opener: screen.target.fileOpener, scope: surface))
+        .modifier(VisualDialogPresentation(dialogs: dialogs))
+    }
+
+    private var layoutKey: HTMLVisualLayoutKey? {
+        theme.map { HTMLVisualLayoutKey(digest: version.reference.digest, width: width, theme: $0) }
+    }
+
+    private struct Pointing: Equatable {
+        let on: Bool
+        let pins: [ComposerAttachment]
+        let ready: Bool
+    }
+}
+
+
+private struct VisualShare: View {
+    let documents: HTMLVisualDocumentStore
+    let version: VisualVersion
+    let title: String
+    @Environment(\.htmlVisualTheme) private var theme
+
+    var body: some View {
+        if let theme {
+            ShareLink(item: HTMLVisualExport(title: title, theme: theme, reference: version.reference,
+                documents: documents), preview: SharePreview(title))
+                .labelStyle(.iconOnly)
+        }
+    }
+}

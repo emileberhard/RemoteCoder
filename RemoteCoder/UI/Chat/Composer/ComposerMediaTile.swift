@@ -9,7 +9,7 @@ struct ComposerMediaTile: View {
             switch source {
             case .legacyImage(let image): self = .legacyImage(image)
             case .file(let file): self = .file(file)
-            case .text: return nil
+            case .text, .visualPin: return nil
             }
         }
     }

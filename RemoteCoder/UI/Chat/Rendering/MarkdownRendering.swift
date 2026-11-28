@@ -16,7 +16,6 @@ struct RenderedMarkdownBlock: Sendable, Equatable {
     enum Content: Sendable, Equatable {
         case heading(level: Int, content: AttributedString)
         case images([MarkdownImage])
-        case htmlVisual(url: URL, title: String)
         case bulletList(items: [RenderedListItem])
         case codeBlock(language: String?, code: String, presentation: RenderedCodePresentation)
         case mermaid(source: String, isComplete: Bool)
@@ -47,7 +46,6 @@ private struct MarkdownListLine: Sendable, Equatable {
 }
 
 private enum MarkdownBlock: Sendable, Equatable {
-    case htmlVisual(url: URL, title: String)
     case heading(level: Int, text: String)
     case bulletList(items: [MarkdownListLine])
     case codeBlock(language: String?, code: String, isClosed: Bool, lineCount: Int)
@@ -69,10 +67,9 @@ private struct OpenMarkdownFence: Sendable {
 }
 
 struct MarkdownDocument: Sendable {
-    static let empty = MarkdownDocument(blocks: [], containsHTMLVisual: false, source: "", segments: [], hasOptimisticTail: false)
+    static let empty = MarkdownDocument(blocks: [], source: "", segments: [], hasOptimisticTail: false)
 
     let blocks: [RenderedMarkdownBlock]
-    let containsHTMLVisual: Bool
     fileprivate let source: String
     fileprivate let segments: [MarkdownSegment]
     fileprivate let hasOptimisticTail: Bool
@@ -85,9 +82,7 @@ enum MarkdownRendering {
         defer { span.end() }
         let segments = resumedSegments(of: content, previous: previous)
         let previousTail = previous.flatMap { $0.hasOptimisticTail ? $0.segments.count - 1 : nil }
-        var containsHTMLVisual = false
         let blocks = segments.enumerated().map { index, segment -> RenderedMarkdownBlock in
-            if case .htmlVisual = segment.block { containsHTMLVisual = true }
             let optimistic = isStreaming && index == segments.count - 1
             if let previous, index < previous.blocks.count, !optimistic, index != previousTail,
                previous.segments[index].block == segment.block {
@@ -109,7 +104,7 @@ enum MarkdownRendering {
             }
             return rendered
         }
-        return MarkdownDocument(blocks: blocks, containsHTMLVisual: containsHTMLVisual, source: content, segments: segments,
+        return MarkdownDocument(blocks: blocks, source: content, segments: segments,
                                 hasOptimisticTail: isStreaming && !segments.isEmpty)
     }
 
@@ -164,8 +159,6 @@ enum MarkdownRendering {
             linkingImages(parsed(text)).annotatingLinkChips()
         }
         switch block {
-        case .htmlVisual(let url, let title):
-            return .htmlVisual(url: url, title: title)
         case .heading(let level, let text):
             return .heading(level: level, content: inline(text))
         case .paragraph(let text):
@@ -258,10 +251,9 @@ enum MarkdownRendering {
         while i < lines.count {
             let line = lines[i]
 
-            if let image = MarkdownInlineRendering.standaloneVisual(String(line)) {
+            if MarkdownInlineRendering.standaloneVisual(String(line)) != nil {
                 flushList()
                 flushParagraph()
-                append(.htmlVisual(url: image.url, title: image.alt), startingAt: i)
                 i += 1
                 continue
             }

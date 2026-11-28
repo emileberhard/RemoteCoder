@@ -197,6 +197,7 @@ private struct ChatScreen: View {
     weak var eventPresenter: ChatScreenEvents?
     let composerSafeAreaOverlap: CGFloat
     @Namespace private var chromeNamespace
+    @Namespace private var visualViewerNamespace
     @Namespace private var composerNS
     #if os(iOS)
     @State private var inputFocused = false
@@ -211,9 +212,37 @@ private struct ChatScreen: View {
     @Environment(\.openSettings) private var openSettings
     #endif
     @State private var showsAgents = false
-    @SceneStorage("chat.isInspectorPresented") private var isInspectorPresented = false
+    #if os(macOS)
+    @SceneStorage("chat.inspectorContent") private var inspectorContent: ConversationInspectorContent?
+    #endif
     @State private var changeReview: ChangeReviewModel?
+    #if os(iOS)
     @State private var isReviewingChanges = false
+    private let isInspectorPresented = false
+    #else
+    private var isInspectorPresented: Bool {
+        get { inspectorContent != nil || screen.viewer.presented != nil }
+        nonmutating set {
+            if newValue {
+                if inspectorContent == nil { inspectorContent = .details }
+            } else {
+                inspectorContent = nil
+                screen.viewer.close()
+            }
+        }
+    }
+    private var isReviewingChanges: Bool {
+        get { inspectorContent == .changeReview && screen.viewer.presented == nil }
+        nonmutating set {
+            if newValue {
+                screen.viewer.close()
+                inspectorContent = .changeReview
+            } else if inspectorContent == .changeReview {
+                inspectorContent = nil
+            }
+        }
+    }
+    #endif
     #if os(iOS)
     @State private var voiceModeEntry: VoiceModeEntry?
     #endif
@@ -514,6 +543,20 @@ private struct ChatScreen: View {
             }
         }
         #if os(iOS)
+        .modifier(VisualViewerPresentation(screen: screen, namespace: visualViewerNamespace) { focus, presentations in
+            ChatComposerView(
+                screen: screen, focus: focus, presentations: presentations,
+                onCancelComposerFocus: window.cancelComposerFocus, onOpenVoiceMode: nil,
+                namespace: composerNS, onOpenPendingQuestion: {
+                    screen.viewer.close()
+                    if let prompt = screen.pendingQuestion { reveal(question: prompt) }
+                }, modelOptions: workspace.modelOptions(for: screen), onSelectModel: { workspace.selectModel($0) },
+                onSend: workspace.send, onQueue: workspace.queue, fileImportRequest: fileImportRequest
+            )
+        })
+        .onChange(of: screen.viewer.presented?.id) { _, visual in
+            if visual != nil { dismissComposerFocus() }
+        }
         .fullScreenCover(item: $voiceModeEntry) { entry in
             VoiceModeView(screen: voiceScreen, entry: entry, isPresented: Binding(
                 get: { voiceModeEntry != nil },
@@ -550,14 +593,17 @@ private struct ChatScreen: View {
     }
 
     private var conversationDetails: ConversationDetailsPresentation {
-        ConversationDetailsPresentation(
-            workspace: workspace,
-            screen: screen,
-            isInspectorPresented: $isInspectorPresented,
-            changeReview: changeReview,
-            isReviewingChanges: $isReviewingChanges,
-            onAddReviewComments: addReviewComments
-        )
+        #if os(macOS)
+        ConversationDetailsPresentation(workspace: workspace, screen: screen,
+            inspector: Binding(get: { screen.viewer.presented == nil ? inspectorContent : .visual },
+                set: { value in
+                    inspectorContent = value
+                    if value != .visual { screen.viewer.close() }
+                }), changeReview: changeReview, onAddReviewComments: addReviewComments)
+        #else
+        ConversationDetailsPresentation(screen: screen, changeReview: changeReview,
+            isReviewingChanges: $isReviewingChanges, onAddReviewComments: addReviewComments)
+        #endif
     }
 
     private var chatComposerInset: some View {
@@ -815,7 +861,12 @@ private struct ChatScreen: View {
     }
 
     private var isChatSurfaceVisible: Bool {
-        isWindowVisible && !isHistoryCovering && !isVoiceModePresented && !isCameraPresented
+        #if os(iOS)
+        let viewerIsOpen = screen.viewer.presented != nil
+        #else
+        let viewerIsOpen = false
+        #endif
+        return isWindowVisible && !isHistoryCovering && !isVoiceModePresented && !isCameraPresented && !viewerIsOpen
     }
 
     private func toggleHistory() {
@@ -824,8 +875,9 @@ private struct ChatScreen: View {
     }
 
     private func toggleInspector() {
-        if !isInspectorPresented { isReviewingChanges = false }
+        #if os(macOS)
         isInspectorPresented.toggle()
+        #endif
     }
 
     private func reviewChanges() {

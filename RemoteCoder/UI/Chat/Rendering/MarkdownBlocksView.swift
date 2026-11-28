@@ -69,7 +69,6 @@ struct MarkdownBlockView: View, Equatable {
     let isFirst: Bool
     let reveal: StreamingRevealBlock
     @Environment(\.interfaceScale) private var interfaceScale
-    @Environment(\.chatBubbleMenuOwner) private var menuOwner
     #if DEBUG
     @Environment(\.markdownBlockBodyCounter) private var bodyCounter
     @Environment(\.transcriptBlockIndex) private var blockIndex
@@ -77,15 +76,9 @@ struct MarkdownBlockView: View, Equatable {
 
     var body: some View {
         #if DEBUG
-        let _ = bodyCounter?.record(index: blockIndex ?? -1, menuOwner: menuOwner)
+        let _ = bodyCounter?.record(index: blockIndex ?? -1, menuOwner: nil)
         #endif
-        if case .htmlVisual = block.content {
-            blockContent
-        } else if let menuOwner {
-            blockContent.modifier(ChatBubbleContextMenu(owner: menuOwner))
-        } else {
-            blockContent
-        }
+        blockContent
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
@@ -104,9 +97,6 @@ struct MarkdownBlockView: View, Equatable {
                 .padding(.bottom, 2 * interfaceScale)
                 .transcriptTextSelection()
                 .accessibilityHeading(accessibilityHeadingLevel(for: level))
-
-        case .htmlVisual(let url, let title):
-            HTMLVisualInline(url: url, title: title)
 
         case .images(let images):
             let _ = PerfBuild.count("block.body.other")

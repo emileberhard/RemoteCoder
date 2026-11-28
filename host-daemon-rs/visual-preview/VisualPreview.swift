@@ -19,7 +19,10 @@ enum VisualPreview {
                 guard arguments.count == 2, let url = URL(string: "rc-visual:" + arguments[1]),
                       let reference = HTMLVisualReference(url: url) else { throw PreviewError("usage: rc-visual-preview <sha256> < visual.html") }
                 let data = try FileHandle.standardInput.readToEnd() ?? Data()
-                let report = try await PreviewRun(reference: reference, html: try reference.verify(data)).report()
+                guard let separator = data.firstIndex(of: 10) else { throw PreviewError("missing preview state") }
+                let state = try JSONDecoder().decode(PreviewState.self, from: data[..<separator])
+                let html = try reference.verify(Data(data[data.index(after: separator)...]))
+                let report = try await PreviewRun(reference: reference, html: html, state: state).report()
                 FileHandle.standardOutput.write(report)
                 exit(0)
             } catch {
@@ -29,6 +32,11 @@ enum VisualPreview {
         }
         NSApplication.shared.run()
     }
+}
+
+private struct PreviewState: Decodable {
+    let available: Bool
+    let json: String?
 }
 
 struct PreviewError: LocalizedError {
@@ -51,6 +59,7 @@ private struct Report: Encodable {
     let visible: Bool
     let loaded: Bool
     let problems: [Problem]
+    let runCalls: Int
 }
 
 private struct Render {
@@ -62,11 +71,13 @@ private struct Render {
     let visible: Bool
     let loaded: Bool
     let problems: [Problem]
+    let runCalls: Int
 }
 
 @MainActor
 private final class ProblemRecorder: NSObject, WKScriptMessageHandler {
     private(set) var problems: [Problem] = []
+    var runCalls = 0
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard problems.count < 40, let body = message.body as? [String: Any],
@@ -79,6 +90,7 @@ private final class ProblemRecorder: NSObject, WKScriptMessageHandler {
 private struct PreviewRun {
     let reference: HTMLVisualReference
     let html: String
+    let state: PreviewState
     private static let width = 360.0
     private static let gap = 12.0
     private static let longestEdge = 1568.0
@@ -94,14 +106,23 @@ private struct PreviewRun {
             capturedHeight: Int(renders.map(\.captured).max() ?? 0),
             contentWidth: Int(renders.map(\.contentWidth).max() ?? 0), visible: renders.allSatisfy(\.visible),
             loaded: renders.allSatisfy(\.loaded),
-            problems: renders.flatMap(\.problems).filter { seen.insert($0).inserted }.prefix(12).map(\.self))
+            problems: renders.flatMap(\.problems).filter { seen.insert($0).inserted }.prefix(12).map(\.self), runCalls: renders.map(\.runCalls).max() ?? 0)
         return try JSONEncoder().encode(report)
     }
 
     private func render(_ theme: (value: HTMLVisualTheme, backdrop: CGColor)) async throws -> Render {
         let recorder = ProblemRecorder()
         let page = try await HTMLVisualWebContent().make(reference: reference, theme: theme.value,
-            replies: .detached(sent: []), onEvent: { _ in }, open: { _ in }) { controller in
+            channel: VisualPageChannel(
+                send: { _ in throw PreviewError("preview") },
+                load: {
+                    guard state.available else { throw PreviewError("Saved visual state is unavailable.") }
+                    return state.json
+                },
+                save: { _ in throw PreviewError("preview") },
+                run: { _ in recorder.runCalls += 1; throw PreviewError("preview") },
+                report: { _ in }
+            ), onEvent: { _ in }, open: { _ in }) { controller in
             controller.add(recorder, contentWorld: .page, name: "rcPreview")
             controller.addUserScript(WKUserScript(source: Self.problemScript, injectionTime: .atDocumentStart,
                 forMainFrameOnly: true, in: .page))
@@ -132,7 +153,7 @@ private struct PreviewRun {
         let pdf = try await page.exported(as: .pdf(region: .rect(CGRect(x: 0, y: 0, width: Self.width, height: captured)),
             allowTransparentBackground: true))
         return Render(pdf: pdf, backdrop: theme.backdrop, captured: captured, height: height,
-            contentWidth: contentWidth, visible: visible, loaded: loaded, problems: recorder.problems)
+            contentWidth: contentWidth, visible: visible, loaded: loaded, problems: recorder.problems, runCalls: recorder.runCalls)
     }
 
     private static func compose(_ renders: [Render]) throws -> CGImage {

@@ -381,7 +381,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
                 row.inputs = inputs
             } else {
                 let row = TranscriptLogicalRow(inputs: inputs, presentations: presentations,
-                                               rendered: inputs.row.message.flatMap { renderedMessages[$0.id] }, width: max(320, min(contentView.bounds.width - 32,
+                                               width: max(320, min(contentView.bounds.width - 32,
                                                                   ReadableContentWidth.transcript * environmentInputs.interfaceScale)),
                                                scale: environmentInputs.interfaceScale, htmlVisualTheme: environmentInputs.htmlVisualTheme,
                                                htmlVisualRenderer: environmentInputs.htmlVisualSource?.renderer)
@@ -1398,7 +1398,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
             && presentation.codeExport.failure == nil
             && rowHosts.values.allSatisfy { host in
                 if case .content(.viewedMedia) = host.inputs.row.kind { return false }
-                if case .content(.publishedVisual) = host.inputs.row.kind { return false }
+                if case .content(.visual) = host.inputs.row.kind { return false }
                 guard let message = host.inputs.row.message else { return true }
                 guard message.attachments.isEmpty, let rendered = renderedMessages?[message.id] else { return false }
                 return rendered.blocks.allSatisfy { block in

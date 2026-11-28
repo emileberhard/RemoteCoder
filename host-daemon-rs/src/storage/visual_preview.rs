@@ -57,6 +57,7 @@ struct Report {
     visible: bool,
     loaded: bool,
     problems: Vec<Problem>,
+    run_calls: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,7 +68,12 @@ struct Problem {
     location: Option<String>,
 }
 
-pub(crate) async fn render(hash: &str, bytes: &[u8]) -> Result<Preview, PreviewError> {
+pub(crate) async fn render(
+    hash: &str,
+    bytes: &[u8],
+    state: Option<&super::visual_state::VisualState>,
+    state_applicable: bool,
+) -> Result<Preview, PreviewError> {
     let queued = Instant::now();
     let _permit = timeout_at(queued + TIMEOUT, RENDERS.acquire())
         .await
@@ -95,7 +101,10 @@ pub(crate) async fn render(hash: &str, bytes: &[u8]) -> Result<Preview, PreviewE
         .stdin
         .take()
         .ok_or_else(|| PreviewError::new("spawn", "the helper has no input"))?;
+    let state = json!({"available": !state_applicable || state.is_some(), "json": state.and_then(|state| state.json.as_deref())});
     let output = timeout_at(deadline, async {
+        stdin.write_all(state.to_string().as_bytes()).await?;
+        stdin.write_all(b"\n").await?;
         stdin.write_all(bytes).await?;
         drop(stdin);
         child.wait_with_output().await
@@ -182,6 +191,17 @@ fn summary(report: &Report) -> String {
                 }),
         );
     }
+    if report.run_calls > 0 {
+        let unit = if report.run_calls == 1 {
+            "time"
+        } else {
+            "times"
+        };
+        lines.push(format!(
+            "Preview note: the page called run() {} {unit}; commands do not run in the preview.",
+            report.run_calls
+        ));
+    }
     lines.push("Check it and republish if anything looks wrong.".into());
     lines.join("\n")
 }
@@ -200,6 +220,7 @@ mod tests {
             visible: false,
             loaded: false,
             problems,
+            run_calls: 0,
         }
     }
 

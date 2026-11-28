@@ -45,6 +45,10 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
 
     @ObservationIgnored let sessionIndex: ConversationIndex
     @ObservationIgnored private let gateway: GatewayClient
+    @ObservationIgnored private(set) lazy var visualStates = VisualStateStore(
+        read: { [gateway] in try await gateway.readVisualState($0) },
+        write: { [gateway] in try await gateway.writeVisualState($0, json: $1) })
+    var supportsVisualState: Bool { directories.information?.visualState == true }
     @ObservationIgnored let turnStops: TurnStops
     @ObservationIgnored lazy var dispatcher = TurnDispatcher(
         host: self, gateway: gateway, turns: turns, stops: turnStops, conversations: conversations,
@@ -1484,6 +1488,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         availability.connectivityChanged(connectivity, runningTasks: turns.trackedTurnCount)
         scheduleRouteMove()
         guard isGatewayConnected else {
+            await visualStates.connectionLost()
             if wasConnected { hostServices.automations.connectivityChanged(false) }
             return
         }
@@ -1496,6 +1501,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         directories.connectionChanged()
         _ = try? await directories.resolveHomePath()
         availability.reported(internalBattery: directories.information?.internalBattery)
+        await visualStates.connectionRestored()
         await refreshActiveConversationAfterDisconnectIfNeeded()
     }
 
@@ -1619,6 +1625,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         case .queueChanged(let threadID):
             dispatcher.reconcileQueue(threadID: threadID)
         case .historyInvalidated(let threadID, let removed, _):
+            if removed { await visualStates.forget(ConversationAddress(hostID: hostID, threadID: threadID)) }
             let service = historyService
             await conversations.invalidate(threadID: threadID)
             conversationWarmer.invalidate(threadID)
@@ -1647,6 +1654,9 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
             break
         case .marks(let delta):
             conversationList.receiveMarks(delta)
+        case .visualState(let change):
+            let id = VisualID(conversation: ConversationAddress(hostID: hostID, threadID: change.threadId), title: change.title)
+            await visualStates.changed(id, revision: change.revision)
         case .favorites(let favorites):
             directories.receiveFavorites(favorites)
         case .preferences(let preferences):

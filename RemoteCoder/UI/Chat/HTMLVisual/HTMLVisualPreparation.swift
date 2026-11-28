@@ -398,7 +398,7 @@ final class HTMLVisualPreparation {
         let started = ContinuousClock.now
         let run = Task {
             await renderer.run(instance, reference: request.reference, key: key,
-                document: { try await request.documents.document(request.reference) }, replies: .detached(sent: nil),
+                document: { try await request.documents.document(request.reference) }, channel: nil,
                 open: { _ in }, onPinChange: { _ in })
             continuation.finish()
         }
