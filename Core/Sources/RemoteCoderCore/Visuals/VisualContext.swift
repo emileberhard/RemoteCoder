@@ -45,3 +45,20 @@ struct VisualContext: Sendable, Equatable, Codable {
             && (state.map { $0.revision > 0 && $0.revision <= 9_007_199_254_740_991 && $0.path.hasPrefix("/") } ?? true)
     }
 }
+
+extension VisualContext {
+    private enum CodingKeys: String, CodingKey {
+        case title, version, open, sent, pins, errors, state
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        title = try values.decode(String.self, forKey: .title)
+        version = try values.decode(String.self, forKey: .version)
+        open = try values.decode(Bool.self, forKey: .open)
+        sent = try values.decode(Bool.self, forKey: .sent)
+        pins = try values.decode([Pin].self, forKey: .pins)
+        errors = try values.decode([String].self, forKey: .errors)
+        state = values.contains(.state) ? try values.decode(StatePointer.self, forKey: .state) : nil
+    }
+}

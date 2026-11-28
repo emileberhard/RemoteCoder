@@ -82,8 +82,9 @@ function decodeContext(text: string): VisualContext | undefined {
   )
     return;
   if (
-    value.state != null &&
-    (typeof value.state !== "object" ||
+    value.state !== undefined &&
+    (value.state === null ||
+      typeof value.state !== "object" ||
       Array.isArray(value.state) ||
       !Number.isSafeInteger(value.state.revision) ||
       value.state.revision <= 0 ||

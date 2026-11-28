@@ -184,7 +184,13 @@ fn valid_visual_context(payload: &str) -> bool {
         _sent: bool,
         pins: Vec<Pin>,
         errors: Vec<String>,
+        #[serde(default, deserialize_with = "state_pointer")]
         state: Option<State>,
+    }
+    fn state_pointer<'de, D: serde::Deserializer<'de>>(
+        decoder: D,
+    ) -> Result<Option<State>, D::Error> {
+        State::deserialize(decoder).map(Some)
     }
 
     !payload.contains('\n')

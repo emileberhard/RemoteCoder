@@ -258,5 +258,11 @@
     ],
     "summary": "File attachment",
     "display": ""
+  },
+  {
+    "name": "null state must be omitted",
+    "prompt": "<remotecoder_visual_v1 bytes=\"155\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[],\"errors\":[],\"state\":null}\n</remotecoder_visual_v1>",
+    "contexts": [],
+    "summary": "<remotecoder_visual_v1 bytes=\"155\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[],\"errors\":[],\"state\":null}\n</remotecoder_visual_v1>"
   }
 ]
