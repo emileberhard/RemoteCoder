@@ -18,6 +18,6 @@ test("native and web clients share the visual context envelope", () => {
     const parsed = parseVisualContexts(parseAttachedFiles(fixture.prompt).body);
     expect(parsed.contexts).toEqual(fixture.contexts);
     if (!fixture.prompt.includes("<remotecoder_pasted_text_v2"))
-      expect(parsed.text).toBe("display" in fixture ? fixture.display : fixture.summary);
+      expect(parsed.text).toBe(fixture.display ?? fixture.summary);
   }
 });
