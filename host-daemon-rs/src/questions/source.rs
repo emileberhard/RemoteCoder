@@ -106,7 +106,9 @@ pub(crate) fn normalize(entry: &Entry) -> Result<Option<Fact>> {
     let text = text.trim();
     if text.contains(OPEN) || text.contains(CLOSE) {
         // Invalid user-authored envelopes are non-destructive, not fatal to the stream.
-        let Some(body) = text.strip_prefix(OPEN).and_then(|s| s.strip_suffix(CLOSE)) else {
+        let Some(body) = text.strip_prefix(OPEN).and_then(|body| {
+            crate::prompt_summary::without_trailing_visual_contexts(body).strip_suffix(CLOSE)
+        }) else {
             return Ok(None);
         };
         if body.len() > MAXIMUM_TEXT_BYTES {

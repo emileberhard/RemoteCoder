@@ -56,8 +56,10 @@ enum QuestionReplyEnvelope {
     /// Nil when the text is not an envelope. Accepts a single object or an
     /// array like desktop, and drops entries that do not name an async question.
     static func parse(_ text: String) -> [Entry]? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix(openTag), trimmed.hasSuffix(closeTag) else { return nil }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix(openTag) else { return nil }
+        let trimmed = InlinePastedText.withoutTrailingVisualContexts(text)
+        guard trimmed.hasSuffix(closeTag) else { return nil }
         let body = trimmed.dropFirst(openTag.count).dropLast(closeTag.count)
         guard let object = try? JSONSerialization.jsonObject(with: Data(body.utf8)) else { return nil }
         let objects: [[String: Any]]

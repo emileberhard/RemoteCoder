@@ -8,6 +8,9 @@ pub(crate) const MARKER_PREFIX: &str = "remotecoder_";
 pub(crate) const REMOTE_CODER_NOTE_START: &str = "<remotecoder_note>";
 pub(crate) const REMOTE_CODER_NOTE_END: &str = "</remotecoder_note>";
 
+const VISUAL_CONTEXT: &str = "<remotecoder_visual_v1 bytes=\"";
+const VISUAL_CONTEXT_END: &str = "\n</remotecoder_visual_v1>";
+
 pub(crate) const ATTACHED_FILES_HEADER: &str =
     "Attached files (uploaded to this host; use these absolute paths):\n";
 
@@ -107,8 +110,6 @@ fn inline_text(text: &str, pasted_text: impl for<'a> Fn(&'a str) -> &'a str) -> 
     const START: &str = "<remotecoder_pasted_text_v2 id=\"";
     const LITERAL: &str = "<remotecoder_literal_text_v2 bytes=\"";
     const LITERAL_END: &str = "\n</remotecoder_literal_text_v2>";
-    const VISUAL_CONTEXT: &str = "<remotecoder_visual_v1 bytes=\"";
-    const VISUAL_CONTEXT_END: &str = "\n</remotecoder_visual_v1>";
     const VISUAL_REPLY: &str = "<remotecoder_visual_reply_v1 turn=\"";
     let mut literal = 0;
     let mut search = 0;
@@ -133,12 +134,9 @@ fn inline_text(text: &str, pasted_text: impl for<'a> Fn(&'a str) -> &'a str) -> 
             };
             (literal, start + LITERAL.len() + end)
         } else if let Some(marked) = marked.strip_prefix(VISUAL_CONTEXT) {
-            let Some((payload, end)) = inline_payload(marked, VISUAL_CONTEXT_END) else {
+            let Some(end) = visual_context_end(marked) else {
                 continue;
             };
-            if !valid_visual_context(payload) {
-                continue;
-            }
             ("", start + VISUAL_CONTEXT.len() + end)
         } else if let Some(marked) = marked.strip_prefix(VISUAL_REPLY) {
             let Some((reply, end)) = visual_reply(marked) else {
@@ -159,6 +157,24 @@ fn inline_text(text: &str, pasted_text: impl for<'a> Fn(&'a str) -> &'a str) -> 
     }
     summary.push_str(&text[literal..]);
     Some(summary.trim().to_owned())
+}
+
+pub(crate) fn without_trailing_visual_contexts(mut text: &str) -> &str {
+    while text.ends_with(VISUAL_CONTEXT_END) {
+        let Some((before, block)) = text.rsplit_once(VISUAL_CONTEXT) else {
+            break;
+        };
+        if !before.ends_with("\n\n") || visual_context_end(block) != Some(block.len()) {
+            break;
+        }
+        text = before.trim_end();
+    }
+    text
+}
+
+fn visual_context_end(marked: &str) -> Option<usize> {
+    let (payload, end) = inline_payload(marked, VISUAL_CONTEXT_END)?;
+    valid_visual_context(payload).then_some(end)
 }
 
 fn valid_visual_context(payload: &str) -> bool {

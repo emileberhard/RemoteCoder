@@ -183,6 +183,19 @@ enum InlinePastedText {
                       visualContextRanges: visualContextRanges)
     }
 
+    static func withoutTrailingVisualContexts(_ text: String) -> Substring {
+        guard text.hasSuffix(visualContextEnd), let parsed = parse(text) else { return text[...] }
+        var end = text.endIndex
+        for range in parsed.visualContextRanges.reversed() {
+            guard text[range.upperBound..<end].allSatisfy(\.isWhitespace),
+                  text[..<range.lowerBound].hasSuffix("\n\n") else { break }
+            end = range.lowerBound
+        }
+        var prefix = text[..<end]
+        while end != text.endIndex, prefix.last?.isWhitespace == true { prefix.removeLast() }
+        return prefix
+    }
+
     private static func parseVisualReply(in text: String, after start: String.Index, byteCount: Int) -> (String, String.Index)? {
         let header = text[start...].prefix(228)
         guard let visual = header.range(of: "\" visual=\""),

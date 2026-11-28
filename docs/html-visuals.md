@@ -123,7 +123,9 @@ A block describes an open visual, a page send or save, a fix request, or pins
 on the draft. A pin object contains `n`, `label` and `selector`. There are
 at most nine pins per visual, with labels limited to 80 characters, and up to
 five errors of at most 500 UTF-8 bytes each. Errors are included when a visual
-was otherwise touched. A known saved value adds `state: {revision,path}`.
+was otherwise touched. A known saved value adds `state: {revision,path}`. Question
+replies can carry those facts after the answer envelope. Only composed messages
+carry the draft’s pins.
 Pins determine which version the block names when they refer to an older
 version. Context clears when the send is accepted locally. Recall and sent
 message edits restore the user's text. Editing a queued message restores its

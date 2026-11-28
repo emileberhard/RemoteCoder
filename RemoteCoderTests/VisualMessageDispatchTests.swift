@@ -62,10 +62,14 @@ struct VisualMessageDispatchTests {
         try #require(await waitUntil { await gateway.hasHeldRequest })
         let saving = channel.save(#"{"packed":true}"#)
         screen.input = "Continue"
+        let started = AsyncStream<Void>.makeStream()
         let sending = Task {
+            started.continuation.yield(())
+            started.continuation.finish()
             if pageSend { try await channel.send("Continue") }
             else { #expect(await screen.send()) }
         }
+        for await _ in started.stream { break }
         await gateway.releaseRequest()
         _ = try await loading.value
         try await sending.value
@@ -102,10 +106,19 @@ struct VisualMessageDispatchTests {
         #expect(InlinePastedText.parse(pagePrompt)?.visualContexts.map(\.title) == ["Budget"])
         try await saving.value
 
+        screen.viewer.close()
         let draft = try #require(screen.currentDraft)
-        let reply = ChatScreenModel.ResolvedDispatchMessage(content: .questionReply([]), fileAttachments: [])
-        let messageID = try await screen.dispatch(reply, draft: draft, interactionMode: .text)
         let session = await screen.target.conversations.session(threadID: "source")
+        let record = QuestionRecord(itemId: "question", turnId: "turn-1", ordinal: 2, askedAtMs: nil,
+            revision: 1, questions: [.init(index: 0, title: "Which approach?", options: ["Patch"],
+                                         resolution: .pending, answer: nil)])
+        let questioned = try await session.mergeQuestions(.init(threadId: "source", epoch: "fixture", revision: 1,
+            coverage: .ready, reason: nil, records: [record], pendingItemIds: [record.itemId], missingItemIds: []))
+        await screen.publish(questioned)
+        let reply = QuestionReplyEnvelope.Entry(itemID: record.itemId, index: 0,
+            reply: .init(question: "Which approach?", answer: "Patch"))
+        let questionAddress = QuestionAddress(conversation: address, itemID: record.itemId)
+        let messageID = try await screen.answerQuestion(questionAddress, entries: [reply], version: .init(epoch: "fixture", revision: 1))
         let question = try #require(await session.snapshot().messages.first { $0.id == messageID })
         #expect(question.visualContexts.map(\.title) == ["Checklist"])
         #expect(question.visualContexts.first?.state?.revision == 1)
@@ -141,6 +154,7 @@ struct VisualMessageDispatchTests {
         defer { await fixture.cleanUp(); await gateway.stop() }
         let screen = try await prepare(fixture)
         let row = try await present("source", title: "Repository", digit: "d", on: screen)
+        screen.workingDirectory = nil
         let channel = screen.pageChannel(for: .init(conversation: try #require(screen.openAddress), title: row.title),
             version: row.version, surface: UUID(), report: { _ in })
         screen.updateWorkingDirectory("/repo/source")
@@ -150,7 +164,14 @@ struct VisualMessageDispatchTests {
         await #expect(throws: VisualStateError.self) {
             _ = try await channel.run(.init(argv: ["git", "status"], cwd: nil, timeout: .seconds(2)))
         }
-        _ = try await channel.run(.init(argv: ["git", "status"], cwd: "/explicit", timeout: .seconds(2)))
+        let missing = try ThreadFixture.basic("other", updatedAt: 100, fields: ["cwd": ""])
+        screen.resumeConversation(missing)
+        let other = screen.pageChannel(for: .init(conversation: try #require(screen.openAddress), title: row.title),
+            version: row.version, surface: UUID(), report: { _ in })
+        await #expect(throws: VisualStateError.self) {
+            _ = try await other.run(.init(argv: ["git", "status"], cwd: "src", timeout: .seconds(2)))
+        }
+        _ = try await other.run(.init(argv: ["git", "status"], cwd: "/explicit", timeout: .seconds(2)))
         #expect(await gateway.requests("command/exec").compactMap { $0.objectValue?["cwd"]?.stringValue }
             == ["/repo/source", "/repo/source/src", "/explicit"])
     }

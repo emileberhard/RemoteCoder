@@ -115,6 +115,48 @@ fn partial_answers_keep_original_indices_and_canonical_order_wins() {
 }
 
 #[test]
+fn visual_context_suffix_preserves_canonical_question_receipts() {
+    let envelope = r#"<send_user_message_question_reply>[{"questionItemId":"[\"request_user_input_async\",\"call_plan\",0]","answer":"Keep it"}]</send_user_message_question_reply>"#;
+    let context = json!({"title":"Plan","version":"a".repeat(64),"open":true,"sent":false,"pins":[],"errors":[]}).to_string();
+    let entries = [
+        (
+            format!(
+                "{envelope}\n\n<remotecoder_visual_v1 bytes=\"{}\">\n{context}\n</remotecoder_visual_v1>",
+                context.len()
+            ),
+            true,
+        ),
+        (
+            format!(
+                "{envelope}\n\n<remotecoder_visual_v1 bytes=\"2\">\n{{}}\n</remotecoder_visual_v1>"
+            ),
+            false,
+        ),
+    ];
+    for (text, valid) in entries {
+        let entry = Entry {
+            turn_id: "turn".into(),
+            item: json!({"type":"userMessage","id":"answer","content":[{"type":"text","text":text}]}),
+            started_at_ordinal: Some(5),
+            started_at_ms: None,
+            completed_at_ms: None,
+            is_complete: Some(true),
+        };
+        match (normalize(&entry).unwrap(), valid) {
+            (Some(Fact::Answered(answers)), true) => {
+                assert_eq!(answers.len(), 1);
+                assert_eq!(
+                    (&*answers[0].0, answers[0].1, &*answers[0].2.text),
+                    ("call_plan", 0, "Keep it")
+                );
+            }
+            (None, false) => {}
+            (actual, _) => panic!("unexpected question receipt: {actual:?}"),
+        }
+    }
+}
+
+#[test]
 fn malformed_foreign_and_synthetic_inputs_never_become_blanket_supersession() {
     for text in [
         "<send_user_message_question_reply>broken</send_user_message_question_reply>",
