@@ -317,7 +317,7 @@ struct HTMLVisualInline: View {
                 await HTMLVisualWebContent.deliverState(json: state.json, to: page)
             }
         }
-        .modifier(VisualDialogPresentation(dialogs: dialogs))
+        .modifier(HostHTMLDialogPresentation(dialogs: dialogs, title: nil))
         .onDisappear {
             if let blockIndex { rowPresentation?.setPinned(false, for: .htmlVisual(blockIndex)) }
         }

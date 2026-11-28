@@ -185,7 +185,7 @@ private struct VisualViewerPage: View {
             }, on: page)
         }
         .modifier(HostFileNestedPresentation(opener: screen.target.fileOpener, scope: surface))
-        .modifier(VisualDialogPresentation(dialogs: dialogs))
+        .modifier(HostHTMLDialogPresentation(dialogs: dialogs, title: nil))
     }
 
     private var layoutKey: HTMLVisualLayoutKey? {

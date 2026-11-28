@@ -14,7 +14,6 @@ struct HostHTMLPreview: View {
     }
 
     var body: some View {
-        @Bindable var dialogs = browser.dialogs
         ZStack {
             if let page = browser.page {
                 WebView(page)
@@ -38,16 +37,7 @@ struct HostHTMLPreview: View {
                 ProgressView("Opening HTML…")
             }
         }
-        .alert(file.lease.metadata.name, isPresented: $dialogs.showsAlert) {
-            if dialogs.isTextPrompt { TextField("Response", text: $dialogs.text) }
-            if dialogs.hasCancelButton { Button("Cancel", role: .cancel) { dialogs.cancel() } }
-            Button("OK") { dialogs.accept() }
-        } message: {
-            Text(dialogs.request?.message ?? "")
-        }
-        .fileImporter(isPresented: $dialogs.showsFileImporter, allowedContentTypes: dialogs.fileTypes,
-                      allowsMultipleSelection: dialogs.allowsMultipleSelection,
-                      onCompletion: dialogs.selectedFiles, onCancellation: dialogs.cancel)
+        .modifier(HostHTMLDialogPresentation(dialogs: browser.dialogs, title: file.lease.metadata.name))
         .task(id: browser.retryGeneration) {
             await browser.run { [openURL] in openURL($0) }
         }
