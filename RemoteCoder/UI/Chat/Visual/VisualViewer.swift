@@ -1,3 +1,5 @@
+import Foundation
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
@@ -6,6 +8,10 @@ struct VisualViewer: View {
     let screen: ChatScreenModel
     var dragToClose: AnyGesture<DragGesture.Value>? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var rendering: VisualVersion?
+    @State private var lastPage: WebPage?
+    @State private var still: CGImage?
+    @State private var viewport = CGSize.zero
 
     var body: some View {
         Group { viewerContent }.htmlVisualEnvironment()
@@ -45,12 +51,47 @@ struct VisualViewer: View {
                 .padding(12)
                 .buttonStyle(.borderless)
                 .gesture(dragToClose, including: dragToClose == nil ? .none : .all)
-                VisualViewerPage(screen: screen, visual: screen.viewer.presented?.visual, version: selection.version)
-                    .id(selection.version)
-                    .transition(.opacity)
+                ZStack {
+                    if let rendering {
+                        VisualViewerPage(screen: screen, visual: screen.viewer.presented?.visual, version: rendering) { page in
+                            lastPage = page
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { still = nil }
+                        }
+                        .id(rendering)
+                    }
+                    if let still {
+                        Image(decorative: still, scale: 1).resizable().scaledToFill()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
+                    }
+                }
+                .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewport = $0 }
+                .task(id: selection.version) {
+                    guard rendering != selection.version else { return }
+                    if let page = lastPage, !reduceMotion, viewport.width > 0, viewport.height > 0 {
+                        let region = CGRect(origin: .zero, size: viewport)
+                        if let data = try? await page.exported(as: .image(region: .rect(region), snapshotWidth: min(viewport.width, 800))) {
+                            let image = await Self.decodeStill(data)
+                            guard !Task.isCancelled else { return }
+                            still = image
+                        }
+                    }
+                    guard !Task.isCancelled else { return }
+                    lastPage = nil
+                    rendering = selection.version
+                }
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: selection.version)
         }
+    }
+
+    @concurrent
+    private static func decodeStill(_ data: Data) async -> CGImage? {
+        guard data.count <= 4 * 1024 * 1024,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
     @ViewBuilder private func share(_ version: VisualVersion, title: String) -> some View {
@@ -63,6 +104,7 @@ private struct VisualViewerPage: View {
     let screen: ChatScreenModel
     let visual: VisualID?
     let version: VisualVersion
+    let ready: (WebPage?) -> Void
     @Environment(\.htmlVisualTheme) private var theme
     @Environment(\.openURL) private var openURL
     @State private var instance = HTMLVisualInstance(surface: .viewer)
@@ -92,6 +134,13 @@ private struct VisualViewerPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onGeometryChange(for: Int.self, of: { max(1, Int($0.size.width.rounded())) }) { width = $0 }
+        .onChange(of: instance.status) { _, status in
+            switch status {
+            case .live: ready(instance.page)
+            case .unavailable: ready(nil)
+            default: break
+            }
+        }
         .onChange(of: layoutKey) { _, key in
             if let key { screen.htmlVisualRenderer.update(instance, key: key) }
         }

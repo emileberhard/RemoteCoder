@@ -33,9 +33,9 @@ struct VisualContext: Sendable, Equatable, Codable {
     static let maximumErrorBytes = 500
 
     var isValid: Bool {
-        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        title.unicodeScalars.contains { !$0.properties.isWhitespace }
             && title.utf8.count <= 200
-            && !title.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+            && !title.unicodeScalars.contains { $0.properties.generalCategory == .control }
             && version.utf8.count == 64
             && version.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
             && pins.count <= Self.maximumPins

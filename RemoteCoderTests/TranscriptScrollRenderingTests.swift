@@ -8,6 +8,40 @@ import UIKit
 @Suite(.serialized)
 @MainActor
 struct TranscriptScrollRenderingTests {
+    @Test func foldingVisualAboveReaderPreservesItsPosition() async throws {
+        let fixture = TranscriptScrollFixture()
+        let messages = (0..<18).map { index in
+            ChatMessage(role: .user, text: "Reading row \(index).")
+        }
+        await fixture.show(messages)
+        let reference = try #require(HTMLVisualReference(url: try #require(URL(string: "rc-visual:" + String(repeating: "a", count: 64)))))
+        let version = VisualVersion(reference: reference, itemID: "original")
+        var publication = VisualRow(title: "Trip plan", turnID: "first-turn", version: version, placement: .latest)
+        fixture.items.insert(.visual(publication), at: 3)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hosted = HostedWindow(scene: scene)
+        let controller = UIHostingController(rootView: TranscriptScrollFixtureView(fixture: fixture)
+            .environment(AppThemeStore()).environment(\.scenePhase, .active))
+        hosted.show(controller)
+        defer { hosted.close(); fixture.store.retire() }
+        let scroll = try await waitForScroll(in: controller.view)
+        let reader = ChatStreamItem.message(messages[9]).id
+        fixture.request = TranscriptRowRequest(rowID: reader, token: 1, anchor: .top, motion: .instant)
+        try await settle(scroll)
+        fixture.readingPosition.capture(scope: fixture.readingScope)
+        let before = try #require(fixture.readingPosition.anchor)
+        let height = scroll.contentSize.height
+        publication.placement = .earlier
+        fixture.items[3] = .visual(publication)
+        try await settle(scroll)
+        fixture.readingPosition.capture(scope: fixture.readingScope)
+        let after = try #require(fixture.readingPosition.anchor)
+        #expect(height - scroll.contentSize.height > 50, "The visual above the reader must actually shrink.")
+        #expect(before.rowID == reader)
+        #expect(after.rowID == before.rowID)
+        #expect(abs(after.rowOffset - before.rowOffset) < 2)
+    }
+
     @Test func hiddenRevealsDropMarksFromEveryPublication() async throws {
         let store = RenderedMessageStore()
         var message = ChatMessage(role: .codex, text: "One", isStreaming: true)

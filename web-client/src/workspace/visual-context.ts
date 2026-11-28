@@ -59,7 +59,7 @@ function decodeContext(text: string): VisualContext | undefined {
   if (
     !value ||
     typeof value.title !== "string" ||
-    !value.title.trim() ||
+    /^\p{White_Space}*$/u.test(value.title) ||
     encoder.encode(value.title).length > 200 ||
     /\p{Cc}/u.test(value.title) ||
     typeof value.version !== "string" ||

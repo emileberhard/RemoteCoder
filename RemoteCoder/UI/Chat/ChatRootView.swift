@@ -500,6 +500,8 @@ private struct ChatScreen: View {
         Group {
             chatTranscript
                 #if os(iOS)
+                .accessibilityHidden(screen.viewer.presented != nil)
+                .allowsHitTesting(screen.viewer.presented == nil)
                 .overlay {
                     if let entry = screen.viewer.presented {
                         VisualViewerLayer(screen: screen, source: entry.sourceFrame)

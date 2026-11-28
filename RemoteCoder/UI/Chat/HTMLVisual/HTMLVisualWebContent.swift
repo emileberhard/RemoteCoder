@@ -271,7 +271,7 @@ final class HTMLVisualWebContent {
             Object.defineProperty(window,'remotecoder',{value:Object.freeze({
                 async send(text) {
                     if (typeof text !== 'string') throw new TypeError('send requires a string.');
-                    if (nextSave) await post();
+                    if (nextSave) await new Promise((resolve,reject) => nextSave.waiters.push({resolve,reject}));
                     await request('send',{text});
                 },
                 load: async () => { const json = await request('load'); return json === null ? null : JSON.parse(json); },
@@ -283,8 +283,10 @@ final class HTMLVisualWebContent {
                 },
                 sent: null
             })});
-            globalThis.rcDeliverState = json => dispatchEvent(new CustomEvent('remotecoderstate',
-                {detail:json === null ? null : JSON.parse(json)}));
+            globalThis.rcDeliverState = json => {
+                dispatchEvent(new CustomEvent('remotecoderstate',{detail:json === null ? null : JSON.parse(json)}));
+                document.dispatchEvent(new Event('rcvisualstateapplied'));
+            };
             addEventListener('pagehide', () => post().catch(() => {}));
             document.addEventListener('visibilitychange', () => { if (document.hidden) post().catch(() => {}); });
             const report = (op, fields) => request(op,fields).catch(() => {});
@@ -404,6 +406,7 @@ final class HTMLVisualWebContent {
             window.addEventListener('blur',() => { focused = false; selected = false; pointers.clear(); interaction(); });
             document.addEventListener('input',settle,true);
             document.addEventListener('change',settle,true);
+            document.addEventListener('rcvisualstateapplied',settle);
             let latestOpen = 0, reading;
             const embed = async (source,name,element) => {
                 const request = ++latestOpen;
