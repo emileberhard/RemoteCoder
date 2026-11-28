@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 pub(crate) const MARKER_PREFIX: &str = "remotecoder_";
@@ -44,6 +45,9 @@ pub(crate) fn prompt_summary(text: &str) -> Cow<'_, str> {
     let text = without_remote_coder_note(text).trim();
     let body = without_attached_files(text);
     if let Some(summary) = inline_text(body, |_| "[Pasted text]") {
+        if summary.is_empty() && body.len() != text.len() {
+            return Cow::Borrowed("File attachment");
+        }
         return Cow::Owned(summary);
     }
     if let Some((caption, _)) = pasted_entries(body) {
@@ -132,9 +136,7 @@ fn inline_text(text: &str, pasted_text: impl for<'a> Fn(&'a str) -> &'a str) -> 
             let Some((payload, end)) = inline_payload(marked, VISUAL_CONTEXT_END) else {
                 continue;
             };
-            if payload.contains('\n')
-                || !serde_json::from_str::<Value>(payload).is_ok_and(|value| value.is_object())
-            {
+            if !valid_visual_context(payload) {
                 continue;
             }
             ("", start + VISUAL_CONTEXT.len() + end)
@@ -157,6 +159,55 @@ fn inline_text(text: &str, pasted_text: impl for<'a> Fn(&'a str) -> &'a str) -> 
     }
     summary.push_str(&text[literal..]);
     Some(summary.trim().to_owned())
+}
+
+fn valid_visual_context(payload: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Pin {
+        n: usize,
+        label: String,
+        #[serde(rename = "selector")]
+        _selector: String,
+    }
+    #[derive(Deserialize)]
+    struct State {
+        revision: u64,
+        path: String,
+    }
+    #[derive(Deserialize)]
+    struct Context {
+        title: String,
+        version: String,
+        #[serde(rename = "open")]
+        _open: bool,
+        #[serde(rename = "sent")]
+        _sent: bool,
+        pins: Vec<Pin>,
+        errors: Vec<String>,
+        state: Option<State>,
+    }
+
+    !payload.contains('\n')
+        && serde_json::from_str::<Context>(payload).is_ok_and(|context| {
+            crate::storage::visuals::valid_title(&context.title)
+                && context.version.len() == 64
+                && context
+                    .version
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                && context.pins.len() <= 9
+                && context
+                    .pins
+                    .iter()
+                    .enumerate()
+                    .all(|(index, pin)| pin.n == index + 1 && pin.label.chars().count() <= 80)
+                && context.errors.len() <= 5
+                && context.errors.iter().all(|error| error.len() <= 500)
+                && context.state.is_none_or(|state| {
+                    (1..=9_007_199_254_740_991).contains(&state.revision)
+                        && state.path.starts_with('/')
+                })
+        })
 }
 
 fn visual_reply(marked: &str) -> Option<(&str, usize)> {

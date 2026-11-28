@@ -640,12 +640,32 @@ struct ConversationState: Sendable {
         let steers = turns[turnID]?.order.compactMap { UUID(uuidString: $0).flatMap { submissions[$0] } }
             .filter { $0.message.wasSteered && $0.status == .accepted && $0.turnID == turnID } ?? []
         guard steers.count > 1 else { return steers.first }
-        let visualContexts = steers.flatMap(\.message.visualContexts)
+        let parts = steers.map { submission in
+            AttachedFilesPromptBlock.parse(submission.input) ?? (body: submission.input, paths: [])
+        }
+        let parsed = parts.map { InlinePastedText.parse($0.body) }
+        let visualContexts = parsed.compactMap { $0?.visualContexts }.flatMap { $0 }
+        var toDrop = max(0, visualContexts.count - VisualContext.maximumPerMessage)
+        let bodies = zip(parts, parsed).map { part, parsed in
+            guard let parsed, !parsed.visualContexts.isEmpty else { return part.body }
+            let removed = parsed.visualContextRanges.prefix(toDrop)
+            toDrop -= removed.count
+            var cursor = part.body.startIndex
+            var body = ""
+            for range in removed {
+                body += part.body[cursor..<range.lowerBound]
+                cursor = range.upperBound
+            }
+            body += part.body[cursor...]
+            return body.replacing(/[ \t\r\n]+$/, with: "")
+        }
+        let input = AttachedFilesPromptBlock.append(to: bodies.filter { !$0.isEmpty }.joined(separator: "\n"),
+                                                   paths: parts.flatMap(\.paths))
         let message = ChatMessage(role: .user, text: steers.map(\.message.text).joined(separator: "\n"),
                                   attachments: steers.flatMap(\.message.attachments),
-                                  visualContexts: visualContexts)
+                                  visualContexts: Array(visualContexts.suffix(VisualContext.maximumPerMessage)))
         for steer in steers { submissionNotDispatched(steer.message.id) }
-        submit(message, input: steers.map(\.input).joined(separator: "\n"))
+        submit(message, input: input)
         return submissions[message.id]
     }
 

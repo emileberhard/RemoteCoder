@@ -39,9 +39,9 @@ struct VisualContext: Sendable, Equatable, Codable {
             && version.utf8.count == 64
             && version.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
             && pins.count <= Self.maximumPins
-            && pins.enumerated().allSatisfy { $0.offset + 1 == $0.element.n && $0.element.label.count <= 80 }
+            && pins.enumerated().allSatisfy { $0.offset + 1 == $0.element.n && $0.element.label.unicodeScalars.count <= 80 }
             && errors.count <= Self.maximumErrors
             && errors.allSatisfy { $0.utf8.count <= Self.maximumErrorBytes }
-            && (state.map { $0.revision > 0 && $0.path.hasPrefix("/") } ?? true)
+            && (state.map { $0.revision > 0 && $0.revision <= 9_007_199_254_740_991 && $0.path.hasPrefix("/") } ?? true)
     }
 }

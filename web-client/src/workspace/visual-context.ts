@@ -82,8 +82,10 @@ function decodeContext(text: string): VisualContext | undefined {
   )
     return;
   if (
-    value.state &&
-    (!Number.isSafeInteger(value.state.revision) ||
+    value.state != null &&
+    (typeof value.state !== "object" ||
+      Array.isArray(value.state) ||
+      !Number.isSafeInteger(value.state.revision) ||
       value.state.revision <= 0 ||
       typeof value.state.path !== "string" ||
       !value.state.path.startsWith("/"))
@@ -106,13 +108,14 @@ export function parseVisualContexts(text: string) {
       const decoded = decodeContext(parsed.text);
       if (decoded) {
         contexts.push(decoded);
-        result += text.slice(cursor, found.index).trimEnd();
+        result += text.slice(cursor, found.index).replace(/[ \t\r\n]+$/, "");
         cursor = parsed.next;
       }
     }
     found = nextBlock(text, parsed ? parsed.next : found.index + 1);
   }
-  return { text: result + text.slice(cursor), contexts };
+  const remainder = text.slice(cursor);
+  return { text: result + (contexts.length ? remainder.replace(/[ \t\r\n]+$/, "") : remainder), contexts };
 }
 
 function nextBlock(text: string, from: number) {

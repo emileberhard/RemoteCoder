@@ -27,27 +27,24 @@ struct VisualCatalog: Sendable, Equatable {
     init(visuals: [Visual], coversNewestHistory: Bool) {
         self.visuals = visuals
         self.coversNewestHistory = coversNewestHistory
-        byTitle = Dictionary(uniqueKeysWithValues: visuals.enumerated().map { ($0.element.id, $0.offset) })
+        byTitle = Dictionary(visuals.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { _, latest in latest })
     }
 
     func visual(titled title: String) -> Visual? {
         byTitle[Data(title.utf8)].map { visuals[$0] }
     }
 
-    func visual(containing digest: String) -> Visual? {
-        visuals.first { $0.versions.contains { $0.reference.digest == digest } }
-    }
-
     static func assemble(publications: [PublishedVisual],
                          coversNewestHistory: Bool) -> VisualCatalog {
         let byTitle = Dictionary(grouping: publications, by: { Data($0.title.utf8) })
-        let visuals = publications.compactMap { publication -> Visual? in
-            guard let versions = byTitle[Data(publication.title.utf8)],
-                  versions.last == publication else { return nil }
+        var seen: Set<Data> = []
+        let newestFirst = publications.reversed().compactMap { publication -> Visual? in
+            let title = Data(publication.title.utf8)
+            guard seen.insert(title).inserted, let versions = byTitle[title] else { return nil }
             return Visual(title: publication.title,
                           earlier: versions.dropLast().map(\.version), latest: publication.version)
         }
-        return VisualCatalog(visuals: visuals, coversNewestHistory: coversNewestHistory)
+        return VisualCatalog(visuals: Array(newestFirst.reversed()), coversNewestHistory: coversNewestHistory)
     }
 }
 

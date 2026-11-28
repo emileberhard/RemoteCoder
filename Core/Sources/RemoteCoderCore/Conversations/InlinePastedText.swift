@@ -106,6 +106,7 @@ enum InlinePastedText {
     struct Parsed: Equatable {
         let content: ComposerDocumentContent
         let visualContexts: [VisualContext]
+        let visualContextRanges: [Range<String.Index>]
     }
 
     fileprivate static func encodeText(_ text: String) -> String {
@@ -124,6 +125,7 @@ enum InlinePastedText {
         var search = cursor
         var runs: [ComposerDocumentContent.Run] = []
         var visualContexts: [VisualContext] = []
+        var visualContextRanges: [Range<String.Index>] = []
         var ids: Set<UUID> = []
         var recognized = false
         let byteCount = text.utf8.count
@@ -150,6 +152,7 @@ enum InlinePastedText {
                       let context = try? JSONDecoder().decode(VisualContext.self, from: Data(payload.utf8)),
                       context.isValid else { continue }
                 visualContexts.append(context)
+                visualContextRanges.append(marker.lowerBound..<end)
                 run = .text("")
                 next = end
             } else if tail.hasPrefix(visualReplyStart) {
@@ -176,7 +179,8 @@ enum InlinePastedText {
         if !visualContexts.isEmpty, case .text(let last) = runs.last {
             runs[runs.count - 1] = .text(last.replacing(/[ \t\r\n]+$/, with: ""))
         }
-        return Parsed(content: ComposerDocumentContent(runs: runs), visualContexts: visualContexts)
+        return Parsed(content: ComposerDocumentContent(runs: runs), visualContexts: visualContexts,
+                      visualContextRanges: visualContextRanges)
     }
 
     private static func parseVisualReply(in text: String, after start: String.Index, byteCount: Int) -> (String, String.Index)? {

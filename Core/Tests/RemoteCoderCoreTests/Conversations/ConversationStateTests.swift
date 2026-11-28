@@ -674,10 +674,19 @@ struct ConversationStateTests: ConversationHistoryFixtures {
             ChatMessage(role: .user, text: text, attachments: attachments, wasSteered: true, canonicalTurnID: "turn",
                         visualContexts: visualContexts)
         }
-        let taken = steer("Taken"), first = steer("wait lower volume!", attachments: [pasted])
-        let second = steer("on TV", visualContexts: [visualContext])
+        let taken = steer("Taken"), first = steer("wait lower volume!", attachments: [pasted], visualContexts: [visualContext])
+        let otherContexts = (1...4).map { number in
+            VisualContext(title: "Screen \(number)", version: visualContext.version,
+                          open: true, sent: false, pins: [], errors: [])
+        }
+        let second = steer("on TV", visualContexts: otherContexts)
         let inFlight = steer("In flight")
-        for message in [taken, first, second, inFlight] { state.submit(message, input: "prompt: \(message.text)") }
+        for message in [taken, first, second, inFlight] {
+            let annotated = (["prompt: \(message.text)"] + message.visualContexts.compactMap(InlinePastedText.visualContext))
+                .joined(separator: "\n\n")
+            let input = AttachedFilesPromptBlock.append(to: annotated, paths: message.id == first.id ? ["/tmp/speaker.txt"] : [])
+            state.submit(message, input: input)
+        }
         for message in [taken, first, second] { state.accepted(message.id, turnID: "turn") }
         let takenID = taken.id.uuidString
         state.apply(try event("item/completed", item: .userMessage(id: takenID, content: [.text(text: "prompt: Taken", textElements: [])],
@@ -687,10 +696,13 @@ struct ConversationStateTests: ConversationHistoryFixtures {
 
         let continuation = state.takeDiscardedSteers(of: "turn")
         let merged = try #require(continuation)
-        #expect(merged.input == "prompt: wait lower volume!\nprompt: on TV")
+        let dispatched = try #require(AttachedFilesPromptBlock.parse(merged.input))
+        #expect(dispatched.paths == ["/tmp/speaker.txt"])
+        #expect(InlinePastedText.parse(dispatched.body)?.content.summary == "prompt: wait lower volume!\nprompt: on TV")
+        #expect(InlinePastedText.parse(dispatched.body)?.visualContexts == otherContexts)
         #expect(merged.message.text == "wait lower volume!\non TV")
         #expect(merged.message.attachments.map(\.id) == [pasted.id])
-        #expect(merged.message.visualContexts == [visualContext])
+        #expect(merged.message.visualContexts == otherContexts)
         #expect(merged.status == .submitting)
         let ids = Set(ConversationProjection.project(state).messages.map(\.id))
         #expect(ids.isSuperset(of: [unconfirmedOriginal.id, taken.id, inFlight.id, merged.message.id]))

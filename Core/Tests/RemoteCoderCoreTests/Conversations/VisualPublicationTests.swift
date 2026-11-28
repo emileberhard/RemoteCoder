@@ -36,6 +36,15 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         #expect(ConversationProjection.project(restored).items.map(\.id) == snapshot.items.map(\.id))
     }
 
+    @Test func duplicatePublicationsProduceOneCatalogEntryForTheirTitle() throws {
+        let url = try #require(URL(string: "rc-visual:" + digest))
+        let version = VisualVersion(reference: try #require(HTMLVisualReference(url: url)), itemID: "latest")
+        let publication = PublishedVisual(title: "Chart", version: version)
+        let catalog = VisualCatalog.assemble(publications: [publication, publication], coversNewestHistory: true)
+        #expect(catalog.visuals.map(\.title) == ["Chart"])
+        #expect(catalog.visual(titled: "Chart")?.latest == version)
+    }
+
     @Test func oldEmbedHasNoPlacementAuthority() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.merge(history(items: [try publication("mcpToolCall"), .agentMessage(id: "answer", text: embed)]))

@@ -191,5 +191,72 @@
       }
     ],
     "summary": "[Pasted text] Keep <remotecoder_visual_v1 bytes=\"17\"> as literal text."
+  },
+  {
+    "name": "empty JSON object",
+    "prompt": "<remotecoder_visual_v1 bytes=\"2\">\n{}\n</remotecoder_visual_v1>",
+    "contexts": [],
+    "summary": "<remotecoder_visual_v1 bytes=\"2\">\n{}\n</remotecoder_visual_v1>"
+  },
+  {
+    "name": "boolean state",
+    "prompt": "<remotecoder_visual_v1 bytes=\"156\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[],\"errors\":[],\"state\":false}\n</remotecoder_visual_v1>",
+    "contexts": [],
+    "summary": "<remotecoder_visual_v1 bytes=\"156\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[],\"errors\":[],\"state\":false}\n</remotecoder_visual_v1>"
+  },
+  {
+    "name": "numeric state",
+    "prompt": "<remotecoder_visual_v1 bytes=\"152\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[],\"errors\":[],\"state\":0}\n</remotecoder_visual_v1>",
+    "contexts": [],
+    "summary": "<remotecoder_visual_v1 bytes=\"152\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[],\"errors\":[],\"state\":0}\n</remotecoder_visual_v1>"
+  },
+  {
+    "name": "string state",
+    "prompt": "<remotecoder_visual_v1 bytes=\"153\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[],\"errors\":[],\"state\":\"\"}\n</remotecoder_visual_v1>",
+    "contexts": [],
+    "summary": "<remotecoder_visual_v1 bytes=\"153\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[],\"errors\":[],\"state\":\"\"}\n</remotecoder_visual_v1>"
+  },
+  {
+    "name": "eighty-one scalars in forty-one graphemes",
+    "prompt": "<remotecoder_visual_v1 bytes=\"303\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[{\"n\":1,\"label\":\"ééééééééééééééééééééééééééééééééééééééééx\",\"selector\":\"#details\"}],\"errors\":[]}\n</remotecoder_visual_v1>",
+    "contexts": [],
+    "summary": "<remotecoder_visual_v1 bytes=\"303\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[{\"n\":1,\"label\":\"ééééééééééééééééééééééééééééééééééééééééx\",\"selector\":\"#details\"}],\"errors\":[]}\n</remotecoder_visual_v1>"
+  },
+  {
+    "name": "eighty scalars and trailing whitespace",
+    "prompt": "About the pin\n\n<remotecoder_visual_v1 bytes=\"302\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[{\"n\":1,\"label\":\"éééééééééééééééééééééééééééééééééééééééé\",\"selector\":\"#details\"}],\"errors\":[]}\n</remotecoder_visual_v1>  \t\n",
+    "contexts": [
+      {
+        "title": "Budget",
+        "version": "abababababababababababababababababababababababababababababababab",
+        "open": false,
+        "sent": true,
+        "pins": [
+          {
+            "n": 1,
+            "label": "éééééééééééééééééééééééééééééééééééééééé",
+            "selector": "#details"
+          }
+        ],
+        "errors": []
+      }
+    ],
+    "summary": "About the pin"
+  },
+  {
+    "name": "attachment and context without typed text",
+    "prompt": "<remotecoder_visual_v1 bytes=\"142\">\n{\"title\":\"Budget\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":false,\"sent\":true,\"pins\":[],\"errors\":[]}\n</remotecoder_visual_v1>\n\nAttached files (uploaded to this host; use these absolute paths):\n- /tmp/plan.txt",
+    "contexts": [
+      {
+        "title": "Budget",
+        "version": "abababababababababababababababababababababababababababababababab",
+        "open": false,
+        "sent": true,
+        "pins": [],
+        "errors": []
+      }
+    ],
+    "summary": "File attachment",
+    "display": ""
   }
 ]
