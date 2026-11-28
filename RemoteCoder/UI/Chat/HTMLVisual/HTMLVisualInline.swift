@@ -37,7 +37,7 @@ struct HTMLVisualInline: View {
     @Environment(\.visualScreen) private var screen
     @State private var surface = UUID()
     @State private var issues = VisualPageIssues()
-    @State private var dialogs = HTMLVisualDialogs()
+    @State private var dialogs = HostHTMLDialogs()
     @Environment(\.htmlVisualSource) private var source
     @Environment(\.htmlVisualTheme) private var theme
     @Environment(\.htmlVisualCaptureAllowed) private var captureAllowed
@@ -205,16 +205,10 @@ struct HTMLVisualInline: View {
             }
             if let row, let screen {
                 VisualCaption(row: row, issues: issues, screen: screen) {
-                    if let page = instance.page {
-                        do { try await HTMLVisualWebContent.flushPendingSave(on: page) }
-                        catch { screen.present(.conversation(error.localizedDescription)); return }
-                    }
-                    guard screen.openAddress == row.visual.conversation else { return }
-                    screen.viewer.open(row)
+                    screen.openVisual(row, sourceFrame: inlineAnchor.visualWindowFrame)
                 }
             }
         }
-        .visualZoomSource(row?.rowID)
         #if os(iOS)
         .modifier(HTMLVisualOccurrenceVisibility(isVisible: $occurrenceVisible))
         #endif
@@ -310,7 +304,8 @@ struct HTMLVisualInline: View {
                 document: { try await source.documents.document(reference) },
                 channel: row.flatMap { row in
                     let issues = issues
-                    return screen?.pageChannel(for: row.visual, version: row.version, surface: surface) { event in
+                    guard let screen, let visual = screen.visualID(titled: row.title) else { return nil }
+                    return screen.pageChannel(for: visual, version: row.version, surface: surface) { event in
                         if case .error(let message) = event { issues.record(message, row: row) }
                     }
                 }, dialogs: dialogs,
@@ -322,8 +317,8 @@ struct HTMLVisualInline: View {
                 })
         }
         .task(id: instance.page.map(ObjectIdentifier.init)) {
-            guard let screen, let row, let page = instance.page else { return }
-            for await state in await screen.target.visualStates.updates(for: row.visual, to: surface) {
+            guard let screen, let row, let id = screen.visualID(titled: row.title), let page = instance.page else { return }
+            for await state in await screen.target.visualStates.updates(for: id, to: surface) {
                 guard !Task.isCancelled else { return }
                 await HTMLVisualWebContent.deliverState(json: state.json, to: page)
             }

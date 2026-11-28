@@ -16,13 +16,11 @@ enum VisualPreview {
         Task {
             do {
                 let arguments = CommandLine.arguments
-                guard arguments.count == 2, let url = URL(string: "rc-visual:" + arguments[1]),
-                      let reference = HTMLVisualReference(url: url) else { throw PreviewError("usage: rc-visual-preview <sha256> < visual.html") }
+                guard arguments.count >= 2, let url = URL(string: "rc-visual:" + arguments[1]),
+                      let reference = HTMLVisualReference(url: url) else { throw PreviewError("usage: rc-visual-preview <sha256> [--state-file <path>] < visual.html") }
+                let state = PreviewState(arguments.dropFirst(2))
                 let data = try FileHandle.standardInput.readToEnd() ?? Data()
-                guard let separator = data.firstIndex(of: 10) else { throw PreviewError("missing preview state") }
-                let state = try JSONDecoder().decode(PreviewState.self, from: data[..<separator])
-                let html = try reference.verify(Data(data[data.index(after: separator)...]))
-                let report = try await PreviewRun(reference: reference, html: html, state: state).report()
+                let report = try await PreviewRun(reference: reference, html: try reference.verify(data), state: state).report()
                 FileHandle.standardOutput.write(report)
                 exit(0)
             } catch {
@@ -34,9 +32,27 @@ enum VisualPreview {
     }
 }
 
-private struct PreviewState: Decodable {
-    let available: Bool
-    let json: String?
+private struct PreviewState {
+    let argument: ArraySlice<String>
+
+    init(_ argument: ArraySlice<String>) { self.argument = argument }
+
+    func value() throws -> String? {
+        switch Array(argument) {
+        case []: return nil
+        case ["--state-unavailable"]: throw PreviewError("Saved visual state is unavailable.")
+        case let fields where fields.count == 2 && fields[0] == "--state-file":
+            let data = try Data(contentsOf: URL(filePath: fields[1]))
+            guard data.count <= 256 * 1024 + 4096,
+                  let record = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let revision = record["revision"] as? Int, let value = record["value"] else {
+                throw PreviewError("Invalid visual state record.")
+            }
+            if revision == 0 { return nil }
+            return String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]), as: UTF8.self)
+        default: throw PreviewError("Invalid preview state arguments.")
+        }
+    }
 }
 
 struct PreviewError: LocalizedError {
@@ -115,10 +131,7 @@ private struct PreviewRun {
         let page = try await HTMLVisualWebContent().make(reference: reference, theme: theme.value,
             channel: VisualPageChannel(
                 send: { _ in throw PreviewError("preview") },
-                load: {
-                    guard state.available else { throw PreviewError("Saved visual state is unavailable.") }
-                    return state.json
-                },
+                load: { try state.value() },
                 save: { _ in throw PreviewError("preview") },
                 run: { _ in recorder.runCalls += 1; throw PreviewError("preview") },
                 report: { _ in }

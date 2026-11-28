@@ -35,9 +35,9 @@ refuses every page call.
 
 ## Native viewer
 
-Tap the caption to open the viewer. iPhone and iPad use the system zoom and
-interactive dismissal. The viewer mounts a composer editor on the conversation's
-existing draft. Mac uses the chat inspector beside its existing composer. The
+Tap the caption to open the viewer. On iPhone and iPad it springs from the
+row into the space above the existing composer. Drag the top bar down or tap
+Close to dismiss it. Mac uses the chat inspector beside its existing composer. The
 viewer follows the latest version unless the user selects an earlier one. Point
 adds numbered draft attachments with a label and CSS selector. A pin references
 the version it was dropped on. Pinning on another version replaces that visual's
@@ -57,8 +57,11 @@ origin and main frame.
   trusted gesture.
 - `load()` resolves to the saved JSON value or null when the gateway confirms
   that no value exists. An unavailable read rejects.
-- `save(value)` replaces the value. Writes coalesce for 250 ms and flush before
-  opening the viewer and on page visibility loss. Saves require a known read.
+- `save(value)` replaces the value. A page posts at most once per 50 ms and
+  flushes on page hide. The state actor makes the newest value visible to
+  other local surfaces immediately and persists it after 250 ms. It flushes
+  pending saves before conversation dispatch and when the app backgrounds.
+  Saves require a known read.
 - `run(argv, {cwd, timeoutMs})` calls `command/exec` with the user's configured
   permissions. The conversation's working directory is the default. A live page
   can have four calls in flight, with a maximum timeout of 120 seconds and
@@ -120,7 +123,8 @@ five errors of at most 500 UTF-8 bytes each. Errors are included when a visual
 was otherwise touched. A known saved value adds `state: {revision,path}`.
 Pins determine which version the block names when they refer to an older
 version. Context clears when the send is accepted locally. Recall and sent
-message edits restore the user's text. When the gateway lacks the capability,
+message edits restore the user's text. Editing a queued message restores its
+text and pins to the draft. When the gateway lacks the capability,
 the client sends ordinary text without context and rejects state calls.
 
 ## Document ownership and offline reads

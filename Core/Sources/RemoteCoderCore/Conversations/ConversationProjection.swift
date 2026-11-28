@@ -177,7 +177,6 @@ enum ConversationProjection {
         var prompts = state.questionPrompts
         let pendingQuestion = prompts.values.filter(\.isPending).min { ($0.record?.ordinal ?? 0) < ($1.record?.ordinal ?? 0) }
         let threadID = state.threadID ?? state.conversationID.uuidString
-        let address = state.hostID.map { ConversationAddress(hostID: $0, threadID: threadID) }
         var publications: [PublishedVisual] = []
         var visualIndices: [Int] = []
         if let edge = state.window?.olderEdge { rows.append(Memo.Row(item: .historyEdge(edge))) }
@@ -187,7 +186,7 @@ enum ConversationProjection {
             if let reused = reusable[turnID], reused.stamp == stamp {
                 entry = reused
             } else {
-                entry = projectTurn(turn, stamp: stamp, state: state, threadID: threadID, address: address, deliveries: deliveries, userContents: &userContents)
+                entry = projectTurn(turn, stamp: stamp, state: state, threadID: threadID, deliveries: deliveries, userContents: &userContents)
                 projectedTurnCount += 1
             }
             entries[turnID] = entry
@@ -239,14 +238,12 @@ enum ConversationProjection {
         if memo.inputs?.conversationID == inputs.conversationID, memo.inputs?.threadID == inputs.threadID,
            memo.visualPublications == publications, memo.visualCatalog.coversNewestHistory == coversNewest {
             catalog = memo.visualCatalog
-        } else if let address {
-            catalog = VisualCatalog.assemble(conversation: address, publications: publications, coversNewestHistory: coversNewest)
         } else {
-            catalog = .empty
+            catalog = VisualCatalog.assemble(publications: publications, coversNewestHistory: coversNewest)
         }
         for index in visualIndices {
             guard case .visual(var row) = rows[index].item,
-                  catalog.visual(titled: row.visual.title)?.latest != row.version else { continue }
+                  catalog.visual(titled: row.title)?.latest != row.version else { continue }
             row.placement = .earlier
             rows[index].item = .visual(row)
         }
@@ -278,7 +275,7 @@ enum ConversationProjection {
                                     presentationRows: presentationRows)
     }
 
-    private static func projectTurn(_ turn: ConversationState.Turn, stamp: UInt64, state: ConversationState, threadID: String, address: ConversationAddress?,
+    private static func projectTurn(_ turn: ConversationState.Turn, stamp: UInt64, state: ConversationState, threadID: String,
                                     deliveries: [UUID: Memo.DeliveryInput], userContents: inout [String: Memo.UserContent]) -> Memo.Entry {
         var rows: [Memo.Row] = []
         var messages: [ChatMessage] = []
@@ -294,7 +291,7 @@ enum ConversationProjection {
             guard let publication = turn.items[id]?.value.publishedVisual else { continue }
             latestPublication[Data(publication.title.utf8)] = id
             publications.append(PublishedVisual(title: publication.title, version: VisualVersion(
-                reference: publication.reference, itemID: id, turnID: turn.id)))
+                reference: publication.reference, itemID: id)))
         }
         let turnID = turn.id
         let jobID = GatewayNotificationRouting.jobID(threadID: threadID, turnID: turnID)
@@ -428,10 +425,10 @@ enum ConversationProjection {
                 endsWithRunningCompaction = false
                 if let publication = record.value.publishedVisual {
                     hasReply = true
-                    if let address, latestPublication[Data(publication.title.utf8)] == id {
+                    if latestPublication[Data(publication.title.utf8)] == id {
                         flush(before: record.date, terminal: false)
-                        let version = VisualVersion(reference: publication.reference, itemID: id, turnID: turnID)
-                        let visual = VisualRow(visual: VisualID(conversation: address, title: publication.title),
+                        let version = VisualVersion(reference: publication.reference, itemID: id)
+                        let visual = VisualRow(title: publication.title, turnID: ConversationState.isLocalTurnID(turnID) ? nil : turnID,
                                                version: version, placement: .latest)
                         visualIndices.append(rows.count)
                         append(.visual(visual), from: record)

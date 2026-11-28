@@ -312,51 +312,38 @@ struct HTMLVisualWebKitTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func repliesShareSentStateAndRefuseSendsWithoutATap() async throws {
-        let source = """
-            <body><form id="form"><input type="checkbox" id="box"><button>Go</button></form>
-            <label id="label"><input type="checkbox" id="labelled"></label><button id="button" type="button">Send</button>
-            <script>
-                const data = document.body.dataset, form = document.getElementById('form');
-                data.events = '0';
-                addEventListener('remotecodersent', () => data.events = String(Number(data.events) + 1));
-                const attempt = name => remotecoder.send(name).then(() => data[name] = 'sent', error => data[name] = error.message);
-                form.addEventListener('submit', () => attempt('submit'));
-                document.getElementById('box').addEventListener('change', () => attempt('change'));
-                document.getElementById('labelled').addEventListener('click', () => attempt('label'));
-                document.getElementById('button').addEventListener('click', () => attempt('button'));
-                attempt('load');
-                remotecoder.send(42).catch(error => data.type = error.name);
-                try { window.remotecoder = null; } catch {}
-            </script></body>
-            """
-        var sends: [String] = []
-        let reference = try reference(source)
-        let page = try await webContent.make(reference: reference, theme: theme,
-                                             replies: HTMLVisualReplyChannel(sent: { ["first"] }, send: { sends.append($0) }),
-                                             onEvent: { _ in }, open: { _ in })
+    func pageStateStaysOpaqueUntilTheBridgeDeliversIt() async throws {
+        let html = "<body>Visual</body>"
+        let reference = try reference(html)
+        var saves: [String] = []
+        let channel = VisualPageChannel(send: { _ in Issue.record("A programmatic send escaped the trusted gesture guard") },
+            load: { #"{"done":[2]}"# }, save: { saves.append($0) },
+            run: { command in
+                #expect(command.argv == ["git", "status"])
+                #expect(command.timeout == .seconds(120))
+                return VisualCommandResult(exitCode: 0, stdout: "clean", stderr: "")
+            }, report: { _ in })
+        let page = try await webContent.make(reference: reference, theme: theme, channel: channel,
+            onEvent: { _ in }, open: { _ in })
         let hosted = try await host(page, opacity: 1)
         defer { hosted.close(); page.stopLoading() }
-        try await HTMLVisualWebContent.load(page, html: source, reference: reference)
-        let state = { try await page.callJavaScript("return {...document.body.dataset, sent: JSON.stringify(window.remotecoder.sent)};",
-                                                    contentWorld: .page) as? [String: String] ?? [:] }
-        try await wait { let observed = try await state(); return observed["load"] != nil && observed["type"] != nil }
+        try await HTMLVisualWebContent.load(page, html: html, reference: reference)
+        let loaded = try await page.callJavaScript("return (await remotecoder.load()).done[0];", contentWorld: .page) as? Int
+        #expect(loaded == 2)
+        let command = try await page.callJavaScript(
+            "return (await remotecoder.run(['git','status'],{timeoutMs:200000})).stdout;", contentWorld: .page) as? String
+        #expect(command == "clean")
+        let blocked = try await page.callJavaScript(
+            "return await remotecoder.send('blocked').catch(error => error.message);", contentWorld: .page) as? String
+        #expect(blocked == "Sending needs a tap.")
+        try await page.callJavaScript("await remotecoder.save({done:[3]});", contentWorld: .page)
+        #expect(saves == [#"{"done":[3]}"#])
         try await page.callJavaScript("""
-            document.getElementById('box').click();
-            document.getElementById('form').requestSubmit();
-            document.getElementById('label').click();
-            document.getElementById('button').click();
+            addEventListener('remotecoderstate', event => { document.body.dataset.changed = event.detail.done[0]; });
             """, contentWorld: .page)
-        let attempts = ["load", "change", "submit", "label", "button"]
-        try await wait { let observed = try await state(); return attempts.allSatisfy { observed[$0] != nil } }
-        try await HTMLVisualWebContent.update(page, sent: ["first", "second"])
-        try await wait { try await state()["events"] == "1" }
-        let observed = try await state()
-        #expect(attempts.allSatisfy { observed[$0] == "Sending needs a tap." }, "\(observed)")
-        #expect(observed["type"] == "TypeError")
-        #expect(observed["sent"] == #"["first","second"]"#)
-        #expect(sends.isEmpty)
-        #expect(page.url == (try HTMLVisualWebContent.baseURL(for: reference)))
+        await HTMLVisualWebContent.deliverState(json: #"{"done":[4]}"#, to: page)
+        let changed = try await page.callJavaScript("return document.body.dataset.changed;", contentWorld: .page) as? String
+        #expect(changed == "4")
     }
 
     private func reference(_ source: String) throws -> HTMLVisualReference {

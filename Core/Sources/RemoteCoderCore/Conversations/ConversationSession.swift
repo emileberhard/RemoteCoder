@@ -85,12 +85,12 @@ actor ConversationSession {
     #endif
     private let logger = AppLogger(category: "ConversationSession")
 
-    init(conversationID: UUID, threadID: String? = nil, checkpoints: ConversationCheckpointStore, checkpointGeneration: UInt64, hostID: UUID? = nil,
+    init(conversationID: UUID, threadID: String? = nil, checkpoints: ConversationCheckpointStore, checkpointGeneration: UInt64,
         projectionSignposter: OSSignposter = ConversationProjection.signposter) {
         self.conversationID = conversationID
         self.projectionSignposter = projectionSignposter
         self.identity = UUID()
-        self.state = ConversationState(conversationID: conversationID, threadID: threadID, ownerID: identity, hostID: hostID)
+        self.state = ConversationState(conversationID: conversationID, threadID: threadID, ownerID: identity)
         self.checkpoints = checkpoints
         self.checkpointGeneration = checkpointGeneration
     }
@@ -721,12 +721,9 @@ actor ConversationSessions {
     private var drafts: Set<UUID> = []
     private var access: [UUID: UInt64] = [:]
 
-    private let hostID: UUID
-
     init(hostID: UUID, sessionIndex: ConversationIndex,
         contentSubscriptions: any ConversationContentSubscriptions, storage: HostStorage = .live,
         projectionSignposter: OSSignposter = ConversationProjection.signposter) {
-        self.hostID = hostID
         checkpoints = ConversationCheckpointStore(hostID: hostID, storage: storage, primaryBudgetBytes: 512 * 1_024 * 1_024)
         self.sessionIndex = sessionIndex
         self.contentSubscriptions = contentSubscriptions
@@ -759,7 +756,7 @@ actor ConversationSessions {
             await pruneUnretainedReferences()
             guard epochs[id]?.value == epoch else { continue }
             session = byID[id] ?? references[id]?.value ?? ConversationSession(conversationID: id, threadID: threadID,
-                checkpoints: checkpoints, checkpointGeneration: generation, hostID: hostID, projectionSignposter: projectionSignposter)
+                checkpoints: checkpoints, checkpointGeneration: generation, projectionSignposter: projectionSignposter)
             break
         }
         let admitted = byID.updateValue(session, forKey: id) == nil

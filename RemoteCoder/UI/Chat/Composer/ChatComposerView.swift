@@ -2,6 +2,9 @@ import Observation
 import PhotosUI
 import SpeechKit
 import SwiftUI
+#if DEBUG
+import CryptoKit
+#endif
 import UniformTypeIdentifiers
 
 @MainActor
@@ -1139,11 +1142,11 @@ struct ComposerTile<Content: View>: View {
 }
 
 #if DEBUG
-private enum ComposerPreviewState: String, CaseIterable {
-    case folded, typing, draft
+enum ComposerPreviewState: String, CaseIterable {
+    case folded, typing, draft, visualRows, visualViewer
 }
 
-#Preview("Composer", arguments: ComposerPreviewState.allCases) { state in
+#Preview("Composer", arguments: [ComposerPreviewState.folded, .typing, .draft]) { state in
     if let defaults = UserDefaults(suiteName: "RemoteCoder.ComposerPreview") {
         ChatComposerPreview(state: state, defaults: defaults)
     } else {
@@ -1152,8 +1155,11 @@ private enum ComposerPreviewState: String, CaseIterable {
 }
 
 @MainActor
-private struct ChatComposerPreview: View {
+struct ChatComposerPreview: View {
     let state: ComposerPreviewState
+    let visualServices: HTMLVisualServices
+    @State private var visualRows: [VisualRow] = []
+    @State private var previewVisibility = TranscriptVisibility()
     @State private var screen: ChatScreenModel
     @State private var theme = AppThemeStore()
     @State private var presentations = ComposerPresentations()
@@ -1191,18 +1197,21 @@ private struct ChatComposerPreview: View {
         let backgroundExecution = ForegroundOnlyBackgroundExecution()
         #endif
         let uploadContinuation = ForegroundUploadContinuation()
+        let visualServices = HTMLVisualServices(directory: URL.temporaryDirectory.appending(path: "RemoteCoderComposerPreview/html-visuals"))
+        self.visualServices = visualServices
         let target = ChatTargetModel(
             chatDefaults: defaults, modelPickerPreferences: preferences,
             syncedPreferences: SyncedPreferenceStore(defaults: defaults, keys: []),
             voiceCalls: Self.voiceCalls, backgroundExecution: backgroundExecution, uploadContinuation: uploadContinuation,
             gatewayPolicy: .isolated,
             storage: HostStorage(root: URL.temporaryDirectory.appending(path: "RemoteCoderComposerPreview")),
-            htmlVisuals: HTMLVisualServices(directory: URL.temporaryDirectory.appending(path: "RemoteCoderComposerPreview/html-visuals"))
+            htmlVisuals: visualServices
         , dictationVoices: DictationVoiceProfiles(defaults: defaults, directory: URL.temporaryDirectory.appending(path: "RemoteCoderComposerPreview/voice-profile"), history: { nil }))
         let screen = ChatScreenModel(target: target, newChat: UUID())
         screen.selectModel(Self.model, for: nil)
         screen.selectReasoning(.effort(.high), for: nil)
         screen.selectSpeed(.standard, for: nil)
+        if state == .visualViewer { screen.input = "Make day 2 shorter" }
         if state == .draft {
             screen.input = "Make the composer more compact while reading, and expand it smoothly when I start typing."
         }
@@ -1211,12 +1220,37 @@ private struct ChatComposerPreview: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                Text("Tap the composer to expand it. Tap here to fold it.")
-                    .scaledFont(.body)
-                    .foregroundStyle(.secondary)
-                    .padding()
-                    .frame(maxWidth: .infinity, minHeight: 240, alignment: .topLeading)
+            Group {
+                if !visualRows.isEmpty {
+                    ScrollView {
+                        VStack(spacing: 14) {
+                            ForEach(visualRows, id: \.rowID) { row in
+                                VisualTranscriptRow(row: row)
+                                    .environment(\.transcriptRowVisibility, TranscriptRowVisibility(rowID: row.rowID, visibility: previewVisibility))
+                            }
+                        }
+                        .padding(14)
+                    }
+                    #if os(iOS)
+                    .overlay {
+                        if state == .visualViewer, let entry = screen.viewer.presented {
+                            VisualViewerLayer(screen: screen, source: entry.sourceFrame)
+                        }
+                    }
+                    #endif
+                    .htmlVisualEnvironment()
+                    .environment(\.htmlVisualSource, HTMLVisualSource(hostID: screen.hostID, documents: screen.htmlVisualDocuments,
+                        renderer: screen.htmlVisualRenderer, preparation: screen.htmlVisualPreparation))
+                    .environment(\.visualScreen, screen)
+                } else {
+                    ScrollView {
+                        Text("Tap the composer to expand it. Tap here to fold it.")
+                            .scaledFont(.body)
+                            .foregroundStyle(.secondary)
+                            .padding()
+                            .frame(maxWidth: .infinity, minHeight: 240, alignment: .topLeading)
+                    }
+                }
             }
             .onTapGesture { focused = false }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -1244,7 +1278,56 @@ private struct ChatComposerPreview: View {
         }
         .environment(preferences)
         .environment(theme)
-        .task { focused = state == .typing }
+        .task {
+            focused = state == .typing
+            if state == .visualRows || state == .visualViewer {
+                do { try await seedVisuals() } catch { screen.present(.conversation(error.localizedDescription)) }
+            }
+        }
+    }
+
+    @concurrent
+    private static func storePreviewDocument(_ data: Data, hostID: UUID, store: HTMLVisualDocumentCache) async throws -> HTMLVisualReference {
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard let url = URL(string: "rc-visual:" + hash), let reference = HTMLVisualReference(url: url) else {
+            throw URLError(.badURL)
+        }
+        let path = URL.temporaryDirectory.appending(path: UUID().uuidString + ".html")
+        try data.write(to: path, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: path) }
+        _ = try await store.store(hostID: hostID, reference: reference, source: path)
+        return reference
+    }
+
+    private func seedVisuals() async throws {
+        let title = "Trip plan"
+        let html = """
+        <!doctype html><meta charset="utf-8"><style>
+        body{padding:1rem;background:var(--rc-background);color:var(--rc-text)}
+        h1{font-size:1.6em;margin:.2em 0}
+        p{color:var(--rc-secondary-text)}
+        section{padding:1em;margin:.65em 0;border-radius:.8em;background:var(--rc-surface)}
+        input{accent-color:var(--rc-accent)}
+        </style>
+        <h1>Two days in Copenhagen</h1><p>Weekend in June</p>
+        <section data-rc-label="Day 1"><strong>Day 1</strong><p>Train, lunch and the canal walk.</p><label><input type="checkbox" checked> Train booked</label></section>
+        <section data-rc-label="Day 2 card"><strong>Day 2</strong><p>Botanical garden and the design museum.</p><label><input type="checkbox"> Pack lunch</label></section>
+        """
+        let reference = try await Self.storePreviewDocument(Data(html.utf8), hostID: screen.hostID, store: visualServices.documents)
+        let earlier = VisualVersion(reference: reference, itemID: "visual-preview-earlier")
+        let latest = VisualVersion(reference: reference, itemID: "visual-preview-latest")
+        let catalog = VisualCatalog(visuals: [Visual(title: title, earlier: [earlier], latest: latest)], coversNewestHistory: true)
+        let row = VisualRow(title: title, turnID: nil, version: latest, placement: .latest)
+        screen.showVisualPreview(catalog)
+        visualRows = [VisualRow(title: title, turnID: nil, version: earlier, placement: .earlier), row]
+        previewVisibility.setVisibleRowIDs(Set(visualRows.map(\.rowID)))
+        if state == .visualViewer {
+            let address = ConversationAddress(hostID: screen.hostID, threadID: "visual-preview")
+            screen.viewer.open(row, visual: VisualID(conversation: address, title: title), sourceFrame: nil)
+            screen.viewer.setPointing(true)
+            screen.composerAttachments = [ComposerAttachment(id: UUID(), content: .visualPin(
+                VisualPin(title: title, version: reference.digest, label: "Day 2 card", selector: "section:nth-of-type(2)")))]
+        }
     }
 }
 #endif

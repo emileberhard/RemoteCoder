@@ -192,14 +192,13 @@ private final class HTMLVisualFixtureModel {
             }
             await renderedMessages.prepare(messages)
             try Task.checkCancellation()
-            let address = ConversationAddress(hostID: hostID, threadID: "html-visual-fixture")
             let known = Dictionary(documents.map { ($0.reference, $0.title) }, uniquingKeysWith: { first, _ in first })
             let next: [ChatStreamItem] = messages.flatMap { message in
                 let publications = textOnly ? [] : HTMLVisualReference.standaloneReferences(inMarkdown: message.text)
                 return [.message(message)] + publications.enumerated().compactMap { offset, reference in
                     guard let title = known[reference] else { return nil }
-                    return .visual(VisualRow(visual: VisualID(conversation: address, title: title),
-                        version: VisualVersion(reference: reference, itemID: "\(message.id)-\(offset)", turnID: message.id.uuidString),
+                    return .visual(VisualRow(title: title, turnID: message.id.uuidString,
+                        version: VisualVersion(reference: reference, itemID: "\(message.id)-\(offset)"),
                         placement: .latest))
                 }
             }

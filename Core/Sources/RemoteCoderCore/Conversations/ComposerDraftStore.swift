@@ -395,12 +395,19 @@ final class ComposerDraftStore {
         pendingReceipts[recordingID] = .init(draftID: draft.id, requiredRevision: draft.revision, receivedAt: .now)
     }
 
-    func restoreMessage(_ content: ComposerDocumentContent, to draft: ComposerDraft) async throws {
+    func restoreMessage(_ content: ComposerDocumentContent, pins: [VisualPin], to draft: ComposerDraft) async throws {
         try requireActive()
         guard !draft.isDiscarded else { throw DraftSaveError(message: "The draft was discarded.") }
         try await document(for: draft).apply(.appendParagraph(content))
         try requireActive()
         guard !draft.isDiscarded else { throw DraftSaveError(message: "The draft was discarded.") }
+        if !pins.isEmpty {
+            let restoredTitles = Set(pins.map { Data($0.title.utf8) })
+            let retained = draft.attachments.filter { attachment in
+                attachment.visualPin.map { !restoredTitles.contains(Data($0.title.utf8)) } ?? true
+            }
+            setAttachments(retained + pins.map { ComposerAttachment(id: UUID(), content: .visualPin($0)) }, in: draft)
+        }
         guard await flush() else { throw DraftSaveError(message: errorMessage ?? "The draft could not be saved.") }
     }
 

@@ -330,10 +330,7 @@ struct ConversationState: Sendable {
     var compactionBaselineTurns: Set<String> = []
     var compactionSequence: UInt64?
 
-    let hostID: UUID?
-
-    init(conversationID: UUID, threadID: String? = nil, ownerID: UUID = UUID(), hostID: UUID? = nil) {
-        self.hostID = hostID
+    init(conversationID: UUID, threadID: String? = nil, ownerID: UUID = UUID()) {
         self.conversationID = conversationID
         self.threadID = threadID
         self.ownerID = ownerID

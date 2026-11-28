@@ -8,11 +8,11 @@ struct VisualID: Hashable, Sendable, Codable {
 struct VisualVersion: Hashable, Sendable {
     let reference: HTMLVisualReference
     let itemID: String
-    let turnID: String
 }
 
 struct Visual: Hashable, Sendable, Identifiable {
-    let id: VisualID
+    let title: String
+    var id: Data { Data(title.utf8) }
     let earlier: [VisualVersion]
     let latest: VisualVersion
     var versions: [VisualVersion] { earlier + [latest] }
@@ -27,7 +27,7 @@ struct VisualCatalog: Sendable, Equatable {
     init(visuals: [Visual], coversNewestHistory: Bool) {
         self.visuals = visuals
         self.coversNewestHistory = coversNewestHistory
-        byTitle = Dictionary(uniqueKeysWithValues: visuals.enumerated().map { (Data($0.element.id.title.utf8), $0.offset) })
+        byTitle = Dictionary(uniqueKeysWithValues: visuals.enumerated().map { ($0.element.id, $0.offset) })
     }
 
     func visual(titled title: String) -> Visual? {
@@ -38,13 +38,13 @@ struct VisualCatalog: Sendable, Equatable {
         visuals.first { $0.versions.contains { $0.reference.digest == digest } }
     }
 
-    static func assemble(conversation: ConversationAddress, publications: [PublishedVisual],
+    static func assemble(publications: [PublishedVisual],
                          coversNewestHistory: Bool) -> VisualCatalog {
         let byTitle = Dictionary(grouping: publications, by: { Data($0.title.utf8) })
         let visuals = publications.compactMap { publication -> Visual? in
             guard let versions = byTitle[Data(publication.title.utf8)],
                   versions.last == publication else { return nil }
-            return Visual(id: VisualID(conversation: conversation, title: publication.title),
+            return Visual(title: publication.title,
                           earlier: versions.dropLast().map(\.version), latest: publication.version)
         }
         return VisualCatalog(visuals: visuals, coversNewestHistory: coversNewestHistory)
@@ -58,11 +58,11 @@ struct PublishedVisual: Sendable, Equatable {
 
 struct VisualRow: Sendable, Equatable {
     enum Placement: Sendable { case latest, earlier }
-    let visual: VisualID
+    let title: String
+    let turnID: String?
     let version: VisualVersion
     var placement: Placement
     var itemID: String { version.itemID }
-    var turnID: String { version.turnID }
     var rowID: String { "published-visual-\(itemID)" }
 }
 

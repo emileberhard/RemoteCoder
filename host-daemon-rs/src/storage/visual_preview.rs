@@ -71,8 +71,7 @@ struct Problem {
 pub(crate) async fn render(
     hash: &str,
     bytes: &[u8],
-    state: Option<&super::visual_state::VisualState>,
-    state_applicable: bool,
+    state: Result<Option<std::path::PathBuf>, ()>,
 ) -> Result<Preview, PreviewError> {
     let queued = Instant::now();
     let _permit = timeout_at(queued + TIMEOUT, RENDERS.acquire())
@@ -84,8 +83,18 @@ pub(crate) async fn render(
     let helper = std::env::current_exe()
         .map_err(|error| PreviewError::new("helper_missing", error.to_string()))?
         .with_file_name(HELPER);
-    let mut child = Command::new(helper)
-        .arg(hash)
+    let mut command = Command::new(helper);
+    command.arg(hash);
+    match state {
+        Ok(Some(path)) => {
+            command.arg("--state-file").arg(path);
+        }
+        Ok(None) => {}
+        Err(()) => {
+            command.arg("--state-unavailable");
+        }
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -101,10 +110,7 @@ pub(crate) async fn render(
         .stdin
         .take()
         .ok_or_else(|| PreviewError::new("spawn", "the helper has no input"))?;
-    let state = json!({"available": !state_applicable || state.is_some(), "json": state.and_then(|state| state.json.as_deref())});
     let output = timeout_at(deadline, async {
-        stdin.write_all(state.to_string().as_bytes()).await?;
-        stdin.write_all(b"\n").await?;
         stdin.write_all(bytes).await?;
         drop(stdin);
         child.wait_with_output().await

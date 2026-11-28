@@ -21,7 +21,8 @@ publish of a title. Add a new title only for a different subject.
 Say in one sentence what changed; do not repeat the content in text.
 
 ## Work from a file
-Write the page to an HTML file and publish it with path. To change a visual, edit that
+Write the page to an HTML file under /tmp, not in the user's repository, and publish it
+with path. To change a visual, edit that
 file and publish again; do not write the whole page out again. If you no longer have the
 file, copy the stored version named in the publish result and edit the copy.
 
@@ -43,12 +44,15 @@ again whenever it comes back on screen.
   self-contained ("Chose option B: the cheaper flight").
 - await load(): the saved JSON value, or null when nothing was saved. It rejects when the
   host cannot be reached; then show the page without saved state, never as empty.
-- await save(value): replaces the saved value (up to 256 KiB). Call it when the user
+- await save(value): replaces the saved value (up to 256 KiB). Pass the value itself, not a
+  JSON string. Call it when the user
   changes something worth keeping: ticked items, a chosen tab, form input, an answer.
 - "remotecoderstate" event on window: event.detail is the new value when another device
   or another open copy of the page changed it. Re-render from it.
 - await run(argv, {cwd, timeoutMs}): runs a command on the host in the conversation's
-  folder and resolves {exitCode, stdout, stderr}. Use it for live data (git status, a
+  folder and resolves {exitCode, stdout, stderr}. argv is an array of strings, as in
+  run(["git","status"]); there is no shell, so use ["sh","-c","..."] for pipes. timeoutMs is
+  at most 120000. Use it for live data (git status, a
   script, a file read). Run read-only commands on load; put commands with effects behind
   a tap, because the page reloads whenever it comes back on screen.
 
@@ -59,7 +63,8 @@ placeholder for live data.
 
 ## Reading state yourself
 The publish result gives the state file path. Read it to see what the user did (its
-"value" field). To change what a visual shows, edit the page file and publish again; the
+"value" field). Never edit that file; the page writes it with save(). A version named in a
+message block is the file ~/.remote-coder/visuals/<version>.html. To change what a visual shows, edit the page file and publish again; the
 saved state carries over.
 
 ## What the user's message tells you

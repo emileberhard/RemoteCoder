@@ -164,5 +164,32 @@
     "prompt": "<remotecoder_visual_v1 bytes=\"310\">\n{\"title\":\"Resa 🚆\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":true,\"sent\":false,\"pins\":[{\"n\":1,\"label\":\"Dag 2\",\"selector\":\"main > section:nth-of-type(2)\"}],\"errors\":[\"TypeError: Å\"],\"state\":{\"revision\":7,\"path\":\"/home/user/.remote-coder/visual-state/example.json\"}}\n</remotecoder_visual_v1>",
     "contexts": [],
     "summary": "<remotecoder_visual_v1 bytes=\"310\">\n{\"title\":\"Resa 🚆\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":true,\"sent\":false,\"pins\":[{\"n\":1,\"label\":\"Dag 2\",\"selector\":\"main > section:nth-of-type(2)\"}],\"errors\":[\"TypeError: Å\"],\"state\":{\"revision\":7,\"path\":\"/home/user/.remote-coder/visual-state/example.json\"}}\n</remotecoder_visual_v1>"
+  },
+  {
+    "name": "paste, literal, visual context and attached file",
+    "prompt": "<remotecoder_pasted_text_v2 id=\"77777777-2222-3333-4444-555555555555\" bytes=\"12\">\nfirst\nsecond\n</remotecoder_pasted_text_v2> <remotecoder_literal_text_v2 bytes=\"56\">\nKeep <remotecoder_visual_v1 bytes=\"17\"> as literal text.\n</remotecoder_literal_text_v2>\n\n<remotecoder_visual_v1 bytes=\"309\">\n{\"title\":\"Resa 🚆\",\"version\":\"abababababababababababababababababababababababababababababababab\",\"open\":true,\"sent\":false,\"pins\":[{\"n\":1,\"label\":\"Dag 2\",\"selector\":\"main > section:nth-of-type(2)\"}],\"errors\":[\"TypeError: Å\"],\"state\":{\"revision\":7,\"path\":\"/home/user/.remote-coder/visual-state/example.json\"}}\n</remotecoder_visual_v1>\n\nAttached files (uploaded to this host; use these absolute paths):\n- /tmp/plan.txt",
+    "contexts": [
+      {
+        "title": "Resa 🚆",
+        "version": "abababababababababababababababababababababababababababababababab",
+        "open": true,
+        "sent": false,
+        "pins": [
+          {
+            "n": 1,
+            "label": "Dag 2",
+            "selector": "main > section:nth-of-type(2)"
+          }
+        ],
+        "errors": [
+          "TypeError: Å"
+        ],
+        "state": {
+          "revision": 7,
+          "path": "/home/user/.remote-coder/visual-state/example.json"
+        }
+      }
+    ],
+    "summary": "[Pasted text] Keep <remotecoder_visual_v1 bytes=\"17\"> as literal text."
   }
 ]

@@ -144,6 +144,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         streamItems = previewMessages.map(ChatStreamItem.message)
     }
 
+    #if DEBUG
+    func showVisualPreview(_ catalog: VisualCatalog) { visuals = catalog }
+    #endif
+
     func present(_ alert: ScreenAlert) {
         self.alert = alert
     }
@@ -788,7 +792,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         var saved = false
         defer { if !saved { drafts.returnToComposer(outgoing) } }
         let address = openAddress
-        let contexts = await visualContexts(at: address, pins: pins, source: nil, fixing: false)
+        let contexts = try await visualContexts(at: address, pins: pins, source: nil, fixing: false)
         let prepared = await Self.prepareDispatch(resolved, contexts: contexts)
         let userMessage = ChatMessage(role: .user, text: prepared.body,
                                       attachments: prepared.attachments, inlineContent: prepared.inline, visualContexts: contexts)
@@ -821,7 +825,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         guard target.acceptsWork, message.delivery == .queued, let threadID = activeSessionID,
               let draft = currentDraft, let content = message.restorableComposerContent else { return }
         target.dispatcher.editQueued(messageID: message.id, conversationID: currentConversationID, threadID: threadID,
-                                     content: content, into: draft)
+                                     content: content, pins: message.visualContexts.flatMap { context in
+            context.pins.map { VisualPin(title: context.title, version: context.version, label: $0.label, selector: $0.selector) }
+        }, into: draft)
     }
 
     func removeMessage(_ message: ChatMessage) {
@@ -995,7 +1001,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let conversationID = currentConversationID
         let sessionID = activeSessionID
         let address = openAddress
-        let pins = draft.attachments.compactMap(\.visualPin)
+        let pins = visualSource == nil ? draft.attachments.compactMap(\.visualPin) : []
         let threadTarget: TurnDispatcher.ThreadTarget = sessionID.map { .existing($0) }
             ?? draft.newChat?.forkPoint.map { .fork($0) } ?? .start
         // A send that lands in an already-running turn is a steer, not a new turn.
@@ -1016,7 +1022,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
         var saved = false
         defer { if !saved, let outgoing { drafts.returnToComposer(outgoing) } }
-        let contexts = await visualContexts(at: address, pins: pins, source: visualSource, fixing: fixing)
+        let contexts = try await visualContexts(at: address, pins: pins, source: visualSource, fixing: fixing)
         let prepared = await Self.prepareDispatch(resolved, contexts: contexts)
         let userMessage = ChatMessage(
             role: .user,
@@ -2522,20 +2528,32 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         return try await dispatch(resolved, draft: draft, interactionMode: .text, expectedQuestionVersion: version)
     }
 
+    func visualID(titled title: String) -> VisualID? {
+        openAddress.map { VisualID(conversation: $0, title: title) }
+    }
+
+    func openVisual(_ row: VisualRow, sourceFrame: CGRect?) {
+        guard let visual = visualID(titled: row.title), visuals.visual(titled: row.title) != nil else { return }
+        viewer.open(row, visual: visual, sourceFrame: sourceFrame)
+    }
+
+    func openVisual(_ context: VisualContext) {
+        guard let visual = visuals.visual(titled: context.title) else { return }
+        let version = visual.versions.last { $0.reference.digest == context.version } ?? visual.latest
+        openVisual(VisualRow(title: visual.title, turnID: nil, version: version,
+            placement: visual.latest == version ? .latest : .earlier), sourceFrame: nil)
+    }
+
     private func visualContexts(at address: ConversationAddress?, pins: [VisualPin],
-                                source: (VisualID, VisualVersion)?, fixing: Bool) async -> [VisualContext] {
+                                source: (VisualID, VisualVersion)?, fixing: Bool) async throws -> [VisualContext] {
         guard let address, target.supportsVisualState else { return [] }
-        let open = viewer.resolve(in: visuals).map { ($0.visual.id, $0.version) }
-        let candidates = touches.contexts(for: address, open: open, sent: fixing ? nil : source,
-            fixing: fixing ? source : nil, pins: pins, catalog: visuals)
-        var contexts: [VisualContext] = []
-        for (id, var context) in candidates {
-            if let state = await target.visualStates.known(id), state.revision > 0 {
-                context.state = .init(revision: state.revision, path: state.path)
-            }
-            contexts.append(context)
+        let open = viewer.resolve(in: visuals).flatMap { selection in
+            visualID(titled: selection.visual.title).map { ($0, selection.version) }
         }
-        return contexts
+        try await target.visualStates.flush(address)
+        let known = await target.visualStates.known(in: address)
+        return touches.contexts(for: address, open: open, sent: fixing ? nil : source,
+            fixing: fixing ? source : nil, pins: pins, catalog: visuals, known: known)
     }
 
     func sendFromVisual(_ text: String, visual: VisualID, version: VisualVersion, fixing: Bool = false) async throws {
@@ -2576,7 +2594,15 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 self?.touches.recordSave(visual, version: version)
             },
             run: { command in
-                guard let cwd = command.cwd ?? folder else { throw VisualStateError.unavailable }
+                let cwd: String
+                if let path = command.cwd, path.hasPrefix("/") {
+                    cwd = path
+                } else if let folder {
+                    cwd = command.cwd.map { URL(filePath: $0, relativeTo: URL(filePath: folder, directoryHint: .isDirectory)).standardizedFileURL.path }
+                        ?? folder
+                } else {
+                    throw VisualStateError.refused("The conversation has no working directory.")
+                }
                 let started = ContinuousClock.now
                 let result = try await gateway.execCommand(command.argv, cwd: cwd, timeout: command.timeout)
                 AppLogger(category: "Visual").notice("run title=\(visual.title) version=\(version.reference.digest) program=\(command.argv.first ?? "") exit=\(result.exitCode) duration=\(String(describing: started.duration(to: .now)))")

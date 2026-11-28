@@ -2,25 +2,6 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var visualScreen: ChatScreenModel?
-    @Entry var visualZoomNamespace: Namespace.ID?
-}
-
-extension View {
-    func visualZoomSource(_ id: String?) -> some View { modifier(VisualZoomSource(id: id)) }
-}
-
-private struct VisualZoomSource: ViewModifier {
-    let id: String?
-    @Environment(\.visualZoomNamespace) private var namespace
-
-    func body(content: Content) -> some View {
-        #if os(iOS)
-        if let id, let namespace { content.matchedTransitionSource(id: id, in: namespace) }
-        else { content }
-        #else
-        content
-        #endif
-    }
 }
 
 @Observable @MainActor
@@ -32,7 +13,7 @@ final class VisualPageIssues {
         guard !messages.contains(message), messages.count < VisualContext.maximumErrors else { return }
         messages.append(message)
         let first = String(message.prefix(while: { !$0.isNewline }))
-        AppLogger(category: "Visual").notice("error title=\(row.visual.title) version=\(row.version.reference.digest) message=\(first) askToFix=false")
+        AppLogger(category: "Visual").notice("error title=\(row.title) version=\(row.version.reference.digest) message=\(first) askToFix=false")
     }
 }
 
@@ -42,7 +23,7 @@ struct VisualTranscriptRow: View {
     var body: some View {
         switch row.placement {
         case .latest:
-            HTMLVisualInline(url: row.version.reference.url, title: row.visual.title, row: row)
+            HTMLVisualInline(url: row.version.reference.url, title: row.title, row: row)
         case .earlier:
             EarlierVersionRow(row: row)
         }
@@ -52,14 +33,14 @@ struct VisualTranscriptRow: View {
 struct EarlierVersionRow: View {
     let row: VisualRow
     @Environment(\.visualScreen) private var screen
+    @State private var anchor = HTMLVisualFrameAnchor()
 
     var body: some View {
         Button {
-            guard screen?.openAddress == row.visual.conversation else { return }
-            screen?.viewer.open(row)
+            screen?.openVisual(row, sourceFrame: anchor.visualWindowFrame)
         } label: {
             HStack {
-                Text("\(row.visual.title) · earlier version").lineLimit(1)
+                Text("\(row.title) · earlier version").lineLimit(1)
                 Spacer()
                 Image(systemName: "chevron.right").accessibilityHidden(true)
             }
@@ -68,7 +49,7 @@ struct EarlierVersionRow: View {
         .scaledFont(.caption)
         .foregroundStyle(.secondary)
         .buttonStyle(ResponsiveButtonStyle(feedback: .buttonPress, pressedScale: 1, pressedOpacity: 0.7))
-        .visualZoomSource(row.rowID)
+        .htmlVisualFrameAnchor(anchor)
     }
 }
 
@@ -82,14 +63,14 @@ struct VisualCaption: View {
         HStack(spacing: 10) {
             Button { Task { await open() } } label: {
                 HStack {
-                    Text(row.visual.title).lineLimit(1)
+                    Text(row.title).lineLimit(1)
                     Spacer()
                     Image(systemName: "arrow.up.left.and.arrow.down.right").accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(ResponsiveButtonStyle(feedback: .buttonPress, pressedScale: 1, pressedOpacity: 0.7))
-            .accessibilityLabel("Open \(row.visual.title)")
+            .accessibilityLabel("Open \(row.title)")
             if issues.fixing {
                 ProgressView().controlSize(.small)
             } else if !issues.messages.isEmpty {
@@ -98,9 +79,11 @@ struct VisualCaption: View {
                     Task {
                         defer { issues.fixing = false }
                         do {
-                            try await screen.sendFromVisual("Fix the error in “\(row.visual.title)”.", visual: row.visual,
+                            guard let visual = screen.visualID(titled: row.title) else { return }
+                            for message in issues.messages { screen.touches.recordError(message, on: visual, version: row.version) }
+                            try await screen.sendFromVisual("Fix the error in “\(row.title)”.", visual: visual,
                                                             version: row.version, fixing: true)
-                            AppLogger(category: "Visual").notice("askToFix title=\(row.visual.title) version=\(row.version.reference.digest)")
+                            AppLogger(category: "Visual").notice("askToFix title=\(row.title) version=\(row.version.reference.digest)")
                         } catch {
                             screen.present(.conversation(error.localizedDescription))
                         }
@@ -113,5 +96,29 @@ struct VisualCaption: View {
         .scaledFont(.caption)
         .foregroundStyle(.secondary)
         .padding(.vertical, 6)
+    }
+}
+
+struct VisualContextChip: View {
+    let context: VisualContext
+    @Environment(\.visualScreen) private var screen
+    @InterfaceScaledMetric(relativeTo: .caption) private var height = ComposerMetrics.attachmentTileHeight
+
+    var body: some View {
+        Button { screen?.openVisual(context) } label: {
+            AttachmentTileSummary(symbol: "rectangle.on.rectangle", title: context.title,
+                                  maximumWidth: height * 6.5, truncation: .tail) {
+                if !context.pins.isEmpty {
+                    Text("\(context.pins.count) \(context.pins.count == 1 ? "pin" : "pins")")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(minWidth: height * 2.6, maxWidth: height * 6.5)
+            .frame(height: height)
+            .background(.background.secondary, in: .rect(cornerRadius: 12))
+            .contentShape(.rect)
+        }
+        .buttonStyle(ResponsiveButtonStyle(feedback: .selection, pressedScale: 0.97, pressedOpacity: 0.8))
+        .accessibilityLabel("Open \(context.title)")
     }
 }

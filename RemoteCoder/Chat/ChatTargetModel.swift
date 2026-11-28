@@ -825,6 +825,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     func handleScenePhaseBackground() async {
+        await visualStates.flushAll()
         fileOpener.cancelDownload()
         drafts.requestFlush()
         let effects = lifecycle.handle(.appPhase(.background))

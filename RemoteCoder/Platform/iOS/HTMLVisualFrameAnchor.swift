@@ -5,6 +5,11 @@ import UIKit
 final class HTMLVisualFrameAnchor {
     private weak var view: UIView?
 
+    var visualWindowFrame: CGRect? {
+        guard let view, view.window != nil else { return nil }
+        return view.convert(view.bounds, to: nil)
+    }
+
     func transitionFrame(for rect: CGRect) -> HostFileTransition.Frame? {
         { [weak self] in
             guard let view = self?.view, view.window != nil else { return .zero }

@@ -35,18 +35,27 @@ final class VisualTouches {
     }
 
     func recordError(_ message: String, on visual: VisualID, version: VisualVersion) {
+        let bytes = message.utf8
+        var end = bytes.index(bytes.startIndex, offsetBy: min(bytes.count, VisualContext.maximumErrorBytes))
+        while end.samePosition(in: message.unicodeScalars) == nil { end = bytes.index(before: end) }
+        let safe = String(decoding: bytes[..<end], as: UTF8.self)
         record(visual, version: version) {
-            guard !$0.errors.contains(message) else { return }
-            $0.errors = Array(($0.errors + [message]).suffix(VisualContext.maximumErrors))
+            guard !$0.errors.contains(safe), $0.errors.count < VisualContext.maximumErrors else { return }
+            $0.errors.append(safe)
         }
     }
 
     func contexts(for conversation: ConversationAddress, open: (VisualID, VisualVersion)?,
                   sent: (VisualID, VisualVersion)?, fixing: (VisualID, VisualVersion)?,
-                  pins: [VisualPin], catalog: VisualCatalog) -> [(VisualID, VisualContext)] {
-        let candidates = (order[conversation] ?? []).filter { touches[conversation]?[$0]?.saved == true }
-            + pins.map { VisualID(conversation: conversation, title: $0.title) }
-            + [open?.0, sent?.0, fixing?.0].compactMap { $0 }
+                  pins: [VisualPin], catalog: VisualCatalog, known: [VisualID: VisualState]) -> [VisualContext] {
+        let candidates: [VisualID]
+        if let source = sent ?? fixing {
+            candidates = [source.0]
+        } else {
+            candidates = (order[conversation] ?? []).filter { touches[conversation]?[$0]?.saved == true }
+                + pins.map { VisualID(conversation: conversation, title: $0.title) }
+                + [open?.0].compactMap { $0 }
+        }
         var seen: Set<VisualID> = []
         return Array(candidates.reversed().filter { seen.insert($0).inserted }
             .prefix(VisualContext.maximumPerMessage)).reversed().compactMap { id in
@@ -57,10 +66,13 @@ final class VisualTouches {
                 ?? touch?.version.reference.digest
                 ?? catalog.visual(titled: id.title)?.latest.reference.digest
             guard let version else { return nil }
-            return (id, VisualContext(title: id.title, version: version, open: open?.0 == id, sent: sent?.0 == id,
+            let state = known[id].flatMap { value in
+                value.json == nil ? nil : VisualContext.StatePointer(revision: value.revision, path: value.path)
+            }
+            return VisualContext(title: id.title, version: version, open: open?.0 == id, sent: sent?.0 == id,
                 pins: matchingPins.prefix(VisualContext.maximumPins).enumerated().map {
                     .init(n: $0.offset + 1, label: $0.element.label, selector: $0.element.selector)
-                }, errors: touch?.errors ?? [], state: nil))
+                }, errors: touch?.errors ?? [], state: state)
         }
     }
 

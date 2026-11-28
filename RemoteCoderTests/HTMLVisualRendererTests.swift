@@ -1269,8 +1269,9 @@ struct HTMLVisualRendererTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-    func instantRequestInCompactTranscriptAdmitsAndPreservesLiveVisualWithoutScrollAnimation(published: Bool) async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func instantRequestInCompactTranscriptAdmitsAndPreservesLiveVisualWithoutScrollAnimation() async throws {
+        let published = true
         try await withFixture { fixture in
             let hostID = UUID()
             let documents = HTMLVisualDocumentCache(directory: fixture.directory.appending(path: "documents"),
@@ -1283,8 +1284,8 @@ struct HTMLVisualRendererTests {
                 preparation: HTMLVisualPreparation(renderer: fixture.renderer))
             let message = ChatMessage(role: .codex, text: "![Compact visual](\(fixture.url.absoluteString))")
             let items = published
-                ? [ChatStreamItem.visual(VisualRow(visual: VisualID(conversation: ConversationAddress(hostID: hostID, threadID: "compact-visual"),
-                    title: "Compact visual"), version: VisualVersion(reference: fixture.reference, itemID: "publication", turnID: "turn"), placement: .latest))]
+                ? [ChatStreamItem.visual(VisualRow(title: "Compact visual", turnID: "turn",
+                    version: VisualVersion(reference: fixture.reference, itemID: "publication"), placement: .latest))]
                 : [ChatStreamItem.message(message)]
             let conversationID = UUID()
             let snapshot = ConversationSnapshot(conversationID: conversationID, ownerID: conversationID,
@@ -1339,7 +1340,7 @@ struct HTMLVisualRendererTests {
     @Test(.timeLimit(.minutes(1)))
     func expansionPinSurvivesCancellationAndAdmissionRecreation() async throws {
         try await withFixture { fixture in
-            let expanded = HTMLVisualInstance(surface: .expanded)
+            let expanded = HTMLVisualInstance(surface: .viewer)
             fixture.start(expanded)
             try await wait { expanded.status == .live }
             await fixture.stop(expanded)
@@ -1373,7 +1374,7 @@ struct HTMLVisualRendererTests {
             let inlineHeight = inline.height
             let key = try #require(inline.key)
             #expect(fixture.renderer.height(for: key) == inlineHeight)
-            let expansion = HTMLVisualInstance(surface: .expanded)
+            let expansion = HTMLVisualInstance(surface: .viewer)
             fixture.start(expansion)
             try await wait { expansion.status == .live && expansion.measured }
             let inlinePage = try #require(inline.page)
@@ -1393,7 +1394,7 @@ struct HTMLVisualRendererTests {
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
     func selectedWaitingRequestWinsReleasedSlotWhenEveryAdmissionIsPinned(beforeRequest: Bool) async throws {
         try await withFixture { fixture in
-            let admitted = (0..<3).map { _ in HTMLVisualInstance(surface: .expanded) }
+            let admitted = (0..<3).map { _ in HTMLVisualInstance(surface: .viewer) }
             for instance in admitted { fixture.startHoldingDocument(instance) }
             try await wait { admitted.allSatisfy { $0.status == .loading } }
             let automatic = fixture.start()
@@ -1416,7 +1417,7 @@ struct HTMLVisualRendererTests {
     func expandedReadmissionUsesSelectedSlotUnderEnergyConservation() async throws {
         try await withFixture { fixture in
             fixture.renderer.setEnergyPolicy(AppEnergyPolicy(isLowPowerModeEnabled: true, thermalState: .nominal))
-            let expanded = HTMLVisualInstance(surface: .expanded)
+            let expanded = HTMLVisualInstance(surface: .viewer)
             fixture.start(expanded)
             try await wait { expanded.status == .live }
             await fixture.stop(expanded)

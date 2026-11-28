@@ -69,7 +69,7 @@ final class HTMLVisualInstance: Identifiable {
     @ObservationIgnored var captureAllowed = false
     @ObservationIgnored var onPinChange: (Bool) -> Void = { _ in }
     @ObservationIgnored var channel: VisualPageChannel?
-    @ObservationIgnored var dialogs: HTMLVisualDialogs?
+    @ObservationIgnored var dialogs: HostHTMLDialogs?
     @ObservationIgnored var admissionDemand: AdmissionDemand?
     @ObservationIgnored var activity: HTMLVisualPageActivity?
 
@@ -445,7 +445,7 @@ final class HTMLVisualRenderer {
 
     func run(_ instance: HTMLVisualInstance, reference: HTMLVisualReference, key: HTMLVisualLayoutKey,
              document: @escaping @MainActor () async throws -> String,
-             channel: VisualPageChannel?, dialogs: HTMLVisualDialogs? = nil,
+             channel: VisualPageChannel?, dialogs: HostHTMLDialogs? = nil,
              open: @escaping @MainActor (HTMLVisualOpenRequest) -> Void,
              onPinChange: @escaping @MainActor (Bool) -> Void) async {
         instance.operationGeneration += 1
@@ -466,7 +466,7 @@ final class HTMLVisualRenderer {
 
     private func performRun(_ instance: HTMLVisualInstance, reference: HTMLVisualReference, key: HTMLVisualLayoutKey,
                             document: @escaping @MainActor () async throws -> String,
-                            channel: VisualPageChannel?, dialogs: HTMLVisualDialogs? = nil,
+                            channel: VisualPageChannel?, dialogs: HostHTMLDialogs? = nil,
                             open: @escaping @MainActor (HTMLVisualOpenRequest) -> Void,
                             onPinChange: @escaping @MainActor (Bool) -> Void) async {
         let key = instance.key ?? key

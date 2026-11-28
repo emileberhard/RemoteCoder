@@ -197,7 +197,6 @@ private struct ChatScreen: View {
     weak var eventPresenter: ChatScreenEvents?
     let composerSafeAreaOverlap: CGFloat
     @Namespace private var chromeNamespace
-    @Namespace private var visualViewerNamespace
     @Namespace private var composerNS
     #if os(iOS)
     @State private var inputFocused = false
@@ -500,6 +499,13 @@ private struct ChatScreen: View {
     private var mainChatSurface: some View {
         Group {
             chatTranscript
+                #if os(iOS)
+                .overlay {
+                    if let entry = screen.viewer.presented {
+                        VisualViewerLayer(screen: screen, source: entry.sourceFrame)
+                    }
+                }
+                #endif
                 .environment(\.surfaceVisibility, SurfaceVisibility(chatVisibility))
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     chatComposerInset.environment(\.surfaceVisibility, SurfaceVisibility(chatVisibility))
@@ -543,17 +549,6 @@ private struct ChatScreen: View {
             }
         }
         #if os(iOS)
-        .modifier(VisualViewerPresentation(screen: screen, namespace: visualViewerNamespace) { focus, presentations in
-            ChatComposerView(
-                screen: screen, focus: focus, presentations: presentations,
-                onCancelComposerFocus: window.cancelComposerFocus, onOpenVoiceMode: nil,
-                namespace: composerNS, onOpenPendingQuestion: {
-                    screen.viewer.close()
-                    if let prompt = screen.pendingQuestion { reveal(question: prompt) }
-                }, modelOptions: workspace.modelOptions(for: screen), onSelectModel: { workspace.selectModel($0) },
-                onSend: workspace.send, onQueue: workspace.queue, fileImportRequest: fileImportRequest
-            )
-        })
         .onChange(of: screen.viewer.presented?.id) { _, visual in
             if visual != nil { dismissComposerFocus() }
         }

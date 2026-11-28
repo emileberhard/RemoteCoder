@@ -16,7 +16,7 @@ struct VisualContextTests {
             .appendingPathComponent("protocol-fixtures/attachments/visual-context-v1-cases.json")
         let fixtures = try JSONDecoder().decode([Fixture].self, from: Data(contentsOf: file))
         for fixture in fixtures {
-            let parsed = InlinePastedText.parse(fixture.prompt)
+            let parsed = InlinePastedText.parse(AttachedFilesPromptBlock.parse(fixture.prompt)?.body ?? fixture.prompt)
             #expect((parsed?.visualContexts ?? []) == fixture.contexts, Comment(rawValue: fixture.name))
             #expect((parsed?.content.summary ?? fixture.prompt) == fixture.summary)
             for context in fixture.contexts {

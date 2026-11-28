@@ -26,7 +26,7 @@ final class HostHTMLBrowser {
 
     func run(openLink: @escaping @MainActor (URL) -> Void) async {
         stop()
-        dialogs = HostHTMLDialogs()
+        dialogs = HostHTMLDialogs { [logger] cancelled in logger.notice("html dialog requested cancelled=\(cancelled)") }
         loading = true
         failure = nil
         page = nil

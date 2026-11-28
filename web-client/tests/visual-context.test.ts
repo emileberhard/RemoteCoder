@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import fixture from "../../protocol-fixtures/attachments/pasted-text-v2-cases.json";
+import { parseAttachedFiles } from "../src/workspace/attached-files";
 import { parseVisualContexts } from "../src/workspace/visual-context";
 
 test("visual replies display as their text while typed, pasted and malformed envelopes stay visible", () => {
@@ -14,7 +15,7 @@ import contextFixtures from "../../protocol-fixtures/attachments/visual-context-
 
 test("native and web clients share the visual context envelope", () => {
   for (const fixture of contextFixtures) {
-    const parsed = parseVisualContexts(fixture.prompt);
+    const parsed = parseVisualContexts(parseAttachedFiles(fixture.prompt).body);
     expect(parsed.contexts).toEqual(fixture.contexts);
     if (!fixture.prompt.includes("<remotecoder_pasted_text_v2")) expect(parsed.text).toBe(fixture.summary);
   }

@@ -402,9 +402,9 @@ final class TurnDispatcher {
     }
 
     func editQueued(messageID: UUID, conversationID: UUID, threadID: String,
-                    content: ComposerDocumentContent, into draft: ComposerDraft) {
+                    content: ComposerDocumentContent, pins: [VisualPin], into draft: ComposerDraft) {
         deleteQueued(messageID: messageID, conversationID: conversationID, threadID: threadID) { [drafts] in
-            try await drafts.restoreMessage(content, to: draft)
+            try await drafts.restoreMessage(content, pins: pins, to: draft)
         }
     }
 

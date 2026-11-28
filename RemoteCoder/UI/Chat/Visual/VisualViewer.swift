@@ -4,6 +4,7 @@ import WebKit
 
 struct VisualViewer: View {
     let screen: ChatScreenModel
+    var dragToClose: AnyGesture<DragGesture.Value>? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -18,15 +19,18 @@ struct VisualViewer: View {
                         .labelStyle(.iconOnly)
                     Spacer()
                     if selection.visual.versions.count > 1 || !screen.visuals.coversNewestHistory {
-                        Menu(selection.visual.id.title) {
+                        AppMenu {
                             Button(screen.visuals.coversNewestHistory ? "Latest" : "Newest loaded") {
                                 screen.viewer.show(version: nil)
                             }
                             ForEach(Array(selection.visual.earlier.enumerated()), id: \.element) { index, version in
                                 Button("Version \(index + 1)") { screen.viewer.show(version: version) }
                             }
+                        } label: {
+                            Label(selection.visual.title, systemImage: "chevron.down")
+                                .lineLimit(1)
                         }
-                    } else { Text(selection.visual.id.title).font(.headline).lineLimit(1) }
+                    } else { Text(selection.visual.title).scaledFont(.headline).lineLimit(1) }
                     Spacer()
                     let pointing = screen.viewer.presented?.pointing == true
                     Button("Point", systemImage: pointing ? "scope" : "viewfinder") {
@@ -36,11 +40,12 @@ struct VisualViewer: View {
                     .labelStyle(.iconOnly)
                     .tint(pointing ? .accentColor : .secondary)
                     .accessibilityAddTraits(pointing ? .isSelected : [])
-                    share(selection.version, title: selection.visual.id.title)
+                    share(selection.version, title: selection.visual.title)
                 }
                 .padding(12)
                 .buttonStyle(.borderless)
-                VisualViewerPage(screen: screen, visual: selection.visual.id, version: selection.version)
+                .gesture(dragToClose, including: dragToClose == nil ? .none : .all)
+                VisualViewerPage(screen: screen, visual: screen.viewer.presented?.visual, version: selection.version)
                     .id(selection.version)
                     .transition(.opacity)
             }
@@ -56,7 +61,7 @@ struct VisualViewer: View {
 
 private struct VisualViewerPage: View {
     let screen: ChatScreenModel
-    let visual: VisualID
+    let visual: VisualID?
     let version: VisualVersion
     @Environment(\.htmlVisualTheme) private var theme
     @Environment(\.openURL) private var openURL
@@ -65,10 +70,11 @@ private struct VisualViewerPage: View {
     @State private var anchor = HTMLVisualFrameAnchor()
     @State private var width = 360
     @State private var issues = VisualPageIssues()
-    @State private var dialogs = HTMLVisualDialogs()
+    @State private var dialogs = HostHTMLDialogs()
 
     private var pins: [ComposerAttachment] {
-        screen.composerAttachments.filter {
+        guard let visual else { return [] }
+        return screen.composerAttachments.filter {
             $0.visualPin?.title.utf8.elementsEqual(visual.title.utf8) == true && $0.visualPin?.version == version.reference.digest
         }
     }
@@ -90,8 +96,8 @@ private struct VisualViewerPage: View {
             if let key { screen.htmlVisualRenderer.update(instance, key: key) }
         }
         .task(id: theme != nil) {
-            guard let layoutKey else { return }
-            let row = VisualRow(visual: visual, version: version, placement: .latest)
+            guard let layoutKey, let visual else { return }
+            let row = VisualRow(title: visual.title, turnID: nil, version: version, placement: .latest)
             let issues = issues
             let channel = screen.pageChannel(for: visual, version: version, surface: surface) { event in
                 guard screen.viewer.resolve(in: screen.visuals)?.version == version else { return }
@@ -116,7 +122,7 @@ private struct VisualViewerPage: View {
                 }, onPinChange: { _ in })
         }
         .task(id: instance.page.map(ObjectIdentifier.init)) {
-            guard let page = instance.page else { return }
+            guard let visual, let page = instance.page else { return }
             for await state in await screen.target.visualStates.updates(for: visual, to: surface) {
                 guard !Task.isCancelled else { return }
                 await HTMLVisualWebContent.deliverState(json: state.json, to: page)

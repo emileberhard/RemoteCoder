@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import OSLog
 import UniformTypeIdentifiers
 import WebKit
 
@@ -30,7 +29,13 @@ final class HostHTMLDialogs: WebPage.DialogPresenting {
     var showsFileImporter = false
     @ObservationIgnored private var continuation: CheckedContinuation<Reply, Never>?
     @ObservationIgnored private var scopedFiles: Set<URL> = []
-    @ObservationIgnored private let logger = AppLogger(category: "HostFiles")
+    @ObservationIgnored private let allowsPresentation: Bool
+    @ObservationIgnored private let onRequest: (Bool) -> Void
+
+    init(allowsPresentation: Bool = true, onRequest: @escaping (Bool) -> Void = { _ in }) {
+        self.allowsPresentation = allowsPresentation
+        self.onRequest = onRequest
+    }
     @ObservationIgnored private var closed = false
 
     deinit {
@@ -102,8 +107,8 @@ final class HostHTMLDialogs: WebPage.DialogPresenting {
     }
 
     private func ask(_ kind: Kind, message: String, defaultText: String = "") async -> Reply {
-        guard !closed else { return .cancel }
-        logger.notice("html dialog requested cancelled=\(Task.isCancelled)")
+        guard !closed, allowsPresentation else { return .cancel }
+        onRequest(Task.isCancelled)
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in

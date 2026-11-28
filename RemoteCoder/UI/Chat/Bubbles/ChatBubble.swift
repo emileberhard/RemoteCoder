@@ -103,6 +103,10 @@ private extension ChatBubble {
                 userContent
             }
 
+            ForEach(Array(message.visualContexts.enumerated()), id: \.offset) { _, context in
+                VisualContextChip(context: context)
+            }
+
             ForEach(message.attachments) { attachment in
                 if message.inlineContent == nil || !isPastedText(attachment) {
                     MessageAttachmentChip(attachment: attachment) { onOpenAttachment?(attachment) }
