@@ -24,7 +24,7 @@ struct StreamingRenderingTests {
         }
         let streamed = render(source, previous: previous, streaming: false)
         #expect(Self.shape(streamed.blocks) == Self.shape(final.blocks))
-        let code = render("\`\`\`markdown\n" + source + "\n\`\`\`", streaming: false)
+        let code = render("```markdown\n" + source + "\n```", streaming: false)
         guard case .codeBlock = try #require(code.blocks.first).content else {
             Issue.record("A code sample must remain copyable code"); return
         }

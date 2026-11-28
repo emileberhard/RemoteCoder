@@ -66,6 +66,7 @@ enum ConversationProjection {
             let userContentIDs: Set<String>
             let presentationRowIDs: Set<String>
             let publications: [PublishedVisual]
+            let visualIndices: [Int]
         }
 
         fileprivate struct Row: Sendable {
@@ -92,6 +93,8 @@ enum ConversationProjection {
 
         fileprivate var revision: UInt64?
         fileprivate var userContents: [String: UserContent] = [:]
+        fileprivate var visualPublications: [PublishedVisual] = []
+        fileprivate var visualCatalog = VisualCatalog.empty
         fileprivate var inputs: Inputs?
         fileprivate var entries: [String: Entry] = [:]
         fileprivate(set) var projectedTurnCount = 0
@@ -190,6 +193,7 @@ enum ConversationProjection {
             entries[turnID] = entry
             retainedUserIDs.formUnion(entry.userContentIDs)
             presentationRowIDs.formUnion(entry.presentationRowIDs)
+            visualIndices.append(contentsOf: entry.visualIndices.map { rows.count + $0 })
             if entry.hasQuestions || state.compaction?.turnID == turnID {
                 for var row in entry.rows {
                     switch row.item {
@@ -230,7 +234,25 @@ enum ConversationProjection {
         }
         let presentationRows = memo.presentationRows.rowIDs == presentationRowIDs
             ? memo.presentationRows : TranscriptPresentationRows(rowIDs: presentationRowIDs)
-        memo = Memo(revision: state.revision, userContents: userContents.filter { retainedUserIDs.contains($0.key) }, inputs: inputs, entries: entries, projectedTurnCount: projectedTurnCount, presentationRows: presentationRows)
+        let coversNewest = state.hasVerifiedNewestHistory
+        let catalog: VisualCatalog
+        if memo.inputs?.conversationID == inputs.conversationID, memo.inputs?.threadID == inputs.threadID,
+           memo.visualPublications == publications, memo.visualCatalog.coversNewestHistory == coversNewest {
+            catalog = memo.visualCatalog
+        } else if let address {
+            catalog = VisualCatalog.assemble(conversation: address, publications: publications, coversNewestHistory: coversNewest)
+        } else {
+            catalog = .empty
+        }
+        for index in visualIndices {
+            guard case .visual(var row) = rows[index].item,
+                  catalog.visual(titled: row.visual.title)?.latest != row.version else { continue }
+            row.placement = .earlier
+            rows[index].item = .visual(row)
+        }
+        memo = Memo(revision: state.revision, userContents: userContents.filter { retainedUserIDs.contains($0.key) },
+                    visualPublications: publications, visualCatalog: catalog, inputs: inputs, entries: entries,
+                    projectedTurnCount: projectedTurnCount, presentationRows: presentationRows)
         // Admission can precede the first canonical item. Replace this provisional
         // row when that exact item arrives; never pin an off-page item to the tail.
         if let current = state.compaction, current.itemID == nil, let requestID = current.requestID,
@@ -246,24 +268,6 @@ enum ConversationProjection {
                   }) else { continue }
             rows.remove(at: index)
             rows.insert(end, at: insertion)
-        }
-        let catalog: VisualCatalog
-        if let address {
-            catalog = VisualCatalog.assemble(conversation: address, publications: publications,
-                                             coversNewestHistory: state.hasVerifiedNewestHistory)
-            if !publications.isEmpty {
-                for index in rows.indices {
-                    if case .visual = rows[index].item { visualIndices.append(index) }
-                }
-                for index in visualIndices {
-                    guard case .visual(var row) = rows[index].item,
-                          catalog.visual(titled: row.visual.title)?.latest != row.version else { continue }
-                    row.placement = .earlier
-                    rows[index].item = .visual(row)
-                }
-            }
-        } else {
-            catalog = .empty
         }
         return ConversationSnapshot(conversationID: state.conversationID, ownerID: state.ownerID, threadID: state.threadID,
                                     revision: state.revision, messages: messages, timelines: timelines, items: rows.map(\.item),
@@ -285,6 +289,7 @@ enum ConversationProjection {
         let ids = orderedVisibleIDs(in: turn, state: state)
         var latestPublication: [Data: String] = [:]
         var publications: [PublishedVisual] = []
+        var visualIndices: [Int] = []
         for id in ids {
             guard let publication = turn.items[id]?.value.publishedVisual else { continue }
             latestPublication[Data(publication.title.utf8)] = id
@@ -428,6 +433,7 @@ enum ConversationProjection {
                         let version = VisualVersion(reference: publication.reference, itemID: id, turnID: turnID)
                         let visual = VisualRow(visual: VisualID(conversation: address, title: publication.title),
                                                version: version, placement: .latest)
+                        visualIndices.append(rows.count)
                         append(.visual(visual), from: record)
                         precedingBoundary = (visual.rowID, record.date ?? .distantPast)
                     }
@@ -463,7 +469,7 @@ enum ConversationProjection {
                           hasQuestions: hasQuestions,
                           userContentIDs: Set(ids.filter { id in
                               if case .userMessage = turn.items[id]?.value { true } else { false }
-                          }), presentationRowIDs: presentationRowIDs, publications: publications)
+                          }), presentationRowIDs: presentationRowIDs, publications: publications, visualIndices: visualIndices)
     }
 
     private static func outcome(of turn: ConversationState.Turn, hasReply: Bool) -> TurnOutcome? {

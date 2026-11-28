@@ -22,9 +22,16 @@ struct VisualCatalog: Sendable, Equatable {
     static let empty = VisualCatalog(visuals: [], coversNewestHistory: false)
     let visuals: [Visual]
     let coversNewestHistory: Bool
+    private let byTitle: [Data: Int]
+
+    init(visuals: [Visual], coversNewestHistory: Bool) {
+        self.visuals = visuals
+        self.coversNewestHistory = coversNewestHistory
+        byTitle = Dictionary(uniqueKeysWithValues: visuals.enumerated().map { (Data($0.element.id.title.utf8), $0.offset) })
+    }
 
     func visual(titled title: String) -> Visual? {
-        visuals.first { $0.id.title.utf8.elementsEqual(title.utf8) }
+        byTitle[Data(title.utf8)].map { visuals[$0] }
     }
 
     func visual(containing digest: String) -> Visual? {

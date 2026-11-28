@@ -383,3 +383,96 @@ impl VisualStateStore {
         .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn preserves_revisions_and_copies_state_independently() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = VisualStateStore::open(directory.path().join("visual-state")).unwrap();
+        let absent = store.read("source", "Plan").await.unwrap();
+        assert_eq!((absent.revision, absent.json), (0, None));
+        assert!(matches!(
+            store.write("source", "Plan", "{[}").await,
+            Err(VisualStateError::InvalidJson)
+        ));
+        assert_eq!(
+            store
+                .write("source", "Plan", "null")
+                .await
+                .unwrap()
+                .json
+                .as_deref(),
+            Some("null")
+        );
+        assert_eq!(
+            store
+                .record_publication("source", "Plan")
+                .await
+                .unwrap()
+                .count,
+            1
+        );
+        assert_eq!(
+            store
+                .record_publication("source", "Plan")
+                .await
+                .unwrap()
+                .count,
+            2
+        );
+        let updated = store
+            .write("source", "Plan", r#"{"ticked":[1]}"#)
+            .await
+            .unwrap();
+        assert_eq!(updated.revision, 2);
+        store.copy_thread("source", "fork").await.unwrap();
+        let copied = store.read("fork", "Plan").await.unwrap();
+        assert_eq!((copied.revision, &copied.json), (2, &updated.json));
+        assert_ne!(copied.path, updated.path);
+        store
+            .write("fork", "Plan", r#"{"ticked":[2]}"#)
+            .await
+            .unwrap();
+        store.forget_thread("source").await.unwrap();
+        assert!(!store.directory("source").exists());
+        assert_eq!(
+            store.read("fork", "Plan").await.unwrap().json.as_deref(),
+            Some(r#"{"ticked":[2]}"#)
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_growth_at_each_limit_without_losing_accepted_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = VisualStateStore::open(directory.path().join("visual-state")).unwrap();
+        let too_large = format!("\"{}\"", "x".repeat(MAX_VALUE_BYTES - 1));
+        assert!(matches!(
+            store.write("source", "Plan", &too_large).await,
+            Err(VisualStateError::TooLarge { .. })
+        ));
+        for index in 0..MAX_VISUALS_PER_THREAD {
+            store
+                .write("source", &index.to_string(), "true")
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            store.record_publication("source", "Plan").await,
+            Err(VisualStateError::ThreadFull { .. })
+        ));
+        assert!(!store.path("source", "Plan").with_extension("lock").exists());
+        *store.total.lock().unwrap() = MAX_TOTAL_BYTES;
+        assert!(matches!(
+            store.write("source", "0", "\"larger\"").await,
+            Err(VisualStateError::HostFull { .. })
+        ));
+        assert_eq!(
+            store.read("source", "0").await.unwrap().json.as_deref(),
+            Some("true")
+        );
+        assert_eq!(store.write("source", "0", "0").await.unwrap().revision, 2);
+    }
+}
