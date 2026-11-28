@@ -2573,10 +2573,11 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     private func visualContexts(from capture: VisualContextCapture?) async -> VisualTouches.Batch {
         guard let capture else { return VisualTouches.Batch(contexts: []) }
-        for registration in touches.registrations(in: capture.address) { _ = await registration.result }
+        let recorded = touches.capture(for: capture.address)
+        for registration in recorded.registrations { _ = await registration.result }
         await target.visualStates.flush(capture.address)
         let known = await target.visualStates.known(in: capture.address)
-        return touches.contexts(for: capture.address, open: capture.open, sent: capture.sent, fixing: capture.fixing,
+        return touches.contexts(for: recorded, open: capture.open, sent: capture.sent, fixing: capture.fixing,
                                 pins: capture.pins, catalog: capture.catalog, known: known)
     }
 

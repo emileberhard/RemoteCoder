@@ -14,7 +14,15 @@ final class VisualTouches {
         }
     }
 
-    private struct Touch {
+    struct Capture {
+        let address: ConversationAddress
+        fileprivate let touches: [VisualID: Touch]
+        fileprivate let ordered: [VisualID]
+
+        var registrations: [Registration] { touches.values.compactMap(\.registration) }
+    }
+
+    fileprivate struct Touch {
         var id = UUID()
         var version: VisualVersion
         var registration: Registration?
@@ -50,8 +58,8 @@ final class VisualTouches {
 
     func registration(for visual: VisualID) -> Registration? { touches[visual.conversation]?[visual]?.registration }
 
-    func registrations(in address: ConversationAddress) -> [Registration] {
-        touches[address]?.values.compactMap(\.registration) ?? []
+    func capture(for address: ConversationAddress) -> Capture {
+        Capture(address: address, touches: touches[address] ?? [:], ordered: order[address] ?? [])
     }
 
     func recordError(_ message: String, on visual: VisualID, version: VisualVersion) {
@@ -65,22 +73,22 @@ final class VisualTouches {
         }
     }
 
-    func contexts(for conversation: ConversationAddress, open: (VisualID, VisualVersion)?,
+    func contexts(for capture: Capture, open: (VisualID, VisualVersion)?,
                   sent: (VisualID, VisualVersion)?, fixing: (VisualID, VisualVersion)?,
                   pins: [VisualPin], catalog: VisualCatalog, known: [VisualID: VisualState]) -> Batch {
         let candidates: [VisualID]
         if let source = sent ?? fixing {
             candidates = [source.0]
         } else {
-            candidates = (order[conversation] ?? []).filter { touches[conversation]?[$0]?.registration != nil }
-                + pins.map { VisualID(conversation: conversation, title: $0.title) }
+            candidates = capture.ordered.filter { capture.touches[$0]?.registration != nil }
+                + pins.map { VisualID(conversation: capture.address, title: $0.title) }
                 + [open?.0].compactMap { $0 }
         }
         var seen: Set<VisualID> = []
         var carried: [VisualID: UUID] = [:]
         let contexts: [VisualContext] = Array(candidates.reversed().filter { seen.insert($0).inserted }
             .prefix(VisualContext.maximumPerMessage)).reversed().compactMap { id in
-            let touch = touches[conversation]?[id]
+            let touch = capture.touches[id]
             let matchingPins = pins.filter { $0.title.utf8.elementsEqual(id.title.utf8) }
             let version = matchingPins.first?.version
                 ?? [fixing, sent, open].compactMap { $0 }.first { $0.0 == id }?.1.reference.digest

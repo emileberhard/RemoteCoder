@@ -119,7 +119,7 @@ struct VisualMessageDispatchTests {
         let url = try #require(URL(string: "rc-visual:" + String(repeating: "a", count: 64)))
         let version = VisualVersion(reference: try #require(HTMLVisualReference(url: url)), itemID: "plan")
         func contexts() -> VisualTouches.Batch {
-            touches.contexts(for: visual.conversation, open: (visual, version), sent: nil, fixing: nil,
+            touches.contexts(for: touches.capture(for: visual.conversation), open: (visual, version), sent: nil, fixing: nil,
                              pins: [], catalog: .empty, known: [:])
         }
         touches.recordError("Before submit", on: visual, version: version)

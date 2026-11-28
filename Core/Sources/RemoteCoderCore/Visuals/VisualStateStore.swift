@@ -133,7 +133,7 @@ actor VisualStateStore {
         let operation = Task { [write] in
             let result: Result<VisualState, VisualStateError>
             do {
-                _ = try await load(id)
+                if cache[id] == nil { _ = try await refresh(id, notify: false) }
                 try Task.checkCancellation()
                 if let base = cache[id] {
                     publish(visible(id, base: base), for: id, excluding: pending[id]?.origin ?? batch.origin)
@@ -186,6 +186,7 @@ actor VisualStateStore {
         if listeners[id]?.isEmpty == true {
             listeners[id] = nil
             lastVisible[id] = nil
+            discardUnobservedChange(id)
         }
         trim()
     }
@@ -208,7 +209,12 @@ actor VisualStateStore {
     }
 
     private func fetchChanges(_ id: VisualID) async {
-        defer { if !Task.isCancelled { changeReads[id] = nil } }
+        defer {
+            if !Task.isCancelled {
+                changeReads[id] = nil
+                discardUnobservedChange(id)
+            }
+        }
         while let minimum = pendingChanges[id], !Task.isCancelled {
             let shared = reads[id] != nil
             let refreshed: Bool
@@ -225,6 +231,12 @@ actor VisualStateStore {
             }
             if !refreshed, !shared, pendingChanges[id] == minimum { return }
         }
+    }
+
+    private func discardUnobservedChange(_ id: VisualID) {
+        guard listeners[id] == nil, pending[id] == nil, writing[id] == nil, reads[id] == nil,
+              let minimum = pendingChanges.removeValue(forKey: id) else { return }
+        if (cache[id]?.revision ?? -1) < minimum { dropCached(id) }
     }
 
     func connectionLost() {
@@ -282,10 +294,9 @@ actor VisualStateStore {
         if reads[id] == request { reads[id] = nil }
         let state: VisualState
         switch result {
-        case .success(let next) where next.revision >= minimum: state = next
-        case .success, .failure:
-            if cache[id].map({ $0.revision < minimum }) == true { dropCached(id) }
-            throw .unavailable
+        case .success(let next) where next.revision >= max(minimum, notify ? pendingChanges[id] ?? 0 : 0):
+            state = next
+        case .success, .failure: throw .unavailable
         }
         if cache[id].map({ $0.revision < state.revision }) ?? true { store(state, for: id) }
         let value = visible(id, base: cache[id] ?? state)

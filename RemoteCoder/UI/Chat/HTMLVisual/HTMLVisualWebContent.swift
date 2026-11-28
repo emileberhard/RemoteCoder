@@ -272,7 +272,8 @@ final class HTMLVisualWebContent {
             let running = 0;
             Object.defineProperty(window,'remotecoder',{value:Object.freeze({
                 async send(text) {
-                    if (typeof text !== 'string') throw new TypeError('send requires a string.');
+                    if (typeof text !== 'string' || !text.trim() || new TextEncoder().encode(text).length > 16384)
+                        throw new TypeError('send requires non-empty text of at most 16 KiB.');
                     post();
                     await request('send',{text});
                 },

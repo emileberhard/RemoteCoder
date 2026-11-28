@@ -13,7 +13,7 @@ struct HTMLVisualExportTests {
             html: "<body><main style='height:3000px'>Export</main></body>", theme: theme)
         let page = WebPage()
         defer { page.stopLoading() }
-        for try await _ in page.load(html: String(decoding: data, as: UTF8.self), baseURL: nil) {}
+        for try await _ in page.load(html: String(decoding: data, as: UTF8.self), baseURL: URL(filePath: "/")) {}
         let result = try await page.callJavaScript("""
             const root = document.documentElement;
             window.scrollTo(0, 450);
