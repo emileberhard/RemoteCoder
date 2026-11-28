@@ -50,9 +50,10 @@ again whenever it comes back on screen.
   changes something worth keeping: ticked items, a chosen tab, form input, an answer.
 - "remotecoderstate" event on window: event.detail is the new value when another device
   or another open copy of the page changed it. Re-render from it.
-- await run(argv, {cwd, timeoutMs}): runs a command on the host in the conversation's
-  folder and resolves {exitCode, stdout, stderr}. Relative cwd is resolved against the
-  conversation folder when the command runs. If the folder is unknown, pass an absolute cwd.
+- await run(argv, {cwd, timeoutMs}): runs a host command and resolves {exitCode, stdout,
+  stderr}. At execution, omitted or relative cwd uses the resumed thread's reported folder,
+  or the selected folder for a chat started in this session. If the folder is unknown,
+  pass an absolute cwd.
   argv is an array of strings, as in
   run(["git","status"]); there is no shell, so use ["sh","-c","..."] for pipes. timeoutMs is
   at most 120000. Use it for live data (git status, a

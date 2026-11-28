@@ -1076,7 +1076,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private func turnSettings(model: ModelOption) -> TurnDispatcher.Settings {
         TurnDispatcher.Settings(model: model, reasoning: reasoningSelection,
                                 serviceTier: serviceTierOverride, speedState: speedState,
-                                workingDirectory: turnWorkingDirectory, selectionRevision: settingsSelectionRevision)
+                                workingDirectory: workingDirectory, selectionRevision: settingsSelectionRevision)
     }
 
     private func resolvedMessageForDispatch() -> ResolvedDispatchMessage {
@@ -2626,7 +2626,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 let cwd: String
                 if let path = command.cwd, path.hasPrefix("/") {
                     cwd = path
-                } else if let folder = self?.visualTurnDirectory(for: visual.conversation) {
+                } else if let folder = self?.visualCommandDirectory(for: visual.conversation) {
                     cwd = command.cwd.map { URL(filePath: $0, relativeTo: URL(filePath: folder, directoryHint: .isDirectory)).standardizedFileURL.path }
                         ?? folder
                 } else {
@@ -2650,11 +2650,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             })
     }
 
-    private func visualTurnDirectory(for address: ConversationAddress) -> String? {
-        address == openAddress ? turnWorkingDirectory : nil
-    }
-
-    private var turnWorkingDirectory: String? {
+    private func visualCommandDirectory(for address: ConversationAddress) -> String? {
+        guard address == openAddress else { return nil }
         guard let activeConversation else { return workingDirectory }
         guard activeConversation.id == openThreadID, !activeConversation.cwd.isEmpty else { return nil }
         return activeConversation.cwd

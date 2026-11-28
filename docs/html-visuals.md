@@ -64,9 +64,10 @@ origin and main frame.
   Saves require a known read. A refused save rejects its promise. The message
   still sends with any previously confirmed state.
 - `run(argv, {cwd, timeoutMs})` calls `command/exec` with the user's configured
-  permissions. The conversation's working directory is the default and the base
-  for relative paths, resolved when the command runs. An unknown working
-  directory requires an absolute cwd. A live page
+  permissions. When the command runs, its default directory and relative
+  paths use the resumed thread's reported directory, or the selected
+  directory for a chat started in this session. An unknown directory requires
+  an absolute `cwd`. A live page
   can have four calls in flight, with a maximum timeout of 120 seconds and
   1 MiB of output per stream. The response contains `exitCode`, `stdout` and
   `stderr`. Scripts loaded directly into the page have the page's privileges.
