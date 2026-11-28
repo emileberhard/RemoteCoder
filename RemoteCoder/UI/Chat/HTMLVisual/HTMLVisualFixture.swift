@@ -246,6 +246,8 @@ private final class HTMLVisualFixtureModel {
             logger.notice("html visual fixture step=\(step) uptime=\(ProcessInfo.processInfo.systemUptime)")
             switch parts.first {
             case "open": open()
+            case "fold":
+                if parts.count == 2, let index = Int(parts[1]) { await checkFold(at: index) }
             case "wait": try? await Task.sleep(for: .milliseconds(Int(parts[1]) ?? 0))
             case "row":
                 let anchor: UnitPoint = switch parts[2] { case "bottom": .bottom; case "center": .center; default: .top }
@@ -254,6 +256,23 @@ private final class HTMLVisualFixtureModel {
             }
         }
         logger.notice("html visual fixture drive finished uptime=\(ProcessInfo.processInfo.systemUptime)")
+    }
+
+    private func checkFold(at index: Int) async {
+        let logger = AppLogger(category: "HTMLVisual")
+        readingPosition.capture(scope: readingScope)
+        guard items.indices.contains(index), case .visual(var row) = items[index], row.placement == .latest,
+              let before = readingPosition.anchor, let reader = items.firstIndex(where: { $0.id == before.rowID }),
+              index < reader else {
+            logger.error("html visual fixture fold check has no reader below the visual")
+            return
+        }
+        row.placement = .earlier
+        items[index] = .visual(row)
+        try? await Task.sleep(for: .milliseconds(500))
+        readingPosition.capture(scope: readingScope)
+        let preserved = before.matchesDisplayedPoint(readingPosition.anchor)
+        logger.notice("html visual fixture fold preserved=\(preserved) row=\(before.rowID)")
     }
 
     static func argument(_ name: String) -> String? {

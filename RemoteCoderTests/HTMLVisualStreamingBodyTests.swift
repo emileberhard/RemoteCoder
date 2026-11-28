@@ -11,7 +11,8 @@ struct HTMLVisualStreamingBodyTests {
         await fixture.rendered.prepare([fixture.message])
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = HostedWindow(scene: scene)
-        let controller = UIHostingController(rootView: MixedReplyView(fixture: fixture).environment(AppThemeStore()))
+        let controller = UIHostingController(rootView: MixedReplyView(fixture: fixture)
+            .environment(AppThemeStore()).environment(\.accessibilityReduceMotion, true))
         window.show(controller)
         defer { window.close(); fixture.rendered.retire() }
         try await wait(controller) { fixture.counter.counts[1, default: 0] > 0 }

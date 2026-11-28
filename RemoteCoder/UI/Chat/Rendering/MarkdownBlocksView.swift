@@ -4,17 +4,8 @@ import SwiftUI
 @MainActor
 final class MarkdownBlockBodyCounter {
     private(set) var counts: [Int: Int] = [:]
-    private(set) var menuOwner: ChatBubbleMenuOwner?
-    private(set) var capturePermissions: [Int: Bool] = [:]
 
-    func record(index: Int, menuOwner: ChatBubbleMenuOwner?) {
-        counts[index, default: 0] += 1
-        self.menuOwner = menuOwner
-    }
-
-    func recordCapturePermission(index: Int, captureAllowed: Bool) {
-        capturePermissions[index] = captureAllowed
-    }
+    func record(index: Int) { counts[index, default: 0] += 1 }
 }
 
 extension EnvironmentValues {
@@ -76,7 +67,7 @@ struct MarkdownBlockView: View, Equatable {
 
     var body: some View {
         #if DEBUG
-        let _ = bodyCounter?.record(index: blockIndex ?? -1, menuOwner: nil)
+        let _ = bodyCounter?.record(index: blockIndex ?? -1)
         #endif
         blockContent
     }

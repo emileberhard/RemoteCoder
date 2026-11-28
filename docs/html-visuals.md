@@ -63,7 +63,8 @@ origin and main frame.
   pending saves before conversation dispatch and when the app backgrounds.
   Saves require a known read.
 - `run(argv, {cwd, timeoutMs})` calls `command/exec` with the user's configured
-  permissions. The conversation's working directory is the default. A live page
+  permissions. The conversation's working directory is the default and the base
+  for relative paths. A live page
   can have four calls in flight, with a maximum timeout of 120 seconds and
   1 MiB of output per stream. The response contains `exitCode`, `stdout` and
   `stderr`. Scripts loaded directly into the page have the page's privileges.

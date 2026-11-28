@@ -88,15 +88,27 @@ final class TranscriptLogicalRow {
             case .content(.question): height = 260 * scale
             case .content(.viewedMedia): height = 240 * scale
             case .content(.visual(let visual)):
-                if visual.placement == .earlier { height = 30 * scale }
-                else if let htmlVisualTheme {
-                    let key = HTMLVisualLayoutKey(digest: visual.version.reference.digest,
-                        width: max(1, Int(width.rounded())), theme: htmlVisualTheme)
-                    height = min(HTMLVisualInlineHeight.limit(interfaceScale: scale), CGFloat(htmlVisualRenderer?.height(for: key) ?? 180)) + 28 * scale
-                } else { height = 180 }
+                height = Self.visualHeight(visual, width: width, scale: scale, theme: htmlVisualTheme, renderer: htmlVisualRenderer)
             default: height = 40 * scale
             }
         }
+    }
+
+    func update(_ next: TranscriptRowInputs, width: CGFloat, environment: TranscriptHostEnvironment) {
+        if case .content(.visual(let old)) = inputs.row.kind, case .content(.visual(let new)) = next.row.kind,
+           old.placement != new.placement {
+            height = Self.visualHeight(new, width: width, scale: environment.interfaceScale,
+                                       theme: environment.htmlVisualTheme, renderer: environment.htmlVisualSource?.renderer)
+        }
+        inputs = next
+    }
+
+    private static func visualHeight(_ visual: VisualRow, width: CGFloat, scale: CGFloat,
+                                     theme: HTMLVisualTheme?, renderer: HTMLVisualRenderer?) -> CGFloat {
+        if visual.placement == .earlier { return 30 * scale }
+        guard let theme else { return 180 }
+        let key = HTMLVisualLayoutKey(digest: visual.version.reference.digest, width: max(1, Int(width.rounded())), theme: theme)
+        return min(HTMLVisualInlineHeight.limit(interfaceScale: scale), CGFloat(renderer?.height(for: key) ?? 180)) + 28 * scale
     }
 }
 

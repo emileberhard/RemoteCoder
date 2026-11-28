@@ -293,8 +293,11 @@ final class HTMLVisualWebContent {
             const report = (op, fields) => request(op,fields).catch(() => {});
             const reported = new Set();
             const reportError = raw => {
-                const message = String(raw).slice(0,500);
-                if (reported.size >= 5 || reported.has(message)) return;
+                if (reported.size >= 5) return;
+                const bytes = new Uint8Array(500);
+                const {written} = new TextEncoder().encodeInto(String(raw).slice(0,500), bytes);
+                const message = new TextDecoder().decode(bytes.subarray(0,written));
+                if (reported.has(message)) return;
                 reported.add(message);
                 report('error',{message});
             };

@@ -50,9 +50,6 @@ struct HTMLVisualInline: View {
     @Environment(\.transcriptRowVisibility) private var rowVisibility
     @Environment(\.transcriptRowPresentation) private var rowPresentation
     @Environment(\.transcriptBlockIndex) private var blockIndex
-    #if DEBUG
-    @Environment(\.markdownBlockBodyCounter) private var bodyCounter
-    #endif
     @Environment(\.openURL) private var openURL
     @Environment(\.chatImageSource) private var files
     @State var instance = HTMLVisualInstance(surface: .inline)
@@ -272,9 +269,6 @@ struct HTMLVisualInline: View {
             await source.documents.prefetch(reference)
         }
         #if DEBUG
-        .onChange(of: captureAllowed, initial: true) { _, value in
-            bodyCounter?.recordCapturePermission(index: blockIndex ?? -1, captureAllowed: value)
-        }
         .onChange(of: rowVisibility?.isVisible == true) { _, visible in
             guard visible, let reference else { return }
             let ready = currentSnapshot != nil ? "decoded" : (instance.page != nil && instance.measured ? "live" : "none")

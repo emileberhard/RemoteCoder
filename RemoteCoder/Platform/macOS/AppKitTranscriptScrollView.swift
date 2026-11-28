@@ -370,6 +370,8 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
             if interactionRowID == id { interactionRowID = nil }
         }
         rowOrder = order
+        let estimateWidth = max(320, min(contentView.bounds.width - 32,
+                                         ReadableContentWidth.transcript * environmentInputs.interfaceScale))
         for inputs in rows {
             let id = inputs.row.id
             if let row = logicalRows[id] {
@@ -378,11 +380,10 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
                     if rowHosts[id] != nil { PerfBuild.count("native.rowHostRetained") }
                     continue
                 }
-                row.inputs = inputs
+                row.update(inputs, width: estimateWidth, environment: environmentInputs)
             } else {
                 let row = TranscriptLogicalRow(inputs: inputs, presentations: presentations,
-                                               width: max(320, min(contentView.bounds.width - 32,
-                                                                  ReadableContentWidth.transcript * environmentInputs.interfaceScale)),
+                                               width: estimateWidth,
                                                scale: environmentInputs.interfaceScale, htmlVisualTheme: environmentInputs.htmlVisualTheme,
                                                htmlVisualRenderer: environmentInputs.htmlVisualSource?.renderer)
                 if let anchor = restoringReadingAnchor, anchor.rowID == id { row.height = anchor.rowHeight }

@@ -228,7 +228,6 @@ private struct PreparedAssistantContent: View, Equatable {
 private struct PreparedMessageText: View {
     let rendered: RenderedMessage
     let reveal: StreamingReveal
-    @Environment(\.htmlVisualCaptureAllowed) private var captureAllowed
 
     var body: some View {
         Group {
@@ -243,11 +242,7 @@ private struct PreparedMessageText: View {
         MarkdownBlocksView(blocks: rendered.blocks, reveal: reveal)
         #endif
         }
-        .environment(\.htmlVisualCaptureAllowed, captureAllowed && !rendered.isStreaming)
     }
-}
-
-extension EnvironmentValues {
 }
 
 @MainActor
@@ -297,6 +292,9 @@ struct ChatBubbleContextMenu: ViewModifier {
             ChatBubbleOwnedPreview(owner: owner)
                 .environment(themeStore)
                 .environment(\.transcriptRowPresentation, nil)
+                #if DEBUG
+                .environment(\.markdownBlockBodyCounter, nil)
+                #endif
         }
     }
 }
