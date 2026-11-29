@@ -915,7 +915,8 @@ entrypoint linked above.
     `ComposerAttachment` owns pins. Typed sends, page sends and fix requests
     attach context through the same dispatch preparation.
   - On iOS the viewer is the window's one `appFullScreenCover`
-    (`VisualViewerCover`), zoomed from the row's `chromeTransitionSource`. Its
+    (`VisualViewerCover`), zoomed from the caption's open button
+    (`chromeTransitionSource`). Its
     composer is a second `ChatComposerView` on the same `ComposerDocument`
     with its own focus, presentations and namespace; both editors share the
     document's storage and either may unmount first. A newly mounted editor
