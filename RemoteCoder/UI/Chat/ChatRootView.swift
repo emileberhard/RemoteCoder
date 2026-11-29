@@ -502,7 +502,7 @@ private struct ChatScreen: View {
                 #if os(iOS)
                 .appFullScreenCover(item: Binding(get: { screen.viewer.presented },
                                                   set: { if $0 == nil { screen.viewer.close() } })) { presented in
-                    VisualViewerCover(screen: screen, source: presented.source, composer: visualViewerComposer)
+                    VisualViewerCover(screen: screen, opened: presented, composer: visualViewerComposer)
                 }
                 #endif
                 .environment(\.surfaceVisibility, SurfaceVisibility(chatVisibility))

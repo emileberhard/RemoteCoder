@@ -6,7 +6,9 @@ import WebKit
 
 struct VisualViewerContent: View {
     let screen: ChatScreenModel
+    let visual: VisualID
     let version: VisualVersion
+    let pointing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.htmlVisualTheme) private var theme
     @Environment(\.displayScale) private var displayScale
@@ -25,8 +27,8 @@ struct VisualViewerContent: View {
                 .ignoresSafeArea(.container, edges: .vertical)
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewport = $0 }
             if let rendering, let width {
-                VisualViewerPage(screen: screen, visual: screen.viewer.presented?.visual, version: rendering,
-                                 width: width) { page in
+                VisualViewerPage(screen: screen, visual: visual, version: rendering, width: width,
+                                 pointing: pointing) { page in
                     lastPage = page
                     shown = rendering
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2).delay(0.2)) {
@@ -114,9 +116,10 @@ struct VisualViewerContent: View {
 
 struct VisualViewerPage: View {
     let screen: ChatScreenModel
-    let visual: VisualID?
+    let visual: VisualID
     let version: VisualVersion
     let width: Int
+    let pointing: Bool
     let ready: (WebPage?) -> Void
     @Environment(\.htmlVisualTheme) private var theme
     @Environment(\.openURL) private var openURL
@@ -128,8 +131,7 @@ struct VisualViewerPage: View {
     @State private var dialogs = HostHTMLDialogs()
 
     private var pins: [ComposerAttachment] {
-        guard let visual else { return [] }
-        return screen.composerAttachments.filter {
+        screen.composerAttachments.filter {
             $0.visualPin?.title.utf8.elementsEqual(visual.title.utf8) == true && $0.visualPin?.version == version.reference.digest
         }
     }
@@ -157,7 +159,7 @@ struct VisualViewerPage: View {
             if let key { screen.htmlVisualRenderer.update(instance, key: key) }
         }
         .task(id: theme != nil) {
-            guard let layoutKey, let visual else { return }
+            guard let layoutKey else { return }
             let row = VisualRow(title: visual.title, turnID: nil, version: version, placement: .latest)
             let issues = issues
             let channel = screen.pageChannel(for: visual, version: version, surface: surface) { event in
@@ -183,15 +185,15 @@ struct VisualViewerPage: View {
                 }, onPinChange: { _ in })
         }
         .task(id: instance.page.map(ObjectIdentifier.init)) {
-            guard let visual, let page = instance.page else { return }
+            guard let page = instance.page else { return }
             for await state in await screen.target.visualStates.updates(for: visual, to: surface) {
                 guard !Task.isCancelled else { return }
                 await HTMLVisualWebContent.deliverState(json: state.json, to: page)
             }
         }
-        .task(id: Pointing(on: screen.viewer.presented?.pointing == true, pins: pins, ready: instance.status == .live)) {
+        .task(id: Pointing(on: pointing, pins: pins, ready: instance.status == .live)) {
             guard instance.status == .live, let page = instance.page else { return }
-            await HTMLVisualWebContent.setPointing(screen.viewer.presented?.pointing == true, pins: pins.compactMap {
+            await HTMLVisualWebContent.setPointing(pointing, pins: pins.compactMap {
                 attachment in
                 attachment.visualPin.map { ["id": attachment.id.uuidString, "label": $0.label, "selector": $0.selector] }
             }, on: page)

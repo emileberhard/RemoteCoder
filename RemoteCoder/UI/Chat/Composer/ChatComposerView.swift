@@ -1231,7 +1231,7 @@ struct ChatComposerPreview: View {
                     #if os(iOS)
                     .appFullScreenCover(item: Binding(get: { screen.viewer.presented },
                                                       set: { if $0 == nil { screen.viewer.close() } })) { presented in
-                        VisualViewerCover(screen: screen, source: presented.source, composer: VisualViewerCover.Composer(
+                        VisualViewerCover(screen: screen, opened: presented, composer: VisualViewerCover.Composer(
                             modelOptions: [Self.model], onSelectModel: { screen.selectModel($0, for: nil) },
                             onSend: { _ in false }, onQueue: { _ in false }, onCancelFocus: {}, onOpenPendingQuestion: {}))
                     }

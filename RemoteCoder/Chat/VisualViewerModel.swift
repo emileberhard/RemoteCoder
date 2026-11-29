@@ -9,6 +9,11 @@ final class VisualViewerModel {
         var pinnedVersion: VisualVersion?
         var pointing = false
         var id: VisualID { visual }
+
+        func selection(in catalog: VisualCatalog) -> (visual: Visual, version: VisualVersion)? {
+            guard let visual = catalog.visual(titled: self.visual.title) else { return nil }
+            return (visual, pinnedVersion ?? visual.latest)
+        }
     }
 
     private(set) var presented: Presented?
@@ -29,7 +34,6 @@ final class VisualViewerModel {
     func setPointing(_ pointing: Bool) { presented?.pointing = pointing }
 
     func resolve(in catalog: VisualCatalog) -> (visual: Visual, version: VisualVersion)? {
-        guard let presented, let visual = catalog.visual(titled: presented.visual.title) else { return nil }
-        return (visual, presented.pinnedVersion ?? visual.latest)
+        presented?.selection(in: catalog)
     }
 }

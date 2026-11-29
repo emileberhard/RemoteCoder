@@ -3,7 +3,7 @@ import SwiftUI
 
 struct VisualViewerCover: View {
     let screen: ChatScreenModel
-    let source: String?
+    let opened: VisualViewerModel.Presented
     let composer: Composer
     @State private var inputFocused = false
     @State private var presentations = ComposerPresentations()
@@ -18,11 +18,16 @@ struct VisualViewerCover: View {
         let onOpenPendingQuestion: () -> Void
     }
 
+    private var presented: VisualViewerModel.Presented {
+        screen.viewer.presented.flatMap { $0.id == opened.id ? $0 : nil } ?? opened
+    }
+
     var body: some View {
         NavigationStack {
             Group {
-                if let selection = screen.viewer.resolve(in: screen.visuals) {
-                    VisualViewerContent(screen: screen, version: selection.version)
+                if let selection = presented.selection(in: screen.visuals) {
+                    VisualViewerContent(screen: screen, visual: presented.visual, version: selection.version,
+                                        pointing: presented.pointing)
                         .ignoresSafeArea(.container, edges: .bottom)
                         .navigationTitle(selection.visual.title)
                         .toolbar { toolbar(selection.visual, shown: selection.version) }
@@ -36,7 +41,7 @@ struct VisualViewerCover: View {
         .htmlVisualEnvironment()
         .environment(\.surfaceVisibility, SurfaceVisibility())
         .modifier(ChatScreenAlerts(screen: screen, isBlocked: false))
-        .chromeZoomTransition(source)
+        .chromeZoomTransition(opened.source)
         .chatPresentationDiagnostics("cover-visual")
     }
 
@@ -50,7 +55,7 @@ struct VisualViewerCover: View {
         ToolbarItemGroup(placement: .appTrailing) {
             if visual.versions.count > 1 || !screen.visuals.coversNewestHistory {
                 AppMenu(trigger: .toolbarItem) {
-                    Picker("Version", selection: Binding(get: { screen.viewer.presented?.pinnedVersion },
+                    Picker("Version", selection: Binding(get: { presented.pinnedVersion },
                                                          set: { screen.viewer.show(version: $0) })) {
                         Text(screen.visuals.coversNewestHistory ? "Latest" : "Newest loaded").tag(VisualVersion?.none)
                         ForEach(Array(visual.earlier.enumerated()), id: \.element) { index, version in
@@ -64,7 +69,7 @@ struct VisualViewerCover: View {
                 .accessibilityIdentifier("visual-viewer-versions")
             }
             Toggle("Point", systemImage: "scope", isOn: Binding(
-                get: { screen.viewer.presented?.pointing == true },
+                get: { presented.pointing },
                 set: { pointing in
                     screen.viewer.setPointing(pointing)
                     HapticService.shared.play(pointing ? .toggleOn : .toggleOff)
