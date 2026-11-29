@@ -2175,11 +2175,12 @@ Claude. The `RC_CLAUDE_*` settings are in
   `Promise<unknown>`. Models otherwise assume the MCP `result.content` shape,
   so the Codex projection of `take_photo` states the string shape and how to
   pass each image to `image()`. `just gateway-e2e-device-tools-live` proves it.
-- `compact_context` records one request on the exact active turn. For Claude
-  only the provider's successful root tool event records it. Successful turn
-  completion schedules it through exclusive compaction admission. Codex uses
-  `thread/compact/startIfIdle` with the exact completed turn ID. Claude uses
-  its existing idle-only `/compact` path. A restart discards the request. The
+- `compact_context` records one request on the exact active turn. Claude
+  requires a successful root tool result and a matching native session ID.
+  Successful turn completion schedules it through exclusive compaction
+  admission. Codex's internal `thread/compact/startIfIdle` and Claude's
+  runtime reservation require the exact completed predecessor to still be
+  current. A restart discards the request. The
   tool acknowledgment is separate from the provider's compaction marker.
 - **Verify by calling, not by listing.** `just gateway-e2e-agent-tools-live`
   makes a live agent on each provider call `end_voice_call` and asserts the

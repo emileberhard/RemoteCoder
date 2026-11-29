@@ -1,12 +1,13 @@
 use super::{
-    ClaudeRuntime, ClaudeRuntimeSettings, ClaudeSupervisor, RuntimeTurn, STDERR_RING_CAPACITY,
-    TurnPhase, TurnStartError, annotate_agent_initiated, is_background_tasks_change, opens_turn,
-    wake_reason,
+    ClaudeNotification, ClaudeRuntime, ClaudeRuntimeSettings, ClaudeSupervisor, RuntimeTurn,
+    STDERR_RING_CAPACITY, TurnPhase, TurnStartError, annotate_agent_initiated,
+    is_background_tasks_change, opens_turn, wake_reason,
 };
+use crate::agents::tools::{COMPACT_CONTEXT, NAMESPACE};
 use crate::ids::new_session_uuid;
 use crate::providers::claude::capacity::{CapacityExceeded, read_stream_line};
-use crate::providers::claude::translate::TurnResult;
 use crate::providers::claude::translate::narration::SEND_USER_MESSAGE;
+use crate::providers::claude::translate::{Translated, TurnResult};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -23,6 +24,26 @@ use tracing::{debug, error, info, warn};
 enum ControlFailure {
     Definite(TurnStartError),
     Unknown(TurnStartError),
+}
+
+fn requests_context_compaction(notification: &Value) -> bool {
+    let item = &notification["params"]["item"];
+    notification["method"] == "item/completed"
+        && item["type"] == "mcpToolCall"
+        && item["server"] == NAMESPACE
+        && item["tool"] == COMPACT_CONTEXT
+        && item["status"] == "completed"
+}
+
+impl RuntimeTurn {
+    pub(super) fn translate_frame(&mut self, frame: &Value) -> Translated {
+        let translated = self.translator.handle(frame);
+        self.compact_after_turn |= translated
+            .notifications
+            .iter()
+            .any(requests_context_compaction);
+        translated
+    }
 }
 
 impl ControlFailure {
@@ -456,7 +477,7 @@ impl ClaudeSupervisor {
                     );
                     continue;
                 }
-                active.translator.handle(&value)
+                active.translate_frame(&value)
             };
 
             for (item_id, capacity) in translated.live_prefix_failures {
@@ -536,6 +557,7 @@ impl ClaudeSupervisor {
         // runtime that has just woken up.
         runtime.idle = None;
         runtime.lifecycle_generation = runtime.lifecycle_generation.wrapping_add(1);
+        runtime.authorized_compaction_after = None;
         runtime.active_turn = Some(RuntimeTurn::new(translator, true, None));
         info!(%thread_id, %turn_id, "agent-initiated Claude turn started");
         Some(started)
@@ -605,8 +627,9 @@ impl ClaudeSupervisor {
             (active.translator.turn_id().to_owned(), completed)
         };
         let completed = self.record(completed).await;
-        let settled = {
+        let (settled, compaction) = {
             let mut runtimes = self.runtimes.lock().await;
+            let mut compaction = None;
             let finished = runtimes
                 .get_mut(thread_id)
                 .filter(|runtime| runtime.process_group_id == process_group_id)
@@ -614,11 +637,21 @@ impl ClaudeSupervisor {
                     let active = runtime.active_turn.take_if(|turn| {
                         turn.phase == TurnPhase::Finishing && turn.translator.turn_id() == turn_id
                     })?;
-                    let mismatch = active
-                        .translator
-                        .session_id()
-                        .filter(|reported| *reported != runtime.session_uuid)
+                    let reports = [active.translator.session_id(), result.session_id.as_deref()];
+                    let mismatch = reports
+                        .into_iter()
+                        .flatten()
+                        .find(|reported| *reported != runtime.session_uuid)
                         .map(str::to_owned);
+                    runtime.authorized_compaction_after = None;
+                    if result.status == "completed"
+                        && active.compact_after_turn
+                        && mismatch.is_none()
+                        && reports.contains(&Some(runtime.session_uuid.as_str()))
+                    {
+                        runtime.authorized_compaction_after = Some(turn_id.clone());
+                        compaction = Some(crate::turns::TurnKey::new(thread_id, &turn_id));
+                    }
                     Some((
                         mismatch,
                         runtime.session_uuid.clone(),
@@ -628,7 +661,7 @@ impl ClaudeSupervisor {
             if let Some((Some(_), ..)) = &finished {
                 runtimes.remove(thread_id);
             }
-            finished
+            (finished, compaction)
         };
         self.turn_settled.notify_waiters();
         if let Some((Some(reported), expected, _)) = &settled {
@@ -642,6 +675,11 @@ impl ClaudeSupervisor {
         }
 
         self.publish(completed).await;
+        if let Some(key) = compaction {
+            let _ = self
+                .deliver(ClaudeNotification::CompactionRequested(key))
+                .await;
+        }
         if settled.is_some() {
             self.request_queue_drain(thread_id);
         }

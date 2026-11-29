@@ -804,6 +804,9 @@ impl Gateway {
                 crate::providers::claude::ClaudeNotification::IngressBarrier(acknowledged) => {
                     let _ = acknowledged.send(());
                 }
+                crate::providers::claude::ClaudeNotification::CompactionRequested(key) => {
+                    self.schedule_requested_compaction(key);
+                }
             }
         }
     }

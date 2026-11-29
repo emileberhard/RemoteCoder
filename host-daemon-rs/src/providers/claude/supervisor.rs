@@ -247,10 +247,11 @@ impl std::fmt::Display for SessionRenameError {
 impl std::error::Error for SessionRenameError {}
 
 #[derive(Clone, Copy)]
-enum TurnOrigin {
+enum TurnOrigin<'a> {
     Dispatched,
     Queued,
     Callback { stop_generation: u64 },
+    Compaction { after_turn: &'a str },
 }
 
 struct RuntimeTurn {
@@ -261,6 +262,7 @@ struct RuntimeTurn {
     input: Option<String>,
     awaiting_input: Option<String>,
     continues: Option<String>,
+    compact_after_turn: bool,
     phase: TurnPhase,
 }
 
@@ -284,6 +286,7 @@ impl RuntimeTurn {
             input: awaiting_input.clone(),
             awaiting_input,
             continues: None,
+            compact_after_turn: false,
             phase: TurnPhase::Running,
         }
     }
@@ -386,6 +389,7 @@ struct ClaudeRuntime {
     cwd: String,
     initialized: bool,
     active_turn: Option<RuntimeTurn>,
+    authorized_compaction_after: Option<String>,
     background_tasks: Vec<suspend::BackgroundTask>,
     lifecycle_generation: u64,
     stderr_ring: Arc<Mutex<Vec<String>>>,
@@ -498,6 +502,7 @@ impl ClaudeRuntime {
 pub(crate) enum ClaudeNotification {
     Event(Value),
     IngressBarrier(tokio::sync::oneshot::Sender<()>),
+    CompactionRequested(crate::turns::TurnKey),
 }
 
 pub(crate) struct ClaudeSupervisor {
@@ -784,26 +789,32 @@ impl ClaudeSupervisor {
 
     async fn publish(&self, recorded: RecordedNotification) {
         if let Some(warning) = recorded.persistence_warning {
-            let _ = self.deliver(warning).await;
+            let _ = self.deliver(ClaudeNotification::Event(warning)).await;
         }
-        if self.deliver(recorded.notification).await.is_err() {
+        if self
+            .deliver(ClaudeNotification::Event(recorded.notification))
+            .await
+            .is_err()
+        {
             debug!("claude notification sink closed");
         }
     }
 
-    async fn deliver(&self, notification: Value) -> Result<(), mpsc::error::SendError<()>> {
+    async fn deliver(
+        &self,
+        notification: ClaudeNotification,
+    ) -> Result<(), mpsc::error::SendError<()>> {
         let permit = tokio::select! {
             biased;
             permit = self.notifications.reserve() => permit?,
             () = self.restart_capture_overdue.cancelled() => {
                 warn!(
-                    method = ?notification.get("method"),
                     "Claude restart capture stopped waiting for notification delivery and dropped this notification; clients see it again only if history recorded it"
                 );
                 return Ok(());
             }
         };
-        permit.send(ClaudeNotification::Event(notification));
+        permit.send(notification);
         Ok(())
     }
 }

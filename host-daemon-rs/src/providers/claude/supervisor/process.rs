@@ -413,6 +413,7 @@ impl ClaudeSupervisor {
                 cwd: request.cwd.clone(),
                 initialized: false,
                 active_turn: None,
+                authorized_compaction_after: None,
                 background_tasks: Vec::new(),
                 lifecycle_generation: 1,
                 stderr_ring,

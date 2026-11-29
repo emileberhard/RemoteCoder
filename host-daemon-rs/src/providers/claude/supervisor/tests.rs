@@ -723,6 +723,7 @@ async fn placeholder_runtime(
         cwd: request.cwd.clone(),
         initialized: true,
         active_turn: None,
+        authorized_compaction_after: None,
         background_tasks: Vec::new(),
         lifecycle_generation: 1,
         _mcp: None,
@@ -987,7 +988,7 @@ async fn account_changes_require_a_new_claude_process() {
     let mut compact = request(&thread, false);
     compact.cwd = cwd;
     compact.input = ClaudeUserInput::text("/compact");
-    agent.start_compaction(compact).await.unwrap();
+    agent.start_compaction(compact, None).await.unwrap();
     assert_eq!(
         agent.runtimes.lock().await[&thread]
             .claude_account
@@ -1590,6 +1591,7 @@ async fn a_finished_turn_is_indexed_before_it_stops_being_active() {
                 status: "completed".into(),
                 error_message: None,
                 error_info: None,
+                session_id: None,
             };
             agent.finish_turn("claude_a", group, result).await;
         }
@@ -1780,7 +1782,7 @@ async fn manual_compaction_never_folds_into_a_running_agent_initiated_turn() {
     let mut compact = request("claude_a", false);
     compact.input = ClaudeUserInput::text("/compact");
     let error = agent
-        .start_compaction(compact)
+        .start_compaction(compact, None)
         .await
         .expect_err("active compaction must be rejected");
     assert_eq!(error.code, RpcCode::ServerBusy);
@@ -1793,6 +1795,87 @@ async fn manual_compaction_never_folds_into_a_running_agent_initiated_turn() {
             .turn_id(),
         "claude-turn-original"
     );
+}
+
+#[tokio::test]
+async fn agent_compaction_requires_a_root_tool_and_the_verified_latest_claude_turn() {
+    use crate::providers::claude::ClaudeNotification;
+
+    for (parent, is_error, wrong_session, expected) in [
+        (None, false, false, true),
+        (Some("child-task"), false, false, false),
+        (None, true, false, false),
+        (None, false, true, false),
+    ] {
+        let (tx, mut events) = mpsc::channel(16);
+        let (_home, agent) = isolated_agent(tx);
+        let mut request = request("claude_11111111-2222-4333-8444-555555555555", false);
+        request.input = ClaudeUserInput::text("/compact");
+        let (mut runtime, _child) = placeholder_runtime(&request).await;
+        let group = runtime.process_group_id;
+        let (_, translator) = agent.new_turn(&request.thread_id, &request.cwd);
+        let mut turn = RuntimeTurn::new(translator, false, None);
+        let reply_id = turn.translator.turn_id().to_owned();
+        turn.translate_frame(&json!({"type":"assistant", "parent_tool_use_id":parent,
+            "message":{"content":[{"type":"tool_use","id":"toolu_compact",
+            "name":"mcp__remotecoder__compact_context","input":{}}]}}));
+        turn.translate_frame(&json!({"type":"user", "parent_tool_use_id":parent,
+            "message":{"content":[{"type":"tool_result","tool_use_id":"toolu_compact",
+            "is_error":is_error,"content":"Acknowledged"}]}}));
+        let report = if wrong_session {
+            "different-session"
+        } else {
+            &request.session_uuid
+        };
+        let result = turn
+            .translate_frame(&json!({"type":"result","subtype":"success","session_id":report}))
+            .result
+            .unwrap();
+        runtime.active_turn = Some(turn);
+        agent
+            .runtimes
+            .lock()
+            .await
+            .insert(request.thread_id.clone(), runtime);
+
+        agent.finish_turn(&request.thread_id, group, result).await;
+        let event = crate::test_support::claude_event(events.try_recv().unwrap());
+        assert_eq!(event["params"]["turn"]["id"], reply_id);
+        match events.try_recv() {
+            Ok(ClaudeNotification::CompactionRequested(key)) => {
+                assert!(expected);
+                assert_eq!(key.thread_id(), request.thread_id);
+                assert_eq!(key.turn_id(), reply_id);
+                let newer = wake_turn("newer-turn");
+                agent
+                    .runtimes
+                    .lock()
+                    .await
+                    .get_mut(&request.thread_id)
+                    .unwrap()
+                    .active_turn = Some(newer);
+                agent
+                    .finish_turn(
+                        &request.thread_id,
+                        group,
+                        TurnResult {
+                            status: "completed".into(),
+                            error_message: None,
+                            error_info: None,
+                            session_id: Some(request.session_uuid.clone()),
+                        },
+                    )
+                    .await;
+                let error = agent
+                    .start_compaction(request, Some(&reply_id))
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.code, RpcCode::Conflict);
+            }
+            Err(_) => assert!(!expected),
+            Ok(_) => panic!("unexpected Claude event after completion"),
+        }
+    }
 }
 
 #[tokio::test]
@@ -2419,6 +2502,7 @@ async fn an_agent_initiated_turn_completes_with_its_provenance() {
                 status: "completed".to_string(),
                 error_message: None,
                 error_info: None,
+                session_id: None,
             },
         )
         .await;
@@ -3927,6 +4011,7 @@ async fn echo_and_finish(agent: &Arc<ClaudeSupervisor>, group: i32, input: &str)
                 status: "completed".into(),
                 error_message: None,
                 error_info: None,
+                session_id: None,
             },
         )
         .await;

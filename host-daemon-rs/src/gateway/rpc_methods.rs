@@ -792,7 +792,7 @@ impl Gateway {
             ClaudeMethod::ThreadRelease => self.claude_thread_release(&params).await,
             ClaudeMethod::Message => self.claude_message(params).await,
             ClaudeMethod::TurnStart => self.claude_turn_start(&params).await,
-            ClaudeMethod::ThreadCompactStart => self.claude_compact_start(params).await,
+            ClaudeMethod::ThreadCompactStart => self.claude_compact_start(params, None).await,
             ClaudeMethod::TurnSteer => self.claude_turn_steer(&params).await,
             ClaudeMethod::TurnInterrupt => self.claude_turn_interrupt(&params).await,
             ClaudeMethod::QueueAdd => self.claude_queue_add(&params).await,
@@ -1548,7 +1548,7 @@ impl Gateway {
                 let message = json!({"method":"gateway/warning","params":{
                     "kind":"contextCompaction",
                     "threadId":key.thread_id(),
-                    "message":"Context compaction could not be confirmed. You can try again with /compact.",
+                    "message":"Context compaction could not be confirmed. Refresh and check for the compaction marker before retrying.",
                 }});
                 gateway.broadcast_json_or_drop(&message, Source::Gateway)?;
             }
@@ -1560,9 +1560,7 @@ impl Gateway {
         const METHOD: &str = "thread/compact/start";
         let thread = key.thread_id();
         let params = json!({"threadId":thread});
-        let id = json!(crate::ids::new_session_uuid());
         let request = serde_json::Map::from_iter([
-            ("id".into(), id.clone()),
             ("method".into(), json!(METHOD)),
             ("params".into(), params.clone()),
         ]);
@@ -1570,35 +1568,32 @@ impl Gateway {
             .admission
             .admit_compaction(thread)
             .map_err(|error| super::account_context::admission_error(&error))?;
-        let claude = crate::rpc::dispatch::claude_route(METHOD, &request);
-        if claude {
-            self.validate_dispatch(METHOD, &request).await?;
-        } else if let Some(message) = self.account_request_error(METHOD, &request).await {
-            return Err(RpcError::new(RpcCode::Unavailable, message));
-        }
+        self.validate_dispatch(METHOD, &request).await?;
         if self.is_draining() {
             return Err(RpcError::draining());
         }
 
-        let outcome = if claude {
-            self.capture_client_request_locked(0, &request).await?;
-            self.claude_compact_start(params).await
-        } else {
-            self.send_native_codex_compaction(
-                0,
-                &request,
-                thread,
-                "thread/compact/startIfIdle",
-                json!({"threadId":thread,"expectedPreviousTurnId": key.turn_id()}),
-            )
-            .await
-        };
-        let response = match &outcome {
-            Ok(result) => json!({"id":id, "result":result}),
-            Err(error) => error.response(&id),
-        };
-        self.capture_turn_start_response(0, &response).await?;
-        outcome
+        if crate::rpc::dispatch::claude_route(METHOD, &request) {
+            return self.claude_compact_start(params, Some(key.turn_id())).await;
+        }
+        let params = json!({"threadId":thread,"expectedPreviousTurnId": key.turn_id()});
+        let method = crate::rpc::dispatch::GUARDED_CODEX_COMPACTION;
+        let start = self.call_control(method, params.clone()).await;
+        if start.as_ref().is_err_and(|error| {
+            serde_json::from_str::<Value>(&error.to_string()).is_ok_and(|error| {
+                error.pointer("/data/reason").and_then(Value::as_str) == Some("compactionConflict")
+            })
+        }) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if self.is_draining() {
+                return Err(RpcError::draining());
+            }
+            return self
+                .call_control(method, params)
+                .await
+                .map_err(|error| native_error(&error));
+        }
+        start.map_err(|error| native_error(&error))
     }
 
     async fn codex_compact_start(
@@ -1665,35 +1660,17 @@ impl Gateway {
                 ));
             }
         }
-        self.send_native_codex_compaction(
-            client_id,
-            object,
-            &thread_id,
-            "thread/compact/start",
-            json!({"threadId":thread_id}),
-        )
-        .await
-    }
-
-    async fn send_native_codex_compaction(
-        self: &Arc<Self>,
-        client_id: u64,
-        object: &serde_json::Map<String, Value>,
-        thread_id: &str,
-        method: &str,
-        params: Value,
-    ) -> RpcResult {
         self.capture_client_request_locked(client_id, object)
             .await
             .map_err(RpcError::from)?;
         let response = self
-            .call_control(method, params)
+            .call_control("thread/compact/start", json!({"threadId":thread_id}))
             .await
             .map_err(|error| {
                 super::agent_gateway::parse_native_error(&error.to_string()).unwrap_or_else(|| {
                     RpcError::new(RpcCode::Unavailable,
                         format!("Compaction delivery could not be confirmed; refresh this conversation before retrying: {error:#}"))
-                        .with_data(RpcData::Kind(ErrorKind::CompactionDeliveryUncertain { thread_id: thread_id.to_owned() }))
+                        .with_data(RpcData::Kind(ErrorKind::CompactionDeliveryUncertain { thread_id }))
                 })
             });
         let uncertain = response
@@ -1707,7 +1684,7 @@ impl Gateway {
         response
     }
 
-    async fn claude_compact_start(&self, params: Value) -> RpcResult {
+    async fn claude_compact_start(&self, params: Value, after_turn: Option<&str>) -> RpcResult {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Compact {
@@ -1745,19 +1722,22 @@ impl Gateway {
             .claude_agent()
             .ok_or_else(|| RpcError::new(RpcCode::Unavailable, "Claude provider is unavailable"))?;
         agent
-            .start_compaction(crate::providers::claude::ClaudeTurnRequest {
-                claude_account: None,
-                thread_id: thread_id.clone(),
-                session_uuid: session_uuid.to_owned(),
-                first_turn: false,
-                input: crate::providers::claude::ClaudeUserInput::text("/compact"),
-                selection: crate::providers::claude::ClaudeSelection {
-                    model: model.to_owned(),
-                    effort: header["reasoningEffort"].as_str().map(str::to_owned),
-                    fast: false,
+            .start_compaction(
+                crate::providers::claude::ClaudeTurnRequest {
+                    claude_account: None,
+                    thread_id: thread_id.clone(),
+                    session_uuid: session_uuid.to_owned(),
+                    first_turn: false,
+                    input: crate::providers::claude::ClaudeUserInput::text("/compact"),
+                    selection: crate::providers::claude::ClaudeSelection {
+                        model: model.to_owned(),
+                        effort: header["reasoningEffort"].as_str().map(str::to_owned),
+                        fast: false,
+                    },
+                    cwd: cwd.to_owned(),
                 },
-                cwd: cwd.to_owned(),
-            })
+                after_turn,
+            )
             .await
             .map_err(RpcError::from)?;
         Ok(json!({}))

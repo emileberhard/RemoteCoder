@@ -6685,6 +6685,7 @@ async fn codex_compaction_checks_fresh_native_activity_before_requesting_the_ope
 #[tokio::test]
 async fn agent_compaction_dispatches_once_after_the_exact_turn_finishes() {
     let gateway = test_gateway();
+    *gateway.control_init_result.lock().await = Some(json!({}));
     let mut control = crate::test_support::FakeControl::attach(&gateway, 4)
         .await
         .requests;
@@ -6715,6 +6716,20 @@ async fn agent_compaction_dispatches_once_after_the_exact_turn_finishes() {
     assert!(control.try_recv().is_err());
 
     let done = turn("turn/completed", thread, reply, "completed");
+    gateway
+        .core
+        .lock()
+        .await
+        .app_server_active_turns_by_thread
+        .insert(
+            thread.into(),
+            AppServerActiveTurn {
+                thread_id: thread.into(),
+                turn_id: reply.into(),
+                started_at_unix_seconds: None,
+                last_seen_at_unix_seconds: 0.0,
+            },
+        );
     gateway.capture_agent_message(&done).await;
     gateway.capture_agent_message(&done).await;
     let start = tokio::time::timeout(Duration::from_secs(5), control.recv())
@@ -6733,21 +6748,11 @@ async fn agent_compaction_dispatches_once_after_the_exact_turn_finishes() {
 }
 
 #[tokio::test]
-async fn claude_compaction_requires_a_successful_root_tool_event() {
+async fn claude_http_tool_acknowledgment_cannot_arm_compaction() {
     let gateway = test_gateway();
     let thread = "claude_compaction-fixture";
     let turn = "reply";
     let key = TurnKey::new(thread, turn);
-    let requested = || async {
-        gateway
-            .core
-            .lock()
-            .await
-            .turns
-            .active_turn(&key)
-            .unwrap()
-            .compact_after_turn
-    };
     gateway.capture_agent_message(&json!({
         "method":"turn/started","params":{"threadId":thread,"turn":{"id":turn,"status":"inProgress"}}
     })).await;
@@ -6757,25 +6762,16 @@ async fn claude_compaction_requires_a_successful_root_tool_event() {
         turn_id: Some(turn.into()),
     };
     assert!(!gateway.request_context_compaction(&caller).await.is_error);
-    assert!(!requested().await);
-    let completion = |tool_turn, status| {
-        json!({
-            "method":"item/completed","params":{"threadId":thread,"turnId":tool_turn,
-                "item":{"type":"mcpToolCall","server":"remotecoder","tool":"compact_context","status":status}
-            }
-        })
-    };
-    gateway
-        .capture_agent_message(&completion(turn, "failed"))
-        .await;
-    gateway
-        .capture_agent_message(&completion("older-turn", "completed"))
-        .await;
-    assert!(!requested().await);
-    gateway
-        .capture_agent_message(&completion(turn, "completed"))
-        .await;
-    assert!(requested().await);
+    assert!(
+        !gateway
+            .core
+            .lock()
+            .await
+            .turns
+            .active_turn(&key)
+            .unwrap()
+            .compact_after_turn
+    );
 }
 
 #[tokio::test]

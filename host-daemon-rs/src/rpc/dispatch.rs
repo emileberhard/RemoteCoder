@@ -3,6 +3,7 @@ use serde_json::{Map, Value};
 use super::error::{RpcCode, RpcData, RpcError};
 
 pub(crate) const MAX_REQUEST_ID_BYTES: usize = 512;
+pub(crate) const GUARDED_CODEX_COMPACTION: &str = "thread/compact/startIfIdle";
 
 pub(crate) fn validate_request_id(id: &Value) -> Result<(), RpcError> {
     match id {
@@ -997,6 +998,9 @@ impl DispatchPlan {
                 "JSON-RPC method must be a string",
             );
         };
+        if method == GUARDED_CODEX_COMPACTION {
+            return Self::refuse(id, RpcCode::MethodNotFound, "Method not found");
+        }
         if is_claude_queue_request(&method, &object) {
             return Self::Refuse {
                 id,

@@ -43,6 +43,14 @@ fn account_replacement_ready(
     Ok(runtime)
 }
 
+fn compaction_conflict() -> TurnStartError {
+    TurnStartError {
+        data: None,
+        code: RpcCode::Conflict,
+        message: "Claude has moved on from the turn that requested compaction".into(),
+    }
+}
+
 impl ClaudeSupervisor {
     /// Starts a turn and returns its id once the prompt reaches Claude's stdin.
     ///
@@ -62,17 +70,32 @@ impl ClaudeSupervisor {
     pub(crate) async fn start_compaction(
         self: &Arc<Self>,
         mut request: ClaudeTurnRequest,
+        after_turn: Option<&str>,
     ) -> Result<String, TurnStartError> {
         let _guard = self.lifecycles.lock(&request.thread_id).await;
         self.wait_for_finishing_turn(&request.thread_id).await;
         let reservation = self.reserve_start(&request).await?;
+        if let Some(after_turn) = after_turn
+            && !self
+                .runtimes
+                .lock()
+                .await
+                .get(&request.thread_id)
+                .is_some_and(|runtime| {
+                    runtime.authorized_compaction_after.as_deref() == Some(after_turn)
+                })
+        {
+            return Err(compaction_conflict());
+        }
         if let Some((selection, _, account)) = self.recorded_selection(&request.thread_id).await? {
             request.selection = selection;
             request.claude_account = account;
         }
         drop(reservation);
-        self.start_turn_locked(request, TurnOrigin::Dispatched)
-            .await
+        let origin = after_turn.map_or(TurnOrigin::Dispatched, |after_turn| {
+            TurnOrigin::Compaction { after_turn }
+        });
+        self.start_turn_locked(request, origin).await
     }
 
     pub(crate) async fn start_turn_with_recorded_selection(
@@ -146,7 +169,7 @@ impl ClaudeSupervisor {
     pub(super) async fn start_turn_locked(
         self: &Arc<Self>,
         request: ClaudeTurnRequest,
-        origin: TurnOrigin,
+        origin: TurnOrigin<'_>,
     ) -> Result<String, TurnStartError> {
         let policy = self.conversation_launch_policy(&request.thread_id).await?;
         self.start_turn_with_policy(request, origin, policy).await
@@ -155,7 +178,7 @@ impl ClaudeSupervisor {
     pub(super) async fn start_turn_with_policy(
         self: &Arc<Self>,
         mut request: ClaudeTurnRequest,
-        origin: TurnOrigin,
+        origin: TurnOrigin<'_>,
         policy: super::jobs::LaunchPolicy,
     ) -> Result<String, TurnStartError> {
         self.refuse_while_closing()?;
@@ -321,6 +344,9 @@ impl ClaudeSupervisor {
             self.refuse_while_closing()?;
             match runtimes.get(&request.thread_id) {
                 Some(runtime) if runtime.matches(&request) && runtime.launch == policy => None,
+                _ if matches!(origin, TurnOrigin::Compaction { .. }) => {
+                    return Err(compaction_conflict());
+                }
                 Some(runtime) => {
                     let group = runtime.process_group_id;
                     runtimes.remove(&request.thread_id);
@@ -354,6 +380,13 @@ impl ClaudeSupervisor {
         let (admitted, slot, process_group_id, mut process_admission) = {
             let mut runtimes = self.runtimes.lock().await;
             let admitted = self.admit_input(&runtimes)?;
+            if let TurnOrigin::Compaction { after_turn } = origin
+                && !runtimes.get(&request.thread_id).is_some_and(|runtime| {
+                    runtime.authorized_compaction_after.as_deref() == Some(after_turn)
+                })
+            {
+                return Err(compaction_conflict());
+            }
             if let Some(runtime) = runtimes.get_mut(&request.thread_id) {
                 let Some((group, slot)) =
                     warm.filter(|(group, _)| *group == runtime.process_group_id)
@@ -365,6 +398,7 @@ impl ClaudeSupervisor {
                 if let Some(active) = &runtime.active_turn {
                     return Err(busy(&request.thread_id, active));
                 }
+                runtime.authorized_compaction_after = None;
                 runtime.idle = None;
                 runtime.lifecycle_generation = runtime.lifecycle_generation.wrapping_add(1);
                 runtime.active_turn = Some(RuntimeTurn::new(
@@ -563,7 +597,7 @@ impl ClaudeSupervisor {
         self: &Arc<Self>,
         request: &ClaudeTurnRequest,
         prepared: &Arc<super::input_writer::PreparedInput>,
-        origin: TurnOrigin,
+        origin: TurnOrigin<'_>,
         policy: &super::jobs::LaunchPolicy,
     ) -> Result<Option<String>, TurnStartError> {
         // Cheap first: building a translator reads Claude's settings files, so

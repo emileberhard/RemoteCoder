@@ -50,6 +50,7 @@ pub(crate) struct TurnResult {
     pub status: String,
     pub error_message: Option<String>,
     pub error_info: Option<CodexErrorInfo>,
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -683,6 +684,7 @@ impl TurnTranslator {
             status: status.to_string(),
             error_message,
             error_info,
+            session_id: value["session_id"].as_str().map(str::to_owned),
         });
         self.end_live_state();
     }

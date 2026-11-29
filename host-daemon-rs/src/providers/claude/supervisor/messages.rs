@@ -88,7 +88,7 @@ impl ClaudeSupervisor {
     pub(super) async fn remember_parent(
         &self,
         request: &ClaudeTurnRequest,
-        origin: TurnOrigin,
+        origin: TurnOrigin<'_>,
         stop_generation: u64,
     ) {
         let selection = ParentSelection {
@@ -678,7 +678,7 @@ impl ClaudeSupervisor {
         &self,
         thread: &str,
         policy: &super::jobs::LaunchPolicy,
-        origin: TurnOrigin,
+        origin: TurnOrigin<'_>,
         slot: super::input_writer::InputSlot,
         prepared: Arc<super::input_writer::PreparedInput>,
     ) -> Result<super::input_writer::PendingWrite, TurnStartError> {
@@ -724,7 +724,7 @@ impl ClaudeSupervisor {
     pub(super) async fn check_callback_generation(
         &self,
         thread: &str,
-        origin: TurnOrigin,
+        origin: TurnOrigin<'_>,
     ) -> Result<(), TurnStartError> {
         let TurnOrigin::Callback { stop_generation } = origin else {
             return Ok(());
