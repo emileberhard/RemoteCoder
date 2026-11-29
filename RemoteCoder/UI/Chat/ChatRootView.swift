@@ -210,7 +210,7 @@ private struct ChatScreen: View {
     #else
     @Environment(\.openSettings) private var openSettings
     #endif
-    @State private var showsAgents = false
+    @State private var statusPanel: StatusPanel?
     #if os(macOS)
     @SceneStorage("chat.inspectorContent") private var inspectorContent: ConversationInspectorContent?
     #endif
@@ -593,7 +593,7 @@ private struct ChatScreen: View {
 
     private var chatTranscript: some View {
         ConversationTranscriptView(screen: screen, workspace: workspace, focus: $inputFocused,
-                                   onDismissComposerFocus: dismissComposerFocus, showsAgents: $showsAgents,
+                                   onDismissComposerFocus: dismissComposerFocus, statusPanel: $statusPanel,
                                    onOpenAgent: { _ = selectConversation($0) }, onReviewChanges: reviewChanges,
                                    onEditAsFork: editAsFork)
             .background { TranscriptSearchFindReceiver(find: find, screen: screen) }
@@ -753,7 +753,7 @@ private struct ChatScreen: View {
 
     private func toggleAgents() {
         dismissComposerFocus()
-        showsAgents.toggle()
+        statusPanel = statusPanel == .agents ? nil : .agents
     }
 
     private func returnToAgentParent() {

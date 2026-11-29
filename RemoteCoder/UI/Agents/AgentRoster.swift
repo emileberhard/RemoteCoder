@@ -38,25 +38,15 @@ struct AgentRoster: View {
     let onOpen: (ConversationAddress) -> Void
     @State private var placement: ConversationAddress?
     @State private var failure: String?
-    @InterfaceScaledMetric(relativeTo: .body) private var maxHeight: CGFloat = 220
-    @InterfaceScaledMetric(relativeTo: .body) private var maxWidth: CGFloat = 400
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let roster = model.roster
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                section("Active", roster.active)
-                section("Done", roster.done)
-                notes
-            }
-            .padding(.vertical, 6)
+        StatusPanelList {
+            section("Active", roster.active)
+            section("Done", roster.done)
+            notes
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: maxHeight)
-        .fixedSize(horizontal: false, vertical: true)
-        .appGlass(in: .rect(cornerRadius: 20, style: .continuous))
-        .frame(maxWidth: maxWidth)
         .sheet(item: $placement) { address in
             AgentPlacementPicker(agent: address, workspace: workspace)
                 .chatPresentationDiagnostics("sheet-move-agent")

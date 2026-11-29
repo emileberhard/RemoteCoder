@@ -1051,19 +1051,23 @@ entrypoint linked above.
   `ComposerDraftStore`, never to a read-only conversation. There is no separate
   agent navigation state or detail page.
 - **Status pills.** `ConversationStatusPills` is the transcript's bottom bar
-  above the composer, on both platforms: the changes pill (`review-changes`)
-  before the subagents pill (`open-agents`), each shown only while it has
-  something to show, sharing `StatusPill`'s glass capsule. Pills show symbols
-  and numbers, not words, so the bar has room for more. The changes pill
-  shows `ChangeSummaryModel`'s line totals (a document symbol and the file
-  count while lines are unknown or zero) for the conversation's changes view (Branch across worked-in checkouts by default) and opens change
-  review on that view: the sheet on iOS, the inspector on the Mac. Its context
+  above the composer, on both platforms: the changes pill (`review-changes`),
+  the subagents pill (`open-agents`) and the visuals pill (`open-visuals`),
+  each shown only while it has something to show, sharing `StatusPill`'s glass
+  capsule. Pills show symbols and numbers, not words. The subagents and visuals
+  pills toggle one `StatusPanel` at a time, each a `StatusPanelList` glass list
+  that opens in place above the pills. The changes pill shows
+  `ChangeSummaryModel`'s line totals (a document symbol and the file count
+  while lines are unknown or zero) for the conversation's changes view (Branch
+  across worked-in checkouts by default) and opens change review on that view: the sheet on iOS, the inspector on the Mac. Its context
   menu (hold on iOS, secondary-click on the Mac) offers Start From Now and the
   view picker
   ([Change review](../docs/change-review.md#changes-views)). Request summary
   reads through `ChatScreenModel.refreshChangeSummary()`, which admits them only
   while the screen is on screen; the transcript reads only `isVisible` and
-  `startTurnID`.
+  `startTurnID`. The visuals pill counts `ChatScreenModel.visuals`, the loaded
+  history's `VisualCatalog`, with a `+` while the history window has unloaded
+  pages on either side ([HTML visuals](../docs/html-visuals.md#visuals-list)).
 - User and assistant bubbles render Markdown blocks. Block gaps, heading
   margins and list spacing read `interfaceScale` in the rendering views; zoom
   changes layout without reparsing Markdown or changing block versions.

@@ -1,12 +1,18 @@
 import SwiftUI
 
+enum StatusPanel: Hashable {
+    case agents, visuals
+}
+
 struct ConversationStatusPills: View {
     let changes: ChangeSummaryModel?
     let agents: ConversationAgentsModel?
+    let visuals: VisualCatalog
     let workspace: ChatWorkspaceModel
-    @Binding var showsAgents: Bool
+    @Binding var panel: StatusPanel?
     let onReviewChanges: () -> Void
     let onOpenAgent: (ConversationAddress) -> Void
+    let onOpenVisual: (Visual, String) -> Void
     @InterfaceScaledMetric(relativeTo: .body) private var rosterGap: CGFloat = 6
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -17,7 +23,12 @@ struct ConversationStatusPills: View {
                     .transition(pillTransition)
             }
             if let agents {
-                SubagentsPill(roster: agents.roster, isExpanded: showsAgents) { showsAgents.toggle() }
+                SubagentsPill(roster: agents.roster, isExpanded: panel == .agents) { toggle(.agents) }
+                    .layoutPriority(1)
+                    .transition(pillTransition)
+            }
+            if !visuals.visuals.isEmpty {
+                VisualsPill(catalog: visuals, isExpanded: panel == .visuals) { toggle(.visuals) }
                     .layoutPriority(1)
                     .transition(pillTransition)
             }
@@ -27,17 +38,29 @@ struct ConversationStatusPills: View {
             Color.clear
                 .frame(height: 0)
                 .overlay(alignment: .bottom) {
-                    if showsAgents, let agents {
-                        AgentRoster(model: agents, workspace: workspace, onOpen: onOpenAgent)
-                            .padding(.horizontal, 12)
-                            .padding(.bottom, rosterGap - StatusPillShape.hitMargin)
-                            .transition(rosterTransition)
+                    Group {
+                        switch panel {
+                        case .agents:
+                            if let agents { AgentRoster(model: agents, workspace: workspace, onOpen: onOpenAgent) }
+                        case .visuals:
+                            VisualList(catalog: visuals, onOpen: onOpenVisual)
+                        case nil:
+                            EmptyView()
+                        }
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, rosterGap - StatusPillShape.hitMargin)
+                    .transition(rosterTransition)
                 }
         }
         .animation(.smooth, value: changes?.content)
         .animation(.smooth, value: agents != nil)
-        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.28, dampingFraction: 0.9), value: showsAgents)
+        .animation(.smooth, value: visuals.visuals.isEmpty)
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.28, dampingFraction: 0.9), value: panel)
+    }
+
+    private func toggle(_ shown: StatusPanel) {
+        panel = panel == shown ? nil : shown
     }
 
     private var pillTransition: AnyTransition {
@@ -66,6 +89,26 @@ struct StatusPill<Label: View>: View {
         }
         .buttonStyle(ResponsiveButtonStyle(feedback: .buttonPress, pressedScale: 0.97))
         .contextMenuPreviewShape(StatusPillShape())
+    }
+}
+
+struct StatusPanelList<Content: View>: View {
+    @ViewBuilder let content: Content
+    @InterfaceScaledMetric(relativeTo: .body) private var maxHeight: CGFloat = 220
+    @InterfaceScaledMetric(relativeTo: .body) private var maxWidth: CGFloat = 400
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                content
+            }
+            .padding(.vertical, 6)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: maxHeight)
+        .fixedSize(horizontal: false, vertical: true)
+        .appGlass(in: .rect(cornerRadius: 20, style: .continuous))
+        .frame(maxWidth: maxWidth)
     }
 }
 

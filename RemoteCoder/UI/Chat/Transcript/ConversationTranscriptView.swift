@@ -12,7 +12,7 @@ struct ConversationTranscriptView: View {
     let workspace: ChatWorkspaceModel
     let focus: ComposerFocus
     let onDismissComposerFocus: () -> Void
-    @Binding var showsAgents: Bool
+    @Binding var statusPanel: StatusPanel?
     let onOpenAgent: (ConversationAddress) -> Void
     let onReviewChanges: () -> Void
     let onEditAsFork: (ChatMessage) -> Void
@@ -21,7 +21,7 @@ struct ConversationTranscriptView: View {
 
     init(screen: ChatScreenModel, workspace: ChatWorkspaceModel, focus: ComposerFocus,
          onDismissComposerFocus: @escaping () -> Void,
-         showsAgents: Binding<Bool>,
+         statusPanel: Binding<StatusPanel?>,
          onOpenAgent: @escaping (ConversationAddress) -> Void,
          onReviewChanges: @escaping () -> Void,
          onEditAsFork: @escaping (ChatMessage) -> Void) {
@@ -29,7 +29,7 @@ struct ConversationTranscriptView: View {
         self.workspace = workspace
         self.focus = focus
         self.onDismissComposerFocus = onDismissComposerFocus
-        _showsAgents = showsAgents
+        _statusPanel = statusPanel
         self.onOpenAgent = onOpenAgent
         self.onReviewChanges = onReviewChanges
         self.onEditAsFork = onEditAsFork
@@ -81,10 +81,13 @@ struct ConversationTranscriptView: View {
         #endif
         .onChange(of: transcriptIdentity, initial: true) { _, identity in
             logger.notice("transcript presents identity=\(identity)")
-            showsAgents = false
+            statusPanel = nil
         }
         .onChange(of: hasAgents) { _, hasAgents in
-            if !hasAgents { showsAgents = false }
+            if !hasAgents, statusPanel == .agents { statusPanel = nil }
+        }
+        .onChange(of: screen.visuals.visuals.isEmpty) { _, isEmpty in
+            if isEmpty, statusPanel == .visuals { statusPanel = nil }
         }
     }
 
@@ -143,9 +146,14 @@ struct ConversationTranscriptView: View {
     private var statusPills: ConversationStatusPills? {
         let changes = screen.changeSummary.flatMap { $0.isVisible ? $0 : nil }
         let agents = hasAgents ? screen.conversationAgents : nil
-        guard changes != nil || agents != nil else { return nil }
-        return ConversationStatusPills(changes: changes, agents: agents, workspace: workspace, showsAgents: $showsAgents,
-                                       onReviewChanges: onReviewChanges, onOpenAgent: onOpenAgent)
+        let visuals = screen.visuals
+        guard changes != nil || agents != nil || !visuals.visuals.isEmpty else { return nil }
+        return ConversationStatusPills(changes: changes, agents: agents, visuals: visuals, workspace: workspace,
+                                       panel: $statusPanel, onReviewChanges: onReviewChanges, onOpenAgent: onOpenAgent,
+                                       onOpenVisual: { [screen] visual, source in
+                                           screen.openVisual(VisualRow(title: visual.title, turnID: nil, version: visual.latest,
+                                                                       placement: .latest), from: source)
+                                       })
     }
 
     private var transcriptIdentity: String {
