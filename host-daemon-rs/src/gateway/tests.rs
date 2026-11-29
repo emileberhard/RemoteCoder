@@ -6684,7 +6684,8 @@ async fn codex_compaction_checks_fresh_native_activity_before_requesting_the_ope
 
 #[tokio::test]
 async fn agent_compaction_dispatches_once_after_the_exact_turn_finishes() {
-    let gateway = test_gateway();
+    let directory = tempfile::tempdir().unwrap();
+    let gateway = crate::test_support::TestGateway::with_native_runtime(directory.path());
     *gateway.control_init_result.lock().await = Some(json!({}));
     let mut control = crate::test_support::FakeControl::attach(&gateway, 4)
         .await
