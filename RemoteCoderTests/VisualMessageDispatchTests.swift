@@ -113,7 +113,7 @@ struct VisualMessageDispatchTests {
         #expect(InlinePastedText.parse(pagePrompt)?.visualContexts.map(\.title) == ["Budget"])
         try await saving.value
 
-        screen.viewer.close()
+        screen.closeVisual()
         let draft = try #require(screen.currentDraft)
         let session = await screen.target.conversations.session(threadID: "source")
         let record = QuestionRecord(itemId: "question", turnId: "turn-1", ordinal: 2, askedAtMs: nil,

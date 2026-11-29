@@ -12,7 +12,7 @@ struct VisualViewerInspector: View {
         if let presented = screen.viewer.presented, let selection = presented.selection(in: screen.visuals) {
             VStack(spacing: 0) {
                 HStack {
-                    Button("Close", systemImage: "chevron.down") { screen.viewer.close() }
+                    Button("Close", systemImage: "chevron.down") { screen.closeVisual() }
                         .labelStyle(.iconOnly)
                     Spacer()
                     if selection.visual.versions.count > 1 {

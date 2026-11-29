@@ -48,7 +48,7 @@ struct VisualViewerCover: View {
     @ToolbarContentBuilder
     private func toolbar(_ visual: Visual, shown: VisualVersion) -> some ToolbarContent {
         ToolbarItem(placement: .appLeading) {
-            Button("Close", systemImage: "xmark", role: .close) { screen.viewer.close() }
+            Button("Close", systemImage: "xmark", role: .close) { screen.closeVisual() }
                 .appIconButtonFeedback()
                 .accessibilityIdentifier("visual-viewer-close")
         }

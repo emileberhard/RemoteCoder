@@ -226,7 +226,7 @@ private struct ChatScreen: View {
                 if inspectorContent == nil { inspectorContent = .details }
             } else {
                 inspectorContent = nil
-                screen.viewer.close()
+                screen.closeVisual()
             }
         }
     }
@@ -234,7 +234,7 @@ private struct ChatScreen: View {
         get { inspectorContent == .changeReview && screen.viewer.presented == nil }
         nonmutating set {
             if newValue {
-                screen.viewer.close()
+                screen.closeVisual()
                 inspectorContent = .changeReview
             } else if inspectorContent == .changeReview {
                 inspectorContent = nil
@@ -501,7 +501,7 @@ private struct ChatScreen: View {
             chatTranscript
                 #if os(iOS)
                 .appFullScreenCover(item: Binding(get: { screen.viewer.presented },
-                                                  set: { if $0 == nil { screen.viewer.close() } })) { presented in
+                                                  set: { if $0 == nil { screen.closeVisual() } })) { presented in
                     VisualViewerCover(screen: screen, opened: presented, composer: visualViewerComposer)
                 }
                 #endif
@@ -577,7 +577,7 @@ private struct ChatScreen: View {
             onCancelFocus: window.cancelComposerFocus,
             onOpenPendingQuestion: {
                 guard let prompt = screen.pendingQuestion else { return }
-                screen.viewer.close()
+                screen.closeVisual()
                 reveal(question: prompt)
             })
     }
@@ -617,7 +617,7 @@ private struct ChatScreen: View {
             inspector: Binding(get: { screen.viewer.presented == nil ? inspectorContent : .visual },
                 set: { value in
                     inspectorContent = value
-                    if value != .visual { screen.viewer.close() }
+                    if value != .visual { screen.closeVisual() }
                 }), changeReview: changeReview, onAddReviewComments: addReviewComments)
         #else
         ConversationDetailsPresentation(screen: screen, changeReview: changeReview,
