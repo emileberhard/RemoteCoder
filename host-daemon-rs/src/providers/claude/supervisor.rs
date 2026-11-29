@@ -686,6 +686,23 @@ impl ClaudeSupervisor {
             .map(|turn| turn.translator.turn_id().to_owned())
     }
 
+    pub(crate) async fn can_request_context_compaction(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> bool {
+        self.runtimes
+            .lock()
+            .await
+            .get(thread_id)
+            .is_some_and(|runtime| {
+                runtime.launch.job().is_none()
+                    && runtime
+                        .running_turn()
+                        .is_some_and(|turn| turn.translator.turn_id() == turn_id)
+            })
+    }
+
     pub(crate) async fn turn_record(
         &self,
         thread_id: &str,

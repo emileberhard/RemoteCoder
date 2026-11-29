@@ -1523,6 +1523,14 @@ impl Gateway {
         if self.is_draining() {
             return ToolOutcome::error("The gateway is restarting. Ask again after it reconnects.");
         }
+        if caller.provider == Provider::Claude {
+            let Some(agent) = self.claude_agent() else {
+                return ToolOutcome::error("Claude is unavailable.");
+            };
+            if !agent.can_request_context_compaction(thread, turn).await {
+                return ToolOutcome::error("Compaction needs an active Claude chat turn.");
+            }
+        }
         if caller.provider == Provider::Codex
             && !self
                 .core

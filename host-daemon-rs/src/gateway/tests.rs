@@ -6749,33 +6749,6 @@ async fn agent_compaction_dispatches_once_after_the_exact_turn_finishes() {
 }
 
 #[tokio::test]
-async fn claude_http_tool_acknowledgment_cannot_arm_compaction() {
-    let gateway = test_gateway();
-    let thread = "claude_compaction-fixture";
-    let turn = "reply";
-    let key = TurnKey::new(thread, turn);
-    gateway.capture_agent_message(&json!({
-        "method":"turn/started","params":{"threadId":thread,"turn":{"id":turn,"status":"inProgress"}}
-    })).await;
-    let caller = crate::agents::tools::Caller {
-        provider: crate::providers::Provider::Claude,
-        thread_id: Some(thread.into()),
-        turn_id: Some(turn.into()),
-    };
-    assert!(!gateway.request_context_compaction(&caller).await.is_error);
-    assert!(
-        !gateway
-            .core
-            .lock()
-            .await
-            .turns
-            .active_turn(&key)
-            .unwrap()
-            .compact_after_turn
-    );
-}
-
-#[tokio::test]
 async fn agent_compaction_discards_interrupted_requests_and_preserves_new_work() {
     for (status, racing_message) in [("interrupted", false), ("completed", true)] {
         let gateway = test_gateway();

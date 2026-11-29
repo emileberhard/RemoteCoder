@@ -182,6 +182,9 @@ impl ClaudeSupervisor {
         policy: super::jobs::LaunchPolicy,
     ) -> Result<String, TurnStartError> {
         self.refuse_while_closing()?;
+        if matches!(origin, TurnOrigin::Compaction { .. }) && policy.job().is_some() {
+            return Err(compaction_conflict());
+        }
         let route = self
             .validate_route(
                 &request.thread_id,
