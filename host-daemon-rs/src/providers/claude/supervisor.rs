@@ -789,18 +789,19 @@ impl ClaudeSupervisor {
 
     async fn publish(&self, recorded: RecordedNotification) {
         if let Some(warning) = recorded.persistence_warning {
-            let _ = self.deliver(ClaudeNotification::Event(warning)).await;
+            let _ = self.deliver(warning).await;
         }
-        if self
-            .deliver(ClaudeNotification::Event(recorded.notification))
-            .await
-            .is_err()
-        {
+        if self.deliver(recorded.notification).await.is_err() {
             debug!("claude notification sink closed");
         }
     }
 
-    async fn deliver(
+    async fn deliver(&self, notification: Value) -> Result<(), mpsc::error::SendError<()>> {
+        self.deliver_notification(ClaudeNotification::Event(notification))
+            .await
+    }
+
+    async fn deliver_notification(
         &self,
         notification: ClaudeNotification,
     ) -> Result<(), mpsc::error::SendError<()>> {

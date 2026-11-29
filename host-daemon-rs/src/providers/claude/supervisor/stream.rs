@@ -677,7 +677,7 @@ impl ClaudeSupervisor {
         self.publish(completed).await;
         if let Some(key) = compaction {
             let _ = self
-                .deliver(ClaudeNotification::CompactionRequested(key))
+                .deliver_notification(ClaudeNotification::CompactionRequested(key))
                 .await;
         }
         if settled.is_some() {
