@@ -65,6 +65,9 @@ struct HTMLVisualInline: View {
     @State private var inlineSnapshot: HTMLVisualSnapshot?
     private var reference: HTMLVisualReference? { HTMLVisualReference(url: url) }
     private var visible: Bool { surfaceVisibility.isVisible }
+    private var holdsStill: Bool {
+        visible || (row.map { screen?.viewer.presented?.source == $0.rowID } ?? false)
+    }
     private var key: HTMLVisualLayoutKey? {
         guard let reference, let theme, let width = layoutWidth ?? source?.preparation.layoutContext.width else { return nil }
         return HTMLVisualLayoutKey(digest: reference.digest, width: width, theme: theme)
@@ -141,12 +144,12 @@ struct HTMLVisualInline: View {
     private var imageIdentity: ImageIdentity {
         ImageIdentity(key: key, revision: currentCapture == nil ? inlineSnapshot?.revision ?? 0 : 0,
             captureID: currentCapture?.id, displayScale: displayScale,
-            needed: visible && scenePhase == .active && rowVisibility?.isVisible == true)
+            needed: holdsStill && scenePhase == .active && rowVisibility?.isVisible == true)
     }
 
     private var sharpIdentity: SharpIdentity {
         SharpIdentity(base: currentSnapshot.map { ObjectIdentifier($0.prepared) }, displayScale: displayScale,
-            kept: visible && scenePhase == .active && rowVisibility?.isVisible == true && !energyPolicy.conservesEnergy
+            kept: holdsStill && scenePhase == .active && rowVisibility?.isVisible == true && !energyPolicy.conservesEnergy
                 && !Self.keepsBaseRaster,
             settled: rowVisibility?.isScrolling != true)
     }
@@ -188,6 +191,7 @@ struct HTMLVisualInline: View {
             #endif
             .clipped()
             .contentShape(Rectangle())
+            .chromeTransitionSource(row?.rowID)
             .overlay {
                 if instance.page == nil && currentSnapshot != nil {
                     Button {
@@ -202,7 +206,7 @@ struct HTMLVisualInline: View {
             }
             if let row, let screen {
                 VisualCaption(row: row, issues: issues, screen: screen) {
-                    screen.openVisual(row, sourceFrame: inlineAnchor.visualWindowFrame)
+                    screen.openVisual(row, from: row.rowID)
                 }
             }
         }

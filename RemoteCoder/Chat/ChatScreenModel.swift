@@ -2538,17 +2538,17 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         openAddress.map { VisualID(conversation: $0, title: title) }
     }
 
-    func openVisual(_ row: VisualRow, sourceFrame: CGRect?) {
+    func openVisual(_ row: VisualRow, from source: String?) {
         guard let visual = visualID(titled: row.title),
               visuals.visual(titled: row.title)?.versions.contains(row.version) == true else { return }
-        viewer.open(row, visual: visual, sourceFrame: sourceFrame)
+        viewer.open(row, visual: visual, source: source)
     }
 
     func openVisual(_ context: VisualContext) {
         guard let visual = visuals.visual(titled: context.title) else { return }
         let version = visual.versions.last { $0.reference.digest == context.version } ?? visual.latest
         openVisual(VisualRow(title: visual.title, turnID: nil, version: version,
-            placement: visual.latest == version ? .latest : .earlier), sourceFrame: nil)
+            placement: visual.latest == version ? .latest : .earlier), from: nil)
     }
 
     private struct VisualContextCapture {

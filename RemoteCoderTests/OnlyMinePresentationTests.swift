@@ -71,7 +71,7 @@ private struct SyntheticComposer: View {
             Color.clear
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     ChatComposerView(screen: screen, focus: $focused, presentations: presentations,
-                        onCancelComposerFocus: {}, onOpenVoiceMode: nil, namespace: namespace,
+                        onCancelComposerFocus: {}, onOpenVoiceMode: nil, namespace: namespace, showsSettings: true,
                         onOpenPendingQuestion: {}, modelOptions: [], onSelectModel: { _ in },
                         onSend: { _ in false }, onQueue: { _ in false }, fileImportRequest: 0)
                         .padding(.horizontal, 12)

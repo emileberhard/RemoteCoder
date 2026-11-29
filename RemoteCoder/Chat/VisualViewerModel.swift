@@ -5,7 +5,7 @@ import Observation
 final class VisualViewerModel {
     struct Presented: Equatable, Identifiable {
         let visual: VisualID
-        let sourceFrame: CGRect?
+        let source: String?
         var pinnedVersion: VisualVersion?
         var pointing = false
         var id: VisualID { visual }
@@ -13,8 +13,8 @@ final class VisualViewerModel {
 
     private(set) var presented: Presented?
 
-    func open(_ row: VisualRow, visual: VisualID, sourceFrame: CGRect?) {
-        presented = Presented(visual: visual, sourceFrame: sourceFrame,
+    func open(_ row: VisualRow, visual: VisualID, source: String?) {
+        presented = Presented(visual: visual, source: source,
                               pinnedVersion: row.placement == .earlier ? row.version : nil)
     }
 

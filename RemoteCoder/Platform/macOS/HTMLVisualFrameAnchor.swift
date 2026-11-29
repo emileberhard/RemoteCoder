@@ -3,8 +3,6 @@ import SwiftUI
 
 @MainActor
 final class HTMLVisualFrameAnchor {
-    var visualWindowFrame: CGRect? { nil }
-
     func transitionFrame(for rect: CGRect) -> HostFileTransition.Frame? { nil }
 }
 

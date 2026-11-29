@@ -33,11 +33,10 @@ struct VisualTranscriptRow: View {
 struct EarlierVersionRow: View {
     let row: VisualRow
     @Environment(\.visualScreen) private var screen
-    @State private var anchor = HTMLVisualFrameAnchor()
 
     var body: some View {
         Button {
-            screen?.openVisual(row, sourceFrame: anchor.visualWindowFrame)
+            screen?.openVisual(row, from: row.rowID)
         } label: {
             HStack {
                 Text("\(row.title) · earlier version").lineLimit(1)
@@ -49,7 +48,7 @@ struct EarlierVersionRow: View {
         .scaledFont(.caption)
         .foregroundStyle(.secondary)
         .buttonStyle(ResponsiveButtonStyle(feedback: .buttonPress, pressedScale: 1, pressedOpacity: 0.7))
-        .htmlVisualFrameAnchor(anchor)
+        .chromeTransitionSource(row.rowID)
     }
 }
 

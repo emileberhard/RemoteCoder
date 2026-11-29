@@ -4,87 +4,103 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
-struct VisualViewer: View {
+struct VisualViewerContent: View {
     let screen: ChatScreenModel
-    var dragToClose: AnyGesture<DragGesture.Value>? = nil
+    let version: VisualVersion
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.htmlVisualTheme) private var theme
+    @Environment(\.displayScale) private var displayScale
     @State private var rendering: VisualVersion?
+    @State private var shown: VisualVersion?
     @State private var lastPage: WebPage?
     @State private var still: CGImage?
+    @State private var cardStill = CardStill()
+    @State private var width: Int?
     @State private var viewport = CGSize.zero
+    @State private var slow = false
 
     var body: some View {
-        Group { viewerContent }.htmlVisualEnvironment()
-    }
-
-    @ViewBuilder private var viewerContent: some View {
-        if let selection = screen.viewer.resolve(in: screen.visuals) {
-            VStack(spacing: 0) {
-                HStack {
-                    Button("Close", systemImage: "chevron.down") { screen.viewer.close() }
-                        .labelStyle(.iconOnly)
-                    Spacer()
-                    if selection.visual.versions.count > 1 || !screen.visuals.coversNewestHistory {
-                        AppMenu {
-                            Button(screen.visuals.coversNewestHistory ? "Latest" : "Newest loaded") {
-                                screen.viewer.show(version: nil)
-                            }
-                            ForEach(Array(selection.visual.earlier.enumerated()), id: \.element) { index, version in
-                                Button("Version \(index + 1)") { screen.viewer.show(version: version) }
-                            }
-                        } label: {
-                            Label(selection.visual.title, systemImage: "chevron.down")
-                                .lineLimit(1)
-                        }
-                    } else { Text(selection.visual.title).scaledFont(.headline).lineLimit(1) }
-                    Spacer()
-                    let pointing = screen.viewer.presented?.pointing == true
-                    Button("Point", systemImage: pointing ? "scope" : "viewfinder") {
-                        screen.viewer.setPointing(!pointing)
-                        HapticService.shared.play(pointing ? .toggleOff : .toggleOn)
-                    }
-                    .labelStyle(.iconOnly)
-                    .tint(pointing ? .accentColor : .secondary)
-                    .accessibilityAddTraits(pointing ? .isSelected : [])
-                    share(selection.version, title: selection.visual.title)
-                }
-                .padding(12)
-                .buttonStyle(.borderless)
-                .gesture(dragToClose, including: dragToClose == nil ? .none : .all)
-                ZStack {
-                    if let rendering {
-                        VisualViewerPage(screen: screen, visual: screen.viewer.presented?.visual, version: rendering) { page in
-                            lastPage = page
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { still = nil }
-                        }
-                        .id(rendering)
-                    }
-                    if let still {
-                        Image(decorative: still, scale: 1).resizable().scaledToFill()
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .clipped()
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                            .transition(.opacity)
-                    }
-                }
+        ZStack(alignment: .top) {
+            Color.clear
+                .ignoresSafeArea(.container, edges: .vertical)
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewport = $0 }
-                .task(id: selection.version) {
-                    guard rendering != selection.version else { return }
-                    if let page = lastPage, !reduceMotion, viewport.width > 0, viewport.height > 0 {
-                        let region = CGRect(origin: .zero, size: viewport)
-                        if let data = try? await page.exported(as: .image(region: .rect(region), snapshotWidth: min(viewport.width, 800))) {
-                            let image = await Self.decodeStill(data)
-                            guard !Task.isCancelled else { return }
-                            still = image
-                        }
+            if let rendering, let width {
+                VisualViewerPage(screen: screen, visual: screen.viewer.presented?.visual, version: rendering,
+                                 width: width) { page in
+                    lastPage = page
+                    shown = rendering
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2).delay(0.2)) {
+                        still = nil
+                        cardStill.raster = nil
+                        slow = false
                     }
-                    guard !Task.isCancelled else { return }
-                    lastPage = nil
-                    rendering = selection.version
                 }
+                .id(rendering)
+            }
+            if let still {
+                Image(decorative: still, scale: 1).resizable()
+                    .ignoresSafeArea(.container, edges: .vertical)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+            } else if let raster = cardStill.raster, let width {
+                Image(decoded: raster.image).resizable().interpolation(.high)
+                    .frame(width: CGFloat(width), height: raster.raster.displayHeight)
+                    .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
+                    .clipped()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+            } else if slow {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).transition(.opacity)
             }
         }
+        .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
+        .padding(.horizontal, TranscriptColumn.horizontalMargin)
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+            guard size.width > TranscriptColumn.horizontalMargin * 2 else { return }
+            let width = Int((size.width - TranscriptColumn.horizontalMargin * 2).rounded())
+            if shown == nil, cardStill.raster?.key.width != width, let key = cardKey(width: width) {
+                cardStill.raster = screen.htmlVisualRenderer.presentableRaster(for: key, displayScale: displayScale)
+            }
+            self.width = width
+        }
+        .task(id: width) {
+            guard shown == nil, cardStill.raster == nil, let width, let key = cardKey(width: width),
+                  let raster = await screen.htmlVisualRenderer.preparedRaster(for: key, displayScale: displayScale),
+                  !Task.isCancelled, shown == nil else { return }
+            cardStill.raster = raster
+        }
+        .task(id: rendering) {
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, shown != rendering || rendering == nil else { return }
+            withAnimation(reduceMotion ? nil : .default) { slow = true }
+        }
+        .task(id: version) {
+            guard rendering != version else { return }
+            if let page = lastPage, !reduceMotion, viewport.width > 0, viewport.height > 0 {
+                let region = CGRect(origin: .zero, size: viewport)
+                if let data = try? await page.exported(as: .image(region: .rect(region), snapshotWidth: min(viewport.width, 800))) {
+                    let image = await Self.decodeStill(data)
+                    guard !Task.isCancelled else { return }
+                    still = image
+                }
+            }
+            guard !Task.isCancelled else { return }
+            lastPage = nil
+            rendering = version
+        }
+        .onDisappear { cardStill.raster = nil }
+    }
+
+    private func cardKey(width: Int) -> HTMLVisualLayoutKey? {
+        theme.map { HTMLVisualLayoutKey(digest: version.reference.digest, width: width, theme: $0) }
+    }
+
+    @Observable
+    @MainActor
+    final class CardStill {
+        var raster: HTMLVisualPreparedRaster?
     }
 
     @concurrent
@@ -93,24 +109,20 @@ struct VisualViewer: View {
               let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
-
-    @ViewBuilder private func share(_ version: VisualVersion, title: String) -> some View {
-        VisualShare(documents: screen.htmlVisualDocuments, version: version, title: title)
-
-    }
 }
 
-private struct VisualViewerPage: View {
+struct VisualViewerPage: View {
     let screen: ChatScreenModel
     let visual: VisualID?
     let version: VisualVersion
+    let width: Int
     let ready: (WebPage?) -> Void
     @Environment(\.htmlVisualTheme) private var theme
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var instance = HTMLVisualInstance(surface: .viewer)
     @State private var surface = UUID()
     @State private var anchor = HTMLVisualFrameAnchor()
-    @State private var width = 360
     @State private var issues = VisualPageIssues()
     @State private var dialogs = HostHTMLDialogs()
 
@@ -122,18 +134,17 @@ private struct VisualViewerPage: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if let page = instance.page {
                 WebView(page).webViewContentBackground(.hidden).htmlVisualFrameAnchor(anchor)
                     .opacity(instance.status == .live ? 1 : 0)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: instance.status == .live)
+                    .ignoresSafeArea(.container, edges: .bottom)
             } else if case .unavailable = instance.status {
                 ContentUnavailableView("Visual no longer available", systemImage: "rectangle.slash")
-            } else {
-                ProgressView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: Int.self, of: { max(1, Int($0.size.width.rounded())) }) { width = $0 }
         .onChange(of: instance.status) { _, status in
             switch status {
             case .live: ready(instance.page)
@@ -199,8 +210,7 @@ private struct VisualViewerPage: View {
     }
 }
 
-
-private struct VisualShare: View {
+struct VisualShare: View {
     let documents: HTMLVisualDocumentStore
     let version: VisualVersion
     let title: String

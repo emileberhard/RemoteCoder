@@ -20,8 +20,17 @@ struct ChatScreenPresentations: ViewModifier {
                     .chromeZoomTransition("directory")
                     .chatPresentationDiagnostics("sheet-directory")
             }
+    }
+}
+
+struct ChatScreenAlerts: ViewModifier {
+    let screen: ChatScreenModel
+    let isBlocked: Bool
+
+    func body(content: Content) -> some View {
+        content
             .alert("File attachments", isPresented: Binding(
-                get: { screen.target.fileImports.errorMessage != nil },
+                get: { !isBlocked && screen.target.fileImports.errorMessage != nil },
                 set: { if !$0 { screen.target.fileImports.dismissError() } }
             )) {
                 Button("OK", role: .cancel) {}
@@ -31,13 +40,24 @@ struct ChatScreenPresentations: ViewModifier {
             .alert(
                 "Conversations",
                 isPresented: Binding(
-                    get: { screen.alert?.message != nil },
+                    get: { !isBlocked && screen.alert?.message != nil },
                     set: { if !$0 { screen.dismissAlert() } }
                 )
             ) {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(screen.alert?.message ?? "")
+            }
+            .alert(
+                "Dictation",
+                isPresented: Binding(
+                    get: { !isBlocked && screen.target.voiceError != nil },
+                    set: { if !$0 { screen.target.voiceError = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(screen.target.voiceError ?? "")
             }
     }
 }

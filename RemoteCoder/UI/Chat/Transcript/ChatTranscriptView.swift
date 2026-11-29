@@ -51,12 +51,14 @@ struct ChatTranscriptView<QuestionContent: View, BottomBar: View>: View {
     }
 }
 
-private struct TranscriptColumn: ViewModifier {
+struct TranscriptColumn: ViewModifier {
+    static let horizontalMargin: CGFloat = 16
+
     func body(content: Content) -> some View {
         content
             .scaledFrame(maxWidth: ReadableContentWidth.transcript, alignment: .leading)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Self.horizontalMargin)
     }
 }
 

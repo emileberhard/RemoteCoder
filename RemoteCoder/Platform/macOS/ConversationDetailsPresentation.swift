@@ -16,7 +16,7 @@ struct ConversationDetailsPresentation: ViewModifier {
         content.inspector(isPresented: Binding(get: { inspector != nil }, set: { if !$0 { inspector = nil } })) {
             switch inspector {
             case .visual:
-                VisualViewer(screen: screen)
+                VisualViewerInspector(screen: screen)
                     .inspectorColumnWidth(min: 360, ideal: 560, max: 1_000)
             case .changeReview:
                 if let changeReview {

@@ -60,6 +60,7 @@ struct ChatComposerView: View {
     let onCancelComposerFocus: () -> Void
     let onOpenVoiceMode: (() -> Void)?
     let namespace: Namespace.ID
+    let showsSettings: Bool
     let onOpenPendingQuestion: () -> Void
     let modelOptions: [ModelOption]
     let onSelectModel: (ModelOption) -> Void
@@ -185,7 +186,7 @@ struct ChatComposerView: View {
                 )
                 .padding(.horizontal, 12)
             } else if screen.areConversationSettingsReady, let selectedModel = screen.selectedModel {
-                settingsControls(selectedModel)
+                if showsSettings { settingsControls(selectedModel) }
             } else {
                 Button("Retry conversation settings") {
                     if let thread = screen.activeConversation { screen.resumeConversation(thread) }
@@ -310,17 +311,6 @@ struct ChatComposerView: View {
                 }
             }
             .chatPresentationDiagnostics("sheet-observation-error")
-        }
-        .alert(
-            "Dictation",
-            isPresented: Binding(
-                get: { screen.target.voiceError != nil },
-                set: { if !$0 { screen.target.voiceError = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(screen.target.voiceError ?? "")
         }
     }
 
@@ -1235,13 +1225,14 @@ struct ChatComposerPreview: View {
                                     .environment(\.transcriptRowVisibility, TranscriptRowVisibility(rowID: row.rowID, visibility: previewVisibility))
                             }
                         }
-                        .padding(14)
+                        .padding(.vertical, 14).padding(.horizontal, TranscriptColumn.horizontalMargin)
                     }
                     #if os(iOS)
-                    .overlay {
-                        if let entry = screen.viewer.presented {
-                            VisualViewerLayer(screen: screen, source: entry.sourceFrame)
-                        }
+                    .appFullScreenCover(item: Binding(get: { screen.viewer.presented },
+                                                      set: { if $0 == nil { screen.viewer.close() } })) { presented in
+                        VisualViewerCover(screen: screen, source: presented.source, composer: VisualViewerCover.Composer(
+                            modelOptions: [Self.model], onSelectModel: { screen.selectModel($0, for: nil) },
+                            onSend: { _ in false }, onQueue: { _ in false }, onCancelFocus: {}, onOpenPendingQuestion: {}))
                     }
                     #endif
                     .htmlVisualEnvironment()
@@ -1262,7 +1253,7 @@ struct ChatComposerPreview: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 ChatComposerView(
                     screen: screen, focus: $focused, presentations: presentations, onCancelComposerFocus: {},
-                    onOpenVoiceMode: previewVoiceModeAction, namespace: namespace,
+                    onOpenVoiceMode: previewVoiceModeAction, namespace: namespace, showsSettings: true,
                     onOpenPendingQuestion: {}, modelOptions: [Self.model],
                     onSelectModel: { screen.selectModel($0, for: nil) },
                     onSend: { _ in false }, onQueue: { _ in false }, fileImportRequest: 0
@@ -1282,6 +1273,7 @@ struct ChatComposerPreview: View {
             .inlineNavigationTitle()
             .reasoningPickerOverlay()
         }
+        .environment(\.chromeTransitionNamespace, namespace)
         .environment(preferences)
         .environment(theme)
         .task {
@@ -1318,6 +1310,10 @@ struct ChatComposerPreview: View {
         <h1>Two days in Copenhagen</h1><p>Weekend in June</p>
         <section data-rc-label="Day 1"><strong>Day 1</strong><p>Train, lunch and the canal walk.</p><label><input type="checkbox" checked> Train booked</label></section>
         <section data-rc-label="Day 2 card"><strong>Day 2</strong><p>Botanical garden and the design museum.</p><label><input type="checkbox"> Pack lunch</label></section>
+        <section data-rc-label="Where to eat"><strong>Where to eat</strong><p>Torvehallerne for lunch, a bakery near Nørreport for breakfast and dinner by the harbour.</p></section>
+        <section data-rc-label="Getting around"><strong>Getting around</strong><p>City bikes for short hops, the metro to the airport and a harbour bus between the museums.</p></section>
+        <section data-rc-label="Packing"><strong>Packing</strong><p>Rain jacket, comfortable shoes, a power bank and the museum tickets.</p><label><input type="checkbox"> Tickets printed</label></section>
+        <section data-rc-label="Budget"><strong>Budget</strong><p>Train 900 kr, hotel 2 400 kr, food 1 200 kr and museums 400 kr.</p></section>
         """
         let olderHTML = html.replacingOccurrences(of: "Two days in Copenhagen", with: "Copenhagen weekend")
         let earlierReference = try await Self.storePreviewDocument(Data(olderHTML.utf8), hostID: screen.hostID, store: visualServices.documents)
@@ -1330,7 +1326,7 @@ struct ChatComposerPreview: View {
         visualRows = [VisualRow(title: title, turnID: nil, version: earlier, placement: .earlier), row]
         previewVisibility.setVisibleRowIDs(Set(visualRows.map(\.rowID)))
         if state == .visualViewer {
-            screen.openVisual(row, sourceFrame: nil)
+            screen.openVisual(row, from: row.rowID)
             screen.viewer.setPointing(true)
             let deadline = ContinuousClock.now + .seconds(3)
             while screen.currentDraft == nil, ContinuousClock.now < deadline {

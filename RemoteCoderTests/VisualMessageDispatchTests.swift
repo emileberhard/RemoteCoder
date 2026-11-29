@@ -213,7 +213,7 @@ struct VisualMessageDispatchTests {
             if case .visual(let row) = item { return row }
             return nil
         }.first)
-        screen.openVisual(row, sourceFrame: nil)
+        screen.openVisual(row, from: nil)
         return row
     }
 

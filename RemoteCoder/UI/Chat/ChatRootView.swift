@@ -500,12 +500,9 @@ private struct ChatScreen: View {
         Group {
             chatTranscript
                 #if os(iOS)
-                .accessibilityHidden(screen.viewer.presented != nil)
-                .allowsHitTesting(screen.viewer.presented == nil)
-                .overlay {
-                    if let entry = screen.viewer.presented {
-                        VisualViewerLayer(screen: screen, source: entry.sourceFrame)
-                    }
+                .appFullScreenCover(item: Binding(get: { screen.viewer.presented },
+                                                  set: { if $0 == nil { screen.viewer.close() } })) { presented in
+                    VisualViewerCover(screen: screen, source: presented.source, composer: visualViewerComposer)
                 }
                 #endif
                 .environment(\.surfaceVisibility, SurfaceVisibility(chatVisibility))
@@ -534,6 +531,7 @@ private struct ChatScreen: View {
             .modifier(ChatScreenPresentations(
                 workspace: workspace, screen: screen,
                 presentedQuestion: $presentedQuestion, showDirectoryPicker: $showDirectoryPicker))
+            .modifier(ChatScreenAlerts(screen: screen, isBlocked: isVisualViewerPresented))
             .onChange(of: screen.questionFocusRequest, initial: true) { _, request in
                 guard let request else { return }
                 screen.clearQuestionFocusRequest()
@@ -567,6 +565,30 @@ private struct ChatScreen: View {
 
     private var chatBackground: some View {
         ThemedAppBackground()
+    }
+
+    #if os(iOS)
+    private var visualViewerComposer: VisualViewerCover.Composer {
+        VisualViewerCover.Composer(
+            modelOptions: workspace.modelOptions(for: screen),
+            onSelectModel: { workspace.selectModel($0) },
+            onSend: workspace.send,
+            onQueue: workspace.queue,
+            onCancelFocus: window.cancelComposerFocus,
+            onOpenPendingQuestion: {
+                guard let prompt = screen.pendingQuestion else { return }
+                screen.viewer.close()
+                reveal(question: prompt)
+            })
+    }
+    #endif
+
+    private var isVisualViewerPresented: Bool {
+        #if os(iOS)
+        screen.viewer.presented != nil
+        #else
+        false
+        #endif
     }
 
     private var chatTranscript: some View {
@@ -628,6 +650,7 @@ private struct ChatScreen: View {
                     onCancelComposerFocus: window.cancelComposerFocus,
                     onOpenVoiceMode: voiceModeOpener,
                     namespace: composerNS,
+                    showsSettings: true,
                     onOpenPendingQuestion: {
                         guard let prompt = screen.pendingQuestion else { return }
                         reveal(question: prompt)
@@ -709,6 +732,7 @@ private struct ChatScreen: View {
         blocksFilePresentation || renamingChat != nil
             || isReviewingChangesSheet
             || commandPalette != nil || screen.target.voiceError != nil || composerPresentations.blocksFocus
+            || isVisualViewerPresented
     }
 
     private var isVoiceModePresented: Bool {
@@ -858,12 +882,7 @@ private struct ChatScreen: View {
     }
 
     private var isChatSurfaceVisible: Bool {
-        #if os(iOS)
-        let viewerIsOpen = screen.viewer.presented != nil
-        #else
-        let viewerIsOpen = false
-        #endif
-        return isWindowVisible && !isHistoryCovering && !isVoiceModePresented && !isCameraPresented && !viewerIsOpen
+        isWindowVisible && !isHistoryCovering && !isVoiceModePresented && !isCameraPresented && !isVisualViewerPresented
     }
 
     private func toggleHistory() {
