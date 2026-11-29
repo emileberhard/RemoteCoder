@@ -45,24 +45,24 @@
     "status": "operator-acceptance-not-published",
     "liveAcceptanceStatus": "not-published"
   },
-  "protocolSourceCommit": "96f067ea9e48d355e3b695217227e32f7217fdd4",
+  "protocolSourceCommit": "bd4d9fe25e60984c28c4def90dfdfed73d7db869",
   "runtimeTargets": {
     "aarch64-apple-darwin": {
-      "sourceCommit": "96f067ea9e48d355e3b695217227e32f7217fdd4",
-      "runtimePackageSHA256": "63a4c6343b87fe74bc662002d2a694a1b204dbe4dd8ad7eca0ebbe5b69dd46ef",
+      "sourceCommit": "bd4d9fe25e60984c28c4def90dfdfed73d7db869",
+      "runtimePackageSHA256": "ef5a7f18e3bf143d703636b1f5d4977ca250eac43cfb7548299bf956cbf32eab",
       "runtimeHashes": {
-        "bin/codex": "5e21b093334198ecfba165ded60ebdbdd0b6a121ab83b2198ab24d30e1600e66",
+        "bin/codex": "adbb49898ad18322d58dbb79178215349088a9f28555ddb603a877406aad1403",
         "bin/codex-code-mode-host": "b95982efdd31972fdcc7a3df372b88ac79b82fd8b8b468fafc7fe24577463ab6",
-        "bin/codex-exec-server": "b8f65f5d7f369aff23e9a2c44d05feea1b1c6e9493e44697b4f2a5ab29be5a5c"
+        "bin/codex-exec-server": "cbe97d1e2559188f39a81335dd0f22fc8d19b658f19f70ad9e4a73a4535c3e92"
       }
     },
     "x86_64-unknown-linux-musl": {
-      "sourceCommit": "96f067ea9e48d355e3b695217227e32f7217fdd4",
-      "runtimePackageSHA256": "42deec538dc7885974393c9b070174e523febe559515d3428fb716cf1010b042",
+      "sourceCommit": "bd4d9fe25e60984c28c4def90dfdfed73d7db869",
+      "runtimePackageSHA256": "38e46b5c23525b6b3b4acb24265c36ac8b6561cdafaf9bef31ac82e7ee450895",
       "runtimeHashes": {
-        "bin/codex": "5892ddc4cd860ebf273a5edb23351668fc52222fee833214b03d84a8c2290220",
+        "bin/codex": "fd3171dd30ce987f8daa32f1cc555bd2ca63ff6715a96753babe0fb9b11485a0",
         "bin/codex-code-mode-host": "b700040171e4df5a56120de884898e9c84181f01c95667fe854ddfefd13e0824",
-        "bin/codex-exec-server": "06854e39ee5801cbab75be38ab7493a1ef81c148d562475ca7efd5208771e580"
+        "bin/codex-exec-server": "7d94844abd6bdb0ab15b444a5ffb32940a7fe74d8d9b7905a66063b90097ee1e"
       }
     }
   }
