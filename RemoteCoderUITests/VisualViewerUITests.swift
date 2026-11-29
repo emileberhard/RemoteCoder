@@ -21,17 +21,18 @@ final class VisualViewerUITests: XCTestCase {
         earlier.tap()
         XCTAssertTrue(title.waitForExistence(timeout: 20))
         let page = app.webViews.firstMatch
-        let top = page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-        top.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: 400)))
+        page.swipeDown(velocity: .fast)
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
         XCTAssertTrue(earlier.isHittable)
 
         earlier.tap()
         XCTAssertTrue(title.waitForExistence(timeout: 20))
+        let resting = title.frame.minY
         page.swipeUp()
-        let scrolled = page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
-        scrolled.press(forDuration: 0.05, thenDragTo: scrolled.withOffset(CGVector(dx: 0, dy: 120)))
-        XCTAssertTrue(close.waitForExistence(timeout: 2))
+        page.swipeUp()
+        XCTAssertLessThan(title.frame.minY, resting - page.frame.height / 2)
+        page.swipeDown(velocity: .fast)
+        XCTAssertFalse(close.waitForNonExistence(timeout: 2))
         XCTAssertTrue(close.isHittable)
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))

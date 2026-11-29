@@ -1315,6 +1315,9 @@ struct ChatComposerPreview: View {
         <section data-rc-label="Getting around"><strong>Getting around</strong><p>City bikes for short hops, the metro to the airport and a harbour bus between the museums.</p></section>
         <section data-rc-label="Packing"><strong>Packing</strong><p>Rain jacket, comfortable shoes, a power bank and the museum tickets.</p><label><input type="checkbox"> Tickets printed</label></section>
         <section data-rc-label="Budget"><strong>Budget</strong><p>Train 900 kr, hotel 2 400 kr, food 1 200 kr and museums 400 kr.</p></section>
+        <section data-rc-label="Evenings"><strong>Evenings</strong><p>Tivoli on Saturday night and a jazz bar in Christianshavn on Sunday.</p></section>
+        <section data-rc-label="Rainy day"><strong>Rainy day</strong><p>The national gallery, the glass house in the botanical garden and a long lunch.</p></section>
+        <section data-rc-label="Souvenirs"><strong>Souvenirs</strong><p>Liquorice from the market, a print from the design museum and coffee beans.</p></section>
         """
         let olderHTML = html.replacingOccurrences(of: "Two days in Copenhagen", with: "Copenhagen weekend")
         let earlierReference = try await Self.storePreviewDocument(Data(olderHTML.utf8), hostID: screen.hostID, store: visualServices.documents)
