@@ -19,14 +19,16 @@ struct Visual: Hashable, Sendable, Identifiable {
 }
 
 struct VisualCatalog: Sendable, Equatable {
-    static let empty = VisualCatalog(visuals: [], coversNewestHistory: false)
+    static let empty = VisualCatalog(visuals: [], coversNewestHistory: false, hasUnloadedHistory: false)
     let visuals: [Visual]
     let coversNewestHistory: Bool
+    let hasUnloadedHistory: Bool
     private let byTitle: [Data: Int]
 
-    init(visuals: [Visual], coversNewestHistory: Bool) {
+    init(visuals: [Visual], coversNewestHistory: Bool, hasUnloadedHistory: Bool) {
         self.visuals = visuals
         self.coversNewestHistory = coversNewestHistory
+        self.hasUnloadedHistory = hasUnloadedHistory
         byTitle = Dictionary(visuals.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { _, latest in latest })
     }
 
@@ -35,7 +37,7 @@ struct VisualCatalog: Sendable, Equatable {
     }
 
     static func assemble(publications: [PublishedVisual],
-                         coversNewestHistory: Bool) -> VisualCatalog {
+                         coversNewestHistory: Bool, hasUnloadedHistory: Bool) -> VisualCatalog {
         let byTitle = Dictionary(grouping: publications, by: { Data($0.title.utf8) })
         var seen: Set<Data> = []
         let newestFirst = publications.reversed().compactMap { publication -> Visual? in
@@ -44,7 +46,8 @@ struct VisualCatalog: Sendable, Equatable {
             return Visual(title: publication.title,
                           earlier: versions.dropLast().map(\.version), latest: publication.version)
         }
-        return VisualCatalog(visuals: Array(newestFirst.reversed()), coversNewestHistory: coversNewestHistory)
+        return VisualCatalog(visuals: Array(newestFirst.reversed()), coversNewestHistory: coversNewestHistory,
+                             hasUnloadedHistory: hasUnloadedHistory)
     }
 }
 
