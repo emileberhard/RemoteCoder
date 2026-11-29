@@ -20,7 +20,9 @@ protocol ComposerNativeTextEditor: AnyObject {
 @MainActor
 final class ComposerEditorSession {
     let document: ComposerDocument
-    let graph: ComposerTextGraph
+    private let theme: AppThemeStore
+    private let fontSize: CGFloat
+    private(set) lazy var graph = ComposerTextGraph(document: document, theme: theme, fontSize: fontSize)
     private weak var editor: (any ComposerNativeTextEditor)?
     private var token: UUID?
     private var pendingTypography = false
@@ -28,7 +30,8 @@ final class ComposerEditorSession {
 
     init(document: ComposerDocument, theme: AppThemeStore, fontSize: CGFloat) {
         self.document = document
-        graph = ComposerTextGraph(document: document, theme: theme, fontSize: fontSize)
+        self.theme = theme
+        self.fontSize = fontSize
     }
 
     func connect(_ editor: any ComposerNativeTextEditor) {
@@ -43,6 +46,7 @@ final class ComposerEditorSession {
         let length = graph.storage.length
         let location = min(document.selection.location, length)
         editor.composerSelection = NSRange(location: location, length: min(document.selection.length, length - location))
+        activate()
         prepareAttachments()
     }
 

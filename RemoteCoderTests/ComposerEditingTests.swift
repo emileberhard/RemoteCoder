@@ -340,6 +340,82 @@ struct ComposerEditingTests {
             previous: nil, highlighting: &highlighting)
     }
 
+    @Test func twoEditorsShareOneDocumentAndEitherCanLeaveFirst() async throws {
+        let first = ComposerDocument(content: .init(runs: [.text("hello")]), onChange: {})
+        let state = DualComposerState(document: first)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hosted = HostedWindow(scene: scene)
+        let controller = UIHostingController(rootView: DualComposerFixture(state: state).environment(AppThemeStore()))
+        hosted.show(controller)
+        defer { hosted.close() }
+        let root: UIView = controller.view
+
+        let pair = try await textViews(in: root, count: 2)
+        #expect(pair[0].textStorage === pair[1].textStorage)
+        #expect(first.buffer === pair[0].textStorage)
+        try await type(" world", into: pair[1], at: 5, root: root)
+        #expect(pair[0].text == "hello world")
+        first.edit(.insert(.init(runs: [.text("!")])))
+        await layout(root)
+        #expect(first.content.expandedText == "hello world!")
+        #expect(pair[0].text == "hello world!")
+
+        pair[1].resignFirstResponder()
+        state.showsViewer = false
+        let chat = try #require(try await textViews(in: root, count: 1).first)
+        #expect(pair.contains { $0 === chat })
+        try await type("?", into: chat, at: chat.textStorage.length, root: root)
+        #expect(first.content.expandedText == "hello world!?")
+
+        state.showsViewer = true
+        let remounted = try await textViews(in: root, count: 2)
+        let reopened = try #require(remounted.first { $0 !== chat })
+        #expect(reopened.text == "hello world!?")
+        chat.resignFirstResponder()
+        state.showsChat = false
+        let viewerOnly = try await textViews(in: root, count: 1)
+        #expect(viewerOnly.first === reopened)
+        try await type(".", into: reopened, at: reopened.textStorage.length, root: root)
+        #expect(first.content.expandedText == "hello world!?.")
+        #expect(first.buffer === reopened.textStorage)
+
+        state.showsChat = true
+        _ = try await textViews(in: root, count: 2)
+        let second = ComposerDocument(content: .init(runs: [.text("other")]), onChange: {})
+        state.document = second
+        let swapped = try await textViews(in: root, count: 2)
+        #expect(swapped.allSatisfy { $0.text == "other" })
+        #expect(!(first.buffer is NSTextStorage))
+        #expect(first.content.expandedText == "hello world!?.")
+        try await type(" draft", into: swapped[1], at: 5, root: root)
+        #expect(second.content.expandedText == "other draft")
+        #expect(swapped[0].text == "other draft")
+        swapped[1].resignFirstResponder()
+    }
+
+    private func type(_ text: String, into view: UITextView, at location: Int, root: UIView) async throws {
+        #expect(view.becomeFirstResponder())
+        view.selectedRange = NSRange(location: location, length: 0)
+        view.insertText(text)
+        await layout(root)
+    }
+
+    private func textViews(in root: UIView, count: Int) async throws -> [UITextView] {
+        var found: [UITextView] = []
+        for _ in 0..<20 {
+            await layout(root)
+            found = allTextViews(root)
+            if found.count == count { return found }
+        }
+        Issue.record("Expected \(count) composer text views, found \(found.count)")
+        throw CocoaError(.coderInvalidValue)
+    }
+
+    private func allTextViews(_ view: UIView) -> [UITextView] {
+        if let text = view as? UITextView, text.accessibilityIdentifier == "codex-composer-input" { return [text] }
+        return view.subviews.flatMap(allTextViews)
+    }
+
     private func withComposer(_ document: ComposerDocument, check: (UITextView) async throws -> Void) async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let hosted = HostedWindow(scene: scene)
@@ -420,5 +496,26 @@ private struct ComposerFixture: View {
                 stop: { false }, attach: { _ in }, openPastedText: { _ in }, dropTargetChanged: { _ in }), maximumLines: 6)
             .frame(width: 320)
             .padding()
+    }
+}
+
+@Observable
+@MainActor
+private final class DualComposerState {
+    var document: ComposerDocument
+    var showsChat = true
+    var showsViewer = true
+
+    init(document: ComposerDocument) { self.document = document }
+}
+
+private struct DualComposerFixture: View {
+    let state: DualComposerState
+
+    var body: some View {
+        VStack {
+            if state.showsChat { ComposerFixture(document: state.document).id(ObjectIdentifier(state.document)) }
+            if state.showsViewer { ComposerFixture(document: state.document).id(ObjectIdentifier(state.document)) }
+        }
     }
 }
