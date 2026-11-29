@@ -12,13 +12,16 @@ struct SubagentsPill: View {
     var body: some View {
         StatusPill(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: "person.2.fill")
-                Text(roster.count == 1 ? "1 subagent" : "\(roster.count) subagents")
+                HStack(spacing: 4) {
+                    Image(systemName: "person.2.fill")
+                    Text(roster.count, format: .number)
+                }
                 if roster.isWorking {
                     WorkingSymbol(systemName: "ellipsis", tint: .primary, isAnimating: animates)
                 }
             }
         }
+        .accessibilityLabel(roster.count == 1 ? "1 subagent" : "\(roster.count) subagents")
         .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
         .accessibilityHint(isExpanded ? "Hides subagents" : "Shows subagents")
         .accessibilityIdentifier("open-agents")

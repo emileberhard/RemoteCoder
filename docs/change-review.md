@@ -117,8 +117,9 @@ The pill counts the conversation's view. For Branch it sums files across all
 worked-in checkouts, including committed branch work, until that work is
 merged into its base. Core prepares each checkout's
 `ChangeTotals?`, the sum and the primary checkout off the main actor. File
-counts add over known checkouts; line totals are shown only when every
-checkout and file has known counts. An unavailable or failed checkout remains
+counts add over known checkouts; line totals are known only when every
+checkout and file has known counts. The pill shows known, nonzero line totals
+alone; otherwise it shows a document symbol and the file count. An unavailable or failed checkout remains
 unknown, and other checkouts still contribute. The primary is the first
 worked-in checkout with known changed files and carries its snapshot's source.
 A New Chat without a conversation has no pill.

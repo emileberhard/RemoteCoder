@@ -124,9 +124,19 @@ struct ChangesPill: View {
             }
             switch content.count {
             case .known(let totals):
-                FileCount(files: totals.files)
-                if let lines = totals.lines {
+                if let lines = totals.lines, lines.additions + lines.deletions > 0 {
                     DiffCounts(additions: lines.additions, deletions: lines.deletions, compact: compact)
+                        .accessibilityLabel { diff in
+                            FileCount(files: totals.files)
+                            diff
+                        }
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc")
+                        Text(totals.files, format: .number)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(FileCount(files: totals.files).text)
                 }
             case .unknown:
                 EmptyView()

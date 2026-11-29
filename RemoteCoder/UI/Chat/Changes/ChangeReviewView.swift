@@ -484,7 +484,7 @@ struct FileCount: View {
         text
     }
 
-    fileprivate var text: Text {
+    var text: Text {
         Text(files == 1 ? "1 file" : "\(files) files")
     }
 }
