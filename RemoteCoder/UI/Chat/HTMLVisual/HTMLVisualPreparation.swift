@@ -43,17 +43,8 @@ final class HTMLVisualTranscriptFit {
     @ObservationIgnored private var latch = HTMLVisualTranscriptHeight()
     private(set) var available: Double?
 
-    func observe(height: Double) {
-        latch.observe(height: height)
-        publish()
-    }
-
-    func observe(width: Int) {
-        latch.observe(width: width)
-        publish()
-    }
-
-    private func publish() {
+    func observe(height: Double, width: Double) {
+        latch.observe(height: height, width: width)
         if available != latch.available { available = latch.available }
     }
 }
@@ -128,7 +119,6 @@ final class HTMLVisualPreparation {
         let previous = backgroundPreparationContext
         var context = layoutContext
         change(&context)
-        if let width = context.width { transcriptFit.observe(width: width) }
         guard layoutContext != context else { return }
         layoutContext = context
         finish(&background)

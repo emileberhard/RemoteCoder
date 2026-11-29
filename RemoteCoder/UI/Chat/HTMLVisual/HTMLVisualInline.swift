@@ -84,11 +84,14 @@ struct HTMLVisualInline: View {
         if instance.page != nil, instance.measured { return instance.height }
         return inlineSnapshot?.height ?? key.flatMap { source?.renderer.height(for: $0) }
     }
-    private var opensInViewer: Bool {
-        placement?.opensInViewer == true && placement?.digest == reference?.digest && row != nil && screen != nil
+    private var pendingPlacement: PlacementInput? {
+        guard placement?.digest != reference?.digest else { return nil }
+        return PlacementInput(key: key, height: knownHeight, available: source?.preparation.transcriptFit.available)
     }
-    private var placementInput: PlacementInput {
-        PlacementInput(key: key, height: knownHeight, available: source?.preparation.transcriptFit.available)
+    private var opensInViewer: Bool {
+        guard row != nil, screen != nil else { return false }
+        guard let pending = pendingPlacement else { return placement?.opensInViewer == true }
+        return pending.opensInViewer == true
     }
 
     private var active: Bool {
@@ -160,7 +163,7 @@ struct HTMLVisualInline: View {
     }
 
     private var sharpIdentity: SharpIdentity {
-        SharpIdentity(base: currentSnapshot.map { ObjectIdentifier($0.prepared) }, displayScale: displayScale,
+        SharpIdentity(base: opensInViewer ? nil : currentSnapshot.map { ObjectIdentifier($0.prepared) }, displayScale: displayScale,
             kept: !opensInViewer && holdsStill && scenePhase == .active && rowVisibility?.isVisible == true && !energyPolicy.conservesEnergy
                 && !Self.keepsBaseRaster,
             settled: rowVisibility?.isScrolling != true)
@@ -182,7 +185,11 @@ struct HTMLVisualInline: View {
         #if os(iOS)
         .modifier(HTMLVisualOccurrenceVisibility(isVisible: $occurrenceVisible))
         #endif
-        .onChange(of: placementInput, initial: true) { _, input in place(input) }
+        .onChange(of: pendingPlacement, initial: true) { _, input in
+            if let key = input?.key, let opensInViewer = input?.opensInViewer {
+                placement = Placement(digest: key.digest, opensInViewer: opensInViewer)
+            }
+        }
         .onChange(of: admissionDemand, initial: true) { _, value in instance.admissionDemand = value }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) {
             width = max(1, $0)
@@ -297,13 +304,6 @@ struct HTMLVisualInline: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("html-visual")
-    }
-
-    private func place(_ input: PlacementInput) {
-        guard let key = input.key, placement?.digest != key.digest,
-              let height = input.height, let available = input.available else { return }
-        placement = Placement(digest: key.digest,
-            opensInViewer: !HTMLVisualInlineHeight.fits(height, transcriptHeight: available))
     }
 
     @ViewBuilder private var card: some View {
@@ -436,6 +436,11 @@ struct HTMLVisualInline: View {
         let key: HTMLVisualLayoutKey?
         let height: Double?
         let available: Double?
+
+        var opensInViewer: Bool? {
+            guard let height, let available else { return nil }
+            return !HTMLVisualInlineHeight.fits(height, transcriptHeight: available)
+        }
     }
 
     private struct ImageIdentity: Equatable {

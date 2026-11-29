@@ -38,19 +38,16 @@ enum HTMLVisualInlineHeight {
 }
 
 struct HTMLVisualTranscriptHeight: Equatable {
-    private var width: Int?
-    private var latest: Double?
+    private var width: Double?
     private(set) var available: Double?
 
-    mutating func observe(height: Double) {
+    mutating func observe(height: Double, width: Double) {
         guard height > 0 else { return }
-        latest = height
-        if height > available ?? 0 { available = height }
-    }
-
-    mutating func observe(width: Int) {
-        guard width != self.width else { return }
-        self.width = width
-        available = latest
+        if width != self.width {
+            self.width = width
+            available = height
+        } else if height > available ?? 0 {
+            available = height
+        }
     }
 }

@@ -9,17 +9,14 @@ struct HTMLVisualInlineHeightTests {
 
     @Test func keyboardShrinkKeepsTheLargestHeightUntilTheWidthChanges() {
         var height = HTMLVisualTranscriptHeight()
-        height.observe(width: 390)
-        height.observe(height: 0)
+        height.observe(height: 0, width: 390)
         #expect(height.available == nil)
-        height.observe(height: 660)
-        height.observe(height: 330)
+        height.observe(height: 660, width: 390)
+        height.observe(height: 330, width: 390)
         #expect(height.available == 660)
-        height.observe(width: 390)
-        #expect(height.available == 660)
-        height.observe(width: 844)
-        #expect(height.available == 330)
-        height.observe(height: 300)
-        #expect(height.available == 330)
+        height.observe(height: 300, width: 844)
+        #expect(height.available == 300)
+        height.observe(height: 280, width: 844)
+        #expect(height.available == 300)
     }
 }

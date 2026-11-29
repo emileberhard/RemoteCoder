@@ -35,9 +35,11 @@ struct VisualViewerCover: View {
     }
 
     private func composerVisible(for shown: Shown?) -> Bool {
-        shown?.pointing == true || screen.target.voice.isRecording || screen.composerAttachments.contains {
+        let voice = screen.target.voice
+        let pinned = screen.composerAttachments.contains {
             $0.visualPin?.title.utf8.elementsEqual(opened.visual.title.utf8) == true
         }
+        return shown?.pointing == true || voice.isRecording || voice.isTranscribing || pinned
     }
 
     var body: some View {

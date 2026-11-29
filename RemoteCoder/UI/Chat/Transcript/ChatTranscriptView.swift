@@ -393,10 +393,11 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             view
                 .onScrollGeometryChange(for: TranscriptViewportHeight.self, of: {
                     TranscriptViewportHeight(container: $0.containerSize.height,
-                        unobstructed: $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom)
+                        unobstructed: $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom,
+                        width: $0.containerSize.width)
                 }) { _, height in
                     if visibleHeight != height.container { visibleHeight = height.container }
-                    htmlVisualSource?.preparation.transcriptFit.observe(height: height.unobstructed)
+                    htmlVisualSource?.preparation.transcriptFit.observe(height: height.unobstructed, width: height.width)
                 }
                 .onScrollGeometryChange(for: Bool.self, of: { geometry in
                     geometry.visibleRect.minY < geometry.containerSize.height * 2
@@ -456,8 +457,10 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         case .geometry(let geometry):
             PerfBuild.count("transcriptGeometryActions")
             if visibleHeight != geometry.height { visibleHeight = geometry.height }
-            htmlVisualSource?.preparation.transcriptFit.observe(height: geometry.height)
-            if let width = geometry.columnWidth { htmlVisualSource?.preparation.updateLayoutContext { $0.width = width } }
+            if let width = geometry.columnWidth {
+                htmlVisualSource?.preparation.transcriptFit.observe(height: geometry.height, width: Double(width))
+                htmlVisualSource?.preparation.updateLayoutContext { $0.width = width }
+            }
             if isNearTop != geometry.isNearTop { isNearTop = geometry.isNearTop }
             if let runwayIsShort = geometry.isRunwayShort {
                 let isShort = geometry.isNearTop || runwayIsShort
@@ -1091,6 +1094,7 @@ private struct TranscriptViewportState: Equatable {
 private struct TranscriptViewportHeight: Equatable {
     let container: CGFloat
     let unobstructed: CGFloat
+    let width: CGFloat
 }
 
 @MainActor

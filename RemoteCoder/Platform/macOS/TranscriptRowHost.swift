@@ -96,7 +96,7 @@ final class TranscriptLogicalRow {
 
     func update(_ next: TranscriptRowInputs, width: CGFloat, environment: TranscriptHostEnvironment) {
         if case .content(.visual(let old)) = inputs.row.kind, case .content(.visual(let new)) = next.row.kind,
-           old.placement != new.placement {
+           old.placement != new.placement || old.version.reference.digest != new.version.reference.digest {
             height = Self.visualHeight(new, width: width, scale: environment.interfaceScale,
                                        theme: environment.htmlVisualTheme, source: environment.htmlVisualSource)
         }

@@ -24,6 +24,7 @@ struct VisualTranscriptRow: View {
         switch row.placement {
         case .latest:
             HTMLVisualInline(url: row.version.reference.url, title: row.title, row: row)
+                .id(row.version.reference.digest)
         case .earlier:
             EarlierVersionRow(row: row)
         }
