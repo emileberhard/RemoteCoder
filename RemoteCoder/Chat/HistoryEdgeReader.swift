@@ -102,6 +102,7 @@ final class HistoryEdgeReader {
     }
 
     func setTranscriptCovered(_ covered: Bool) {
+        guard covered != transcriptCovered else { return }
         transcriptCovered = covered
         prefetchResume?.cancel()
         prefetchResume = nil

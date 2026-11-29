@@ -12,13 +12,19 @@ final class VisualViewerModel {
     }
 
     private(set) var presented: Presented?
+    @ObservationIgnored var onOpenChange: (() -> Void)?
 
     func open(_ row: VisualRow, visual: VisualID, source: String?) {
         presented = Presented(visual: visual, source: source,
                               pinnedVersion: row.placement == .earlier ? row.version : nil)
+        onOpenChange?()
     }
 
-    func close() { presented = nil }
+    func close() {
+        guard presented != nil else { return }
+        presented = nil
+        onOpenChange?()
+    }
     func show(version: VisualVersion?) { presented?.pinnedVersion = version }
     func setPointing(_ pointing: Bool) { presented?.pointing = pointing }
 

@@ -910,15 +910,19 @@ entrypoint linked above.
     view.
   - `VisualStateStore` caches acknowledged JSON text off the transcript path.
     Lost connectivity invalidates known state. `VisualViewerModel` owns one
-    viewer per window. `VisualTouches` owns transient send context and
+    viewer per window: its screen closes it when the screen loses presentation
+    or retires. `VisualTouches` owns transient send context and
     `ComposerAttachment` owns pins. Typed sends, page sends and fix requests
     attach context through the same dispatch preparation.
   - On iOS the viewer is the window's one `appFullScreenCover`
     (`VisualViewerCover`), zoomed from the row's `chromeTransitionSource`. Its
     composer is a second `ChatComposerView` on the same `ComposerDocument`
     with its own focus, presentations and namespace; both editors share the
-    document's storage and either may unmount first. The chat surface counts
-    as not visible and its alerts defer to the cover while it is up. Mac uses
+    document's storage and either may unmount first. A newly mounted editor
+    takes ownership of edits only on a visible surface, and a covered composer
+    keeps its text field while recording. While the cover is up the chat surface
+    counts as not visible, its transcript counts as covered for older-history
+    reads and seen marks, and its alerts defer to the cover. Mac uses
     `VisualViewerInspector` beside the chat composer.
   - Each instance owns its user content controller from `rcVisual` registration.
     Page retirement removes that handler before clearing the page; failed creation

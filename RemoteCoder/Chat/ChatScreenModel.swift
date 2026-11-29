@@ -137,6 +137,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             selectDraft(draftDestination)
         }
         htmlVisualPreparation.onBackgroundPreparationReady = { [weak target] in target?.warmConversationsIfIdle() }
+        #if os(iOS)
+        viewer.onOpenChange = { [weak self] in self?.viewerCoverChanged() }
+        #endif
     }
 
     func showPreview(_ previewMessages: [ChatMessage]) {
@@ -446,6 +449,13 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     var isOnScreen: Bool { presentation.presented && target.isSceneLive }
 
+    private var coversTranscript: Bool {
+        #if os(iOS)
+        if viewer.presented != nil { return true }
+        #endif
+        return presentation.coversTranscript
+    }
+
     func setPresentation(_ next: TargetPresentation) {
         guard target.acceptsWork, presentation != next else { return }
         let previous = presentation
@@ -456,7 +466,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             presentedChanged(next.presented)
         }
         if next.drawerOpen != previous.drawerOpen { publishSeenCompletion() }
-        if next.coversTranscript != previous.coversTranscript { historyEdges.setTranscriptCovered(next.coversTranscript) }
+        historyEdges.setTranscriptCovered(coversTranscript)
         target.screenPresentationChanged()
     }
 
@@ -465,14 +475,22 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             dictation.refreshRecoverable()
         } else {
             cancelPendingConversationOpen()
+            viewer.close()
             ownedTasks.cancel(.searchAsk)
             historyOpenSignpost.abandon(.cancelled)
             dictation.finishForHandOff()
         }
     }
 
+    #if os(iOS)
+    private func viewerCoverChanged() {
+        historyEdges.setTranscriptCovered(coversTranscript)
+        publishSeenCompletion()
+    }
+    #endif
+
     func publishSeenCompletion() {
-        guard isOnScreen, !presentation.coversTranscript, let threadID = activeSessionID, let presentedCompletionAt else { return }
+        guard isOnScreen, !coversTranscript, let threadID = activeSessionID, let presentedCompletionAt else { return }
         let completion = SeenCompletion(threadID: threadID, completedAt: presentedCompletionAt)
         guard completion != markedCompletion else { return }
         markedCompletion = completion
@@ -541,8 +559,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     func retire() -> [Task<Void, Never>] {
         htmlVisualPreparation.cancelDemand()
-        return ownedTasks.cancelAll() + headerNavigation.cancel() + historyEdges.cancelReads() + dictation.retire()
+        let running = ownedTasks.cancelAll() + headerNavigation.cancel() + historyEdges.cancelReads() + dictation.retire()
             + [changeSummary?.stop()].compactMap(\.self)
+        viewer.close()
+        return running
     }
 
     func close() {
