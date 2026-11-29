@@ -1,6 +1,23 @@
 use super::model::*;
 use super::store::{JobStore, Selection};
 
+pub(crate) async fn open_store(root: std::path::PathBuf) -> anyhow::Result<JobStore> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match JobStore::open(root.clone()).await {
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<std::fs::TryLockError>(),
+                    Some(std::fs::TryLockError::WouldBlock)
+                ) && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 pub(crate) fn job(sequence: u8) -> JobRecord {
     let job_id =
         JobId::try_from(format!("agent-codex-1793127141860775000-{sequence:08x}")).unwrap();
@@ -57,7 +74,7 @@ fn conversation() -> ConversationIdentity {
 async fn cluster_untagged_records_keep_legacy_keys_until_explicit_parent_change() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().to_owned();
-    let store = JobStore::open(root.clone()).await.unwrap();
+    let store = open_store(root.clone()).await.unwrap();
     let original = job(89);
     store.admit(original.clone()).await.unwrap();
     store
@@ -98,7 +115,7 @@ async fn cluster_untagged_records_keep_legacy_keys_until_explicit_parent_change(
     assert_eq!(promoted.parent_recipient, Some(Recipient::None));
     assert_eq!(promoted.parent_revision, 1);
     drop(store);
-    let reopened = JobStore::open(root).await.unwrap();
+    let reopened = open_store(root).await.unwrap();
     let promoted = reopened.agent(original.agent_id).await.unwrap();
     assert_eq!(promoted.parent, None);
     assert_eq!(promoted.parent_recipient, Some(Recipient::None));
@@ -109,7 +126,7 @@ async fn cluster_fault_commits_survive_restart_and_fence_parent_handover() {
     use crate::wire::cluster::*;
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().to_owned();
-    let store = JobStore::open(root.clone()).await.unwrap();
+    let store = open_store(root.clone()).await.unwrap();
     let mut original = job(90);
     let receiver = Recipient::Remote {
         host: "host-a".into(),
@@ -147,14 +164,14 @@ async fn cluster_fault_commits_survive_restart_and_fence_parent_handover() {
     };
     store.put_intent(intent.clone()).await.unwrap();
     drop(store);
-    let store = JobStore::open(root.clone()).await.unwrap();
+    let store = open_store(root.clone()).await.unwrap();
     assert_eq!(
         store.intents().await.unwrap()[0].request.fingerprint,
         "immutable"
     );
     store.admit(original.clone()).await.unwrap();
     drop(store);
-    let store = JobStore::open(root.clone()).await.unwrap();
+    let store = open_store(root.clone()).await.unwrap();
     assert!(store.admit(original.clone()).await.unwrap().1);
     assert_eq!(store.agent_ids().await.unwrap().len(), 1);
     let done = store
@@ -199,7 +216,7 @@ async fn cluster_fault_commits_survive_restart_and_fence_parent_handover() {
     let frozen = store.retarget_delivery(done.job_id.clone()).await.unwrap();
     assert_eq!(frozen.recipient, receiver);
     drop(store);
-    let store = JobStore::open(root).await.unwrap();
+    let store = open_store(root).await.unwrap();
     let recovered = store.read(original.job_id.clone()).await.unwrap();
     assert!(matches!(
         recovered.execution,
@@ -234,7 +251,7 @@ async fn cluster_fault_commits_survive_restart_and_fence_parent_handover() {
 #[tokio::test]
 async fn uncertain_notice_keeps_its_receiver_until_non_acceptance_is_proven() {
     let directory = tempfile::tempdir().unwrap();
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     let mut original = job(91);
     let delivery_id = format!("{}:notice:fixture", original.job_id.as_str());
     let receiver = Recipient::Conversation {
@@ -287,13 +304,13 @@ async fn uncertain_notice_keeps_its_receiver_until_non_acceptance_is_proven() {
 #[tokio::test]
 async fn admission_receipt_survives_reopen_and_rejects_conflicting_reuse() {
     let directory = tempfile::tempdir().unwrap();
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     let original = job(1);
     let (receipt, duplicate) = store.admit(original.clone()).await.unwrap();
     assert!(!duplicate);
     assert_eq!(receipt.revision, 0);
     drop(store);
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     let (_, duplicate) = store.admit(original.clone()).await.unwrap();
     assert!(duplicate);
     let mut conflict = original;
@@ -311,14 +328,14 @@ async fn admission_receipt_survives_reopen_and_rejects_conflicting_reuse() {
 #[tokio::test]
 async fn lost_origin_projection_recovers_before_binding_or_visibility() {
     let directory = tempfile::tempdir().unwrap();
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     let original = job(2);
     store.admit(original.clone()).await.unwrap();
     drop(store);
     for entry in std::fs::read_dir(directory.path().join("agents")).unwrap() {
         std::fs::remove_file(entry.unwrap().path()).unwrap();
     }
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     assert_eq!(
         store.agent(original.agent_id.clone()).await.unwrap().origin,
         Origin::TopLevel
@@ -339,7 +356,7 @@ async fn lost_origin_projection_recovers_before_binding_or_visibility() {
 #[tokio::test]
 async fn runnerless_stop_survives_reopen_and_fences_late_execution_evidence() {
     let directory = tempfile::tempdir().unwrap();
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     let original = job(3);
     store.admit(original.clone()).await.unwrap();
     let bound = store
@@ -365,7 +382,7 @@ async fn runnerless_stop_survives_reopen_and_fences_late_execution_evidence() {
             .is_err()
     );
     drop(store);
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     assert_eq!(
         store.read(original.job_id.clone()).await.unwrap().stop,
         StopState::Requested {
@@ -431,7 +448,7 @@ async fn runnerless_stop_survives_reopen_and_fences_late_execution_evidence() {
 #[tokio::test]
 async fn only_one_process_owner_and_unresolved_job_can_claim_a_conversation() {
     let directory = tempfile::tempdir().unwrap();
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     assert!(JobStore::open(directory.path().into()).await.is_err());
     let original = job(4);
     store.admit(original.clone()).await.unwrap();
@@ -455,7 +472,7 @@ async fn only_one_process_owner_and_unresolved_job_can_claim_a_conversation() {
 #[tokio::test]
 async fn continuation_order_uses_identity_chain_instead_of_wall_clock() {
     let directory = tempfile::tempdir().unwrap();
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     let original = job(6);
     store.admit(original.clone()).await.unwrap();
     store
@@ -499,7 +516,7 @@ async fn continuation_order_uses_identity_chain_instead_of_wall_clock() {
 #[tokio::test]
 async fn historical_delivery_ids_remain_reserved_without_replayable_payloads() {
     let directory = tempfile::tempdir().unwrap();
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     drop(store);
     let mut imported = job(8);
     imported.source = JobSource::Imported;
@@ -528,7 +545,7 @@ async fn historical_delivery_ids_remain_reserved_without_replayable_payloads() {
         serde_json::to_vec(&imported).unwrap(),
     )
     .unwrap();
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     assert!(
         store
             .ensure_new_message_id("legacy-delivery".into())
@@ -544,7 +561,7 @@ async fn historical_delivery_ids_remain_reserved_without_replayable_payloads() {
 #[tokio::test]
 async fn settled_notice_payload_expires_but_its_identity_survives() {
     let directory = tempfile::tempdir().unwrap();
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     let original = job(9);
     store.admit(original.clone()).await.unwrap();
     let bound = store
@@ -633,7 +650,7 @@ async fn settled_notice_payload_expires_but_its_identity_survives() {
     later.created_at_ms = Some(31 * 24 * 60 * 60 * 1000);
     store.admit(later).await.unwrap();
     drop(store);
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     let retained = store.read(original.job_id.clone()).await.unwrap();
     assert!(
         matches!(&retained.notices[0].payload, CompletionPayload::Expired { delivery_id, .. } if delivery_id == &notice_id)
@@ -652,7 +669,7 @@ async fn settled_notice_payload_expires_but_its_identity_survives() {
 #[tokio::test]
 async fn explicit_continuation_preserves_imported_unknown_outcome_and_origin() {
     let directory = tempfile::tempdir().unwrap();
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     drop(store);
     let mut imported = job(81);
     imported.source = JobSource::Imported;
@@ -698,7 +715,7 @@ async fn explicit_continuation_preserves_imported_unknown_outcome_and_origin() {
         serde_json::to_vec(&agent).unwrap(),
     )
     .unwrap();
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     let mut continuation = job(82);
     continuation.agent_id = imported.agent_id.clone();
     continuation.previous_job_id = Some(imported.job_id.clone());
@@ -784,7 +801,7 @@ fn uncertainty(source: &JobId, thread: &str) -> ImportedUncertainty {
 #[tokio::test]
 async fn historical_uncertainty_marks_only_its_exact_thread_unknown() {
     let directory = tempfile::tempdir().unwrap();
-    drop(JobStore::open(directory.path().into()).await.unwrap());
+    drop(open_store(directory.path().into()).await.unwrap());
     let mut imported = job(91);
     imported.source = JobSource::Imported;
     imported.execution = ExecutionState::Unknown {
@@ -804,7 +821,7 @@ async fn historical_uncertainty_marks_only_its_exact_thread_unknown() {
         directory.path(),
         &serde_json::to_value(uncertainty(&imported.job_id, "thread-named")).unwrap(),
     );
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     for (thread, expected) in [
         ("thread-named", Some(imported.job_id.as_str())),
         ("thread-fixture", Some("recorded job ancestry")),
@@ -830,11 +847,11 @@ async fn historical_uncertainty_marks_only_its_exact_thread_unknown() {
 #[tokio::test]
 async fn store_rejects_historical_uncertainty_without_an_exact_thread() {
     let directory = tempfile::tempdir().unwrap();
-    drop(JobStore::open(directory.path().into()).await.unwrap());
+    drop(open_store(directory.path().into()).await.unwrap());
     let mut evidence = serde_json::to_value(uncertainty(&job(92).job_id, "thread-named")).unwrap();
     evidence["threadId"] = serde_json::Value::Null;
     write_uncertainty(directory.path(), &evidence);
-    let Err(error) = JobStore::open(directory.path().into()).await else {
+    let Err(error) = open_store(directory.path().into()).await else {
         panic!("thread-less historical uncertainty loaded");
     };
     assert!(
@@ -851,7 +868,7 @@ async fn imported_forks_use_retained_checkpoint_or_single_active_runtime() {
         (None, true, Some(4)),
     ] {
         let directory = tempfile::tempdir().unwrap();
-        drop(JobStore::open(directory.path().into()).await.unwrap());
+        drop(open_store(directory.path().into()).await.unwrap());
         let mut original = job(1);
         original.source = JobSource::Imported;
         original.execution = ExecutionState::Unknown {
@@ -907,7 +924,7 @@ async fn imported_forks_use_retained_checkpoint_or_single_active_runtime() {
             serde_json::to_vec(&agent).unwrap(),
         )
         .unwrap();
-        let store = JobStore::open(directory.path().into()).await.unwrap();
+        let store = open_store(directory.path().into()).await.unwrap();
         assert_eq!(
             store.agent(agent.agent_id).await.unwrap().latest_job_id,
             expected.map(|sequence| job(sequence).job_id),
@@ -954,7 +971,7 @@ async fn running_retry_fixture(store: &JobStore, sequence: u8) -> JobRecord {
 #[tokio::test]
 async fn provider_retries_retain_exact_bindings_due_time_and_budget_across_restart() {
     let directory = tempfile::tempdir().unwrap();
-    let mut store = JobStore::open(directory.path().into()).await.unwrap();
+    let mut store = open_store(directory.path().into()).await.unwrap();
     let mut current = running_retry_fixture(&store, 41).await;
     let original_input = current.current_input_id();
     for attempt in 0..super::retry::MAX_PROVIDER_RETRIES {
@@ -974,7 +991,7 @@ async fn provider_retries_retain_exact_bindings_due_time_and_budget_across_resta
         assert_ne!(current.current_input_id(), original_input);
         let next_input = current.current_input_id();
         drop(store);
-        store = JobStore::open(directory.path().into()).await.unwrap();
+        store = open_store(directory.path().into()).await.unwrap();
         current = store.read(current.job_id.clone()).await.unwrap();
         assert_eq!(current.current_input_id(), next_input);
         assert!(matches!(
@@ -1080,7 +1097,7 @@ async fn provider_retries_retain_exact_bindings_due_time_and_budget_across_resta
 #[tokio::test]
 async fn stop_during_provider_backoff_survives_restart_and_blocks_successor_dispatch() {
     let directory = tempfile::tempdir().unwrap();
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     let current = running_retry_fixture(&store, 42).await;
     let waiting = store
         .schedule_provider_retry(
@@ -1098,7 +1115,7 @@ async fn stop_during_provider_backoff_survives_restart_and_blocks_successor_disp
         .await
         .unwrap();
     drop(store);
-    let store = JobStore::open(directory.path().into()).await.unwrap();
+    let store = open_store(directory.path().into()).await.unwrap();
     let stopped = store.read(waiting.job_id).await.unwrap();
     assert!(
         store
@@ -1123,7 +1140,7 @@ async fn cluster_store_indexes_follow_binding_move_promotion_and_reload() {
     use crate::wire::cluster::AgentAddress;
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().to_owned();
-    let store = JobStore::open(root.clone()).await.unwrap();
+    let store = open_store(root.clone()).await.unwrap();
     let mut a = store.member_changes("host-a".into()).await.unwrap();
     let b = store.member_changes("host-b".into()).await.unwrap();
     let mut original = job(91);
@@ -1220,7 +1237,7 @@ async fn cluster_store_indexes_follow_binding_move_promotion_and_reload() {
             .is_empty()
     );
     drop(store);
-    let store = JobStore::open(root).await.unwrap();
+    let store = open_store(root).await.unwrap();
     let agent = store
         .agent_for_conversation(conversation())
         .await
@@ -1253,7 +1270,7 @@ async fn cluster_store_indexes_follow_binding_move_promotion_and_reload() {
 async fn cluster_job_suffix_range_preserves_ambiguity_after_reload() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().to_owned();
-    let store = JobStore::open(root.clone()).await.unwrap();
+    let store = open_store(root.clone()).await.unwrap();
     let first = job(93);
     store.admit(first.clone()).await.unwrap();
     assert_eq!(
@@ -1276,7 +1293,7 @@ async fn cluster_job_suffix_range_preserves_ambiguity_after_reload() {
         2
     );
     drop(store);
-    let store = JobStore::open(root).await.unwrap();
+    let store = open_store(root).await.unwrap();
     assert_eq!(
         store.job_suffix_matches("005d".into()).await.unwrap().len(),
         2

@@ -1,4 +1,5 @@
 use super::*;
+use crate::agents::jobs::store_tests::open_store;
 
 fn message(id: &str, at_ms: i64) -> MessageRecord {
     MessageRecord {
@@ -20,7 +21,7 @@ fn message(id: &str, at_ms: i64) -> MessageRecord {
 #[tokio::test]
 async fn sender_receipts_survive_reopen_and_freeze_payload_before_resolution() {
     let root = tempfile::tempdir().unwrap();
-    let store = JobStore::open(root.path().into()).await.unwrap();
+    let store = open_store(root.path().into()).await.unwrap();
     let original = message("durable-id", 100);
     store.admit_message(original.clone()).await.unwrap();
     let failed = store
@@ -34,7 +35,7 @@ async fn sender_receipts_survive_reopen_and_freeze_payload_before_resolution() {
         .await
         .unwrap();
     drop(store);
-    let store = JobStore::open(root.path().into()).await.unwrap();
+    let store = open_store(root.path().into()).await.unwrap();
     assert_eq!(
         store
             .message(original.delivery_id.clone())
@@ -61,7 +62,7 @@ async fn sender_receipts_survive_reopen_and_freeze_payload_before_resolution() {
 #[tokio::test]
 async fn successful_payload_expiry_preserves_receipts_and_pins_unresolved_text() {
     let root = tempfile::tempdir().unwrap();
-    let store = JobStore::open(root.path().into()).await.unwrap();
+    let store = open_store(root.path().into()).await.unwrap();
     store
         .admit_message(message("accepted-id", 100))
         .await
@@ -120,7 +121,7 @@ async fn successful_payload_expiry_preserves_receipts_and_pins_unresolved_text()
 #[tokio::test]
 async fn terminal_transport_and_lookup_receipts_do_not_exhaust_unresolved_capacity() {
     let root = tempfile::tempdir().unwrap();
-    let store = JobStore::open(root.path().into()).await.unwrap();
+    let store = open_store(root.path().into()).await.unwrap();
     for index in 0..=MAX_UNSETTLED_JOBS {
         let id = format!("settled-{index}");
         store.admit_message(message(&id, 100)).await.unwrap();
@@ -182,7 +183,7 @@ async fn terminal_transport_and_lookup_receipts_do_not_exhaust_unresolved_capaci
 #[tokio::test]
 async fn uncertain_and_retryable_delivery_payloads_remain_pinned_after_retention() {
     let root = tempfile::tempdir().unwrap();
-    let store = JobStore::open(root.path().into()).await.unwrap();
+    let store = open_store(root.path().into()).await.unwrap();
     for (id, state) in [
         (
             "uncertain",

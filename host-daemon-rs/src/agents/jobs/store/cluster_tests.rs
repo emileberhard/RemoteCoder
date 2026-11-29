@@ -1,5 +1,5 @@
 use super::*;
-use crate::agents::jobs::store_tests::job;
+use crate::agents::jobs::store_tests::{job, open_store};
 use crate::wire::cluster::*;
 
 fn conversation(sequence: u8) -> ConversationIdentity {
@@ -41,7 +41,7 @@ async fn child(store: &JobStore, sequence: u8, parent: u8) -> JobRecord {
 async fn cluster_parent_pages_seek_selected_indexes_and_follow_moves_promotion_and_reload() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().to_owned();
-    let store = JobStore::open(root.clone()).await.unwrap();
+    let store = open_store(root.clone()).await.unwrap();
     let a = child(&store, 1, 10).await;
     let b = child(&store, 2, 10).await;
     let nested = child(&store, 3, 1).await;
@@ -119,7 +119,7 @@ async fn cluster_parent_pages_seek_selected_indexes_and_follow_moves_promotion_a
         .await
         .unwrap();
     drop(store);
-    let store = JobStore::open(root).await.unwrap();
+    let store = open_store(root).await.unwrap();
     let original = store
         .list(Selection::Descendants(address(10)), 10, None)
         .await
@@ -158,7 +158,7 @@ async fn cluster_parent_pages_seek_selected_indexes_and_follow_moves_promotion_a
 async fn cluster_parent_move_rechecks_current_graph_before_committing_a_stale_snapshot() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().to_owned();
-    let store = JobStore::open(root.clone()).await.unwrap();
+    let store = open_store(root.clone()).await.unwrap();
     for (id, sequence) in [("a", 20), ("b", 21)] {
         store
             .adopt_conversation(AgentRecord {
@@ -215,7 +215,7 @@ async fn cluster_parent_move_rechecks_current_graph_before_committing_a_stale_sn
     );
     assert_eq!(store.agent("b".into()).await.unwrap().parent, None);
     drop(store);
-    let store = JobStore::open(root).await.unwrap();
+    let store = open_store(root).await.unwrap();
     assert_eq!(
         store.agent("a".into()).await.unwrap().parent,
         Some(address(21))
@@ -262,7 +262,7 @@ async fn unsettled(store: &JobStore) -> usize {
 async fn cluster_unsettled_intent_count_tracks_admission_stop_confirmation_and_reload() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().to_owned();
-    let store = JobStore::open(root.clone()).await.unwrap();
+    let store = open_store(root.clone()).await.unwrap();
     let first = intent(30);
     let second = intent(31);
     store.put_intent(first.clone()).await.unwrap();
@@ -284,7 +284,7 @@ async fn cluster_unsettled_intent_count_tracks_admission_stop_confirmation_and_r
         .unwrap();
     assert_eq!(unsettled(&store).await, 0);
     drop(store);
-    let store = JobStore::open(root.clone()).await.unwrap();
+    let store = open_store(root.clone()).await.unwrap();
     assert_eq!(unsettled(&store).await, 0);
     store
         .intent_state(first.request.job_id.clone(), IntentState::StopRequested)
@@ -292,7 +292,7 @@ async fn cluster_unsettled_intent_count_tracks_admission_stop_confirmation_and_r
         .unwrap();
     assert_eq!(unsettled(&store).await, 1);
     drop(store);
-    let store = JobStore::open(root).await.unwrap();
+    let store = open_store(root).await.unwrap();
     assert_eq!(unsettled(&store).await, 1);
     store
         .confirm_remote_stop(first.request.job_id)
@@ -304,7 +304,7 @@ async fn cluster_unsettled_intent_count_tracks_admission_stop_confirmation_and_r
 #[tokio::test]
 async fn cluster_cancel_fences_match_both_membership_and_exact_job_on_admission() {
     let directory = tempfile::tempdir().unwrap();
-    let store = JobStore::open(directory.path().to_owned()).await.unwrap();
+    let store = open_store(directory.path().to_owned()).await.unwrap();
     let mut unmatched_member = job(40);
     unmatched_member.admitted_membership = Some("member-a".into());
     let mut unmatched_job = job(41);
@@ -349,7 +349,7 @@ async fn cluster_cancel_fences_match_both_membership_and_exact_job_on_admission(
 #[tokio::test]
 async fn cluster_intent_claim_rechecks_closed_state_after_a_queued_attempt() {
     let directory = tempfile::tempdir().unwrap();
-    let store = JobStore::open(directory.path().to_owned()).await.unwrap();
+    let store = open_store(directory.path().to_owned()).await.unwrap();
     let intent = intent(50);
     let id = intent.request.job_id.clone();
     store.put_intent(intent).await.unwrap();
@@ -377,7 +377,7 @@ async fn cluster_intent_claim_rechecks_closed_state_after_a_queued_attempt() {
 async fn cluster_intent_attempt_uncertainty_is_persisted_before_admission_and_survives_reload() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().to_owned();
-    let store = JobStore::open(root.clone()).await.unwrap();
+    let store = open_store(root.clone()).await.unwrap();
     let intent = intent(51);
     let id = intent.request.job_id.clone();
     store.put_intent(intent).await.unwrap();
@@ -387,7 +387,7 @@ async fn cluster_intent_attempt_uncertainty_is_persisted_before_admission_and_su
     assert!(retained.transmission_uncertain);
     drop(claim);
     drop(store);
-    let store = JobStore::open(root).await.unwrap();
+    let store = open_store(root).await.unwrap();
     let _claim = store.claim_intent(&id).await.unwrap();
     let (retained, previous) = store.begin_intent_attempt(id).await.unwrap();
     assert!(previous);
