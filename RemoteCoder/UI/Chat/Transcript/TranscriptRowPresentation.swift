@@ -2,7 +2,7 @@ import SwiftUI
 
 @MainActor
 final class TranscriptRowPresentation {
-    enum Pin: Hashable { case mermaid(Int), htmlVisual(Int), questionFocus, questionConfirmation }
+    enum Pin: Hashable { case mermaid(Int), htmlVisual(UUID), questionFocus, questionConfirmation }
 
     private var store: TranscriptRowPresentations
     private let rowID: String

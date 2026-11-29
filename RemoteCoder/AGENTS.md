@@ -905,8 +905,10 @@ entrypoint linked above.
   - `HTMLVisualInlineHeight.fits` decides once per occurrence and version
     whether a newest publication renders inline or as `VisualOpenRow`, against
     `HTMLVisualPreparation.transcriptFit`, the transcript's largest
-    unobstructed height at the current width. A closed row admits no page and
-    holds no raster; the Mac row estimate applies the same rule.
+    unobstructed height at the current width; the row stays closed until that
+    height is known. A closed row admits no page and holds no raster. The Mac
+    row estimate applies the same rule once the height is known, and native
+    measurement corrects rows estimated before it.
   - On iPhone, occurrence visibility gates first live admission only. Preserve
     near-viewport preparation and the existing lifetime of loading/live pages;
     earlier retirement can reset arbitrary JavaScript and form state.
@@ -924,7 +926,8 @@ entrypoint linked above.
     (`chromeTransitionSource`). Its
     composer is a second `ChatComposerView` on the same `ComposerDocument`
     with its own focus, presentations and namespace, mounted only while Point
-    is on, the draft holds pins on that visual or dictation records; both editors share the
+    is on, the draft holds pins on that visual or dictation records or
+    transcribes; both editors share the
     document's storage and either may unmount first. A newly mounted editor
     takes ownership of edits only on a visible surface. The document owns the
     selection: an editor that takes over edits, by activation or when the owner

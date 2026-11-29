@@ -10,8 +10,9 @@ publication renders inline only when its height fits within 85 % of the
 transcript's unobstructed height, the largest seen at the current column width
 so the keyboard and a growing composer never change it. A taller one shows a
 one-line card that opens the viewer and loads no page or raster inline. Each
-occurrence decides once per version from its first known height, so resizing
-or rotating never flips it. The viewer
+occurrence decides once per version, from its cached height or, for a cold
+version, from one inline measurement, so resizing or rotating never flips it.
+Until the transcript reports its first height the row stays a card. The viewer
 labels the newest version **Newest loaded** while the newest history is
 unverified.
 
@@ -58,7 +59,7 @@ the viewer.
 The title is only the accessibility title. The page has the whole screen until
 Point is on: a floating composer on the same draft, without settings or Voice
 Mode, then slides up at the bottom and stays while the draft holds pins on this
-visual or dictation records; its sheets, camera and alerts present over the
+visual or dictation records or transcribes; its sheets, camera and alerts present over the
 cover. The viewer stays open after a send. The
 viewer shows what was chosen: on Latest it follows new versions, and an
 earlier version stays shown until the version menu says otherwise. A swipe

@@ -63,7 +63,7 @@ struct HTMLVisualInline: View {
     @State private var presented = PresentedRaster()
     @State private var retry = 0
     @State private var inlineSnapshot: HTMLVisualSnapshot?
-    @State private var placement: Placement?
+    @State private var decidedOpensInViewer: Bool?
     private var reference: HTMLVisualReference? { HTMLVisualReference(url: url) }
     private var visible: Bool { surfaceVisibility.isVisible }
     private var holdsStill: Bool {
@@ -85,13 +85,13 @@ struct HTMLVisualInline: View {
         return inlineSnapshot?.height ?? key.flatMap { source?.renderer.height(for: $0) }
     }
     private var pendingPlacement: PlacementInput? {
-        guard placement?.digest != reference?.digest else { return nil }
-        return PlacementInput(key: key, height: knownHeight, available: source?.preparation.transcriptFit.available)
+        guard decidedOpensInViewer == nil else { return nil }
+        return PlacementInput(height: knownHeight, available: source?.preparation.transcriptFit.available)
     }
     private var opensInViewer: Bool {
         guard row != nil, screen != nil else { return false }
-        guard let pending = pendingPlacement else { return placement?.opensInViewer == true }
-        return pending.opensInViewer == true
+        guard let pending = pendingPlacement else { return decidedOpensInViewer == true }
+        return pending.available == nil || pending.opensInViewer == true
     }
 
     private var active: Bool {
@@ -186,9 +186,7 @@ struct HTMLVisualInline: View {
         .modifier(HTMLVisualOccurrenceVisibility(isVisible: $occurrenceVisible))
         #endif
         .onChange(of: pendingPlacement, initial: true) { _, input in
-            if let key = input?.key, let opensInViewer = input?.opensInViewer {
-                placement = Placement(digest: key.digest, opensInViewer: opensInViewer)
-            }
+            if let opensInViewer = input?.opensInViewer { decidedOpensInViewer = opensInViewer }
         }
         .onChange(of: admissionDemand, initial: true) { _, value in instance.admissionDemand = value }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) {
@@ -274,7 +272,7 @@ struct HTMLVisualInline: View {
             try? await Task.sleep(for: Self.activationSettle)
             guard !Task.isCancelled else { return }
             let presentation = rowPresentation
-            let index = blockIndex
+            let pin = blockIndex.map { _ in TranscriptRowPresentation.Pin.htmlVisual(surface) }
             await source.renderer.run(instance, reference: reference, key: key,
                 document: { try await source.documents.document(reference) },
                 channel: row.flatMap { row in
@@ -288,7 +286,7 @@ struct HTMLVisualInline: View {
                     Self.open($0, files: files, openURL: openURL, anchor: inlineAnchor, scope: nil)
                 },
                 onPinChange: { [weak presentation] pinned in
-                    if let index { presentation?.setPinned(pinned, for: .htmlVisual(index)) }
+                    if let pin { presentation?.setPinned(pinned, for: pin) }
                 })
         }
         .task(id: instance.page.map(ObjectIdentifier.init)) {
@@ -300,7 +298,7 @@ struct HTMLVisualInline: View {
         }
         .modifier(HostHTMLDialogPresentation(dialogs: dialogs, title: nil))
         .onDisappear {
-            if let blockIndex { rowPresentation?.setPinned(false, for: .htmlVisual(blockIndex)) }
+            if blockIndex != nil { rowPresentation?.setPinned(false, for: .htmlVisual(surface)) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("html-visual")
@@ -427,13 +425,7 @@ struct HTMLVisualInline: View {
         var key: HTMLVisualLayoutKey { prepared.key }
     }
 
-    private struct Placement: Equatable {
-        let digest: String
-        let opensInViewer: Bool
-    }
-
     private struct PlacementInput: Equatable {
-        let key: HTMLVisualLayoutKey?
         let height: Double?
         let available: Double?
 
