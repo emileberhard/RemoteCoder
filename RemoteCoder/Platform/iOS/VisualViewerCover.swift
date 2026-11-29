@@ -5,6 +5,7 @@ struct VisualViewerCover: View {
     let screen: ChatScreenModel
     let opened: VisualViewerModel.Presented
     let composer: Composer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var inputFocused = false
     @State private var presentations = ComposerPresentations()
     @State private var lastShown: Shown?
@@ -33,8 +34,15 @@ struct VisualViewerCover: View {
                      pinnedVersion: presented.pinnedVersion, pointing: presented.pointing)
     }
 
+    private func composerVisible(for shown: Shown?) -> Bool {
+        shown?.pointing == true || screen.target.voice.isRecording || screen.composerAttachments.contains {
+            $0.visualPin?.title.utf8.elementsEqual(opened.visual.title.utf8) == true
+        }
+    }
+
     var body: some View {
         let current = resolved
+        let showsComposer = composerVisible(for: current ?? lastShown)
         NavigationStack {
             Group {
                 if let shown = current ?? lastShown {
@@ -48,7 +56,12 @@ struct VisualViewerCover: View {
             .toolbar(removing: .title)
             .toolbarTitleDisplayMode(.inline)
             .background { ThemedAppBackground() }
-            .safeAreaBar(edge: .bottom) { composerBar }
+            .safeAreaBar(edge: .bottom) {
+                VStack(spacing: 0) {
+                    if showsComposer { composerBar.transition(.move(edge: .bottom).combined(with: .opacity)) }
+                }
+                .animation(reduceMotion ? nil : .snappy, value: showsComposer)
+            }
         }
         .htmlVisualEnvironment()
         .environment(\.surfaceVisibility, SurfaceVisibility())
@@ -57,6 +70,9 @@ struct VisualViewerCover: View {
         .chatPresentationDiagnostics("cover-visual")
         .onChange(of: current, initial: true) { _, current in
             if let current { lastShown = current }
+        }
+        .onChange(of: showsComposer) { _, shows in
+            if !shows { inputFocused = false }
         }
     }
 

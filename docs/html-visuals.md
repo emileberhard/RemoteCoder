@@ -49,9 +49,11 @@ included, is capped at `maximum-scale=1`, which WebKit's focus zoom obeys, so a
 small text field does not zoom the page when it takes the keyboard. The web
 view ignores viewport scale limits for gestures, so pinch zoom still works in
 the viewer.
-The title is only the accessibility title. A floating composer on the same
-draft, without settings or Voice Mode, sits at the bottom; its sheets, camera
-and alerts present over the cover. The viewer stays open after a send. The
+The title is only the accessibility title. The page has the whole screen until
+Point is on: a floating composer on the same draft, without settings or Voice
+Mode, then slides up at the bottom and stays while the draft holds pins on this
+visual or dictation records; its sheets, camera and alerts present over the
+cover. The viewer stays open after a send. The
 viewer shows what was chosen: on Latest it follows new versions, and an
 earlier version stays shown until the version menu says otherwise. A swipe
 down from the top of the page, or the close button, dismisses it, and the

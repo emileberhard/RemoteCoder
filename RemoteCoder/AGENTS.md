@@ -918,7 +918,8 @@ entrypoint linked above.
     (`VisualViewerCover`), zoomed from the caption's open button
     (`chromeTransitionSource`). Its
     composer is a second `ChatComposerView` on the same `ComposerDocument`
-    with its own focus, presentations and namespace; both editors share the
+    with its own focus, presentations and namespace, mounted only while Point
+    is on, the draft holds pins on that visual or dictation records; both editors share the
     document's storage and either may unmount first. A newly mounted editor
     takes ownership of edits only on a visible surface. The document owns the
     selection: an editor that takes over edits, by activation or when the owner
