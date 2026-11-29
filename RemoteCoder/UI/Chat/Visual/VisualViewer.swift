@@ -38,6 +38,7 @@ struct VisualViewerContent: View {
                     }
                 }
                 .id(rendering)
+                .opacity(still == nil ? 1 : 0)
             }
             if let still {
                 Image(decorative: still, scale: 1).resizable().scaledToFit()
