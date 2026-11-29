@@ -391,8 +391,12 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         .scrollEdgeEffectStyle(.soft, for: .all)
         .transcriptPerfFeature("geometryProjections") { view in
             view
-                .onScrollGeometryChange(for: CGFloat.self, of: { $0.containerSize.height }) { _, height in
-                    visibleHeight = height
+                .onScrollGeometryChange(for: TranscriptViewportHeight.self, of: {
+                    TranscriptViewportHeight(container: $0.containerSize.height,
+                        unobstructed: $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom)
+                }) { _, height in
+                    if visibleHeight != height.container { visibleHeight = height.container }
+                    htmlVisualSource?.preparation.transcriptFit.observe(height: height.unobstructed)
                 }
                 .onScrollGeometryChange(for: Bool.self, of: { geometry in
                     geometry.visibleRect.minY < geometry.containerSize.height * 2
@@ -452,6 +456,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         case .geometry(let geometry):
             PerfBuild.count("transcriptGeometryActions")
             if visibleHeight != geometry.height { visibleHeight = geometry.height }
+            htmlVisualSource?.preparation.transcriptFit.observe(height: geometry.height)
             if let width = geometry.columnWidth { htmlVisualSource?.preparation.updateLayoutContext { $0.width = width } }
             if isNearTop != geometry.isNearTop { isNearTop = geometry.isNearTop }
             if let runwayIsShort = geometry.isRunwayShort {
@@ -1081,6 +1086,11 @@ private struct TranscriptViewportState: Equatable {
     let viewport: CGRect
     let readingBottom: CGFloat
     let readingHeight: CGFloat
+}
+
+private struct TranscriptViewportHeight: Equatable {
+    let container: CGFloat
+    let unobstructed: CGFloat
 }
 
 @MainActor

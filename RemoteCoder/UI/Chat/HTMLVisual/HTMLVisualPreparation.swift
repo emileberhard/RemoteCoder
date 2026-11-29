@@ -37,6 +37,27 @@ final class HTMLVisualPreparationSurface {
     }
 }
 
+@Observable
+@MainActor
+final class HTMLVisualTranscriptFit {
+    @ObservationIgnored private var latch = HTMLVisualTranscriptHeight()
+    private(set) var available: Double?
+
+    func observe(height: Double) {
+        latch.observe(height: height)
+        publish()
+    }
+
+    func observe(width: Int) {
+        latch.observe(width: width)
+        publish()
+    }
+
+    private func publish() {
+        if available != latch.available { available = latch.available }
+    }
+}
+
 @MainActor
 final class HTMLVisualPreparation {
     private enum Need { case pixels, geometry }
@@ -65,6 +86,7 @@ final class HTMLVisualPreparation {
     }
 
     let surface = HTMLVisualPreparationSurface()
+    let transcriptFit = HTMLVisualTranscriptFit()
     private(set) var layoutContext = HTMLVisualLayoutContext()
     var onBackgroundPreparationReady: (@MainActor () -> Void)?
     private let renderer: HTMLVisualRenderer
@@ -106,6 +128,7 @@ final class HTMLVisualPreparation {
         let previous = backgroundPreparationContext
         var context = layoutContext
         change(&context)
+        if let width = context.width { transcriptFit.observe(width: width) }
         guard layoutContext != context else { return }
         layoutContext = context
         finish(&background)

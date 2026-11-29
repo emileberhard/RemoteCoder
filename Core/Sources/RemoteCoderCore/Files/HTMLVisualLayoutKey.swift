@@ -26,8 +26,31 @@ struct HTMLVisualLayoutKey: Codable, Hashable, Sendable {
 
 enum HTMLVisualInlineHeight {
     static let maximumPoints = 6_000.0
+    static let comfortableShare = 0.85
 
     static func limit(interfaceScale: Double) -> Double {
         maximumPoints * interfaceScale
+    }
+
+    static func fits(_ height: Double, transcriptHeight: Double) -> Bool {
+        height <= transcriptHeight * comfortableShare
+    }
+}
+
+struct HTMLVisualTranscriptHeight: Equatable {
+    private var width: Int?
+    private var latest: Double?
+    private(set) var available: Double?
+
+    mutating func observe(height: Double) {
+        guard height > 0 else { return }
+        latest = height
+        if height > available ?? 0 { available = height }
+    }
+
+    mutating func observe(width: Int) {
+        guard width != self.width else { return }
+        self.width = width
+        available = latest
     }
 }

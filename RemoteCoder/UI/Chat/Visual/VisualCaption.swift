@@ -52,6 +52,30 @@ struct EarlierVersionRow: View {
     }
 }
 
+struct VisualOpenRow: View {
+    let row: VisualRow
+    let screen: ChatScreenModel
+
+    var body: some View {
+        Button { screen.openVisual(row, from: row.rowID) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "rectangle.on.rectangle").foregroundStyle(.tint)
+                Text(row.title).lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .transcriptContentCard()
+            .contentShape(.rect(cornerRadius: TranscriptContentCard.cornerRadius))
+        }
+        .scaledFont(.subheadline)
+        .buttonStyle(ResponsiveButtonStyle(feedback: .buttonPress, pressedScale: 0.98, pressedOpacity: 0.8))
+        .accessibilityLabel("Open \(row.title)")
+        .chromeTransitionSource(row.rowID)
+    }
+}
+
 struct VisualCaption: View {
     let row: VisualRow
     let issues: VisualPageIssues

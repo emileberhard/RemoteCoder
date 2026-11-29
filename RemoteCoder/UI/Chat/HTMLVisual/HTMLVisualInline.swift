@@ -63,6 +63,7 @@ struct HTMLVisualInline: View {
     @State private var presented = PresentedRaster()
     @State private var retry = 0
     @State private var inlineSnapshot: HTMLVisualSnapshot?
+    @State private var placement: Placement?
     private var reference: HTMLVisualReference? { HTMLVisualReference(url: url) }
     private var visible: Bool { surfaceVisibility.isVisible }
     private var holdsStill: Bool {
@@ -79,8 +80,19 @@ struct HTMLVisualInline: View {
 
     private static let activationSettle = Duration.milliseconds(150)
 
+    private var knownHeight: Double? {
+        if instance.page != nil, instance.measured { return instance.height }
+        return inlineSnapshot?.height ?? key.flatMap { source?.renderer.height(for: $0) }
+    }
+    private var opensInViewer: Bool {
+        placement?.opensInViewer == true && placement?.digest == reference?.digest && row != nil && screen != nil
+    }
+    private var placementInput: PlacementInput {
+        PlacementInput(key: key, height: knownHeight, available: source?.preparation.transcriptFit.available)
+    }
+
     private var active: Bool {
-        (rowVisibility?.isVisible == true || instance.pinned) && firstAdmissionAllowed
+        !opensInViewer && (rowVisibility?.isVisible == true || instance.pinned) && firstAdmissionAllowed
             && visible && scenePhase == .active && (!snapshotsOnly || instance.userSelected)
             && (rowVisibility?.isScrolling != true || instance.pinned || instance.status == .live)
     }
@@ -144,12 +156,12 @@ struct HTMLVisualInline: View {
     private var imageIdentity: ImageIdentity {
         ImageIdentity(key: key, revision: currentCapture == nil ? inlineSnapshot?.revision ?? 0 : 0,
             captureID: currentCapture?.id, displayScale: displayScale,
-            needed: holdsStill && scenePhase == .active && rowVisibility?.isVisible == true)
+            needed: !opensInViewer && holdsStill && scenePhase == .active && rowVisibility?.isVisible == true)
     }
 
     private var sharpIdentity: SharpIdentity {
         SharpIdentity(base: currentSnapshot.map { ObjectIdentifier($0.prepared) }, displayScale: displayScale,
-            kept: holdsStill && scenePhase == .active && rowVisibility?.isVisible == true && !energyPolicy.conservesEnergy
+            kept: !opensInViewer && holdsStill && scenePhase == .active && rowVisibility?.isVisible == true && !energyPolicy.conservesEnergy
                 && !Self.keepsBaseRaster,
             settled: rowVisibility?.isScrolling != true)
     }
@@ -161,57 +173,16 @@ struct HTMLVisualInline: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ZStack(alignment: .topLeading) {
-                ZStack(alignment: .topLeading) {
-                    if let snapshot = currentSnapshot {
-                        Image(decoded: sharpImage(for: snapshot) ?? snapshot.image).resizable().interpolation(.high)
-                            .frame(width: frameWidth, height: snapshot.height, alignment: .topLeading)
-                            .opacity(instance.page == nil || !instance.measured || !showsLivePage ? 1 : 0)
-                            .accessibilityHidden(true)
-                            .allowsHitTesting(false)
-                    }
-                    if let page = instance.page {
-                        web(page, anchor: inlineAnchor)
-                            .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
-                            .frame(width: width, height: inlineHeight, alignment: .topLeading)
-                            .opacity(instance.measured && showsLivePage ? 1 : 0)
-                            .allowsHitTesting(instance.measured && showsLivePage)
-                            .accessibilityHidden(!instance.measured || !showsLivePage)
-                    }
-                }
-                .animation(reveal) { $0.opacity(showsContent ? 1 : 0) }
-                if !showsContent {
-                    inlinePlaceholder.transition(.opacity.animation(reveal))
-                }
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
-            .frame(height: inlineHeight, alignment: .topLeading)
-            #if DEBUG
-            .background { if Self.probesBlank && !showsContent { Color(red: 1, green: 0, blue: 1) } }
-            #endif
-            .clipped()
-            .contentShape(Rectangle())
-            .overlay {
-                if instance.page == nil && currentSnapshot != nil {
-                    Button {
-                        source?.renderer.promote(instance)
-                        retry += instance.requestID == nil ? 1 : 0
-                    } label: {
-                        Color.clear.contentShape(Rectangle())
-                    }
-                    .appButtonFeedback()
-                    .accessibilityLabel("Interact with \(title)")
-                }
-            }
-            if let row, let screen {
-                VisualCaption(row: row, issues: issues, screen: screen) {
-                    screen.openVisual(row, from: row.rowID)
-                }
+            if opensInViewer, let row, let screen {
+                VisualOpenRow(row: row, screen: screen)
+            } else {
+                card
             }
         }
         #if os(iOS)
         .modifier(HTMLVisualOccurrenceVisibility(isVisible: $occurrenceVisible))
         #endif
+        .onChange(of: placementInput, initial: true) { _, input in place(input) }
         .onChange(of: admissionDemand, initial: true) { _, value in instance.admissionDemand = value }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) {
             width = max(1, $0)
@@ -328,6 +299,63 @@ struct HTMLVisualInline: View {
         .accessibilityIdentifier("html-visual")
     }
 
+    private func place(_ input: PlacementInput) {
+        guard let key = input.key, placement?.digest != key.digest,
+              let height = input.height, let available = input.available else { return }
+        placement = Placement(digest: key.digest,
+            opensInViewer: !HTMLVisualInlineHeight.fits(height, transcriptHeight: available))
+    }
+
+    @ViewBuilder private var card: some View {
+        ZStack(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) {
+                if let snapshot = currentSnapshot {
+                    Image(decoded: sharpImage(for: snapshot) ?? snapshot.image).resizable().interpolation(.high)
+                        .frame(width: frameWidth, height: snapshot.height, alignment: .topLeading)
+                        .opacity(instance.page == nil || !instance.measured || !showsLivePage ? 1 : 0)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+                if let page = instance.page {
+                    web(page, anchor: inlineAnchor)
+                        .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
+                        .frame(width: width, height: inlineHeight, alignment: .topLeading)
+                        .opacity(instance.measured && showsLivePage ? 1 : 0)
+                        .allowsHitTesting(instance.measured && showsLivePage)
+                        .accessibilityHidden(!instance.measured || !showsLivePage)
+                }
+            }
+            .animation(reveal) { $0.opacity(showsContent ? 1 : 0) }
+            if !showsContent {
+                inlinePlaceholder.transition(.opacity.animation(reveal))
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
+        .frame(height: inlineHeight, alignment: .topLeading)
+        #if DEBUG
+        .background { if Self.probesBlank && !showsContent { Color(red: 1, green: 0, blue: 1) } }
+        #endif
+        .clipped()
+        .contentShape(Rectangle())
+        .overlay {
+            if instance.page == nil && currentSnapshot != nil {
+                Button {
+                    source?.renderer.promote(instance)
+                    retry += instance.requestID == nil ? 1 : 0
+                } label: {
+                    Color.clear.contentShape(Rectangle())
+                }
+                .appButtonFeedback()
+                .accessibilityLabel("Interact with \(title)")
+            }
+        }
+        if let row, let screen {
+            VisualCaption(row: row, issues: issues, screen: screen) {
+                screen.openVisual(row, from: row.rowID)
+            }
+        }
+    }
+
     private func web(_ page: WebPage, anchor: HTMLVisualFrameAnchor) -> some View {
         WebView(page)
             .webViewContentBackground(.hidden)
@@ -397,6 +425,17 @@ struct HTMLVisualInline: View {
         var image: DecodedImage { prepared.image }
         var height: Double { prepared.raster.displayHeight }
         var key: HTMLVisualLayoutKey { prepared.key }
+    }
+
+    private struct Placement: Equatable {
+        let digest: String
+        let opensInViewer: Bool
+    }
+
+    private struct PlacementInput: Equatable {
+        let key: HTMLVisualLayoutKey?
+        let height: Double?
+        let available: Double?
     }
 
     private struct ImageIdentity: Equatable {

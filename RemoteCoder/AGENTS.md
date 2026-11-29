@@ -902,6 +902,11 @@ entrypoint linked above.
   owns one `HTMLVisualPreparation` with its layout context, demand, lane, waits
   and preparation surface, so window and conversation state never leak into
   another window's preparation.
+  - `HTMLVisualInlineHeight.fits` decides once per occurrence and version
+    whether a newest publication renders inline or as `VisualOpenRow`, against
+    `HTMLVisualPreparation.transcriptFit`, the transcript's largest
+    unobstructed height at the current width. A closed row admits no page and
+    holds no raster; the Mac row estimate applies the same rule.
   - On iPhone, occurrence visibility gates first live admission only. Preserve
     near-viewport preparation and the existing lifetime of loading/live pages;
     earlier retirement can reset arbitrary JavaScript and form state.

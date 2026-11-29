@@ -5,7 +5,13 @@ host, thread ID and exact title bytes. Publishing the same title updates the
 visual. Each publication keeps an immutable HTML version by SHA-256. The
 conversation history owns version order. Within a turn only the last
 publication of a title has a transcript row. Across turns the newest loaded
-publication renders inline and earlier ones fold to one line. The viewer
+publication renders inline and earlier ones fold to one line. A newest
+publication renders inline only when its height fits within 85 % of the
+transcript's unobstructed height, the largest seen at the current column width
+so the keyboard and a growing composer never change it. A taller one shows a
+one-line card that opens the viewer and loads no page or raster inline. Each
+occurrence decides once per version from its first known height, so resizing
+or rotating never flips it. The viewer
 labels the newest version **Newest loaded** while the newest history is
 unverified.
 

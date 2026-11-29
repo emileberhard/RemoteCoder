@@ -74,7 +74,7 @@ final class TranscriptLogicalRow {
     let presentation: TranscriptRowPresentation
     var height: CGFloat
 
-    init(inputs: TranscriptRowInputs, presentations: TranscriptRowPresentations, width: CGFloat, scale: CGFloat, htmlVisualTheme: HTMLVisualTheme?, htmlVisualRenderer: HTMLVisualRenderer?) {
+    init(inputs: TranscriptRowInputs, presentations: TranscriptRowPresentations, width: CGFloat, scale: CGFloat, htmlVisualTheme: HTMLVisualTheme?, htmlVisualSource: HTMLVisualSource?) {
         self.inputs = inputs
         presentation = TranscriptRowPresentation(store: presentations, rowID: inputs.row.id)
         if let message = inputs.row.message {
@@ -88,7 +88,7 @@ final class TranscriptLogicalRow {
             case .content(.question): height = 260 * scale
             case .content(.viewedMedia): height = 240 * scale
             case .content(.visual(let visual)):
-                height = Self.visualHeight(visual, width: width, scale: scale, theme: htmlVisualTheme, renderer: htmlVisualRenderer)
+                height = Self.visualHeight(visual, width: width, scale: scale, theme: htmlVisualTheme, source: htmlVisualSource)
             default: height = 40 * scale
             }
         }
@@ -98,17 +98,20 @@ final class TranscriptLogicalRow {
         if case .content(.visual(let old)) = inputs.row.kind, case .content(.visual(let new)) = next.row.kind,
            old.placement != new.placement {
             height = Self.visualHeight(new, width: width, scale: environment.interfaceScale,
-                                       theme: environment.htmlVisualTheme, renderer: environment.htmlVisualSource?.renderer)
+                                       theme: environment.htmlVisualTheme, source: environment.htmlVisualSource)
         }
         inputs = next
     }
 
     private static func visualHeight(_ visual: VisualRow, width: CGFloat, scale: CGFloat,
-                                     theme: HTMLVisualTheme?, renderer: HTMLVisualRenderer?) -> CGFloat {
+                                     theme: HTMLVisualTheme?, source: HTMLVisualSource?) -> CGFloat {
         if visual.placement == .earlier { return 30 * scale }
         guard let theme else { return 180 }
         let key = HTMLVisualLayoutKey(digest: visual.version.reference.digest, width: max(1, Int(width.rounded())), theme: theme)
-        return min(HTMLVisualInlineHeight.limit(interfaceScale: scale), CGFloat(renderer?.height(for: key) ?? 180)) + 28 * scale
+        let height = source?.renderer.height(for: key) ?? 180
+        if let available = source?.preparation.transcriptFit.available,
+           !HTMLVisualInlineHeight.fits(height, transcriptHeight: available) { return 44 * scale }
+        return min(HTMLVisualInlineHeight.limit(interfaceScale: scale), CGFloat(height)) + 28 * scale
     }
 }
 

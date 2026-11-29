@@ -385,7 +385,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
                 let row = TranscriptLogicalRow(inputs: inputs, presentations: presentations,
                                                width: estimateWidth,
                                                scale: environmentInputs.interfaceScale, htmlVisualTheme: environmentInputs.htmlVisualTheme,
-                                               htmlVisualRenderer: environmentInputs.htmlVisualSource?.renderer)
+                                               htmlVisualSource: environmentInputs.htmlVisualSource)
                 if let anchor = restoringReadingAnchor, anchor.rowID == id { row.height = anchor.rowHeight }
                 row.presentation.onPinChange = { [weak self] pinned in
                     guard let self, self.logicalRows[id] != nil else { return }
