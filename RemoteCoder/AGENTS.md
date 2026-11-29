@@ -919,8 +919,10 @@ entrypoint linked above.
     composer is a second `ChatComposerView` on the same `ComposerDocument`
     with its own focus, presentations and namespace; both editors share the
     document's storage and either may unmount first. A newly mounted editor
-    takes ownership of edits only on a visible surface, and a covered composer
-    keeps its text field while recording. While the cover is up the chat surface
+    takes ownership of edits only on a visible surface. The document owns the
+    selection: an editor that takes over edits, by activation or when the owner
+    unmounts, adopts it, and only the owner reports changes to it. A covered
+    composer keeps its text field while recording. While the cover is up the chat surface
     counts as not visible, its transcript counts as covered for older-history
     reads and seen marks, and its alerts defer to the cover. Mac uses
     `VisualViewerInspector` beside the chat composer.

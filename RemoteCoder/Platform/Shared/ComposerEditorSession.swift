@@ -39,13 +39,11 @@ final class ComposerEditorSession {
         token = document.mount(graph.storage, editor: { [weak self] request in
             guard let self else { request.complete(.failure(CancellationError())); return }
             perform(request)
-        }, isComposing: { [weak editor] in editor?.isComposing == true }, onRetire: { [weak editor] in
+        }, select: { [weak editor] selection in editor?.composerSelection = selection },
+        isComposing: { [weak editor] in editor?.isComposing == true }, onRetire: { [weak editor] in
             editor?.finishComposition()
             editor?.isEditable = false
         })
-        let length = graph.storage.length
-        let location = min(document.selection.location, length)
-        editor.composerSelection = NSRange(location: location, length: min(document.selection.length, length - location))
         prepareAttachments()
     }
 
@@ -59,7 +57,8 @@ final class ComposerEditorSession {
 
     func activate() {
         guard let token, let editor else { return }
-        document.activate(token, selection: editor.composerSelection)
+        document.activate(token)
+        document.select(editor.composerSelection, in: token)
     }
 
     func prepareAttachments() {

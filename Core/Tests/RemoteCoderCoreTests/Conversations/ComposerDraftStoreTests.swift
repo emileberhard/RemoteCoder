@@ -91,7 +91,7 @@ struct ComposerDraftStoreTests {
         let storage = NSMutableAttributedString(attributedString: document.buffer)
         let token = try #require(document.mount(storage, editor: { request in
             request.complete(.failure(CancellationError()))
-        }, isComposing: { false }, onRetire: { store.setText("Rejected late edit", in: draft) }))
+        }, select: { _ in }, isComposing: { false }, onRetire: { store.setText("Rejected late edit", in: draft) }))
 
         #expect(await store.retire())
         #expect(await store.retire())
@@ -114,7 +114,7 @@ struct ComposerDraftStoreTests {
         let (queued, continuation) = AsyncStream<Void>.makeStream()
         let token = try #require(document.mount(storage, editor: { request in
             request.complete(.failure(CancellationError()))
-        }, isComposing: { continuation.yield(()); return true }, onRetire: {}))
+        }, select: { _ in }, isComposing: { continuation.yield(()); return true }, onRetire: {}))
         let recordingID = UUID()
         let dictation = Task { try await store.appendDictation(.unfiltered("accepted"), recordingID: recordingID, to: draft) }
         var iterator = queued.makeAsyncIterator()
@@ -164,7 +164,7 @@ struct ComposerDraftStoreTests {
             storage.replaceCharacters(in: range, with: inserted)
             document.changedCharacters(in: range, removed: removed, inserted: inserted.string)
             request.complete(.success(()))
-        }, isComposing: { composing }, onRetire: {}))
+        }, select: { _ in }, isComposing: { composing }, onRetire: {}))
         store.setText("Accepted while composing", in: draft)
 
         #expect(await store.retire())
@@ -735,7 +735,7 @@ struct ComposerDraftStoreTests {
                 document.changedCharacters(in: range, removed: removed, inserted: inserted.string)
             }
             request.complete(.success(()))
-        }, isComposing: isComposing, onRetire: {})
+        }, select: { _ in }, isComposing: isComposing, onRetire: {})
     }
 
     private func file() -> ComposerAttachment {

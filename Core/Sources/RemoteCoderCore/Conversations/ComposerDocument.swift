@@ -60,6 +60,7 @@ final class ComposerDocument {
     @ObservationIgnored var selection = NSRange(location: 0, length: 0)
     private struct MountedEditor {
         let perform: (Request) -> Void
+        let select: (NSRange) -> Void
         let isComposing: () -> Bool
         let retire: () -> Void
     }
@@ -115,25 +116,40 @@ final class ComposerDocument {
         return ComposerDocumentContent(runs: runs)
     }
 
-    func mount(_ storage: NSMutableAttributedString, editor: @escaping (Request) -> Void, isComposing: @escaping () -> Bool, onRetire: @escaping () -> Void) -> UUID? {
+    func mount(_ storage: NSMutableAttributedString, editor: @escaping (Request) -> Void, select: @escaping (NSRange) -> Void,
+               isComposing: @escaping () -> Bool, onRetire: @escaping () -> Void) -> UUID? {
         guard !isRetired else { onRetire(); return nil }
         precondition(editors.isEmpty || buffer === storage)
         buffer = storage
         let token = UUID()
-        editors[token] = MountedEditor(perform: editor, isComposing: isComposing, retire: onRetire)
+        editors[token] = MountedEditor(perform: editor, select: select, isComposing: isComposing, retire: onRetire)
         if activeEditor == nil { activeEditor = token }
+        select(clampedSelection)
         return token
     }
 
-    func activate(_ editor: UUID, selection: NSRange) {
-        guard editors[editor] != nil else { return }
+    func activate(_ editor: UUID) {
+        guard activeEditor != editor, let mounted = editors[editor] else { return }
         activeEditor = editor
+        mounted.select(clampedSelection)
+    }
+
+    func select(_ selection: NSRange, in editor: UUID) {
+        guard activeEditor == editor else { return }
         self.selection = selection
+    }
+
+    private var clampedSelection: NSRange {
+        let location = min(selection.location, buffer.length)
+        return NSRange(location: location, length: min(selection.length, buffer.length - location))
     }
 
     func unmount(_ editor: UUID) {
         editors.removeValue(forKey: editor)
-        if activeEditor == editor { activeEditor = editors.keys.first }
+        if activeEditor == editor {
+            activeEditor = editors.keys.first
+            if let next = activeEditor { editors[next]?.select(clampedSelection) }
+        }
         if editors.isEmpty {
             buffer = Self.attributed(content)
             undoManager.removeAllActions()
