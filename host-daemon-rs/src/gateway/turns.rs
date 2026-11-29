@@ -718,7 +718,7 @@ impl Gateway {
         };
         self.publish_turn_completion(send, live_activity).await;
         if compact {
-            self.schedule_requested_compaction(&turn.thread_id);
+            self.schedule_requested_compaction(turn.key());
         }
     }
 
@@ -772,7 +772,7 @@ impl Gateway {
             );
             self.publish_turn_completion(send, live_activity).await;
             if compact {
-                self.schedule_requested_compaction(thread_id);
+                self.schedule_requested_compaction(turn.key());
             }
         }
         Ok(())

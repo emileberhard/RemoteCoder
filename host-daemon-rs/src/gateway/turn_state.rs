@@ -318,7 +318,7 @@ impl Gateway {
                     warn!(%error, "failed to persist completed turn state");
                 }
                 if compact {
-                    self.schedule_requested_compaction(key.thread_id());
+                    self.schedule_requested_compaction(key.clone());
                 }
                 let key = key.to_string();
                 debug!(method, key, "rpc codex->gateway received");
@@ -386,6 +386,16 @@ pub(super) fn note_item_completed(
     let Some(Value::Object(item)) = params.get("item") else {
         return;
     };
+    if crate::providers::claude::is_claude_thread_id(thread_id)
+        && item.get("type").and_then(Value::as_str) == Some("mcpToolCall")
+        && item.get("server").and_then(Value::as_str) == Some(crate::agents::tools::NAMESPACE)
+        && item.get("tool").and_then(Value::as_str) == Some(crate::agents::tools::COMPACT_CONTEXT)
+        && item.get("status").and_then(Value::as_str) == Some("completed")
+    {
+        core.turns
+            .request_compaction(&TurnKey::new(thread_id, turn_id));
+        return;
+    }
     if item.get("type").and_then(Value::as_str) != Some("agentMessage") {
         return;
     }

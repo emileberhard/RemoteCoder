@@ -8,11 +8,13 @@ use crate::navigation::{
     RegisterNavigationDeviceParams, StartNavigationParams,
 };
 use crate::observability::journal::Source;
+use crate::providers::Provider;
 use crate::providers::claude::TurnControlError;
 use crate::rpc::dispatch::{ClaudeMethod, OwnedRoute, OwnedTarget};
 use crate::rpc::error::{ErrorKind, RETRY_AFTER_MS, RpcCode, RpcData};
 use crate::rpc::{HISTORY_PAGE_RESPONSE_BUDGET, HistoryPageRequest, RpcError, RpcResult};
 use crate::time::unix_seconds;
+use crate::turns::TurnKey;
 use crate::wire::gateway::{ConversationSettingsUpdate, HostInfoResponse};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -1518,9 +1520,17 @@ impl Gateway {
         let (Some(thread), Some(turn)) = (&caller.thread_id, &caller.turn_id) else {
             return ToolOutcome::error("Compaction needs the current conversation and turn.");
         };
-        let key = crate::turns::TurnKey::new(thread, turn);
-        let mut core = self.core.lock().await;
-        if self.is_draining() || !core.turns.request_compaction(&key) {
+        if self.is_draining() {
+            return ToolOutcome::error("The gateway is restarting. Ask again after it reconnects.");
+        }
+        if caller.provider == Provider::Codex
+            && !self
+                .core
+                .lock()
+                .await
+                .turns
+                .request_compaction(&TurnKey::new(thread, turn))
+        {
             return ToolOutcome::error("The current turn is no longer available for compaction.");
         }
         ToolOutcome::ok(
@@ -1528,17 +1538,17 @@ impl Gateway {
         )
     }
 
-    pub(super) fn schedule_requested_compaction(self: &Arc<Self>, thread: &str) {
+    pub(super) fn schedule_requested_compaction(self: &Arc<Self>, key: TurnKey) {
         let gateway = Arc::clone(self);
-        let thread = thread.to_owned();
         self.command_tasks.spawn("agent-requested context compaction", async move {
             if !gateway.is_draining()
-                && let Err(error) = gateway.run_requested_compaction(&thread).await
+                && let Err(error) = gateway.run_requested_compaction(&key).await
             {
+                warn!(%key, reason = error.message, "agent-requested context compaction could not be confirmed");
                 let message = json!({"method":"gateway/warning","params":{
                     "kind":"contextCompaction",
-                    "threadId":thread,
-                    "message":format!("Could not confirm context compaction. {}", error.message),
+                    "threadId":key.thread_id(),
+                    "message":"Context compaction could not be confirmed. You can try again with /compact.",
                 }});
                 gateway.broadcast_json_or_drop(&message, Source::Gateway)?;
             }
@@ -1546,8 +1556,9 @@ impl Gateway {
         });
     }
 
-    async fn run_requested_compaction(self: &Arc<Self>, thread: &str) -> RpcResult {
+    async fn run_requested_compaction(self: &Arc<Self>, key: &TurnKey) -> RpcResult {
         const METHOD: &str = "thread/compact/start";
+        let thread = key.thread_id();
         let params = json!({"threadId":thread});
         let id = json!(crate::ids::new_session_uuid());
         let request = serde_json::Map::from_iter([
@@ -1559,16 +1570,28 @@ impl Gateway {
             .admission
             .admit_compaction(thread)
             .map_err(|error| super::account_context::admission_error(&error))?;
-        self.validate_dispatch(METHOD, &request).await?;
+        let claude = crate::rpc::dispatch::claude_route(METHOD, &request);
+        if claude {
+            self.validate_dispatch(METHOD, &request).await?;
+        } else if let Some(message) = self.account_request_error(METHOD, &request).await {
+            return Err(RpcError::new(RpcCode::Unavailable, message));
+        }
         if self.is_draining() {
             return Err(RpcError::draining());
         }
 
-        let outcome = if crate::rpc::dispatch::claude_route(METHOD, &request) {
+        let outcome = if claude {
             self.capture_client_request_locked(0, &request).await?;
             self.claude_compact_start(params).await
         } else {
-            self.codex_compact_start(0, &request, params).await
+            self.send_native_codex_compaction(
+                0,
+                &request,
+                thread,
+                "thread/compact/startIfIdle",
+                json!({"threadId":thread,"expectedPreviousTurnId": key.turn_id()}),
+            )
+            .await
         };
         let response = match &outcome {
             Ok(result) => json!({"id":id, "result":result}),
@@ -1642,17 +1665,35 @@ impl Gateway {
                 ));
             }
         }
+        self.send_native_codex_compaction(
+            client_id,
+            object,
+            &thread_id,
+            "thread/compact/start",
+            json!({"threadId":thread_id}),
+        )
+        .await
+    }
+
+    async fn send_native_codex_compaction(
+        self: &Arc<Self>,
+        client_id: u64,
+        object: &serde_json::Map<String, Value>,
+        thread_id: &str,
+        method: &str,
+        params: Value,
+    ) -> RpcResult {
         self.capture_client_request_locked(client_id, object)
             .await
             .map_err(RpcError::from)?;
         let response = self
-            .call_control("thread/compact/start", json!({"threadId":thread_id}))
+            .call_control(method, params)
             .await
             .map_err(|error| {
                 super::agent_gateway::parse_native_error(&error.to_string()).unwrap_or_else(|| {
                     RpcError::new(RpcCode::Unavailable,
                         format!("Compaction delivery could not be confirmed; refresh this conversation before retrying: {error:#}"))
-                        .with_data(RpcData::Kind(ErrorKind::CompactionDeliveryUncertain { thread_id: thread_id.clone() }))
+                        .with_data(RpcData::Kind(ErrorKind::CompactionDeliveryUncertain { thread_id: thread_id.to_owned() }))
                 })
             });
         let uncertain = response

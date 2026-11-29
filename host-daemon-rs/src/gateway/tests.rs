@@ -6685,8 +6685,6 @@ async fn codex_compaction_checks_fresh_native_activity_before_requesting_the_ope
 #[tokio::test]
 async fn agent_compaction_dispatches_once_after_the_exact_turn_finishes() {
     let gateway = test_gateway();
-    *gateway.control_init_result.lock().await = Some(json!({}));
-    gateway.core.lock().await.app_server_inventory_bootstrapped = true;
     let mut control = crate::test_support::FakeControl::attach(&gateway, 4)
         .await
         .requests;
@@ -6719,28 +6717,65 @@ async fn agent_compaction_dispatches_once_after_the_exact_turn_finishes() {
     let done = turn("turn/completed", thread, reply, "completed");
     gateway.capture_agent_message(&done).await;
     gateway.capture_agent_message(&done).await;
-    let read = tokio::time::timeout(Duration::from_secs(5), control.recv())
-        .await
-        .expect("attempted to read the finished thread")
-        .unwrap();
-    let read: Value = serde_json::from_str(&read).unwrap();
-    assert_eq!(read["method"], "thread/read");
-    answer_internal_request(
-        &gateway,
-        &read,
-        json!({"thread":{"id":thread,"status":{"type":"idle"}}}),
-    )
-    .await;
     let start = tokio::time::timeout(Duration::from_secs(5), control.recv())
         .await
         .expect("requested native compaction on the idle thread")
         .unwrap();
     let start: Value = serde_json::from_str(&start).unwrap();
-    assert_eq!(start["method"], "thread/compact/start");
-    assert_eq!(start["params"], json!({"threadId":thread}));
+    assert_eq!(start["method"], "thread/compact/startIfIdle");
+    assert_eq!(
+        start["params"],
+        json!({"threadId":thread,"expectedPreviousTurnId":reply})
+    );
     answer_internal_request(&gateway, &start, json!({})).await;
     assert!(dispatch(reply.into()).await.is_error);
     assert!(control.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn claude_compaction_requires_a_successful_root_tool_event() {
+    let gateway = test_gateway();
+    let thread = "claude_compaction-fixture";
+    let turn = "reply";
+    let key = TurnKey::new(thread, turn);
+    let requested = || async {
+        gateway
+            .core
+            .lock()
+            .await
+            .turns
+            .active_turn(&key)
+            .unwrap()
+            .compact_after_turn
+    };
+    gateway.capture_agent_message(&json!({
+        "method":"turn/started","params":{"threadId":thread,"turn":{"id":turn,"status":"inProgress"}}
+    })).await;
+    let caller = crate::agents::tools::Caller {
+        provider: crate::providers::Provider::Claude,
+        thread_id: Some(thread.into()),
+        turn_id: Some(turn.into()),
+    };
+    assert!(!gateway.request_context_compaction(&caller).await.is_error);
+    assert!(!requested().await);
+    let completion = |tool_turn, status| {
+        json!({
+            "method":"item/completed","params":{"threadId":thread,"turnId":tool_turn,
+                "item":{"type":"mcpToolCall","server":"remotecoder","tool":"compact_context","status":status}
+            }
+        })
+    };
+    gateway
+        .capture_agent_message(&completion(turn, "failed"))
+        .await;
+    gateway
+        .capture_agent_message(&completion("older-turn", "completed"))
+        .await;
+    assert!(!requested().await);
+    gateway
+        .capture_agent_message(&completion(turn, "completed"))
+        .await;
+    assert!(requested().await);
 }
 
 #[tokio::test]

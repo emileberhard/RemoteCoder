@@ -21,4 +21,4 @@ pub(crate) use codex::{CodexToolCall, codex_tool_call, declare_on_codex_request}
 pub(crate) use dispatch::{Caller, ToolContent, ToolOutcome, dispatch};
 #[cfg(test)]
 pub(crate) use registry::END_VOICE_CALL;
-pub(crate) use registry::{NAMESPACE, NOTIFY_USER, PUBLISH_VISUAL, definitions};
+pub(crate) use registry::{COMPACT_CONTEXT, NAMESPACE, NOTIFY_USER, PUBLISH_VISUAL, definitions};
