@@ -393,6 +393,37 @@ struct ComposerEditingTests {
         swapped[1].resignFirstResponder()
     }
 
+    @Test func aCoveredEditorRemountingLeavesEditsWithTheForegroundEditor() async throws {
+        let document = ComposerDocument(content: .init(runs: [.text("hello")]), onChange: {})
+        let state = DualComposerState(document: document)
+        state.showsViewer = false
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hosted = HostedWindow(scene: scene)
+        let controller = UIHostingController(rootView: DualComposerFixture(state: state).environment(AppThemeStore()))
+        hosted.show(controller)
+        defer { hosted.close() }
+        let root: UIView = controller.view
+
+        let chat = try #require(try await textViews(in: root, count: 1).first)
+        state.chatVisibility.isVisible = false
+        state.showsViewer = true
+        let viewer = try #require(try await textViews(in: root, count: 2).first { $0 !== chat })
+        try await type(" world", into: viewer, at: 5, root: root)
+
+        state.showsChat = false
+        _ = try await textViews(in: root, count: 1)
+        state.showsChat = true
+        let remounted = try #require(try await textViews(in: root, count: 2).first { $0 !== viewer })
+        remounted.selectedRange = NSRange(location: 0, length: 0)
+        document.edit(.insert(.init(runs: [.text("!")])))
+        await layout(root)
+
+        #expect(document.content.expandedText == "hello world!")
+        #expect(viewer.selectedRange == NSRange(location: 12, length: 0))
+        #expect(remounted.selectedRange == NSRange(location: 0, length: 0))
+        viewer.resignFirstResponder()
+    }
+
     private func type(_ text: String, into view: UITextView, at location: Int, root: UIView) async throws {
         #expect(view.becomeFirstResponder())
         view.selectedRange = NSRange(location: location, length: 0)
@@ -505,6 +536,7 @@ private final class DualComposerState {
     var document: ComposerDocument
     var showsChat = true
     var showsViewer = true
+    let chatVisibility = SurfaceVisibilityState(isVisible: true)
 
     init(document: ComposerDocument) { self.document = document }
 }
@@ -514,7 +546,10 @@ private struct DualComposerFixture: View {
 
     var body: some View {
         VStack {
-            if state.showsChat { ComposerFixture(document: state.document).id(ObjectIdentifier(state.document)) }
+            if state.showsChat {
+                ComposerFixture(document: state.document).id(ObjectIdentifier(state.document))
+                    .environment(\.surfaceVisibility, SurfaceVisibility(state.chatVisibility))
+            }
             if state.showsViewer { ComposerFixture(document: state.document).id(ObjectIdentifier(state.document)) }
         }
     }

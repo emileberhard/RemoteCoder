@@ -34,6 +34,7 @@ struct VisualViewerCover: View {
             .safeAreaBar(edge: .bottom) { composerBar }
         }
         .htmlVisualEnvironment()
+        .environment(\.surfaceVisibility, SurfaceVisibility())
         .modifier(ChatScreenAlerts(screen: screen, isBlocked: false))
         .chromeZoomTransition(source)
         .chatPresentationDiagnostics("cover-visual")

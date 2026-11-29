@@ -55,6 +55,7 @@ private struct ComposerTextView: UIViewRepresentable {
         view.accessibilityLabel = "Message"
         view.accessibilityIdentifier = "codex-composer-input"
         context.coordinator.session.connect(view)
+        if context.environment.surfaceVisibility.isVisible { context.coordinator.session.activate() }
         return view
     }
 

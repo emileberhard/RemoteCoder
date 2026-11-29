@@ -95,6 +95,7 @@ struct ChatComposerView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.interfaceScale) private var interfaceScale
     @Environment(\.isAttachmentDropTargeted) private var isSurfaceDropTargeted
+    @Environment(\.surfaceVisibility) private var surfaceVisibility
     @Environment(AppThemeStore.self) private var themeStore
 
     private enum LayoutMetrics {
@@ -121,7 +122,7 @@ struct ChatComposerView: View {
     }
 
     private var showsRecordingBar: Bool {
-        screen.target.voice.isRecording && quickDictationPhase == nil
+        screen.target.voice.isRecording && quickDictationPhase == nil && surfaceVisibility.isVisible
     }
 
     private var quickDictationPhase: QuickDictationPhase? {

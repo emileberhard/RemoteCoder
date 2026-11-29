@@ -46,7 +46,6 @@ final class ComposerEditorSession {
         let length = graph.storage.length
         let location = min(document.selection.location, length)
         editor.composerSelection = NSRange(location: location, length: min(document.selection.length, length - location))
-        activate()
         prepareAttachments()
     }
 
