@@ -38,7 +38,8 @@ struct VisualViewerContent: View {
                 .id(rendering)
             }
             if let still {
-                Image(decorative: still, scale: 1).resizable()
+                Image(decorative: still, scale: 1).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .ignoresSafeArea(.container, edges: .vertical)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
