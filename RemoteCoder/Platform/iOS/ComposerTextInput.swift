@@ -7,9 +7,11 @@ struct ComposerTextInput: View {
     let focus: ComposerFocus
     let actions: ComposerInputActions
     let maximumLines: Int
+    @Environment(\.surfaceVisibility) private var surfaceVisibility
 
     var body: some View {
-        ComposerTextView(document: document, prompt: prompt, focus: focus, actions: actions, maximumLines: maximumLines)
+        ComposerTextView(document: document, prompt: prompt, focus: focus, actions: actions, maximumLines: maximumLines,
+                         isVisible: surfaceVisibility.isVisible)
             .overlay(alignment: .topLeading) {
                 if document.isEmpty {
                     Text(prompt)
@@ -34,6 +36,7 @@ private struct ComposerTextView: UIViewRepresentable {
     let focus: ComposerFocus
     let actions: ComposerInputActions
     let maximumLines: Int
+    let isVisible: Bool
     @Environment(AppThemeStore.self) private var theme
 
     func makeCoordinator() -> ComposerTextCoordinator {
@@ -55,7 +58,8 @@ private struct ComposerTextView: UIViewRepresentable {
         view.accessibilityLabel = "Message"
         view.accessibilityIdentifier = "codex-composer-input"
         context.coordinator.session.connect(view)
-        if context.environment.surfaceVisibility.isVisible { context.coordinator.session.activate() }
+        context.coordinator.isVisible = isVisible
+        if isVisible { context.coordinator.session.activate() }
         return view
     }
 
@@ -65,6 +69,7 @@ private struct ComposerTextView: UIViewRepresentable {
         defer { coordinator.isUpdating = false }
         coordinator.focus = focus
         coordinator.actions = actions
+        coordinator.isVisible = isVisible
         coordinator.isEnabled = context.environment.isEnabled && !document.isRetired
         view.maximumLines = maximumLines
         coordinator.session.prepareAttachments()
@@ -94,6 +99,7 @@ private final class ComposerTextCoordinator: NSObject, UITextViewDelegate {
     var focus: ComposerFocus
     var actions: ComposerInputActions
     var isEnabled = true
+    var isVisible = true
     var isUpdating = false
     private var isRetired = false
     private var isNativeSyncScheduled = false
@@ -110,20 +116,22 @@ private final class ComposerTextCoordinator: NSObject, UITextViewDelegate {
 
     func scheduleNativeSync(_ view: UITextView) {
         guard !isRetired, !isNativeSyncScheduled,
-              view.isEditable != isEnabled || focus.wrappedValue != view.isFirstResponder else { return }
+              view.isEditable != isEnabled || wantsFocus != view.isFirstResponder else { return }
         isNativeSyncScheduled = true
         Task { @MainActor [weak self, weak view] in
             guard let self, let view else { return }
             isNativeSyncScheduled = false
             guard !isRetired, !session.document.isRetired else { return }
             if view.isEditable != isEnabled { view.isEditable = isEnabled }
-            if focus.wrappedValue, !view.isFirstResponder, view.window != nil {
+            if wantsFocus, !view.isFirstResponder, view.window != nil {
                 if !view.becomeFirstResponder() { publishFocus(false, of: view) }
-            } else if !focus.wrappedValue, view.isFirstResponder {
+            } else if !wantsFocus, view.isFirstResponder {
                 view.resignFirstResponder()
             }
         }
     }
+
+    private var wantsFocus: Bool { focus.wrappedValue && isVisible }
 
     private func publishFocus(_ focused: Bool, of textView: UITextView) {
         guard !isRetired else { return }
@@ -137,6 +145,8 @@ private final class ComposerTextCoordinator: NSObject, UITextViewDelegate {
         }
         if focus.wrappedValue != focused { focus.wrappedValue = focused }
     }
+
+    func textViewShouldBeginEditing(_ textView: UITextView) -> Bool { isVisible }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
         session.activate()
@@ -203,7 +213,8 @@ private final class ComposerUITextView: UITextView, ComposerNativeTextEditor, In
     }
 
     @objc private func sendComposer(_ sender: UIKeyCommand) {
-        composer?.actions.send()
+        guard let composer, composer.isVisible else { return }
+        composer.actions.send()
     }
 
     @objc private func insertComposerNewline(_ sender: UIKeyCommand) {

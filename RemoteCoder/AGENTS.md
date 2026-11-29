@@ -921,11 +921,13 @@ entrypoint linked above.
     document's storage and either may unmount first. A newly mounted editor
     takes ownership of edits only on a visible surface. The document owns the
     selection: an editor that takes over edits, by activation or when the owner
-    unmounts, adopts it, and only the owner reports changes to it. A covered
-    composer keeps its text field while recording. While the cover is up the chat surface
-    counts as not visible, its transcript counts as covered for older-history
-    reads and seen marks, and its alerts defer to the cover. Mac uses
-    `VisualViewerInspector` beside the chat composer.
+    unmounts, adopts it, and only the owner reports changes to it. An editor on
+    a hidden surface neither takes focus nor sends, and resigns focus when its
+    surface is hidden; a covered composer keeps its text field while recording.
+    While the cover is up the chat surface counts as not visible, its transcript
+    counts as covered for older-history reads and seen marks, and its alerts
+    defer to the cover. Mac uses `VisualViewerInspector` beside the chat
+    composer.
   - Each instance owns its user content controller from `rcVisual` registration.
     Page retirement removes that handler before clearing the page; failed creation
     also unregisters it. Bridge callbacks capture capabilities, never view values

@@ -457,6 +457,39 @@ struct ComposerEditingTests {
         #expect(reopened.selectedRange == NSRange(location: 12, length: 0))
     }
 
+    @Test func theForegroundEditorResumesAtTheCoverCaret() async throws {
+        let document = ComposerDocument(content: .init(runs: [.text("hello")]), onChange: {})
+        let state = DualComposerState(document: document)
+        state.showsViewer = false
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hosted = HostedWindow(scene: scene)
+        let controller = UIHostingController(rootView: DualComposerFixture(state: state).environment(AppThemeStore()))
+        hosted.show(controller)
+        defer { hosted.close() }
+        let root: UIView = controller.view
+
+        let chat = try #require(try await textViews(in: root, count: 1).first)
+        state.chatVisibility.isVisible = false
+        state.showsViewer = true
+        let viewer = try #require(try await textViews(in: root, count: 2).first { $0 !== chat })
+        #expect(!chat.becomeFirstResponder())
+        try await type(" world", into: viewer, at: 5, root: root)
+        viewer.selectedRange = NSRange(location: 3, length: 0)
+        await layout(root)
+        viewer.resignFirstResponder()
+        state.chatVisibility.isVisible = true
+        state.showsViewer = false
+        _ = try await textViews(in: root, count: 1)
+
+        #expect(chat.becomeFirstResponder())
+        await layout(root)
+        #expect(chat.selectedRange == NSRange(location: 3, length: 0))
+        chat.insertText("X")
+        await layout(root)
+        #expect(document.content.expandedText == "helXlo world")
+        chat.resignFirstResponder()
+    }
+
     private func type(_ text: String, into view: UITextView, at location: Int, root: UIView) async throws {
         #expect(view.becomeFirstResponder())
         view.selectedRange = NSRange(location: location, length: 0)
