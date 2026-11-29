@@ -70,6 +70,7 @@ final class HTMLVisualWebContent {
         configuration.allowsAirPlayForMediaPlayback = false
         #if os(iOS)
         configuration.mediaPlaybackBehavior = .allowsInlinePlayback
+        configuration.ignoresViewportScaleLimits = true
         #endif
         let controller = configuration.userContentController
         let bridge = HTMLVisualBridge(origin: origin, onEvent: onEvent, open: open, channel: channel)
@@ -86,6 +87,10 @@ final class HTMLVisualWebContent {
                 injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
             controller.addUserScript(WKUserScript(source: Self.layoutScript,
                 injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+            #if os(iOS)
+            controller.addUserScript(WKUserScript(source: Self.focusZoomScript,
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+            #endif
             let presenter = dialogs ?? HostHTMLDialogs(allowsPresentation: false)
             return WebPage(configuration: configuration, navigationDecider: HTMLVisualNavigation(origin: origin),
                            dialogPresenter: presenter)
@@ -131,7 +136,7 @@ final class HTMLVisualWebContent {
 
     nonisolated private static let documentPrefix = """
         <!doctype html><html><head><meta charset="utf-8">\
-        <meta name="viewport" content="width=device-width,initial-scale=1">\
+        <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">\
         <style>\(HTMLVisualTheme.baseCSS.replacing("\n", with: " "))\(probeCSS)</style></head>
         """
 
@@ -385,6 +390,16 @@ final class HTMLVisualWebContent {
             },true);
         })();
         """
+
+    #if os(iOS)
+    private static let focusZoomScript = """
+        for (const meta of document.querySelectorAll('meta[name="viewport" i]')) {
+            const entries = meta.content.split(/[,;]/).map(entry => entry.trim())
+                .filter(entry => entry && !/^maximum-scale\\s*=/i.test(entry));
+            meta.content = [...entries,'maximum-scale=1'].join(',');
+        }
+        """
+    #endif
 
     private static let layoutScript = """
         (() => {

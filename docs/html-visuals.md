@@ -44,6 +44,11 @@ card's still when that raster matches its width and fades to the live page,
 and scrolls under floating glass controls: Close at the leading edge and Point,
 Share and, with more than one version or a pinned earlier one, a version menu
 at the trailing edge.
+On iOS a page never zooms on its own: every viewport declaration, the page's own
+included, is capped at `maximum-scale=1`, which WebKit's focus zoom obeys, so a
+small text field does not zoom the page when it takes the keyboard. The web
+view ignores viewport scale limits for gestures, so pinch zoom still works in
+the viewer.
 The title is only the accessibility title. A floating composer on the same
 draft, without settings or Voice Mode, sits at the bottom; its sheets, camera
 and alerts present over the cover. The viewer stays open after a send. The
