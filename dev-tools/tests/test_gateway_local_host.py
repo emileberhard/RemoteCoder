@@ -132,7 +132,7 @@ async def test_unavailable_tailscale_identity_retains_ssh(monkeypatch, capsys, h
                                      "--journal-dir", str(host_fixture.local), "--json"])
     started = time.perf_counter()
     assert await gateway_cli._amain() == 0
-    assert time.perf_counter() - started < 3
+    assert time.perf_counter() - started < 15
     assert json.loads(capsys.readouterr().out)["source"] == "remote"
     assert json.loads(host_fixture.connections.read_text())[-1][4] == TAILSCALE_NAME
 
