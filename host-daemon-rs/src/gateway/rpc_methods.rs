@@ -1540,8 +1540,7 @@ impl Gateway {
                     "threadId":thread,
                     "message":format!("Could not confirm context compaction. {}", error.message),
                 }});
-                let frame = ClientFrame::from_raw(&message.to_string());
-                gateway.broadcast_scoped_notification(&frame, &message, Source::Gateway);
+                gateway.broadcast_json_or_drop(&message, Source::Gateway)?;
             }
             Ok(())
         });

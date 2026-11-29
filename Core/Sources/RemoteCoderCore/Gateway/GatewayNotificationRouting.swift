@@ -175,6 +175,7 @@ struct GatewayWarning: Decodable, Sendable {
     enum Kind: String, Decodable, Sendable {
         case historyIdentityPersistence
         case claudeUnrecognizedModel
+        case contextCompaction
     }
     let kind: Kind
     let threadId: String?

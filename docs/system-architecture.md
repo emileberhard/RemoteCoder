@@ -789,8 +789,8 @@ On request, an agent can call `compact_context` to ask the gateway to run the
 same native compaction after its exact current turn completes successfully.
 The shared tool registry exposes it to new Codex threads and through Claude's
 runtime MCP. One in-memory request belongs to the active turn. A competing
-message that already starts takes precedence, and the gateway reports a
-compaction start failure to subscribers of the conversation. A gateway
+message that already starts takes precedence. A compaction start failure is
+reported in the conversation when it is open. A gateway
 restart or an unsuccessful turn discards the request. The tool acknowledgment
 means requested, and the existing native marker confirms completion.
 

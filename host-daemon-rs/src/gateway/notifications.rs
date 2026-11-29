@@ -2,7 +2,6 @@ use super::transport::ClientFrame;
 use super::{AlertKind, ClientTx, Gateway};
 use crate::notifications::history::{NotificationOrigin, Recorded, ReplayRequest};
 use crate::notifications::{notification_thread_id, should_store_notification_method};
-use crate::observability::journal::Source;
 use crate::storage::tool_media::ToolMediaStore;
 use crate::time::unix_seconds;
 use crate::wire::tool_media::may_carry_tool_media;
@@ -147,7 +146,7 @@ impl Gateway {
             )
             .await;
         match frame.stamp(&message, sequence) {
-            Ok(frame) => self.broadcast_scoped_notification(&frame, &message, Source::Claude),
+            Ok(frame) => self.broadcast_claude_content(&frame, &message),
             Err(error) => warn!(%error, "failed to annotate provider notification"),
         }
     }

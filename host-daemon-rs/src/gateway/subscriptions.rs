@@ -126,12 +126,7 @@ fn audience(message: &Value) -> Audience<'_> {
 }
 
 impl Gateway {
-    pub(super) fn broadcast_scoped_notification(
-        &self,
-        frame: &ClientFrame,
-        message: &Value,
-        source: Source,
-    ) {
+    pub(super) fn broadcast_claude_content(&self, frame: &ClientFrame, message: &Value) {
         let audience = audience(message);
         if let Audience::Invalid(reason) = &audience {
             self.journal.push(
@@ -150,7 +145,7 @@ impl Gateway {
             }
         }
         if let Some(payload) = frame.text() {
-            self.journal_broadcast(payload, source, &recipients);
+            self.journal_broadcast(payload, Source::Claude, &recipients);
         }
     }
 }

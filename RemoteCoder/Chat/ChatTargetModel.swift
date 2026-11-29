@@ -1589,7 +1589,13 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         case .fleetLiveActivity:
             onLiveActivityHint?()
         case .warning(let warning):
-            gatewayWarning = warning
+            if warning.kind == .contextCompaction {
+                if let threadID = warning.threadId {
+                    screenShowing(threadID)?.present(.conversation(warning.message))
+                }
+            } else {
+                gatewayWarning = warning
+            }
             logger.error("\(warning.message)")
         case .providerHealth(let health):
             guard !replay else { return }

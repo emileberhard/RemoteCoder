@@ -148,7 +148,7 @@ struct GatewayOwnedContractTests {
         #expect(failure.kind == .historyPageTooLarge(actualBytes: 33_000_000, limitBytes: 24_000_000))
     }
 
-    @Test(arguments: [GatewayWarning.Kind.historyIdentityPersistence, .claudeUnrecognizedModel])
+    @Test(arguments: [GatewayWarning.Kind.historyIdentityPersistence, .claudeUnrecognizedModel, .contextCompaction])
     func threadWarningReachesTheApplicationRouter(kind: GatewayWarning.Kind) throws {
         let note = GatewayEventFixture.notification(method: "gateway/warning", params: .object([
             "kind": .string(kind.rawValue), "threadId": .string("claude_fixture"),

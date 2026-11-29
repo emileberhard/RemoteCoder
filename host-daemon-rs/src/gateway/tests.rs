@@ -6685,6 +6685,7 @@ async fn codex_compaction_checks_fresh_native_activity_before_requesting_the_ope
 #[tokio::test]
 async fn agent_compaction_dispatches_once_after_the_exact_turn_finishes() {
     let gateway = test_gateway();
+    *gateway.control_init_result.lock().await = Some(json!({}));
     gateway.core.lock().await.app_server_inventory_bootstrapped = true;
     let mut control = crate::test_support::FakeControl::attach(&gateway, 4)
         .await
@@ -6718,7 +6719,11 @@ async fn agent_compaction_dispatches_once_after_the_exact_turn_finishes() {
     let done = turn("turn/completed", thread, reply, "completed");
     gateway.capture_agent_message(&done).await;
     gateway.capture_agent_message(&done).await;
-    let read: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
+    let read = tokio::time::timeout(Duration::from_secs(5), control.recv())
+        .await
+        .expect("attempted to read the finished thread")
+        .unwrap();
+    let read: Value = serde_json::from_str(&read).unwrap();
     assert_eq!(read["method"], "thread/read");
     answer_internal_request(
         &gateway,
@@ -6726,7 +6731,11 @@ async fn agent_compaction_dispatches_once_after_the_exact_turn_finishes() {
         json!({"thread":{"id":thread,"status":{"type":"idle"}}}),
     )
     .await;
-    let start: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
+    let start = tokio::time::timeout(Duration::from_secs(5), control.recv())
+        .await
+        .expect("requested native compaction on the idle thread")
+        .unwrap();
+    let start: Value = serde_json::from_str(&start).unwrap();
     assert_eq!(start["method"], "thread/compact/start");
     assert_eq!(start["params"], json!({"threadId":thread}));
     answer_internal_request(&gateway, &start, json!({})).await;
@@ -6755,17 +6764,16 @@ async fn agent_compaction_discards_interrupted_requests_and_preserves_new_work()
         assert!(!gateway.request_context_compaction(&caller).await.is_error);
         let admission = racing_message.then(|| gateway.admission.admit(thread).unwrap());
         let (tx, mut rx) = mpsc::channel(4);
-        let client = test_client(1, tx);
-        client
-            .content_subscriptions
-            .replace(json!({"threadIds":[thread]}))
-            .unwrap();
-        gateway.clients.insert(1, client);
+        gateway.clients.insert(1, test_client(1, tx));
         gateway.capture_agent_message(&json!({
             "method":"turn/completed","params":{"threadId":thread,"turn":{"id":reply,"status":status}}
         })).await;
         if racing_message {
-            let ClientCommand::Text(message) = rx.recv().await.unwrap() else {
+            let command = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("the gateway reported the racing request")
+                .unwrap();
+            let ClientCommand::Text(message) = command else {
                 panic!("expected the compaction warning");
             };
             let warning: Value = serde_json::from_str(&message).unwrap();
