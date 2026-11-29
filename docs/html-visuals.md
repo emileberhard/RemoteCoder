@@ -36,14 +36,14 @@ refuses every page call.
 ## Native viewer
 
 Tap the caption to open the viewer. On iPhone and iPad it is one full-screen
-cover per window that zooms from the row's card; with Reduce Motion it uses the
-default cover transition. The row keeps its still in place while the cover is
-up so the zoom has a source. The page fills the screen on the themed
-background with the transcript's 16-point margin, lands on the card's still
-when that raster matches its width and fades to the live page, and scrolls
-under floating glass controls: Close at the leading edge and Point, Share and,
-with more than one version or unverified newest history, a version menu at the
-trailing edge. The title is only the accessibility title. A floating composer
+cover per window that zooms from the caption's open button; with Reduce Motion
+it uses the default cover transition. The card keeps its still in place behind
+the cover, which closes back into the caption. The page fills the screen on
+the themed background with the transcript's 16-point margin, lands on the
+card's still when that raster matches its width and fades to the live page,
+and scrolls under floating glass controls: Close at the leading edge and Point,
+Share and, with more than one version or unverified newest history, a version
+menu at the trailing edge. The title is only the accessibility title. A floating composer
 on the same draft, without settings or Voice Mode, sits at the bottom; its
 sheets, camera and alerts present over the cover. The viewer stays open after
 a send and follows the newest version. Tap Close, or drag down while the page

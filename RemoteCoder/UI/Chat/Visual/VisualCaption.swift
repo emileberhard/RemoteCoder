@@ -70,6 +70,7 @@ struct VisualCaption: View {
             }
             .buttonStyle(ResponsiveButtonStyle(feedback: .buttonPress, pressedScale: 1, pressedOpacity: 0.7))
             .accessibilityLabel("Open \(row.title)")
+            .chromeTransitionSource(row.rowID)
             if issues.fixing {
                 ProgressView().controlSize(.small)
             } else if !issues.messages.isEmpty {

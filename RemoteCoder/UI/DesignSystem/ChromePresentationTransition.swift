@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension View {
-    func chromeTransitionSource(_ id: String?) -> some View {
+    func chromeTransitionSource(_ id: String) -> some View {
         modifier(ChromeTransitionSource(id: id))
     }
 
@@ -11,11 +11,11 @@ extension View {
 }
 
 private struct ChromeTransitionSource: ViewModifier {
-    let id: String?
+    let id: String
     @Environment(\.chromeTransitionNamespace) private var namespace
 
     func body(content: Content) -> some View {
-        if let namespace, let id {
+        if let namespace {
             content.matchedTransitionSource(id: id, in: namespace)
         } else {
             content

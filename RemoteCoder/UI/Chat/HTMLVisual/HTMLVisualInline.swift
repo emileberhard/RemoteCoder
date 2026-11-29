@@ -191,7 +191,6 @@ struct HTMLVisualInline: View {
             #endif
             .clipped()
             .contentShape(Rectangle())
-            .chromeTransitionSource(row?.rowID)
             .overlay {
                 if instance.page == nil && currentSnapshot != nil {
                     Button {
