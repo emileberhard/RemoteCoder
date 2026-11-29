@@ -1066,8 +1066,8 @@ entrypoint linked above.
   reads through `ChatScreenModel.refreshChangeSummary()`, which admits them only
   while the screen is on screen; the transcript reads only `isVisible` and
   `startTurnID`. The visuals pill counts `ChatScreenModel.visuals`, the loaded
-  history's `VisualCatalog`, with a `+` while the history window has unloaded
-  pages on either side ([HTML visuals](../docs/html-visuals.md#visuals-list)).
+  history's `VisualCatalog`, with a `+` unless the window reaches both the
+  verified newest history and the thread's start (`VisualCatalog.isComplete`) ([HTML visuals](../docs/html-visuals.md#visuals-list)).
 - User and assistant bubbles render Markdown blocks. Block gaps, heading
   margins and list spacing read `interfaceScale` in the rendering views; zoom
   changes layout without reparsing Markdown or changing block versions.

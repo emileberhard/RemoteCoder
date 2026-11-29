@@ -234,15 +234,15 @@ enum ConversationProjection {
         let presentationRows = memo.presentationRows.rowIDs == presentationRowIDs
             ? memo.presentationRows : TranscriptPresentationRows(rowIDs: presentationRowIDs)
         let coversNewest = state.hasVerifiedNewestHistory
-        let hasUnloaded = state.window.map { $0.olderEdge != nil || $0.newerEdge != nil } ?? false
+        let coversOldest = state.window.map { $0.isLoaded && $0.older == nil } ?? false
         let catalog: VisualCatalog
         if memo.inputs?.conversationID == inputs.conversationID, memo.inputs?.threadID == inputs.threadID,
            memo.visualPublications == publications, memo.visualCatalog.coversNewestHistory == coversNewest,
-           memo.visualCatalog.hasUnloadedHistory == hasUnloaded {
+           memo.visualCatalog.coversOldestHistory == coversOldest {
             catalog = memo.visualCatalog
         } else {
             catalog = VisualCatalog.assemble(publications: publications, coversNewestHistory: coversNewest,
-                                             hasUnloadedHistory: hasUnloaded)
+                                             coversOldestHistory: coversOldest)
         }
         for index in visualIndices {
             guard case .visual(var row) = rows[index].item,

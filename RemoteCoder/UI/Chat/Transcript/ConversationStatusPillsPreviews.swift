@@ -62,7 +62,7 @@ private func roster(count: Int, working: Bool) -> ConversationAgentRoster {
     }
 }
 
-private func visuals(_ titles: [(String, versions: Int)], hasUnloadedHistory: Bool) -> VisualCatalog {
+private func visuals(_ titles: [(String, versions: Int)], complete: Bool) -> VisualCatalog {
     var index = 0
     func version() -> VisualVersion {
         index += 1
@@ -75,7 +75,7 @@ private func visuals(_ titles: [(String, versions: Int)], hasUnloadedHistory: Bo
     let visuals = titles.map { title, versions in
         Visual(title: title, earlier: (1..<max(versions, 1)).map { _ in version() }, latest: version())
     }
-    return VisualCatalog(visuals: visuals, coversNewestHistory: true, hasUnloadedHistory: hasUnloadedHistory)
+    return VisualCatalog(visuals: visuals, coversNewestHistory: true, coversOldestHistory: complete)
 }
 
 private func totals(files: Int, additions: Int, deletions: Int, unlistedFiles: Int = 0) -> ChangeTotals {
@@ -86,14 +86,14 @@ private func totals(files: Int, additions: Int, deletions: Int, unlistedFiles: I
 
 private let sessionVisuals = visuals([("Compact status pills", versions: 3), ("Fleet load", versions: 1),
                                       ("Release pipeline timings", versions: 2), ("Voice latency breakdown", versions: 1),
-                                      ("Drawer header options", versions: 4)], hasUnloadedHistory: false)
+                                      ("Drawer header options", versions: 4)], complete: true)
 
 private let samples = [
     StatusPillsSample(changes: ChangesPillContent(view: .standard, count: .known(totals(files: 14, additions: 207, deletions: 24))),
                       agents: roster(count: 13, working: true), visuals: sessionVisuals),
     StatusPillsSample(changes: ChangesPillContent(view: .lastTurn, count: .known(totals(files: 40, additions: 36_000, deletions: 16_480))),
                       agents: roster(count: 12, working: true),
-                      visuals: visuals([("Release plan", versions: 1)], hasUnloadedHistory: true)),
+                      visuals: visuals([("Release plan", versions: 1)], complete: false)),
     StatusPillsSample(changes: ChangesPillContent(view: .standard, count: .known(totals(files: 1, additions: 1, deletions: 0))),
                       agents: roster(count: 1, working: false)),
     StatusPillsSample(changes: ChangesPillContent(view: .lastTurn, count: .known(totals(files: 40, additions: 36_000, deletions: 16_480))),

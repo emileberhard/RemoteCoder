@@ -79,12 +79,14 @@ has no native page bridge.
 ### Visuals list
 
 The visuals pill above the composer opens a list of the conversation's visuals,
-newest publication first. A row shows the title and its version count, and
-opens the latest version in the viewer, which zooms from and closes back into
-the row; the list stays open behind it. The list and the pill's count come from
-the loaded history's `VisualCatalog`, so visuals outside the history window are
-unknown: the count reads `5+` while the window has unloaded pages on either
-side. The gateway's per-visual state records hold no versions, so a complete
+newest publication first. A row shows the title, wrapping up to three lines,
+and its version count when it has several; it opens the version that is latest
+when tapped in the viewer, which zooms from and closes back into the row; the
+list stays open behind it. The list and the counts come from the loaded
+history's `VisualCatalog`, so visuals outside the history window are unknown.
+Counts are exact only while the window reaches both the verified newest history
+and the start of the thread (`VisualCatalog.isComplete`); otherwise they read
+`5+`, including in a new chat before its first history read. The gateway's per-visual state records hold no versions, so a complete
 list needs a gateway listing ([tracker #1343](https://github.com/emileberhard/tracker/issues/1343)).
 
 ## Page API

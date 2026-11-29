@@ -19,16 +19,17 @@ struct Visual: Hashable, Sendable, Identifiable {
 }
 
 struct VisualCatalog: Sendable, Equatable {
-    static let empty = VisualCatalog(visuals: [], coversNewestHistory: false, hasUnloadedHistory: false)
+    static let empty = VisualCatalog(visuals: [], coversNewestHistory: false, coversOldestHistory: false)
     let visuals: [Visual]
     let coversNewestHistory: Bool
-    let hasUnloadedHistory: Bool
+    let coversOldestHistory: Bool
+    var isComplete: Bool { coversNewestHistory && coversOldestHistory }
     private let byTitle: [Data: Int]
 
-    init(visuals: [Visual], coversNewestHistory: Bool, hasUnloadedHistory: Bool) {
+    init(visuals: [Visual], coversNewestHistory: Bool, coversOldestHistory: Bool) {
         self.visuals = visuals
         self.coversNewestHistory = coversNewestHistory
-        self.hasUnloadedHistory = hasUnloadedHistory
+        self.coversOldestHistory = coversOldestHistory
         byTitle = Dictionary(visuals.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { _, latest in latest })
     }
 
@@ -37,7 +38,7 @@ struct VisualCatalog: Sendable, Equatable {
     }
 
     static func assemble(publications: [PublishedVisual],
-                         coversNewestHistory: Bool, hasUnloadedHistory: Bool) -> VisualCatalog {
+                         coversNewestHistory: Bool, coversOldestHistory: Bool) -> VisualCatalog {
         let byTitle = Dictionary(grouping: publications, by: { Data($0.title.utf8) })
         var seen: Set<Data> = []
         let newestFirst = publications.reversed().compactMap { publication -> Visual? in
@@ -47,7 +48,7 @@ struct VisualCatalog: Sendable, Equatable {
                           earlier: versions.dropLast().map(\.version), latest: publication.version)
         }
         return VisualCatalog(visuals: Array(newestFirst.reversed()), coversNewestHistory: coversNewestHistory,
-                             hasUnloadedHistory: hasUnloadedHistory)
+                             coversOldestHistory: coversOldestHistory)
     }
 }
 

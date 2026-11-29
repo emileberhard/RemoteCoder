@@ -41,7 +41,7 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         let version = VisualVersion(reference: try #require(HTMLVisualReference(url: url)), itemID: "latest")
         let publication = PublishedVisual(title: "Chart", version: version)
         let catalog = VisualCatalog.assemble(publications: [publication, publication], coversNewestHistory: true,
-                                             hasUnloadedHistory: false)
+                                             coversOldestHistory: true)
         #expect(catalog.visuals.map(\.title) == ["Chart"])
         #expect(catalog.visual(titled: "Chart")?.latest == version)
     }
@@ -115,7 +115,7 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.merge(history(items: [tail], turnID: "tail-turn", status: .completed))
         #expect(ConversationProjection.project(state).visuals.coversNewestHistory)
-        #expect(!ConversationProjection.project(state).visuals.hasUnloadedHistory)
+        #expect(ConversationProjection.project(state).visuals.isComplete)
         #expect(ConversationProjection.project(state).visuals.visual(titled: "Chart")?.latest.itemID == "tail")
         let window = GatewayHistoryService.ConversationSnapshot.fixture(
             wire: entries([second], turnID: "second-turn") + entries([first], turnID: "first-turn"),
@@ -124,23 +124,32 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         state.merge(window)
         let snapshot = ConversationProjection.project(state)
         #expect(!snapshot.visuals.coversNewestHistory)
-        #expect(snapshot.visuals.hasUnloadedHistory)
+        #expect(!snapshot.visuals.isComplete)
         #expect(snapshot.visuals.visual(titled: "Chart")?.versions.map(\.itemID) == ["first", "second"])
         let rows = snapshot.items.compactMap { if case .visual(let row) = $0 { row } else { nil } }
         #expect(rows.map(\.itemID) == ["first", "second"])
         #expect(rows.map(\.placement) == [.earlier, .latest])
     }
 
-    @Test func unloadedOlderHistoryMarksTheCatalogPartialAndALiveChatDoesNot() throws {
+    @Test func catalogIsCompleteOnlyOnceHistoryReachesItsVerifiedTailAndItsStart() throws {
         var live = ConversationState(conversationID: UUID(), threadID: "thread")
         live.apply(try event("item/started", item: try publication("mcpToolCall", id: "live"), ordinal: 1))
         #expect(ConversationProjection.project(live).visuals.visual(titled: "Chart") != nil)
-        #expect(!ConversationProjection.project(live).visuals.hasUnloadedHistory)
+        #expect(!ConversationProjection.project(live).visuals.isComplete)
 
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.merge(.fixture(wire: entries([try publication("mcpToolCall", id: "tail")], turnID: "tail-turn"),
                              turns: [summary("tail-turn", status: .completed)], older: "previous-page"))
-        #expect(ConversationProjection.project(state).visuals.hasUnloadedHistory)
+        var memo = ConversationProjection.Memo()
+        let partial = ConversationProjection.project(state, memo: &memo).visuals
+        #expect(partial.coversNewestHistory && !partial.isComplete)
+
+        state.merge(.fixture(wire: entries([try publication("mcpToolCall", id: "first", title: "Plan")], turnID: "first-turn"),
+                             turns: [summary("first-turn", status: .completed)],
+                             placement: .older("previous-page"), base: state.window))
+        let complete = ConversationProjection.project(state, memo: &memo).visuals
+        #expect(complete.isComplete)
+        #expect(complete.visuals.map(\.title) == ["Plan", "Chart"])
     }
 
     @Test func textDeltaReusesSettledVisualRowsAndTheirCatalog() throws {

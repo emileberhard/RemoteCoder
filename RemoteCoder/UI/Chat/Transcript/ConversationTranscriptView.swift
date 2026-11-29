@@ -150,10 +150,7 @@ struct ConversationTranscriptView: View {
         guard changes != nil || agents != nil || !visuals.visuals.isEmpty else { return nil }
         return ConversationStatusPills(changes: changes, agents: agents, visuals: visuals, workspace: workspace,
                                        panel: $statusPanel, onReviewChanges: onReviewChanges, onOpenAgent: onOpenAgent,
-                                       onOpenVisual: { [screen] visual, source in
-                                           screen.openVisual(VisualRow(title: visual.title, turnID: nil, version: visual.latest,
-                                                                       placement: .latest), from: source)
-                                       })
+                                       onOpenVisual: { [screen] title, source in screen.openLatestVisual(titled: title, from: source) })
     }
 
     private var transcriptIdentity: String {

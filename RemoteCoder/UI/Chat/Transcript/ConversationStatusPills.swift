@@ -12,7 +12,7 @@ struct ConversationStatusPills: View {
     @Binding var panel: StatusPanel?
     let onReviewChanges: () -> Void
     let onOpenAgent: (ConversationAddress) -> Void
-    let onOpenVisual: (Visual, String) -> Void
+    let onOpenVisual: (_ title: String, _ source: String) -> Void
     @InterfaceScaledMetric(relativeTo: .body) private var rosterGap: CGFloat = 6
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

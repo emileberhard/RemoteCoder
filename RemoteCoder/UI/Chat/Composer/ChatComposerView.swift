@@ -1324,7 +1324,7 @@ struct ChatComposerPreview: View {
         let reference = try await Self.storePreviewDocument(Data(html.utf8), hostID: screen.hostID, store: visualServices.documents)
         let earlier = VisualVersion(reference: earlierReference, itemID: "visual-preview-earlier")
         let latest = VisualVersion(reference: reference, itemID: "visual-preview-latest")
-        let catalog = VisualCatalog(visuals: [Visual(title: title, earlier: [earlier], latest: latest)], coversNewestHistory: true, hasUnloadedHistory: false)
+        let catalog = VisualCatalog(visuals: [Visual(title: title, earlier: [earlier], latest: latest)], coversNewestHistory: true, coversOldestHistory: true)
         let row = VisualRow(title: title, turnID: nil, version: latest, placement: .latest)
         screen.showVisualPreview(catalog, threadID: "visual-preview")
         visualRows = [VisualRow(title: title, turnID: nil, version: earlier, placement: .earlier), row]

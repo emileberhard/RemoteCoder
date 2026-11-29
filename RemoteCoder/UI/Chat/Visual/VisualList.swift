@@ -9,7 +9,7 @@ struct VisualsPill: View {
         StatusPill(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: "rectangle.on.rectangle")
-                Text("\(catalog.visuals.count)\(catalog.hasUnloadedHistory ? "+" : "")")
+                Text("\(catalog.visuals.count)\(catalog.isComplete ? "" : "+")")
             }
             .monospacedDigit()
         }
@@ -21,19 +21,19 @@ struct VisualsPill: View {
 
     private var label: String {
         let count = catalog.visuals.count
-        if catalog.hasUnloadedHistory { return "At least \(count) visuals" }
+        if !catalog.isComplete { return count == 1 ? "At least 1 visual" : "At least \(count) visuals" }
         return count == 1 ? "1 visual" : "\(count) visuals"
     }
 }
 
 struct VisualList: View {
     let catalog: VisualCatalog
-    let onOpen: (Visual, String) -> Void
+    let onOpen: (_ title: String, _ source: String) -> Void
 
     var body: some View {
         StatusPanelList {
             ForEach(catalog.visuals.reversed()) { visual in
-                VisualListRow(visual: visual, onOpen: onOpen)
+                VisualListRow(visual: visual, isComplete: catalog.isComplete, onOpen: onOpen)
             }
         }
     }
@@ -41,10 +41,11 @@ struct VisualList: View {
 
 private struct VisualListRow: View {
     let visual: Visual
-    let onOpen: (Visual, String) -> Void
+    let isComplete: Bool
+    let onOpen: (_ title: String, _ source: String) -> Void
 
     var body: some View {
-        Button { onOpen(visual, source) } label: {
+        Button { onOpen(visual.title, source) } label: {
             HStack(spacing: 10) {
                 Image(systemName: "rectangle.on.rectangle")
                     .foregroundStyle(.tint)
@@ -53,13 +54,14 @@ private struct VisualListRow: View {
                     Text(visual.title)
                         .scaledFont(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(3)
                     if !visual.earlier.isEmpty {
-                        Text("\(visual.versions.count) versions")
+                        Text("\(visual.earlier.count + 1)\(isComplete ? "" : "+") versions")
                             .scaledFont(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
+                .layoutPriority(1)
                 Spacer(minLength: 8)
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .scaledFont(.caption.weight(.semibold))
@@ -77,5 +79,5 @@ private struct VisualListRow: View {
         .accessibilityIdentifier("visual-\(visual.title)")
     }
 
-    private var source: String { "visual-list-\(visual.title)" }
+    private var source: String { "visual-list-\(visual.id.base64EncodedString())" }
 }

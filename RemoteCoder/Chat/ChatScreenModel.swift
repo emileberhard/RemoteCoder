@@ -2560,6 +2560,11 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         viewerCoverChanged()
     }
 
+    func openLatestVisual(titled title: String, from source: String) {
+        guard let visual = visuals.visual(titled: title) else { return }
+        openVisual(VisualRow(title: visual.title, turnID: nil, version: visual.latest, placement: .latest), from: source)
+    }
+
     func closeVisual() {
         guard viewer.presented != nil else { return }
         viewer.close()
