@@ -15,7 +15,7 @@ struct VisualViewerInspector: View {
                     Button("Close", systemImage: "chevron.down") { screen.closeVisual() }
                         .labelStyle(.iconOnly)
                     Spacer()
-                    if selection.visual.versions.count > 1 {
+                    if selection.visual.versions.count > 1 || presented.pinnedVersion != nil {
                         AppMenu {
                             Button(screen.visuals.coversNewestHistory ? "Latest" : "Newest loaded") {
                                 screen.viewer.show(version: nil)
