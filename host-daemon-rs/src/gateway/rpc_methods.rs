@@ -1584,24 +1584,12 @@ impl Gateway {
         if crate::rpc::dispatch::claude_route(METHOD, &request) {
             return self.claude_compact_start(params, Some(key.turn_id())).await;
         }
-        let params = json!({"threadId":thread,"expectedPreviousTurnId": key.turn_id()});
-        let method = crate::rpc::dispatch::GUARDED_CODEX_COMPACTION;
-        let start = self.call_control(method, params.clone()).await;
-        if start.as_ref().is_err_and(|error| {
-            serde_json::from_str::<Value>(&error.to_string()).is_ok_and(|error| {
-                error.pointer("/data/reason").and_then(Value::as_str) == Some("compactionConflict")
-            })
-        }) {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            if self.is_draining() {
-                return Err(RpcError::draining());
-            }
-            return self
-                .call_control(method, params)
-                .await
-                .map_err(|error| native_error(&error));
-        }
-        start.map_err(|error| native_error(&error))
+        self.call_control(
+            crate::rpc::dispatch::GUARDED_CODEX_COMPACTION,
+            json!({"threadId":thread,"expectedPreviousTurnId": key.turn_id()}),
+        )
+        .await
+        .map_err(|error| native_error(&error))
     }
 
     async fn codex_compact_start(

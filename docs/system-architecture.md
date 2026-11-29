@@ -788,13 +788,13 @@ reports unknown activity until its canonical turn is known.
 On request, an agent can call `compact_context` to ask the gateway to run the
 same native compaction after its exact current turn completes successfully.
 The shared tool registry exposes it to new Codex threads and through Claude's
-runtime MCP. One in-memory request belongs to the active turn. Claude authorizes
-it from a successful root tool result and a verified native session. Each
-provider checks the expected completed turn while reserving idle admission.
-A competing message that already starts takes precedence. A compaction start failure is
-reported in the conversation when it is open. A gateway restart or an
-unsuccessful turn discards the request. The tool acknowledgment
-means requested, and the existing native marker confirms completion.
+chat runtime's MCP. One in-memory request belongs to the active turn. Claude
+authorizes it from a successful root tool result and a verified native session.
+Each provider checks the expected completed turn while reserving idle admission.
+Competing work takes precedence. The open conversation shows a warning when
+the gateway cannot confirm compaction started. A gateway restart or an
+unsuccessful turn discards the request. The tool acknowledges the request and
+the existing native marker confirms completion.
 
 
 Each host's `ComposerDraftStore` owns the editable draft cache and an off-main
