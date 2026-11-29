@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -161,12 +162,12 @@ async def _run_gateway_turn(
     effort: str | None = None,
     service_tier: str | None = None,
     claude_account: str | None = None,
-    exclude_turns: bool = True,
     resume_rpc: bool = True,
     purpose: str | None = None,
     on_event=None,
     on_thread=None,
     on_turn=None,
+    on_submit: Callable[[], None] | None = None,
 ) -> TurnRunResult:
     policy = (
         {
@@ -187,7 +188,7 @@ async def _run_gateway_turn(
         thread_params["serviceTier"] = service_tier
     if resume and resume_rpc:
         resume_params = {"threadId": resume, **thread_params}
-        if provider == "codex" and exclude_turns:
+        if provider == "codex":
             resume_params["excludeTurns"] = True
         if provider != "codex":
             resume_params["provider"] = provider
@@ -273,6 +274,7 @@ async def _run_gateway_turn(
         method="turn/start",
         params=turn_params,
         timeout_s=timeout_s,
+        on_send=on_submit,
     )
     turn = result.get("turn")
     if not isinstance(turn, dict):

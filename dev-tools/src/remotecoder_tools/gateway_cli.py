@@ -267,27 +267,36 @@ async def cmd_active_turns(args: argparse.Namespace) -> int:
         return 0
 
 
+class TurnDispatchUnavailable(RuntimeError):
+    pass
+
+
 @asynccontextmanager
 async def _turn_connection(args, timeout_s: float, record):
+    send_attempted = False
+
+    def mark_send_attempted() -> None:
+        nonlocal send_attempted
+        send_attempted = True
+
     try:
         cfg = _resolve_config(args)
-        socket = await _ws_connect(cfg)
-    except (Exception, SystemExit) as error:
-        record({"type": "dispatch.not_started", "retryable": _transient_connection_failure(error, sent=False)})
-        raise
-    async with socket as ws:
-        try:
+        async with await _ws_connect(cfg) as ws:
             ready = await _drain_ready(ws, timeout_s=timeout_s)
             await _initialize(ws, timeout_s=timeout_s)
-        except Exception as error:
-            record({"type": "dispatch.not_started", "retryable": _transient_connection_failure(error, sent=False)})
-            raise
-        try:
-            yield ws, ready
-        except GatewayRPCError as error:
-            if error.refused_before_dispatch:
-                record({"type": "dispatch.not_started", "retryable": error.retryable})
-            raise
+            yield ws, ready, mark_send_attempted
+    except GatewayRPCError as error:
+        if error.refused_before_dispatch:
+            record({"type": "dispatch.not_started", "retryable": error.retryable})
+        raise
+    except (Exception, SystemExit) as error:
+        if not send_attempted:
+            retryable = _transient_connection_failure(error, sent=False)
+            record({"type": "dispatch.not_started", "retryable": retryable})
+            if retryable:
+                detail = str(error) or "gateway connection timed out"
+                raise TurnDispatchUnavailable(detail) from error
+        raise
 
 
 async def cmd_turn(args: argparse.Namespace) -> int:
@@ -314,7 +323,7 @@ async def cmd_turn(args: argparse.Namespace) -> int:
         for raw in args.image_path or []:
             input_items.append({"type": "image", "url": await finish_thread_io(_data_url_for_image_path, Path(raw))})
 
-        async with _turn_connection(args, args.timeout, record) as (ws, ready):
+        async with _turn_connection(args, args.timeout, record) as (ws, ready, mark_send_attempted):
             if args.event_log:
                 _reader(ws).observe(record)
             bump(ready.get("method"))
@@ -335,8 +344,8 @@ async def cmd_turn(args: argparse.Namespace) -> int:
                 sandbox=args.sandbox, network_access=not args.no_network_access,
                 timeout_s=args.timeout, input_items=input_items, effort=args.effort,
                 service_tier={"standard": None, "fast": "priority", "ultrafast": "ultrafast"}[args.service_tier],
-                exclude_turns=False, purpose=args.purpose, on_event=show,
-                on_thread=thread_started, on_turn=turn_started,
+                purpose=args.purpose, on_event=show,
+                on_thread=thread_started, on_turn=turn_started, on_submit=mark_send_attempted,
             )
 
     if args.show_deltas:
@@ -535,11 +544,10 @@ async def cmd_claude_turn(args: argparse.Namespace) -> int:
                 item = params.get("item") or {}
                 print(f"  [{method}] {item.get('type')} {str(item.get('id') or '')}")
 
-        async with _turn_connection(args, args.timeout, record) as (ws, ready):
+        async with _turn_connection(args, args.timeout, record) as (ws, ready, mark_send_attempted):
             params = ready.get("params")
             capabilities = params.get("capabilities") if isinstance(params, dict) else None
             if args.claude_account is not None and (not isinstance(capabilities, dict) or capabilities.get("claudeAccount") is not True):
-                record({"type": "dispatch.not_started", "retryable": False})
                 raise RuntimeError("This gateway does not support Claude account preferences; upgrade it before dispatch")
             ids = iter(range(1, 1_000_000))
             thread_id = ""
@@ -554,7 +562,7 @@ async def cmd_claude_turn(args: argparse.Namespace) -> int:
                 model=args.model, cwd=args.cwd, approval_policy="never", sandbox="dangerFullAccess",
                 network_access=True, timeout_s=args.timeout, provider="claude",
                 input_items=input_items, effort=args.effort, claude_account=args.claude_account, resume_rpc=False, purpose=args.purpose,
-                on_thread=set_thread, on_turn=turn_started, on_event=show,
+                on_thread=set_thread, on_turn=turn_started, on_event=show, on_submit=mark_send_attempted,
             )
 
     print()
@@ -1214,6 +1222,11 @@ async def _amain() -> int:
 
     try:
         return await func(args)
+    except TurnDispatchUnavailable as exc:
+        if getattr(args, "debug", False):
+            raise
+        print(f"error: gateway turn not submitted: {exc} (transient; retry)", file=sys.stderr)
+        return EX_TEMPFAIL
     except KeyboardInterrupt:
         return 130
     except SystemExit:

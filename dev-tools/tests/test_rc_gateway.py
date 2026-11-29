@@ -970,7 +970,7 @@ class TurnSetupReceiptTests(unittest.IsolatedAsyncioTestCase):
                     with patch.dict(gateway_config.os.environ, {}, clear=True), \
                          patch.object(gateway_config.subprocess, "run", side_effect=error), \
                          patch.object(gateway_cli, "_ws_connect", AsyncMock()) as connect:
-                        with self.assertRaises(TimeoutError if timeout else SystemExit):
+                        with self.assertRaises(gateway_cli.TurnDispatchUnavailable if timeout else SystemExit):
                             await handler(args)
                     connect.assert_not_called()
                     rows = [json.loads(line) for line in path.read_text().splitlines()]
@@ -1015,12 +1015,68 @@ class TurnSetupReceiptTests(unittest.IsolatedAsyncioTestCase):
 
                     with patch.object(gateway_cli, "_resolve_config", return_value=config), \
                          patch.object(transport._GatewayConnection, "recv", timeout_after_receipt):
-                        with self.assertRaises(TimeoutError):
+                        before_send = blocked_method != "turn/start"
+                        with self.assertRaises(gateway_cli.TurnDispatchUnavailable if before_send else TimeoutError):
                             await gateway_cli.cmd_claude_turn(args)
                     self.assertIn(blocked_method, received)
                     rows = [json.loads(line) for line in event_log.read_text().splitlines()]
                     markers = [row for row in rows if row.get("type") == "dispatch.not_started"]
-                    self.assertEqual(markers, [{"type": "dispatch.not_started", "retryable": True}] if blocked_method == "initialize" else [])
+                    self.assertEqual(markers, [{"type": "dispatch.not_started", "retryable": True}] if before_send else [])
+
+    async def test_codex_disconnect_is_retryable_only_before_turn_send(self) -> None:
+        import tempfile
+        from websockets.asyncio.server import serve
+
+        for dropped_at in ("thread/resume", "after resume", "turn/start"):
+            with self.subTest(dropped_at=dropped_at), tempfile.TemporaryDirectory() as directory:
+                requests = []
+
+                async def respond(connection) -> None:
+                    await connection.send(json.dumps({"method": "ready", "params": {}}))
+                    async for raw in connection:
+                        request = json.loads(raw)
+                        if "id" not in request:
+                            continue
+                        method = request["method"]
+                        requests.append(request)
+                        if method == dropped_at:
+                            await connection.close(1013, "fixture connection lost")
+                            return
+                        result = {"thread": {"id": "codex_exact"}} if method == "thread/resume" else {}
+                        await connection.send(json.dumps({"id": request["id"], "result": result}))
+                        if method == "thread/resume" and dropped_at == "after resume":
+                            await connection.close(1013, "fixture connection lost")
+                            return
+
+                receive = transport._GatewayConnection.recv
+
+                async def receive_after_close(connection):
+                    frame = await receive(connection)
+                    if dropped_at == "after resume" and "thread" in json.loads(frame).get("result", {}):
+                        await connection.wait_closed()
+                    return frame
+
+                event_log = Path(directory) / "gateway.jsonl"
+                args = [
+                    "rc-gateway", "turn", "--prompt", "run", "--resume", "codex_exact",
+                    "--event-log", str(event_log), "--timeout", "1",
+                ]
+                async with serve(respond, "127.0.0.1", 0) as server:
+                    config = gateway_config.GatewayConfig("127.0.0.1", server.sockets[0].getsockname()[1], "synthetic", "ws")
+                    with patch.object(gateway_cli, "_resolve_config", return_value=config), \
+                         patch.object(transport._GatewayConnection, "recv", receive_after_close), \
+                         patch.object(sys, "argv", args), patch.object(sys, "stderr", io.StringIO()) as stderr:
+                        status = await gateway_cli._amain()
+
+                before_send = dropped_at != "turn/start"
+                self.assertEqual(status, 75 if before_send else 2)
+                self.assertIn("fixture connection lost", stderr.getvalue())
+                resume = next(r for r in requests if r["method"] == "thread/resume")
+                self.assertIs(resume["params"]["excludeTurns"], True)
+                self.assertEqual(any(r["method"] == "turn/start" for r in requests), not before_send)
+                rows = [json.loads(line) for line in event_log.read_text().splitlines()]
+                self.assertEqual([r for r in rows if r.get("type") == "dispatch.not_started"],
+                                 [{"type": "dispatch.not_started", "retryable": True}] if before_send else [])
 
     async def test_gateway_refusals_are_not_started_but_other_errors_stay_uncertain(self) -> None:
         import tempfile

@@ -4,10 +4,12 @@ import json
 import sys
 import time
 import weakref
+from collections.abc import Callable
 from contextlib import ExitStack, asynccontextmanager
 from typing import Any
 
 import httpx
+from websockets.protocol import State
 
 from .config import GatewayConfig
 from .transport import GatewayOpeningTimeout, websocket
@@ -331,6 +333,7 @@ async def request_response(
     payload: str,
     timeout_s: float,
     send_timeout_s: float,
+    on_send: Callable[[], None] | None = None,
 ) -> tuple[dict[str, Any], float, int]:
     started = time.perf_counter()
     reader = _reader(ws)
@@ -348,6 +351,8 @@ async def request_response(
     try:
         async with asyncio.timeout(timeout_s):
             async with asyncio.timeout(send_timeout_s):
+                if on_send is not None and ws.state not in (State.CLOSING, State.CLOSED):
+                    on_send()
                 await ws.send(payload)
             stage = "RPC response"
             deadline = timeout_s
@@ -359,6 +364,8 @@ async def request_response(
         reader.pending.pop(req_id, None)
         if not pending.done():
             pending.cancel()
+        elif not pending.cancelled():
+            pending.exception()
 
     elapsed = time.perf_counter() - started
     return msg, elapsed, raw_bytes
@@ -371,10 +378,11 @@ async def _timed_rpc(
     method: str,
     params: dict[str, Any],
     timeout_s: float,
+    on_send: Callable[[], None] | None = None,
 ) -> tuple[dict[str, Any], float, int]:
     msg, elapsed, raw_bytes = await request_response(
         ws, req_id=req_id, payload=_json({"id": req_id, "method": method, "params": params}),
-        timeout_s=timeout_s, send_timeout_s=timeout_s,
+        timeout_s=timeout_s, send_timeout_s=timeout_s, on_send=on_send,
     )
     if "error" in msg:
         raise GatewayRPCError(method, msg["error"], elapsed)

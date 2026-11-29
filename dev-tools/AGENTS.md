@@ -171,9 +171,10 @@ timings only. Success removes the lab root; failure retains it as evidence.
   timed-out before the request is sent, an upgrade answered with 5xx, or a close
   with code 1001, 1012, 1013 or 4012); callers may retry, and a `claude/message` retry reuses its `deliveryId`. Every other failure
   exits 2. A 409 is a permanent rejection with the gateway
-  response body. Turn connection
-  setup failures, including configuration discovery before opening a socket,
-  write `dispatch.not_started` and their retryability to the event log. TLS identity
+  response body. Turn commands write `dispatch.not_started` for transport failures
+  before attempting to send `turn/start`, including during setup and resume.
+  Retryable transport failures in that phase exit 75. Once the send is attempted,
+  a transport failure leaves dispatch uncertain. TLS identity
   discovery preserves retryable health connection refusal/reset, timeout and 5xx
   failures; rejected authentication and malformed identity remain permanent. So does a thread/turn request the gateway refuses before dispatch: a
   JSON-RPC error with code -32600..-32602, -32001, -32002, -32003 or -32009 and no
@@ -183,7 +184,8 @@ timings only. Success removes the lab root; failure retains it as evidence.
 - **Fresh admission:** `thread/start` owns the selected harness, model provider,
   model and effort. Turn commands use its returned thread identity and settings
   for `turn/start`, including fallback across harnesses. Exact resumes retain
-  their explicitly selected settings and provider. Restricted Codex requests
+  their explicitly selected settings and provider. Codex turn commands resume
+  with `excludeTurns: true` and verify the returned thread identity. Restricted Codex requests
   cannot execute through unrestricted Claude. Provider acceptance probes refuse
   admission to another harness before submitting a turn; their resumed turns
   inherit the admitted thread model.

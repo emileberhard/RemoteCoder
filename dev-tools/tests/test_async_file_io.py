@@ -28,7 +28,7 @@ async def test_turn_log_and_image_io_leave_the_loop_and_preserve_evidence(tmp_pa
 
     @asynccontextmanager
     async def connection(cfg, timeout_s, record):
-        yield object(), {"method": "daemon/ready"}
+        yield object(), {"method": "daemon/ready"}, lambda: None
 
     def observe(callback):
         observer.callback = callback
@@ -249,7 +249,11 @@ async def test_buffered_completion_cannot_hide_an_event_log_admission_failure(tm
     release = threading.Event()
     original_open = Path.open
 
+    from websockets.protocol import State
+
     class Socket:
+        state = State.OPEN
+
         def __init__(self):
             self.frames = asyncio.Queue()
 
@@ -282,7 +286,7 @@ async def test_buffered_completion_cannot_hide_an_event_log_admission_failure(tm
 
     @asynccontextmanager
     async def connection(cfg, timeout_s, record):
-        yield socket, {"method": "daemon/ready"}
+        yield socket, {"method": "daemon/ready"}, lambda: None
 
     @asynccontextmanager
     async def log_boundary(path):
