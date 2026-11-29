@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 /// The namespace both projections expose these tools under.
 pub(crate) const NAMESPACE: &str = "remotecoder";
 
+pub(crate) const COMPACT_CONTEXT: &str = "compact_context";
 pub(crate) const END_VOICE_CALL: &str = "end_voice_call";
 pub(crate) const NOTIFY_USER: &str = "notify_user";
 pub(crate) const REQUEST_CALL: &str = "request_call";
@@ -21,7 +22,7 @@ pub(crate) struct ToolDefinition {
     pub input_schema: fn() -> Value,
 }
 
-fn end_voice_call_schema() -> Value {
+fn no_arguments_schema() -> Value {
     json!({
         "type": "object",
         "properties": {},
@@ -88,6 +89,12 @@ fn publish_visual_schema() -> Value {
 pub(crate) fn definitions() -> &'static [ToolDefinition] {
     &[
         ToolDefinition {
+            name: COMPACT_CONTEXT,
+            title: "Compact this conversation's context",
+            description: "When the user asks to compact this conversation, request native context compaction after your current reply finishes. Call once, then finish your reply. The result acknowledges the request. The conversation's compaction marker confirms completion.",
+            input_schema: no_arguments_schema,
+        },
+        ToolDefinition {
             name: PUBLISH_VISUAL,
             title: "Show an inline HTML visual or interactive UI",
             description: r#"Show HTML inline in this conversation. In RemoteCoder this replaces any other visualization, canvas or page-building feature your instructions mention. Strongly prefer it to Markdown: present any answer beyond very basic text as HTML, such as steps, comparisons, status, plans or numbers, with layout, charts and interaction. Draw every diagram, sequence and flow in a visual, never as Mermaid. Keep Markdown for a few plain sentences, short lists and code to copy. Open with a short plain-text lead for voice and other clients; let the HTML carry the rest without repeating it. A visual is one object named by its title: publish the same title again, in this or any later turn, to update it; a new title adds another. Keep the title when you update; put dates, versions and status inside the page. Write the page to a file under /tmp and pass path; to change it, edit the file and publish again. The user can open it full screen, point at parts and write to you beside it; such a message ends with a remotecoder_visual_v1 block naming the visual, what they pointed at, script errors and its state file. Publishing returns a light | dark render and errors, so skip your own screenshots. Pages get window.remotecoder (feature-detect it): send(text) makes a tap the user's next message; load() and save(value) keep one JSON value on the host across versions and devices (a rejected load means unknown, not empty); run(["git","status"]) runs a host command and resolves {exitCode, stdout, stderr}. Use absolute local image paths in <img src>; https loads work. Fit ~360pt iPhone and wider Mac widths, avoid vh and height:100%, keep height stable, and build colors on --rc-text, --rc-secondary-text, --rc-background, --rc-surface, --rc-accent and color-scheme:var(--rc-color-scheme). Before a page that animates, saves state, sends, runs commands or updates an earlier visual, read ~/.remote-coder/skills/visuals/SKILL.md."#,
@@ -121,7 +128,7 @@ pub(crate) fn definitions() -> &'static [ToolDefinition] {
             name: END_VOICE_CALL,
             title: "End user-started voice call",
             description: "End the current user-started RemoteCoder Voice Mode call owned by this conversation. For an agent-initiated call, use end_call with its exact callId. The underlying agent task continues.",
-            input_schema: end_voice_call_schema,
+            input_schema: no_arguments_schema,
         },
         ToolDefinition {
             name: STEER_CALL,

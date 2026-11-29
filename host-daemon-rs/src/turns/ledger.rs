@@ -74,6 +74,8 @@ pub(crate) struct ActiveTurn {
     pub(crate) owner_client_id: u64,
     pub(crate) started_at_unix_seconds: f64,
     pub(crate) last_seen_at_unix_seconds: f64,
+    #[serde(skip)]
+    pub(crate) compact_after_turn: bool,
 }
 
 impl ActiveTurn {
@@ -339,6 +341,14 @@ impl TurnLedger {
         self.active.get(key)
     }
 
+    pub(crate) fn request_compaction(&mut self, key: &TurnKey) -> bool {
+        let Some(turn) = self.active.get_mut(key) else {
+            return false;
+        };
+        turn.compact_after_turn = true;
+        true
+    }
+
     pub(crate) fn active_on_thread(&self, thread_id: &str) -> Option<&ActiveTurn> {
         self.active_by_thread
             .get(thread_id)
@@ -408,6 +418,7 @@ impl TurnLedger {
                         owner_client_id: owner_client_id.unwrap_or_default(),
                         started_at_unix_seconds: started_at.unwrap_or(now),
                         last_seen_at_unix_seconds: now,
+                        compact_after_turn: false,
                     },
                 );
             }

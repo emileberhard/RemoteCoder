@@ -234,7 +234,7 @@ impl Gateway {
     }
 
     pub(super) async fn capture_agent_message(
-        &self,
+        self: &Arc<Self>,
         message: &Value,
     ) -> Option<(
         String,
@@ -307,14 +307,18 @@ impl Gateway {
                     self.device_tools.turn_ended(key.thread_id(), key.turn_id());
                 }
                 let hold_queue = !self.is_planned_interruption(&method, message);
-                let (key, send, live_activity) = {
+                let (key, send, live_activity, compact) = {
                     let mut core = self.core.lock().await;
-                    let (key, send) = note_turn_completed(&mut core, params, now, hold_queue)?;
+                    let (key, send, compact) =
+                        note_turn_completed(&mut core, params, now, hold_queue)?;
                     let live_activity = active_tasks_live_activity_snapshot(&core);
-                    (key, send, live_activity)
+                    (key, send, live_activity, compact)
                 };
                 if let Err(error) = self.commit_turn_state().await {
                     warn!(%error, "failed to persist completed turn state");
+                }
+                if compact {
+                    self.schedule_requested_compaction(key.thread_id());
                 }
                 let key = key.to_string();
                 debug!(method, key, "rpc codex->gateway received");
@@ -444,7 +448,7 @@ fn note_turn_completed(
     params: &serde_json::Map<String, Value>,
     now: f64,
     hold_queue: bool,
-) -> Option<(TurnKey, Option<ApnsSend>)> {
+) -> Option<(TurnKey, Option<ApnsSend>, bool)> {
     let key = turn_key_from_params(params)?;
 
     let status = params
@@ -454,15 +458,20 @@ fn note_turn_completed(
         .unwrap_or("unknown")
         .trim()
         .to_string();
+    let compact = status == "completed"
+        && core
+            .turns
+            .active_turn(&key)
+            .is_some_and(|turn| turn.compact_after_turn);
     let context = match core.turns.complete(&key, now) {
-        Completion::AlreadyRecorded => return Some((key, None)),
+        Completion::AlreadyRecorded => return Some((key, None, false)),
         Completion::Recorded(context) => context,
     };
     if hold_queue && status == "interrupted" {
         core.turns.hold_queue(key.thread_id());
     }
     if context.compaction && context.last_message_preview.is_none() {
-        return Some((key, None));
+        return Some((key, None, compact));
     }
     if hold_queue || status != "interrupted" {
         let turn = params.get("turn");
@@ -525,6 +534,7 @@ fn note_turn_completed(
             body,
             payload,
         }),
+        compact,
     ))
 }
 
@@ -533,7 +543,7 @@ pub(super) fn complete_tracked_turn(
     turn: &ActiveTurn,
     status: &str,
     hold_queue: bool,
-) -> (Option<ApnsSend>, ActiveTasksLiveActivitySnapshot) {
+) -> (Option<ApnsSend>, ActiveTasksLiveActivitySnapshot, bool) {
     let mut params = serde_json::Map::new();
     params.insert("threadId".to_string(), json!(turn.thread_id));
     params.insert(
@@ -544,9 +554,10 @@ pub(super) fn complete_tracked_turn(
             "startedAt": turn.started_at_unix_seconds as i64,
         }),
     );
-    let send =
-        note_turn_completed(core, &params, unix_seconds(), hold_queue).and_then(|(_, send)| send);
-    (send, active_tasks_live_activity_snapshot(core))
+    let (send, compact) = note_turn_completed(core, &params, unix_seconds(), hold_queue)
+        .map(|(_, send, compact)| (send, compact))
+        .unwrap_or_default();
+    (send, active_tasks_live_activity_snapshot(core), compact)
 }
 
 pub(super) fn ended_turn_status<'a>(newest_first: &'a [Value], turn_id: &str) -> Option<&'a str> {
@@ -733,6 +744,7 @@ mod private_state_startup_tests {
             owner_client_id: 7,
             started_at_unix_seconds: 1.0,
             last_seen_at_unix_seconds: 1.0,
+            compact_after_turn: false,
         };
         let durable = DurableTurnState {
             active_turns_by_key: std::collections::HashMap::from([(

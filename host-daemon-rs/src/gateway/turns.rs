@@ -386,7 +386,7 @@ impl Gateway {
     }
 
     pub(super) async fn record_recovered_terminal_turn(
-        &self,
+        self: &Arc<Self>,
         key: &str,
         pending: &PendingTurnStart,
         turn: &Value,
@@ -709,18 +709,21 @@ impl Gateway {
         }
     }
 
-    async fn finish_observed_turn(&self, turn: &ActiveTurn, status: &str) {
+    async fn finish_observed_turn(self: &Arc<Self>, turn: &ActiveTurn, status: &str) {
         let hold_queue = !self.is_draining();
-        let (send, live_activity) = {
+        let (send, live_activity, compact) = {
             let mut core = self.core.lock().await;
             core.recovered_turn_keys.remove(&turn.key());
             complete_tracked_turn(&mut core, turn, status, hold_queue)
         };
         self.publish_turn_completion(send, live_activity).await;
+        if compact {
+            self.schedule_requested_compaction(&turn.thread_id);
+        }
     }
 
     pub(super) async fn finish_turns_the_app_server_ended(
-        &self,
+        self: &Arc<Self>,
         thread_id: &str,
         tracked: Vec<ActiveTurn>,
     ) -> Result<()> {
@@ -743,7 +746,7 @@ impl Gateway {
             let Some(status) = ended_turn_status(newest_first, &turn.turn_id) else {
                 continue;
             };
-            let (send, live_activity) = {
+            let (send, live_activity, compact) = {
                 let mut core = self.core.lock().await;
                 let key = turn.key();
                 if self.is_draining()
@@ -752,13 +755,14 @@ impl Gateway {
                 {
                     continue;
                 }
-                let (mut send, snapshot) = complete_tracked_turn(&mut core, &turn, status, true);
+                let (mut send, snapshot, compact) =
+                    complete_tracked_turn(&mut core, &turn, status, true);
                 if let Some(send) = &mut send
                     && self.is_conversation_in_live_voice(&turn.thread_id)
                 {
                     send.kind = super::AlertKind::TurnCompletionInVoice;
                 }
-                (send, snapshot)
+                (send, snapshot, compact)
             };
             info!(
                 thread_id = turn.thread_id,
@@ -767,6 +771,9 @@ impl Gateway {
                 "finished a tracked turn the app-server reported as ended"
             );
             self.publish_turn_completion(send, live_activity).await;
+            if compact {
+                self.schedule_requested_compaction(thread_id);
+            }
         }
         Ok(())
     }

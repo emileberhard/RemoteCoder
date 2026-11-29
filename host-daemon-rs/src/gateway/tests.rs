@@ -6683,6 +6683,101 @@ async fn codex_compaction_checks_fresh_native_activity_before_requesting_the_ope
 }
 
 #[tokio::test]
+async fn agent_compaction_dispatches_once_after_the_exact_turn_finishes() {
+    let gateway = test_gateway();
+    gateway.core.lock().await.app_server_inventory_bootstrapped = true;
+    let mut control = crate::test_support::FakeControl::attach(&gateway, 4)
+        .await
+        .requests;
+    let thread = "agent-compaction";
+    let reply = "reply";
+    let turn = |method, thread_id, id, status| json!({"method":method,"params":{"threadId":thread_id,"turn":{"id":id,"status":status}}});
+    gateway
+        .capture_agent_message(&turn("turn/started", thread, reply, "inProgress"))
+        .await;
+    let dispatch = |turn_id| {
+        let caller = crate::agents::tools::Caller {
+            provider: crate::providers::Provider::Codex,
+            thread_id: Some(thread.into()),
+            turn_id: Some(turn_id),
+        };
+        let gateway = Arc::clone(&gateway);
+        async move {
+            crate::agents::tools::dispatch(&gateway, "compact_context", &json!({}), &caller).await
+        }
+    };
+    assert!(dispatch("other".into()).await.is_error);
+    for _ in 0..2 {
+        assert!(!dispatch(reply.into()).await.is_error);
+    }
+    gateway
+        .capture_agent_message(&turn("turn/completed", "other-thread", reply, "completed"))
+        .await;
+    assert!(control.try_recv().is_err());
+
+    let done = turn("turn/completed", thread, reply, "completed");
+    gateway.capture_agent_message(&done).await;
+    gateway.capture_agent_message(&done).await;
+    let read: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
+    assert_eq!(read["method"], "thread/read");
+    answer_internal_request(
+        &gateway,
+        &read,
+        json!({"thread":{"id":thread,"status":{"type":"idle"}}}),
+    )
+    .await;
+    let start: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
+    assert_eq!(start["method"], "thread/compact/start");
+    assert_eq!(start["params"], json!({"threadId":thread}));
+    answer_internal_request(&gateway, &start, json!({})).await;
+    assert!(dispatch(reply.into()).await.is_error);
+    assert!(control.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn agent_compaction_discards_interrupted_requests_and_preserves_new_work() {
+    for (status, racing_message) in [("interrupted", false), ("completed", true)] {
+        let gateway = test_gateway();
+        gateway.core.lock().await.app_server_inventory_bootstrapped = true;
+        let mut control = crate::test_support::FakeControl::attach(&gateway, 4)
+            .await
+            .requests;
+        let thread = "agent-compaction";
+        let reply = "reply";
+        gateway.capture_agent_message(&json!({
+            "method":"turn/started","params":{"threadId":thread,"turn":{"id":reply,"status":"inProgress"}}
+        })).await;
+        let caller = crate::agents::tools::Caller {
+            provider: crate::providers::Provider::Codex,
+            thread_id: Some(thread.into()),
+            turn_id: Some(reply.into()),
+        };
+        assert!(!gateway.request_context_compaction(&caller).await.is_error);
+        let admission = racing_message.then(|| gateway.admission.admit(thread).unwrap());
+        let (tx, mut rx) = mpsc::channel(4);
+        let client = test_client(1, tx);
+        client
+            .content_subscriptions
+            .replace(json!({"threadIds":[thread]}))
+            .unwrap();
+        gateway.clients.insert(1, client);
+        gateway.capture_agent_message(&json!({
+            "method":"turn/completed","params":{"threadId":thread,"turn":{"id":reply,"status":status}}
+        })).await;
+        if racing_message {
+            let ClientCommand::Text(message) = rx.recv().await.unwrap() else {
+                panic!("expected the compaction warning");
+            };
+            let warning: Value = serde_json::from_str(&message).unwrap();
+            assert_eq!(warning["method"], "gateway/warning");
+            assert_eq!(warning["params"]["threadId"], thread);
+        }
+        assert!(control.try_recv().is_err());
+        drop(admission);
+    }
+}
+
+#[tokio::test]
 async fn empty_compaction_completion_does_not_send_an_answer_push() {
     let gateway = test_gateway();
     for message in [

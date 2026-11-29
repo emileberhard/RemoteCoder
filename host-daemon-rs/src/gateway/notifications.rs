@@ -2,11 +2,13 @@ use super::transport::ClientFrame;
 use super::{AlertKind, ClientTx, Gateway};
 use crate::notifications::history::{NotificationOrigin, Recorded, ReplayRequest};
 use crate::notifications::{notification_thread_id, should_store_notification_method};
+use crate::observability::journal::Source;
 use crate::storage::tool_media::ToolMediaStore;
 use crate::time::unix_seconds;
 use crate::wire::tool_media::may_carry_tool_media;
 use anyhow::Result;
 use serde_json::Value;
+use std::sync::Arc;
 use tracing::warn;
 
 impl Gateway {
@@ -15,7 +17,7 @@ impl Gateway {
     /// Shared by the Codex control reader and the Claude translator so both
     /// providers get identical replay history, APNs, and Live Activity behavior.
     pub(super) async fn record_agent_notification(
-        &self,
+        self: &Arc<Self>,
         raw: &str,
         origin: NotificationOrigin,
     ) -> Option<u64> {
@@ -25,7 +27,7 @@ impl Gateway {
     }
 
     pub(super) async fn record_agent_notification_value(
-        &self,
+        self: &Arc<Self>,
         raw: &str,
         message: &Value,
         origin: NotificationOrigin,
@@ -46,7 +48,7 @@ impl Gateway {
     }
 
     async fn record_agent_notification_for_clients(
-        &self,
+        self: &Arc<Self>,
         raw: Option<&str>,
         message: &Value,
         origin: NotificationOrigin,
@@ -107,7 +109,7 @@ impl Gateway {
     }
 
     pub(super) async fn prepare_forwarded_notification(
-        &self,
+        self: &Arc<Self>,
         raw: &str,
         message: &Value,
         origin: NotificationOrigin,
@@ -126,7 +128,7 @@ impl Gateway {
 
     /// Feeds a provider-generated notification into the same funnel as Codex
     /// Codex traffic: replay history, push side effects, then client fanout.
-    pub(crate) async fn ingest_agent_notification(&self, mut message: Value) {
+    pub(crate) async fn ingest_agent_notification(self: &Arc<Self>, mut message: Value) {
         let during_voice = self.received_completion_during_voice(&message);
         self.forward_voice_agent_notification(&message).await;
         let frame = match ClientFrame::prepare(&mut message, self.tool_media.as_ref()).await {
@@ -145,7 +147,7 @@ impl Gateway {
             )
             .await;
         match frame.stamp(&message, sequence) {
-            Ok(frame) => self.broadcast_claude_content(&frame, &message),
+            Ok(frame) => self.broadcast_scoped_notification(&frame, &message, Source::Claude),
             Err(error) => warn!(%error, "failed to annotate provider notification"),
         }
     }

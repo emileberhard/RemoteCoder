@@ -312,9 +312,10 @@ async fn connection_controls_bypass_full_read_admission_and_preserve_replacement
         let message = json!({"method":"item/agentMessage/delta","params":{
             "threadId":thread,"delta":"text",
         }});
-        gateway.broadcast_claude_content(
+        gateway.broadcast_scoped_notification(
             &super::super::ClientFrame::encode(&message).unwrap(),
             &message,
+            crate::observability::journal::Source::Claude,
         );
     }
     assert_eq!(

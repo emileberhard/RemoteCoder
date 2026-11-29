@@ -785,6 +785,15 @@ confirmed inactivity allows continuing with an explicitly unconfirmed result,
 never a fabricated successful completion. Pending gateway compaction admission
 reports unknown activity until its canonical turn is known.
 
+On request, an agent can call `compact_context` to ask the gateway to run the
+same native compaction after its exact current turn completes successfully.
+The shared tool registry exposes it to new Codex threads and through Claude's
+runtime MCP. One in-memory request belongs to the active turn. A competing
+message that already starts takes precedence, and the gateway reports a
+compaction start failure to subscribers of the conversation. A gateway
+restart or an unsuccessful turn discards the request. The tool acknowledgment
+means requested, and the existing native marker confirms completion.
+
 
 Each host's `ComposerDraftStore` owns the editable draft cache and an off-main
 `ComposerDraftPersistence` actor that opens, fetches and saves SwiftData. A screen

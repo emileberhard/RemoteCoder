@@ -1,6 +1,7 @@
 use super::agent_gateway::native_error;
 use super::transport::ClientFrame;
 use super::{ClientTx, Gateway, claude_effort_wire_value, claude_fast_mode, thread_cwd};
+use crate::agents::tools::{Caller, ToolOutcome};
 use crate::devices::{DeviceRegistration, RegisterError};
 use crate::navigation::{
     NavigationManager, NavigationSessionParams, NextNavigationEventParams,
@@ -1511,6 +1512,71 @@ impl Gateway {
             })),
             Err(err) => Err(RpcError::from(err)),
         }
+    }
+
+    pub(crate) async fn request_context_compaction(&self, caller: &Caller) -> ToolOutcome {
+        let (Some(thread), Some(turn)) = (&caller.thread_id, &caller.turn_id) else {
+            return ToolOutcome::error("Compaction needs the current conversation and turn.");
+        };
+        let key = crate::turns::TurnKey::new(thread, turn);
+        let mut core = self.core.lock().await;
+        if self.is_draining() || !core.turns.request_compaction(&key) {
+            return ToolOutcome::error("The current turn is no longer available for compaction.");
+        }
+        ToolOutcome::ok(
+            "Compaction requested for after this reply. Finish your reply now. The compaction marker confirms completion.",
+        )
+    }
+
+    pub(super) fn schedule_requested_compaction(self: &Arc<Self>, thread: &str) {
+        let gateway = Arc::clone(self);
+        let thread = thread.to_owned();
+        self.command_tasks.spawn("agent-requested context compaction", async move {
+            if !gateway.is_draining()
+                && let Err(error) = gateway.run_requested_compaction(&thread).await
+            {
+                let message = json!({"method":"gateway/warning","params":{
+                    "kind":"contextCompaction",
+                    "threadId":thread,
+                    "message":format!("Could not confirm context compaction. {}", error.message),
+                }});
+                let frame = ClientFrame::from_raw(&message.to_string());
+                gateway.broadcast_scoped_notification(&frame, &message, Source::Gateway);
+            }
+            Ok(())
+        });
+    }
+
+    async fn run_requested_compaction(self: &Arc<Self>, thread: &str) -> RpcResult {
+        const METHOD: &str = "thread/compact/start";
+        let params = json!({"threadId":thread});
+        let id = json!(crate::ids::new_session_uuid());
+        let request = serde_json::Map::from_iter([
+            ("id".into(), id.clone()),
+            ("method".into(), json!(METHOD)),
+            ("params".into(), params.clone()),
+        ]);
+        let _admission = self
+            .admission
+            .admit_compaction(thread)
+            .map_err(|error| super::account_context::admission_error(&error))?;
+        self.validate_dispatch(METHOD, &request).await?;
+        if self.is_draining() {
+            return Err(RpcError::draining());
+        }
+
+        let outcome = if crate::rpc::dispatch::claude_route(METHOD, &request) {
+            self.capture_client_request_locked(0, &request).await?;
+            self.claude_compact_start(params).await
+        } else {
+            self.codex_compact_start(0, &request, params).await
+        };
+        let response = match &outcome {
+            Ok(result) => json!({"id":id, "result":result}),
+            Err(error) => error.response(&id),
+        };
+        self.capture_turn_start_response(0, &response).await?;
+        outcome
     }
 
     async fn codex_compact_start(

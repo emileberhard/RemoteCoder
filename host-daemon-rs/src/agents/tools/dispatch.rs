@@ -6,8 +6,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::registry::{
-    CALL_STATUS, END_CALL, END_VOICE_CALL, NOTIFY_USER, PUBLISH_VISUAL, REQUEST_CALL, STEER_CALL,
-    TAKE_PHOTO, definitions,
+    CALL_STATUS, COMPACT_CONTEXT, END_CALL, END_VOICE_CALL, NOTIFY_USER, PUBLISH_VISUAL,
+    REQUEST_CALL, STEER_CALL, TAKE_PHOTO, definitions,
 };
 use crate::gateway::Gateway;
 use crate::gateway::calls::RequestCall;
@@ -90,6 +90,7 @@ impl ToolOutcome {
 /// the journal read the same value, so neither re-parses the raw JSON.
 #[derive(Debug, PartialEq)]
 enum ToolCall {
+    CompactContext,
     PublishVisual(crate::storage::visuals::PublishVisual),
     TakePhoto(crate::gateway::device_tools::PhotoArguments),
     RequestCall(RequestCall),
@@ -147,6 +148,10 @@ impl ToolCall {
         const STEER: &str = "non-empty \"callId\" and \"message\" strings";
         const NOTIFY: &str = "non-empty \"title\" and \"body\" strings";
         match tool {
+            COMPACT_CONTEXT => {
+                decode_arguments::<NoArguments>(tool, arguments, "no arguments")?;
+                Ok(ToolCall::CompactContext)
+            }
             PUBLISH_VISUAL => {
                 let visual: crate::storage::visuals::PublishVisual = decode_arguments(
                     tool,
@@ -218,7 +223,7 @@ impl ToolCall {
             ToolCall::CallStatus { call_id } | ToolCall::EndCall { call_id } => {
                 json!({"callId": call_id})
             }
-            ToolCall::EndVoiceCall => json!({}),
+            ToolCall::CompactContext | ToolCall::EndVoiceCall => json!({}),
             ToolCall::SteerCall { call_id, message } => {
                 json!({"callId": call_id, "messageBytes": message.len()})
             }
@@ -330,6 +335,7 @@ impl ToolCall {
 
     async fn run(self, gateway: &Arc<Gateway>, caller: &Caller) -> ToolOutcome {
         match self {
+            ToolCall::CompactContext => gateway.request_context_compaction(caller).await,
             ToolCall::PublishVisual(visual) => match visual.publish().await {
                 Ok(published) => Self::previewed(published, gateway, caller).await,
                 Err(error) => ToolOutcome::error(format!("Could not publish visual: {error}"))
@@ -458,6 +464,7 @@ mod tests {
             (STEER_CALL, json!({"callId": "c1", "message": " "})),
             (END_VOICE_CALL, json!({"callId": "c1"})),
             (END_VOICE_CALL, Value::Null),
+            (COMPACT_CONTEXT, json!({"threadId":"other"})),
         ] {
             let error = decode(tool, arguments.clone()).unwrap_err();
             assert!(error.starts_with(tool), "{tool} {arguments}: {error}");
