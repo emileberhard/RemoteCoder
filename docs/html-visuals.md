@@ -42,15 +42,16 @@ the cover, which closes back into the caption. The page fills the screen on
 the themed background with the transcript's 16-point margin, lands on the
 card's still when that raster matches its width and fades to the live page,
 and scrolls under floating glass controls: Close at the leading edge and Point,
-Share and, with more than one version or unverified newest history, a version
-menu at the trailing edge. The title is only the accessibility title. A floating composer
-on the same draft, without settings or Voice Mode, sits at the bottom; its
-sheets, camera and alerts present over the cover. The viewer stays open after
-a send and follows the newest version. Tap Close, or drag down while the page
-is at its top, to dismiss it. The chat counts as not visible while the cover
-is up. Mac uses the chat inspector beside its existing composer. The
-viewer follows the latest version unless the user selects an earlier one. Point
-adds numbered draft attachments with a label and CSS selector. A pin references
+Share and, with more than one version, a version menu at the trailing edge.
+The title is only the accessibility title. A floating composer on the same
+draft, without settings or Voice Mode, sits at the bottom; its sheets, camera
+and alerts present over the cover. The viewer stays open after a send. The
+viewer shows what was chosen: on Latest it follows new versions, and an
+earlier version stays shown until the version menu says otherwise. Tap Close,
+or drag down while the page is at its top, to dismiss it. The chat counts as
+not visible while the cover is up. Mac uses the chat inspector beside its
+existing composer. Point adds numbered draft attachments with a label and CSS
+selector. A pin references
 the version it was dropped on. Pinning on another version replaces that visual's
 older pins. A new publication leaves the existing pins on the draft. A row's
 error control can send a fix request with script error context. Share exports

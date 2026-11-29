@@ -53,7 +53,7 @@ struct VisualViewerCover: View {
                 .accessibilityIdentifier("visual-viewer-close")
         }
         ToolbarItemGroup(placement: .appTrailing) {
-            if visual.versions.count > 1 || !screen.visuals.coversNewestHistory {
+            if visual.versions.count > 1 {
                 AppMenu(trigger: .toolbarItem) {
                     Picker("Version", selection: Binding(get: { presented.pinnedVersion },
                                                          set: { screen.viewer.show(version: $0) })) {
@@ -79,11 +79,6 @@ struct VisualViewerCover: View {
         }
     }
 
-    private func followLatest(after sent: Bool) -> Bool {
-        if sent { screen.viewer.show(version: nil) }
-        return sent
-    }
-
     @ViewBuilder private var composerBar: some View {
         if screen.acceptsConversationInput {
             ChatComposerView(
@@ -97,8 +92,8 @@ struct VisualViewerCover: View {
                 onOpenPendingQuestion: composer.onOpenPendingQuestion,
                 modelOptions: composer.modelOptions,
                 onSelectModel: composer.onSelectModel,
-                onSend: { await followLatest(after: composer.onSend($0)) },
-                onQueue: { await followLatest(after: composer.onQueue($0)) },
+                onSend: composer.onSend,
+                onQueue: composer.onQueue,
                 fileImportRequest: 0
             )
             .padding(.horizontal, 12)
