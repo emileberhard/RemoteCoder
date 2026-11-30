@@ -653,10 +653,11 @@ entrypoint linked above.
   of user text, local submissions and ordinary turn starts. The wire key and
   provider envelope contract live in `docs/system-architecture.md`, *Steer and
   fork context notes*. Do not add viewport or reveal tracking for this capture.
-- A steer appears once. Both providers take it only after the running tool
-  batch finishes, and the only proof is a canonical `userMessage` that names
-  the send in `clientId` or `mergedClientIds`; a `turn/steer` response means only that the gateway
-  handed it over. Until then the local row is not an action-group boundary: it
+- A steer appears once. A canonical `userMessage` names the send in
+  `clientId` or `mergedClientIds`. A `turn/steer` response means that the
+  gateway handed it to the active provider. Codex and Claude attach it after
+  the running tool batch. Antigravity sends a concurrent ACP prompt to the
+  active native session. Until then the local row is not an action-group boundary: it
   renders after the turn's live group, so running work stays in that group,
   and reads "Steer pending" (active turn), "Not sent" (rejected) or
   "Unconfirmed" (uncertain, or the turn ended first). The canonical item makes
@@ -1327,8 +1328,8 @@ entrypoint linked above.
   and lists `antigravity/thread/list` only while `daemon/ready` advertises
   `capabilities.antigravity`. Sends use the standard attachment, pin and visual
   context path. Opened turns replay from gateway history as Claude's do.
-  Composer Send remains blocked while an Antigravity turn runs. The Neon
-  row ignores Codex model and effort visibility; `ModelPickerPreferences`
+  Composer Send steers the matching active turn through `turn/steer`, including
+  when the conversation belongs to a job. The Neon row ignores Codex model and effort visibility; `ModelPickerPreferences`
   configures Codex and Claude only. Its id `antigravity/gemini-4-neon` stays
   distinct from a routed Claude row of the same Google model, `pickerTitle`
   names it `Gemini 4 Neon · Antigravity`, and

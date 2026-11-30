@@ -1444,6 +1444,9 @@ steers into an already running turn joins that turn's routing.
     turns in the host-default runtime before ingress opens. Retired-daemon
     adoption first transfers exact captured work into that same default journal;
     no enrollment daemon remains to reattach.
+  - **Antigravity:** the provider saves the exact accepted turn and native
+    session in its conversation store. The replacement continues it after the
+    listener opens, as described in *Antigravity provider*.
   - Launchd's 60 s stop deadline is the outer ceiling.
   - While shutting down, the gateway sends no completion push for an
     `interrupted` turn, because the replacement resumes it. A dynamic-tool or
@@ -2172,16 +2175,20 @@ carries a pinned `agy`; other hosts leave the variable unset.
 - **Stop is per thread.** `turn/interrupt` sends `session/cancel` for that
   thread's session; a process that has not ended 10 s later is shut down.
   Other threads keep running.
-- **Planned restarts interrupt without recovery.** This is the approved
-  exception to automatic exact turn recovery. SIGTERM stops every running
-  Antigravity turn through the same stop path and saves it as interrupted,
-  with its thread and turn ids and native session unchanged. Nothing resumes
-  or replays it, including a turn a planned restart catches mid-reply: ACP v1
-  cannot reattach a running prompt, and sending it again would duplicate the
-  prompt to Google. The user's next message continues the same native
-  session. `antigravity-acceptance.mjs` proves the ids, status and context
-  survive and that no turn starts by itself. A delegated job caught this way
-  ends stopped; Continue resumes its session.
+- **Planned restarts continue the exact turn.** SIGTERM closes admission,
+  cancels the running native prompt and saves the same RemoteCoder thread and
+  turn with its native session. The gateway requires evidence that ACP
+  produced activity for the prompt. After ingress opens, the replacement
+  calls `session/resume` with that exact native id and sends a hidden recovery
+  notice as part of the existing RemoteCoder turn. The original prompt is never
+  resent. The notice tells Gemini to inspect native history and the current
+  workspace before acting, skip finished effects and leave uncertain effects
+  alone. If the gateway cannot prove the binding or reopen the session, the
+  turn remains interrupted with the reason. An explicit Stop takes precedence.
+- **Steer the active turn.** `turn/steer` checks the exact turn id before
+  submitting another `session/prompt` to its ACP worker. User messages keep
+  their client id and appear in that turn's transcript. The gateway waits for
+  the active prompt and its steers to settle before ending the turn.
 - **Delegated jobs.** `spawn_agent antigravity gemini-4-neon` runs on the host
   whose gateway has the provider; any other host refuses before storing the job
   and names `--host`. Each job owns one `antigravity_<uuid>` thread derived from
@@ -2197,11 +2204,15 @@ carries a pinned `agy`; other hosts leave the variable unset.
   active-turn cap and a closing gateway retry on the job driver's backoff; a
   full store or conversation, a storage failure, invalid input or an
   unavailable Neon ends the job failed. A launcher forwards these jobs only to
-  peers advertising `agent.jobs.antigravity.v1`. Stop cancels the job's turn. Steering returns `deliveryState: failed`,
-  and native adoption and `agent/messages` refuse these threads. Apps without
-  the opt-in header see the job's row with `openConversation: false`.
-- **No completion push in v1.** Antigravity turns notify connected opted-in
-  clients only and send no APNs completion push.
+  peers advertising `agent.jobs.antigravity.v1`. Stop cancels the job's turn.
+  The job keeps its execution binding across a planned restart. Its open chat
+  uses the same composer steering as any other Antigravity thread. Job Message
+  steers the exact running job turn and records its delivery identity in the
+  transcript, where retries can find it. Apps without the opt-in header see the job's row with
+  `openConversation: false`.
+- **Completion push.** Gemini completions use the shared APNs payload and
+  the same active-call, mute and delegated-child gates as Codex and Claude.
+  A captured turn sends no completion push during planned shutdown.
 - **Bounded history, admitted up front.** Each thread is one JSON record in
   `<state>/antigravity/threads`, written with `private_state::replace` and read
   with `private_state::read_bounded`. Limits: 10,000 threads, 1 GiB in total,
@@ -2216,7 +2227,7 @@ carries a pinned `agy`; other hosts leave the variable unset.
   written; a save that does not grow the store is always accepted. A reply that reaches
   1 MiB cancels the turn and keeps its first MiB as a failed turn. An ending
   that cannot be saved is reported as failed with that reason. Opening the
-  store settles any unfinished turn as interrupted.
+  store settles unfinished turns without a planned restart marker as interrupted.
 - **Discovery.** At start the provider reads the Neon model configuration and
   plan tier from a discovery session whose id it keeps in
   `<state>/antigravity/discovery-session` and resumes on later starts; it

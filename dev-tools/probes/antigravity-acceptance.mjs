@@ -234,7 +234,7 @@ try {
     record("stopped-command", { exactSleepExited: true, bearerValuesInArgv: bearerMatches });
     assert.equal(bearerMatches, 0);
 
-    const thread = ok(await client.rpc("thread/start", { provider: "antigravity", model: row.id, cwd: lab.root })).thread.id;
+    const thread = ok(await client.rpc("thread/start", { provider: "antigravity", model: row.id, cwd: workspace })).thread.id;
     const first = await turn(client, thread, "Reply with exactly one lowercase word: pong");
     const firstDone = await client.until(completion(thread, first));
     const firstReply = reply(client.frames, thread, first);
@@ -278,21 +278,71 @@ try {
     assert.equal(read.turns.find(entry => entry.id === long)?.status, "interrupted");
     for (const item of live) assert(persistedFirst.items.some(saved => saved.id === item.id), "a live item id changed");
 
-    const busy = await turn(second, thread, "Count from 1 to 300 in words, one number per line, with no other text.");
-    await second.until(frame => frame.method === "item/agentMessage/delta" && frame.params?.turnId === busy);
+    const steerMarker = randomBytes(8).toString("hex");
+    const running = await turn(second, thread,
+        "Run exactly `/bin/sleep 15` using your command tool, then reply ORIGINAL.");
+    await second.until(frame => frame.method === "item/started" && frame.params?.turnId === running
+        && frame.params.item.type === "commandExecution" && frame.params.item.command.includes("sleep 15"));
+    const steerId = randomUUID();
+    const steered = ok(await second.rpc("turn/steer", { threadId: thread, expectedTurnId: running,
+        clientUserMessageId: steerId, input: [{ type: "text",
+            text: `Change only your final answer. Reply exactly ${steerMarker} and no other text.`, text_elements: [] }] }));
+    assert.equal(steered.turnId, running);
+    const steeredDone = await second.until(completion(thread, running));
+    assert.equal(steeredDone.params.turn.status, "completed", steeredDone.params.turn.error?.message);
+    assert(reply(second.frames, thread, running).includes(steerMarker));
+    const steeredThread = ok(await second.rpc("thread/read", { threadId: thread, includeTurns: true })).thread;
+    const canonicalSteer = steeredThread.turns.flatMap(entry => entry.items
+        .filter(item => item.clientId === steerId).map(() => entry.id));
+    assert.deepEqual(canonicalSteer, [running]);
+    record("mid-turn-steer", { sameTurn: true, oneCanonicalUserItem: true, steeredReply: true });
+
+    const completionAlerts = turnId => alerts.flatMap(alert => {
+        const payload = JSON.parse(alert.custom_data?.["remoteCoder.taskCompletionPayload"] ?? "null");
+        return payload?.eventID === `${thread}:${turnId}` ? [{ alert, payload }] : [];
+    });
+    const push = await lab.waitFor(() => completionAlerts(running)[0], 15);
+    assert.equal(push.alert.title, "Gemini finished");
+    assert.equal(push.payload.sessionID, thread);
+    assert.equal(push.payload.source, "antigravity");
+    assert.equal(push.payload.outcome, "success");
+    record("completion-push", { transport: "loopback broker", matchedTurnEvent: true,
+        source: push.payload.source, outcome: push.payload.outcome });
+
+    const busy = await turn(second, thread,
+        "This is a restart test. First use the command tool to run exactly `printf 'once\n' >> restart-effect.txt`. After it succeeds, use a separate command tool call to run `/bin/sleep 30`. After that, reply with the single word you used to answer my first message in this conversation. The append must only happen once.");
+    await second.until(frame => frame.method === "item/started" && frame.params?.turnId === busy
+        && frame.params.item.type === "commandExecution" && frame.params.item.command.includes("sleep 30"));
+    const effect = join(workspace, "restart-effect.txt");
+    assert.equal(await readFile(effect, "utf8"), "once\n");
     const beforeRestart = ok(await second.rpc("thread/read", { threadId: thread, includeTurns: true })).thread.turns.map(entry => entry.id);
+    const savedThread = lab.path(`.remote-coder/antigravity/threads/${thread}.json`);
+    const nativeSession = (await Bun.file(savedThread).json()).sessionId;
+    assert(nativeSession, "the running turn had no saved native session");
     await lab.stop();
+    const captured = (await Bun.file(savedThread).json()).turns.at(-1);
+    assert.equal(captured.id, busy);
+    assert.equal(captured.restart?.sessionId, nativeSession, captured.error);
+    assert.equal(completionAlerts(busy).length, 0, "capture sent a terminal alert");
     await lab.start();
     const restarted = await connect(lab, opted);
-    const afterRestart = ok(await restarted.rpc("thread/read", { threadId: thread, includeTurns: true })).thread;
-    const caught = afterRestart.turns.find(entry => entry.id === busy);
-    await Bun.sleep(5000);
-    const resumed = restarted.frames.filter(frame => frame.method === "turn/started" && frame.params?.threadId === thread);
-    record("restart-while-busy", { sameTurnIds: JSON.stringify(afterRestart.turns.map(entry => entry.id)) === JSON.stringify(beforeRestart),
-        status: caught?.status, error: caught?.error?.message, turnsStartedAfterRestart: resumed.length, agyProcesses: agyProcesses() });
+    const afterRestart = await lab.waitFor(async () => {
+        const current = ok(await restarted.rpc("thread/read", { threadId: thread, includeTurns: true })).thread;
+        return current.turns.at(-1)?.status !== "inProgress" ? current : null;
+    }, 100);
+    const caught = afterRestart.turns.at(-1);
     assert.deepEqual(afterRestart.turns.map(entry => entry.id), beforeRestart);
-    assert.equal(caught?.status, "interrupted");
-    assert.equal(resumed.length, 0);
+    assert.equal(caught.id, busy);
+    assert.equal(caught.status, "completed", caught.error?.message);
+    assert.equal((await Bun.file(savedThread).json()).sessionId, nativeSession);
+    assert.equal(caught.items.filter(item => item.type === "userMessage").length, 1);
+    assert.equal(await readFile(effect, "utf8"), "once\n");
+    assert.match(caught.items.filter(item => item.type === "agentMessage").at(-1)?.text ?? "", /pong/i);
+    await lab.waitFor(() => completionAlerts(busy)[0], 15);
+    assert.equal(completionAlerts(busy).length, 1);
+    record("restart-while-busy", { sameThreadAndTurnIds: true, sameNativeSession: true,
+        status: caught.status, originalInputAppearsOnce: true, commandEffectAppearsOnce: true,
+        priorContextRecalled: true, completionPushes: 1 });
     const recalled = await turn(restarted, thread, "Which single word did you reply with to my first message? Answer with that word only.");
     const recalledDone = await restarted.until(completion(thread, recalled));
     const recalledReply = reply(restarted.frames, thread, recalled);

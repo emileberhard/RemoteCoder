@@ -460,18 +460,17 @@ These hold across the app and the gateway. Each is detailed in the area files.
   socket-probe failures never restart the gateway. A failing Claude preflight
   never changes the top-level `status` or removes `codexPid`, which installs
   gate on through the authenticated `/health` contract.
-- **Turns have no wall-clock cap** in either provider. A turn ends when the
+- **Turns have no wall-clock cap** in any provider. A turn ends when the
   agent ends it, the process dies or the user interrupts.
 - **Planned restarts interrupt and resume exact work.** A gateway SIGTERM
   (deploy, installer handoff, `just gateway-restart`) interrupts active turns at
   once, and the replacement resumes each exact Codex turn in the host-default
-  runtime and each Claude thread in the host-default profile. Retiring a legacy
-  enrollment transfers its exact interrupted work into the default recovery
-  journal before committing adoption. Nothing waits for a turn to finish, and
-  nothing substitutes a new thread or guesses an identity. Antigravity is the
-  approved exception: a planned restart leaves its turns interrupted, with the
-  same ids and native session, for the user's next message
-  (`host-daemon-rs/AGENTS.md`, *Antigravity provider*).
+  runtime, each Claude thread in the host-default profile and each Antigravity
+  turn with a proven native session. Claude and Antigravity use a gateway-owned
+  continuation. Retiring a legacy enrollment transfers its exact interrupted work
+  into the default recovery journal before committing adoption. Nothing waits
+  for a turn to finish or substitutes a new thread or session. A turn whose
+  identity cannot be proven remains interrupted with a reason.
 - **Provider credentials stay on the hosts.** Never log or commit the gateway bearer or any
   token. The router owns provider credentials. Native dictation may hold one
   dictation-only router key per host, delivered by its own authorized gateway

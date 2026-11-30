@@ -154,9 +154,11 @@ starts an isolated gateway with Claude off and `RC_ANTIGRAVITY_BIN` set, using
 the OS account's own `agy` sign-in; it never copies or switches a Google
 account. It runs real Gemini 4 Neon turns: the offered row and status, a
 streamed reply, a reconnect during a turn followed by Stop, a second client
-reading the same ids, a planned restart that catches a busy turn (same turn
-ids, the busy turn interrupted, no turn starting by itself) and native context
-after it, the leading-slash refusal, workspace file reads and edits, shell
+reading the same ids, a mid-turn steer with one canonical item, and a
+completion alert received by a loopback broker. A SIGTERM during a command
+must resume the same thread, turn and native session, retain prior context,
+and leave a completed append with exactly one effect. It also checks the
+leading-slash refusal, workspace file reads and edits, shell
 output and a RemoteCoder MCP call, and an old client that sees no Antigravity rows, threads or
 replay and still starts a Codex thread. Each step prints identities and
 statuses only. Run it only where `agy` is installed and signed in; a host

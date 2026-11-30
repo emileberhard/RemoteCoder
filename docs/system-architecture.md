@@ -662,6 +662,22 @@ details.
 Provider routing is explicit from the thread id or a new thread's provider
 field; gateway-only RPCs remain Codex-independent.
 
+### Antigravity turn continuity
+
+The Antigravity store owns the planned restart marker for the exact RemoteCoder
+turn and native session. SIGTERM cancels the prompt and captures the running
+turn once ACP has shown evidence of execution. A replacement opens only that
+native session with `session/resume`. A hidden continuation asks Gemini to
+inspect prior tool results and workspace state, finish remaining work and leave
+uncertain side effects alone. The gateway keeps the same turn id and transcript.
+An unproven or refused resume leaves an interrupted turn with a reason. An
+explicit job Stop takes precedence over recovery.
+
+Gemini turns use the shared completion alert queue and payload. The ownership,
+mute and active-call gates apply to the same conversation id. Child jobs
+deliver completion through their parent route. A planned handoff itself sends
+no completion alert.
+
 ### Steer and fork context notes
 
 These notes add facts the model cannot observe; they contain no instructions and
@@ -677,8 +693,9 @@ or evidence of attention; it does not track reveal animations or scroll geometry
 The shared Swift/Rust wire key is `remote_coder_steer_context`: one `application`
 entry in `turn/steer.additionalContext`, alongside the existing interaction-mode
 entry. Codex owns its developer-message projection and changed-value handling.
-Claude reads only this key; interaction-mode context remains Codex-only. Voice
-steers originate in gateway handoffs and carry no app screen note.
+Claude reads only this key. Antigravity uses the standard app-context envelope
+for the steer, then sends a concurrent `session/prompt` on the active ACP worker.
+Voice steers originate in gateway handoffs and carry no app screen note.
 
 The gateway owns fork context and builds the same wording for both providers,
 using the source's name, otherwise preview, and cwd. A fork that ends inside a turn
