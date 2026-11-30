@@ -8,6 +8,7 @@ struct AccountsOverviewView: View {
     @State private var renaming: Rename?
     @State private var nameDraft = ""
     @State private var gemini: [GeminiHostStatus] = []
+    @State private var geminiRead = 0
     private var names: AccountNameStore { workspace.accountDirectory.names }
     private var router: RouterAccountDirectory { workspace.accountDirectory.router }
 
@@ -141,7 +142,10 @@ struct AccountsOverviewView: View {
     private func refresh() async {
         let directory = workspace.accountDirectory
         async let accounts: Void = directory.refresh(interactive: true)
-        gemini = await GeminiHostStatus.read(workspace.models, known: Set(gemini.map(\.hostID)))
+        geminiRead += 1
+        let read = geminiRead
+        let rows = await GeminiHostStatus.read(workspace.models, known: Set(gemini.map(\.hostID)))
+        if read == geminiRead { gemini = rows }
         await accounts
     }
 }

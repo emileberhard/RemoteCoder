@@ -53,10 +53,12 @@ a primary/secondary assumption.
 Antigravity has no ring. Accounts lists each host whose gateway reports it
 enabled through `antigravity/status`, with the Google plan tier but never the
 account. One line names an account problem: a setup failure with its reason,
-the model missing from the account, or not checked yet. When the read cannot
-reach a host that serves Antigravity, or one Accounts already showed, the
-row stays and reads as unreachable; a gateway that answers with an error
-does not serve Antigravity to this app, so its row goes. "Quota not
+the model missing from the account, or not checked yet. A host that serves
+Antigravity, or one Accounts already showed, keeps its row until its gateway
+reports Antigravity disabled or rejects `antigravity/status` as unsupported. A
+failed read shows as unreachable when no answer arrived and as unreadable when
+the gateway answered with an error or a malformed status. Only the latest
+refresh publishes. "Quota not
 reported" stays constant because ACP reports no quota, and the app never
 estimates one. The read runs when Accounts opens or refreshes, with no poller.
 A chat's context use reaches the existing indicator from ACP `usage_update`.

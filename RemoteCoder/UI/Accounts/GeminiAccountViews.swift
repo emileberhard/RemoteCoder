@@ -4,6 +4,7 @@ struct GeminiHostStatus: Identifiable, Equatable {
     enum Reading: Equatable {
         case reported(AntigravityStatus)
         case unreachable
+        case unreadable
     }
 
     let hostID: UUID
@@ -24,12 +25,12 @@ struct GeminiHostStatus: Identifiable, Equatable {
                         let status = try await client.antigravityStatus()
                         guard status.enabled else { return nil }
                         reading = .reported(status)
-                    } catch GatewayClient.ClientError.serverError {
+                    } catch GatewayClient.ClientError.serverError(_, let code?) where code == -32601 || code == -32600 {
                         return nil
                     } catch {
                         let serves = await client.servesAntigravity
                         guard wasShown || serves else { return nil }
-                        reading = .unreachable
+                        reading = Self.reading(after: error)
                     }
                     return GeminiHostStatus(hostID: hostID, hostName: hostName, reading: reading)
                 }
@@ -37,6 +38,15 @@ struct GeminiHostStatus: Identifiable, Equatable {
             var rows: [GeminiHostStatus] = []
             for await row in group { if let row { rows.append(row) } }
             return rows.sorted { $0.hostName.localizedStandardCompare($1.hostName) == .orderedAscending }
+        }
+    }
+
+    private static func reading(after error: any Error) -> Reading {
+        switch error {
+        case is DecodingError, is GatewayRPCFailure: .unreadable
+        case GatewayClient.ClientError.serverError, GatewayClient.ClientError.invalidMessage,
+             GatewayClient.ClientError.invalidResponse: .unreadable
+        default: .unreachable
         }
     }
 }
@@ -66,7 +76,12 @@ struct GeminiAccountRow: View {
     }
 
     private var problem: String? {
-        guard case .reported(let status) = row.reading else { return "Couldn't reach this host" }
+        let status: AntigravityStatus
+        switch row.reading {
+        case .reported(let reported): status = reported
+        case .unreachable: return "Couldn't reach this host"
+        case .unreadable: return "Couldn't read this host's status"
+        }
         switch (status.health, status.modelAvailable) {
         case (.ready, true): return nil
         case (.ready, false): return "Model unavailable on this account"
