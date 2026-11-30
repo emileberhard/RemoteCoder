@@ -62,8 +62,16 @@ fn stat(pid: i32) -> Result<Option<Stat>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).context("reading process stat"),
     };
+    read_stat(pid, file)
+}
+
+fn read_stat(pid: i32, file: std::fs::File) -> Result<Option<Stat>> {
     let mut bytes = Vec::new();
-    file.take(4097).read_to_end(&mut bytes)?;
+    match file.take(4097).read_to_end(&mut bytes) {
+        Ok(_) => {}
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(None),
+        Err(error) => return Err(error).context("reading process stat"),
+    }
     ensure!(bytes.len() <= 4096, "process stat exceeds its bound");
     parse_stat(pid, &bytes)
 }
@@ -267,5 +275,22 @@ mod tests {
         assert_eq!(Some(identity), identify_instance(identity.pid).unwrap());
         assert!(matches!(identity.birth, ProcessBirth::Linux { .. }));
         drop(client);
+    }
+
+    #[test]
+    fn an_open_stat_file_reports_a_reaped_process_as_missing() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .expect("sleep");
+        let pid = i32::try_from(child.id()).expect("pid");
+        let file = std::fs::File::open(format!("/proc/{pid}/stat"));
+        child.kill().expect("kill sleep");
+        child.wait().expect("reap sleep");
+        assert!(
+            read_stat(pid, file.expect("open stat while child was running"))
+                .unwrap()
+                .is_none()
+        );
     }
 }
