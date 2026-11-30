@@ -2206,7 +2206,7 @@ carries a pinned `agy`; other hosts leave the variable unset.
   `<state>/antigravity/threads`, written with `private_state::replace` and read
   with `private_state::read_bounded`. Limits: 10,000 threads, 1 GiB in total,
   16 MiB per record, 256 KiB per prompt, 1 MiB per reply, 64 KiB of thoughts
-  and 384 steps per turn, 1 KiB per title and 4 KiB per working directory.
+  and 512 steps per turn, 1 KiB per title and 4 KiB per working directory.
   Admission reserves encoded step bounds. At the record limit it sheds older
   arguments, outputs and diffs while retaining turns, step ids and media or
   visual references. If the record still cannot fit, admission refuses it

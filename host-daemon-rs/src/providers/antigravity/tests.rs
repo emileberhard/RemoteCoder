@@ -1170,6 +1170,12 @@ async fn thoughts_and_steps_stay_within_their_caps_and_live_matches_saved() {
     harness.turn(&second, "many_tools").await;
     let events = harness.until_completed().await;
     let live = live_items(&events);
+    assert_eq!(
+        live.iter()
+            .filter(|item| item["type"] == "webSearch")
+            .count(),
+        200
+    );
     assert!(live.len() <= super::store::MAX_STEPS);
     let reply: String = live
         .iter()

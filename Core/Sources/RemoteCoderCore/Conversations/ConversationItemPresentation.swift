@@ -246,6 +246,7 @@ enum ConversationItemPresentation {
 
         case .webSearch(let id, let query, let action):
             let subtitle = clamp(query, limit: 140)
+            let failed = action?.objectValue?["status"]?.stringValue == "failed"
             var details: [JobTimelineEventDetail] = []
             if let action {
                 details.append(detail("action", webSearchActionDescription(action), limit: 800))
@@ -259,8 +260,8 @@ enum ConversationItemPresentation {
             return JobTimelineEvent(
                 id: "\(jobID)-\(id)",
                 sequence: sequence,
-                kind: completed ? .toolResult : .toolCall,
-                title: "Web search",
+                kind: failed ? .toolError : (completed ? .toolResult : .toolCall),
+                title: failed ? "Web search failed" : "Web search",
                 subtitle: subtitle,
                 timestamp: timestamp,
                 details: details
