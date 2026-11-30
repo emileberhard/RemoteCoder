@@ -341,6 +341,7 @@ final class GatewayEventPump {
                 // Subscribe before connecting/replaying so incoming frames are not lost.
                 let afterSequence = await target.value?.takeReplayAfter()
                 if !keptConnection {
+                    adoptedReady = nil
                     await target.value?.report(afterSequence == nil ? .connecting : .reconnecting, generation: generation)
                 }
                 keptConnection = false
