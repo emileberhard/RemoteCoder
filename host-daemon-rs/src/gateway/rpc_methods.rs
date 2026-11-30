@@ -1955,6 +1955,26 @@ fn leaves_nothing_to_unarchive(error: &anyhow::Error) -> bool {
     })
 }
 
+pub(super) fn withhold_antigravity_conversations(mut page: Value, client_opted_in: bool) -> Value {
+    if client_opted_in {
+        return page;
+    }
+    for agent in page
+        .get_mut("agents")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if agent["threadId"]
+            .as_str()
+            .is_some_and(crate::providers::antigravity::is_antigravity_thread_id)
+        {
+            agent["capabilities"]["openConversation"] = Value::Bool(false);
+        }
+    }
+    page
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2155,24 +2175,4 @@ for line in sys.stdin:
         assert_eq!(response["thread"]["preview"], "Header fixture");
         assert_eq!(response["thread"]["model"], Value::Null);
     }
-}
-
-pub(super) fn withhold_antigravity_conversations(mut page: Value, client_opted_in: bool) -> Value {
-    if client_opted_in {
-        return page;
-    }
-    for agent in page
-        .get_mut("agents")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        if agent["threadId"]
-            .as_str()
-            .is_some_and(crate::providers::antigravity::is_antigravity_thread_id)
-        {
-            agent["capabilities"]["openConversation"] = Value::Bool(false);
-        }
-    }
-    page
 }
