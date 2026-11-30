@@ -187,6 +187,31 @@ async fn a_job_runs_once_in_its_own_text_only_conversation_and_returns_the_reply
         json!([{"type": "text", "text": "Reply with exactly: pong"}])
     );
 
+    host.gateway
+        .validate_dispatch(
+            "agent/jobs/items",
+            json!({"params": {"jobId": id}}).as_object().unwrap(),
+        )
+        .await
+        .unwrap();
+    let page = host
+        .gateway
+        .agent_jobs_rpc("agent/jobs/items", json!({"jobId": id}))
+        .await
+        .unwrap();
+    let items = page["data"].as_array().unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|entry| entry["item"]["type"] == "userMessage")
+    );
+    assert!(
+        items
+            .iter()
+            .any(|entry| entry["item"]["type"] == "agentMessage" && entry["item"]["text"] == "pong"),
+        "the job's items page lacks the reply: {page}"
+    );
+
     let again = host
         .provider()
         .dispatch_job(&thread, &binding.input_id, "Reply with exactly: pong", None)

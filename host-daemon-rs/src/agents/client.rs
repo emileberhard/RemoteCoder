@@ -815,25 +815,37 @@ async fn items(endpoint: &Endpoint, target: &str) -> Result<Value> {
     let ProviderHome::Known { .. } = &conversation.provider_home else {
         bail!("Job's provider home is unknown");
     };
-    let header: Value = rpc(
-        endpoint,
-        "thread/read",
-        json!({"threadId":conversation.thread_id,"includeTurns":false}),
-    )
-    .await?;
-    ensure!(
-        header["thread"]["id"] == conversation.thread_id,
-        "Gateway returned a different conversation"
-    );
-    ensure!(
-        conversation_from_header(&header["thread"])? == conversation,
-        "Conversation belongs to a different provider home"
-    );
+    let owner_paged = conversation.provider == Provider::Antigravity;
+    if !owner_paged {
+        let header: Value = rpc(
+            endpoint,
+            "thread/read",
+            json!({"threadId":conversation.thread_id,"includeTurns":false}),
+        )
+        .await?;
+        ensure!(
+            header["thread"]["id"] == conversation.thread_id,
+            "Gateway returned a different conversation"
+        );
+        ensure!(
+            conversation_from_header(&header["thread"])? == conversation,
+            "Conversation belongs to a different provider home"
+        );
+    }
     let mut output = Vec::new();
     let mut bytes = 0;
     let mut cursor = Value::Null;
     for _ in 0..MAX_INVENTORY_PAGES {
-        let page: Value = rpc(endpoint, "thread/items/list", json!({"threadId":conversation.thread_id,"limit":100,"sortDirection":"asc","cursor":cursor})).await?;
+        let page: Value = if owner_paged {
+            rpc(
+                endpoint,
+                "agent/jobs/items",
+                json!({"jobId":view.job.job_id,"cursor":cursor}),
+            )
+            .await?
+        } else {
+            rpc(endpoint, "thread/items/list", json!({"threadId":conversation.thread_id,"limit":100,"sortDirection":"asc","cursor":cursor})).await?
+        };
         for entry in page["data"]
             .as_array()
             .context("Provider returned no item page")?

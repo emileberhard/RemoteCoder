@@ -204,6 +204,7 @@ impl Gateway {
                     method,
                     "agent/jobs/message"
                         | "agent/jobs/read"
+                        | "agent/jobs/items"
                         | "agent/jobs/list"
                         | "agent/jobs/stop"
                         | "agent/parent/set"

@@ -335,7 +335,7 @@ impl Gateway {
                 };
                 self.native_conversation_operation(operation, caller).await
             }
-            "agent/jobs/read" | "agent/jobs/list" | "agent/jobs/message" => {
+            "agent/jobs/read" | "agent/jobs/items" | "agent/jobs/list" | "agent/jobs/message" => {
                 let request: ForwardParams = decode(params)?;
                 validate_authority(&request.caller_authority)?;
                 let caller = Caller::Forwarded {

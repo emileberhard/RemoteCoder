@@ -155,6 +155,30 @@ impl Gateway {
                 let request: ReadParams = decode(params)?;
                 Ok(json!(self.jobs.read(&request.job_id).await?))
             }
+            "agent/jobs/items" => {
+                let request: ItemsParams = decode(params)?;
+                let view = self.jobs.read(&request.job_id).await?;
+                let Some(crate::agents::jobs::model::ConversationBinding::Known { conversation }) =
+                    view.agent.map(|agent| agent.conversation)
+                else {
+                    return Err(RpcError::new(
+                        RpcCode::InvalidRequest,
+                        "Job has no proven provider conversation",
+                    ));
+                };
+                if self.agent_conversation(&conversation.thread_id)? != conversation {
+                    return Err(RpcError::new(
+                        RpcCode::InvalidRequest,
+                        "Job's conversation belongs to another provider home",
+                    ));
+                }
+                Ok(self
+                    .cluster_history_page(
+                        "thread/items/list",
+                        json!({"threadId":conversation.thread_id,"limit":100,"sortDirection":"asc","cursor":request.cursor}),
+                    )
+                    .await?)
+            }
             "agent/jobs/list" => {
                 let request: ListParams = decode(params)?;
                 match &request.selector {

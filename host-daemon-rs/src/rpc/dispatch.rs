@@ -320,6 +320,12 @@ const METHOD_SPECS: &[MethodSpec] = &[
         0
     ),
     spec!(
+        "agent/jobs/items",
+        AgentJobs,
+        Some(RequestLifetime::Query),
+        0
+    ),
+    spec!(
         "agent/messages/read",
         AgentJobs,
         Some(RequestLifetime::Query),
