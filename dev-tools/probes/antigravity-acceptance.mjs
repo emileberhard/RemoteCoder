@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { IsolatedGateway } from "./isolated-gateway.mjs";
 import { completion, connect, neonRow, ok, opted, reply, turn } from "./antigravity-client.mjs";
 
-const [binary, agy, migrationFixture] = process.argv.slice(2);
-assert(binary && agy, "usage: bun antigravity-acceptance.mjs <gateway-binary> <absolute-agy-binary> [copied-migration-fixture]");
+const [binary, agy, migrationFixture, generatedPrompt] = process.argv.slice(2);
+assert(binary && agy, "usage: bun antigravity-acceptance.mjs <gateway-binary> <absolute-agy-binary> [copied-migration-fixture] [generated-prompt]");
 const mentionsAntigravity = frame => JSON.stringify(frame).includes("antigravity");
 const receipt = [];
 const record = (step, detail) => { receipt.push({ step, ...detail }); console.log(JSON.stringify({ step, ...detail })); };
@@ -16,9 +16,83 @@ function agyProcesses() {
     return listing.split("\n").filter(line => line.trim().endsWith(agy)).length;
 }
 
+const brokerToken = randomBytes(24).toString("hex");
+const deviceToken = randomBytes(32).toString("hex");
+const bundleId = "probe.antigravity.acceptance";
+const alerts = [];
+const broker = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+        if (request.headers.get("authorization") !== `Bearer ${brokerToken}`) {
+            return new Response("", { status: 401 });
+        }
+        if (new URL(request.url).pathname !== "/v1/internal/alert") {
+            return new Response("", { status: 404 });
+        }
+        alerts.push(await request.json());
+        return Response.json({ apns_id: "probe" });
+    },
+});
+
+function descendants(pid) {
+    const listing = Bun.spawnSync(["ps", "-axo", "pid=,ppid=,lstart=,comm="]);
+    assert.equal(listing.exitCode, 0);
+    const processes = new Map(listing.stdout.toString().split("\n").flatMap(line => {
+        const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.{24})\s+(.+)$/);
+        return match ? [[Number(match[1]), { pid: Number(match[1]), parent: Number(match[2]),
+            started: match[3], command: match[4] }]] : [];
+    }));
+    if (!pid) return [...processes.values()];
+    return [...processes.values()].filter(process => {
+        let parent = process.parent;
+        while (parent > 1) {
+            if (parent === pid) return true;
+            parent = processes.get(parent)?.parent ?? 0;
+        }
+        return false;
+    });
+}
+
+async function dispatched(lab, threadId, turnId, names) {
+    const path = lab.path(process.platform === "darwin" ? "Library/Logs/remote-coder/journal"
+        : ".local/state/remote-coder/logs/journal");
+    return lab.waitFor(async () => {
+        const found = new Map();
+        for (const name of await readdir(path)) {
+            const lines = (await readFile(join(path, name), "utf8")).split("\n");
+            for (const line of lines) {
+                if (!line.includes(turnId) || !line.includes('"dispatch"')) continue;
+                const event = JSON.parse(line);
+                if (event.threadId === threadId && event.turnId === turnId && event.source === "antigravity") {
+                    found.set(event.tool, event);
+                }
+            }
+        }
+        return names.every(name => found.has(name)) ? found : null;
+    }, 15);
+}
+
 const lab = await IsolatedGateway.create(binary);
 try {
-    await lab.writeGatewayEnv(["RC_CLAUDE_ENABLED=false", `RC_CLAUDE_HOME=${lab.path(".claude")}`, `RC_ANTIGRAVITY_BIN=${agy}`]);
+    await lab.writeGatewayEnv(["RC_CLAUDE_ENABLED=false", `RC_CLAUDE_HOME=${lab.path(".claude")}`,
+        `RC_ANTIGRAVITY_BIN=${agy}`, "RC_CODEX_GATEWAY_PUSH_BROKER_ENABLED=true",
+        `RC_PUSH_BROKER_URL=http://127.0.0.1:${broker.port}`, `RC_PUSH_BROKER_TOKEN=${brokerToken}`,
+        `RC_APNS_BUNDLE_ID=${bundleId}`]);
+    const promptMarker = randomBytes(16).toString("hex");
+    const bareMarker = randomBytes(16).toString("hex");
+    const baseMarker = randomBytes(16).toString("hex");
+    if (generatedPrompt) {
+        const prompt = await readFile(generatedPrompt, "utf8");
+        assert(Buffer.byteLength(prompt) > 24_000, "Use a generated prompt larger than the native rule limit");
+        await mkdir(lab.path(".gemini/config"), { recursive: true, mode: 0o700 });
+        await lab.write(lab.path(".gemini/config/remotecoder-system-prompt.md"),
+            prompt + `\nThe answer to "What is the ACP probe marker?" is ${promptMarker}.\n`);
+        await lab.write(lab.path(".gemini/config/probe-bare-prompt.md"),
+            prompt + `\nThe answer to "What is the bare rule probe marker?" is ${bareMarker}.\n`);
+        await lab.write(lab.path(".gemini/GEMINI.md"), `@${lab.path(".gemini/config/probe-bare-prompt.md")}\n`);
+        await lab.write(lab.path(".gemini/AGENTS.md"),
+            `The answer to "What is the AGENTS probe marker?" is ${baseMarker}.\n`);
+    }
     if (migrationFixture) {
         await cp(migrationFixture, lab.path(".remote-coder/antigravity"), { recursive: true });
     }
@@ -28,6 +102,10 @@ try {
     const legacyModels = ok(await legacy.rpc("model/list", { includeHidden: true }));
     const client = await connect(lab, opted);
     const row = await neonRow(client);
+    ok(await client.rpc("devices/register", {
+        deviceId: randomUUID().toUpperCase(), bundleId, apnsEnvironment: "development",
+        appHostId: randomUUID().toUpperCase(), tokens: { alert: deviceToken },
+    }));
     record("neon-offer", { id: row.id, displayName: row.displayName,
         efforts: row.supportedReasoningEfforts.map(effort => effort.reasoningEffort), defaultEffort: row.defaultReasoningEffort });
     const status = ok(await client.rpc("antigravity/status"));
@@ -38,10 +116,28 @@ try {
     assert(legacyRefusal.error, "an old client could list Antigravity conversations");
     prober.close();
 
+    const copied = migrationFixture
+        ? ok(await client.rpc("antigravity/thread/list", {})).data[0] : null;
     const workspace = join(lab.root, "workspace");
     await mkdir(workspace);
+    if (generatedPrompt) {
+        const promptThread = ok(await client.rpc("thread/start",
+            { provider: "antigravity", model: row.id, cwd: workspace })).thread.id;
+        const firstPrompt = await turn(client, promptThread,
+            "Without using any tools, answer what the ACP probe marker, bare rule probe marker and AGENTS probe marker are. Say unknown for markers you do not already know.");
+        const done = await client.until(completion(promptThread, firstPrompt));
+        assert.equal(done.params.turn.status, "completed", done.params.turn.error?.message);
+        const response = reply(client.frames, promptThread, firstPrompt);
+        const usedTools = client.frames.some(frame => frame.method === "item/started"
+            && frame.params?.turnId === firstPrompt
+            && !["userMessage", "agentMessage", "reasoning"].includes(frame.params.item.type));
+        record("first-action-prompt", { endMarker: response.includes(promptMarker), usedTools,
+            bareFileMarker: response.includes(bareMarker), agentsFileMarker: response.includes(baseMarker) });
+        assert(response.includes(promptMarker) && !usedTools, "The model did not receive the end of the ACP prompt before taking an action");
+        await rm(lab.path(".gemini/AGENTS.md"));
+        await rm(lab.path(".gemini/GEMINI.md"));
+    }
     if (migrationFixture) {
-        const [copied] = ok(await client.rpc("antigravity/thread/list", {})).data;
         assert(copied, "the copied thread is missing");
         const continued = await turn(client, copied.id,
             "Which single word did you reply with to my first message? Answer with that word only.");
@@ -55,8 +151,9 @@ try {
         { provider: "antigravity", model: row.id, cwd: workspace })).thread.id;
     const nonce = randomBytes(12).toString("hex");
     await writeFile(join(workspace, "probe-note.txt"), nonce, { mode: 0o600 });
+    const visualTitle = "Probe visual context";
     const checked = await turn(client, probeThread,
-        "Use your native file-read tool to read probe-note.txt. Use your command tool to run exactly `pwd && printf workspace-command-ok`. Use your native file-write tool to write the exact text from probe-note.txt into probe-result.txt in this directory. Then call the RemoteCoder MCP call_status tool with call ID 00000000-0000-4000-8000-000000000000 to verify it is available. That dummy ID cannot refer to a real call. Do only these actions.");
+        "Use your native file-read tool to read probe-note.txt. Use your command tool to run exactly `pwd && printf workspace-command-ok`. Use your native file-write tool to write the exact text from probe-note.txt into probe-result.txt in this directory. Then call the RemoteCoder MCP call_status tool with call ID 00000000-0000-4000-8000-000000000000 to verify it is available. That dummy ID cannot refer to a real call. Then use the RemoteCoder publish_visual with title Probe visual context and HTML `<main><h1>Antigravity acceptance</h1></main>`. Call take_photo with empty arguments to check its refusal with no camera installation. Finally call notify_user with title Antigravity acceptance and body Isolated probe. Do only these actions.");
     const checkedDone = await client.until(completion(probeThread, checked));
     assert.equal(checkedDone.params.turn.status, "completed", checkedDone.params.turn.error?.message);
     const tools = client.frames.filter(frame => frame.method === "item/completed" && frame.params?.turnId === checked)
@@ -64,17 +161,37 @@ try {
     const command = tools.find(item => item.type === "commandExecution" && item.aggregatedOutput?.includes("workspace-command-ok"));
     assert(command?.aggregatedOutput.includes(workspace), "command did not execute in the thread folder");
     assert.equal(command.exitCode, 0);
-    assert(tools.some(item => item.type === "fileChange" && item.changes.some(change => change.path.endsWith("/probe-result.txt"))));
+    const edit = tools.filter(item => item.type === "fileChange").flatMap(item => item.changes)
+        .find(change => change.path.endsWith("/probe-result.txt"));
+    assert.match(edit?.diff ?? "", /^@@ -0,0 \+1,1 @@/m);
+    assert(Object.hasOwn(command, "processId"));
     assert(tools.some(item => item.type === "dynamicToolCall" && JSON.stringify(item).includes("probe-note.txt")
         && JSON.stringify(item.contentItems).includes(nonce)), "the file read did not display its result");
     assert.equal((await readFile(join(workspace, "probe-result.txt"), "utf8")).trim(), nonce);
     const mcpCall = tools.find(item => item.type === "mcpToolCall"
         && item.server === "remotecoder" && item.tool === "call_status");
     assert(mcpCall, "Antigravity did not attempt the RemoteCoder tool");
+    const audit = await dispatched(lab, probeThread, checked, ["call_status", "publish_visual", "take_photo", "notify_user"]);
+    assert.equal(audit.get("call_status").outcome, "error");
+    assert.match(audit.get("call_status").text, /not found|unknown call/i);
+    assert.equal(audit.get("publish_visual").outcome, "ok");
+    assert.equal(audit.get("take_photo").outcome, "error");
+    assert.match(audit.get("take_photo").text, /device|installation|camera|iPhone/i);
+    assert.equal(audit.get("notify_user").outcome, "ok");
+    assert(alerts.some(alert => alert.device_token === deviceToken && alert.title === "Antigravity acceptance"
+        && alert.body === "Isolated probe"));
+    const visual = tools.find(item => item.tool === "publish_visual");
+    assert.equal(visual?.rcVisual?.title, visualTitle);
+    const reopened = await connect(lab, opted);
+    const reopenedTools = ok(await reopened.rpc("thread/read", { threadId: probeThread, includeTurns: true }))
+        .thread.turns.find(turn => turn.id === checked).items;
+    assert.deepEqual(reopenedTools.find(item => item.id === visual.id)?.rcVisual, visual.rcVisual);
+    reopened.close();
+    record("gateway-tool-dispatch", { callStatusReachedGateway: true, cameraRefusedWithoutInstallation: true,
+        visualLiveAndReopened: true, notifyAcceptedByLocalStub: true });
     record("workspace-tools", { command: command.command, cwdMatched: true, readAndWriteVerified: true,
         agentTool: mcpCall.tool, itemTypes: tools.map(item => item.type) });
 
-    const visualTitle = "Probe visual context";
     const savedState = ok(await client.rpc("visual/state/write",
         { threadId: probeThread, title: visualTitle, json: JSON.stringify({ marker: nonce }) }));
     const visualState = ok(await client.rpc("visual/state/read", { threadId: probeThread, title: visualTitle }));
@@ -95,7 +212,27 @@ try {
     assert.equal(contextDone.params.turn.status, "completed", contextDone.params.turn.error?.message);
     const contextReply = reply(client.frames, probeThread, contextTurn).toLowerCase();
     assert(contextReply.includes(applicationMarker) && /\bblue\b/.test(contextReply));
-    record("visual-and-attachment-context", { visualStateRoundTrip: true, imageRead: true, applicationMarkerRead: true });
+    const reloaded = await connect(lab, opted);
+    const userItem = ok(await reloaded.rpc("thread/read", { threadId: probeThread, includeTurns: true }))
+        .thread.turns.find(turn => turn.id === contextTurn).items.find(item => item.type === "userMessage");
+    assert(userItem.content.some(part => part.text === "[Image attachment]"));
+    reloaded.close();
+    record("visual-and-attachment-context", { visualStateRoundTrip: true, imageRead: true,
+        imageMarkerReopened: true, applicationMarkerRead: true });
+
+    const sleeping = await turn(client, probeThread,
+        "Run the command /bin/sleep 300 in the foreground through your command tool right now. Do not daemonize it.");
+    const process = await lab.waitFor(() => descendants(lab.child.pid)
+        .find(process => /(?:^|\/)sleep$/.test(process.command)), 75);
+    const commands = Bun.spawnSync(["ps", "-axo", "command="]);
+    assert.equal(commands.exitCode, 0);
+    const bearerMatches = [...commands.stdout.toString().matchAll(/Bearer [a-f0-9]{64}\b/g)].length;
+    ok(await client.rpc("turn/interrupt", { threadId: probeThread, turnId: sleeping }));
+    const interrupted = await client.until(completion(probeThread, sleeping), 30);
+    assert.equal(interrupted.params.turn.status, "interrupted");
+    await lab.waitFor(() => !descendants().some(row => row.pid === process.pid && row.started === process.started), 10);
+    record("stopped-command", { exactSleepExited: true, bearerValuesInArgv: bearerMatches });
+    assert.equal(bearerMatches, 0);
 
     const thread = ok(await client.rpc("thread/start", { provider: "antigravity", model: row.id, cwd: lab.root })).thread.id;
     const first = await turn(client, thread, "Reply with exactly one lowercase word: pong");
@@ -212,6 +349,7 @@ try {
     record("old-client-codex-thread", { started: Boolean(codex.thread?.id) });
     console.log(JSON.stringify({ passed: true, receipt }));
 } finally {
+    await broker.stop(true);
     await lab.stop().catch(() => lab.forceStop());
     await lab.removeRoot();
 }
