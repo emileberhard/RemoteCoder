@@ -444,6 +444,8 @@ pub(super) struct McpResult {
 pub(super) async fn take_mcp_result(
     update: &mut Value,
     media: Option<&ToolMediaStore>,
+    server: &str,
+    tool: &str,
 ) -> McpResult {
     let output = &update["rawOutput"];
     let parsed = output
