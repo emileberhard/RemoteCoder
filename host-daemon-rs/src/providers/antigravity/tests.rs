@@ -833,5 +833,7 @@ fn publication_enforces_the_store_limits_that_admission_checked_earlier() {
     store.save(record("antigravity_first")).unwrap();
     let mut grown = record("antigravity_first");
     grown.title = Some("grown".to_owned());
-    assert!(full(store.save(grown).unwrap_err()));
+    assert!(full(store.save(grown.clone()).unwrap_err()));
+    assert!(full(store.save_with_effort(grown, "xhigh").unwrap_err()));
+    assert_eq!(store.effort("antigravity_first").as_deref(), Some("high"));
 }
