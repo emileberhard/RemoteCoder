@@ -1651,7 +1651,10 @@ entrypoint linked above.
   subscription's logo and remaining weekly allowance; the inner 5-hour arc
   appears only while on pace to run out. The Gemini ring is hidden while no
   connected host reports a quota, and only it and Accounts request a Gemini
-  quota read.
+  quota read. In the iOS drawer header the capsule takes the width the other
+  controls leave and draws the largest ring size that fits
+  (`UsageRingsControl`), hiding when none does; fixed ring sizes there pushed
+  the header past the 305-point drawer of a 402-point iPhone.
   - When a router is configured, Claude subscriptions come from llm-router, deduplicated by router account ID
     across hosts. The newest successful router list is authoritative wholesale.
     Within a refresh, a gateway that reports route options takes precedence over

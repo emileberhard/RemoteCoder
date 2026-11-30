@@ -50,15 +50,22 @@ struct UsageMark {
 }
 
 struct UsageRingsControl: View {
+    private static let diameters: [CGFloat] = [36, 32, 29, 26, 23, 20]
+
     var workspace: ChatWorkspaceModel
 
     var body: some View {
-        HStack(spacing: 0) {
-            ClaudeUsageRingButton(workspace: workspace, diameter: 36)
-            UsageRingButton(workspace: workspace, diameter: 36)
-            GeminiUsageRingButton(workspace: workspace, diameter: 36)
+        ViewThatFits(in: .horizontal) {
+            ForEach(Self.diameters, id: \.self) { diameter in
+                HStack(spacing: 0) {
+                    ClaudeUsageRingButton(workspace: workspace, diameter: diameter)
+                    UsageRingButton(workspace: workspace, diameter: diameter)
+                    GeminiUsageRingButton(workspace: workspace, diameter: diameter)
+                }
+                .appGlass(in: .capsule, interactive: true)
+            }
+            Color.clear.frame(width: 0, height: 0)
         }
-            .appGlass(in: .capsule, interactive: true)
     }
 }
 
@@ -185,7 +192,8 @@ struct UsageRingButtonShell<Details: View>: View {
         Button(action: showUsage) {
             UsageRings(mark: mark, rows: rows, status: status, diameter: diameter)
                 .padding(4)
-                .contentShape(.circle)
+                .frame(minHeight: ControlMetrics.minimumTarget)
+                .contentShape(.rect)
         }
         .buttonStyle(ResponsiveButtonStyle(feedback: .iconPress, pressedScale: 0.96, pressedOpacity: 0.9))
         .tooltip(tooltip)

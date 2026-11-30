@@ -513,15 +513,16 @@ extension ConversationHistoryList {
         // Keep adjacent controls separate: a blending distance above
         // the HStack gap distorts the circular surfaces even at rest.
         GlassEffectContainer(spacing: 0) {
-            HStack(spacing: 12) {
-                GlassCircleButton(systemImage: "gearshape", action: actions.showSettings)
-                    .accessibilityLabel("Settings")
-                ConversationDrawerFilterButton(workspace: workspace, window: window) {
-                    withAnimation(reduceMotion ? nil : .snappy) { selection = [] }
+            HStack(spacing: 8) {
+                HStack(spacing: 12) {
+                    GlassCircleButton(systemImage: "gearshape", action: actions.showSettings)
+                        .accessibilityLabel("Settings")
+                    ConversationDrawerFilterButton(workspace: workspace, window: window) {
+                        withAnimation(reduceMotion ? nil : .snappy) { selection = [] }
+                    }
                 }
-                Spacer(minLength: 0)
                 UsageRingsControl(workspace: workspace)
-                Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity)
                 if selection != nil {
                     Button("Done") {
                         withAnimation(reduceMotion ? nil : .snappy) { selection = nil }
