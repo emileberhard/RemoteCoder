@@ -361,6 +361,8 @@ pub(super) struct Store {
     dir: PathBuf,
     index: Mutex<Index>,
     publication: Mutex<()>,
+    #[cfg(test)]
+    reached: Mutex<Vec<ThreadRecord>>,
 }
 
 impl Store {
@@ -389,6 +391,8 @@ impl Store {
             dir,
             index: Mutex::default(),
             publication: Mutex::default(),
+            #[cfg(test)]
+            reached: Mutex::default(),
         };
         for path in records {
             match read_record(&path) {
@@ -485,6 +489,11 @@ impl Store {
     }
 
     pub(super) fn save(&self, mut record: ThreadRecord) -> Result<ThreadRecord> {
+        #[cfg(test)]
+        self.reached
+            .lock()
+            .expect("Antigravity save latch poisoned")
+            .push(record.clone());
         let _publication = self
             .publication
             .lock()
@@ -560,6 +569,20 @@ impl Store {
         self.publication
             .lock()
             .expect("Antigravity publication poisoned")
+    }
+
+    #[cfg(test)]
+    pub(super) fn ending_reached_for_test(&self, thread_id: &str, client_id: &str) -> bool {
+        self.reached
+            .lock()
+            .expect("Antigravity save latch poisoned")
+            .iter()
+            .filter(|record| record.thread_id == thread_id)
+            .flat_map(|record| &record.turns)
+            .any(|turn| {
+                turn.client_id.as_deref() == Some(client_id)
+                    && turn.status != TurnStatus::InProgress
+            })
     }
 
     #[cfg(test)]

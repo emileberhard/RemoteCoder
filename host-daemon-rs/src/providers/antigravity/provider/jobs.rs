@@ -250,19 +250,6 @@ mod tests {
         .expect("the expected notification did not arrive");
     }
 
-    async fn until_prompted(root: &Path) {
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while !std::fs::read_to_string(root.join("acp.log"))
-                .unwrap_or_default()
-                .contains("session/prompt")
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("Gemini never received the prompt");
-    }
-
     #[tokio::test]
     async fn a_job_turn_stays_running_until_its_ending_is_saved() {
         let directory = tempfile::tempdir().unwrap();
@@ -277,11 +264,14 @@ mod tests {
         );
         assert!(
             provider
-                .dispatch_job(&thread, "input-1", "think", None)
+                .dispatch_job(&thread, "input-1", "held", None)
                 .await
                 .is_ok()
         );
-        until_prompted(&root).await;
+        until(&mut events, |message| {
+            message["method"] == "item/agentMessage/delta" && message["params"]["delta"] == "Done."
+        })
+        .await;
 
         let (locked, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
         let store = Arc::clone(&provider.store);
@@ -291,21 +281,21 @@ mod tests {
             let _ = release.1.recv();
         });
         locked.1.recv().unwrap();
-        until(&mut events, |message| {
-            message["method"] == "item/agentMessage/delta" && message["params"]["delta"] == "Done."
+        std::fs::write(root.join("release"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !provider.store.ending_reached_for_test(&thread, "input-1") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         })
-        .await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        while tokio::time::Instant::now() < deadline {
-            assert!(
-                matches!(
-                    provider.inspect_job(&thread, "input-1").await,
-                    Ok(JobTurn::Running { .. })
-                ),
-                "the job read an ending that was not saved yet"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        .await
+        .expect("the turn's ending never reached the store");
+        assert!(
+            matches!(
+                provider.inspect_job(&thread, "input-1").await,
+                Ok(JobTurn::Running { .. })
+            ),
+            "the job read an ending that was not saved yet"
+        );
 
         release.0.send(()).unwrap();
         holder.join().unwrap();
@@ -319,7 +309,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_job_whose_ending_cannot_be_saved_reads_failed() {
-        use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let (provider, mut events) = started(&root).await;
@@ -332,17 +321,19 @@ mod tests {
         );
         assert!(
             provider
-                .dispatch_job(&thread, "input-1", "think", None)
+                .dispatch_job(&thread, "input-1", "held", None)
                 .await
                 .is_ok()
         );
-        until_prompted(&root).await;
+        until(&mut events, |message| {
+            message["method"] == "item/agentMessage/delta" && message["params"]["delta"] == "Done."
+        })
+        .await;
 
-        let threads = root.join("threads");
-        std::fs::set_permissions(&threads, std::fs::Permissions::from_mode(0o500)).unwrap();
+        provider.store.fill_for_test(0, 1 << 30);
+        std::fs::write(root.join("release"), "").unwrap();
         until(&mut events, |message| message["method"] == "turn/completed").await;
         let turn = provider.inspect_job(&thread, "input-1").await;
-        std::fs::set_permissions(&threads, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(matches!(
             turn,
             Ok(JobTurn::Failed { reason, .. }) if reason.contains("could not save how this response ended")

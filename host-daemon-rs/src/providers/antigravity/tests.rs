@@ -103,6 +103,16 @@ def prompt(request):
         update("agentMessageChunk", content={"type": "text", "text": "Done."})
         update("usageUpdate", used=9296)
         result(request, frames["promptResponseEndTurn"]["result"]); return
+    if text == "held":
+        update("agentMessageChunk", content={"type": "text", "text": "Done."})
+        release = os.path.join(os.path.dirname(LOG), "release")
+        for _ in range(2000):
+            if cancelled.is_set():
+                result(request, frames["promptResponseCancelled"]["result"]); return
+            if os.path.exists(release):
+                result(request, frames["promptResponseEndTurn"]["result"]); return
+            time.sleep(0.01)
+        result(request, frames["promptResponseCancelled"]["result"]); return
     if text == "slow_tool":
         update("agentThoughtChunk")
         update("toolCall")
