@@ -38,8 +38,11 @@ impl Host {
     async fn restart_with(self, offline: impl FnOnce(&Path)) -> Self {
         self.gateway.stop().await.unwrap();
         let Self {
-            _directory, root, ..
+            _directory,
+            root,
+            gateway,
         } = self;
+        drop(gateway);
         offline(&root);
         let gateway = launch(&root).await;
         Self {
@@ -478,8 +481,8 @@ async fn stop_cancels_the_jobs_response_and_continue_resumes_the_same_session() 
         .clone();
     assert_eq!(row["provider"], "antigravity");
     assert_eq!(row["model"], NEON_MODEL);
-    assert_eq!(row["capabilities"]["message"], false);
-    assert_eq!(row["capabilities"]["askParent"], false);
+    assert_eq!(row["capabilities"]["message"], true);
+    assert_eq!(row["capabilities"]["askParent"], true);
     assert_eq!(row["capabilities"]["stop"], true);
     assert_eq!(row["capabilities"]["openConversation"], true);
     let legacy = crate::gateway::rpc_methods::withhold_antigravity_conversations(page, false);

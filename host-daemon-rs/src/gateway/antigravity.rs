@@ -76,23 +76,22 @@ impl Gateway {
         let Some(provider) = self.antigravity() else {
             return Ok(());
         };
+        let pending = provider.pending_restarts();
+        if pending.is_empty() {
+            return Ok(());
+        }
         self.jobs
             .apply_pending_stops(crate::agents::jobs::model::Provider::Antigravity)
             .await?;
-        let pending = provider.pending_restarts();
-        let job_socket = if pending.is_empty() {
-            None
-        } else {
-            match self.jobs.coordination_socket() {
-                Ok(socket) => match self.jobs.ensure_endpoint().await {
-                    Ok(()) => Some(socket),
-                    Err(error) => {
-                        warn!(%error, "Antigravity job recovery coordinator is unavailable");
-                        None
-                    }
-                },
-                Err(_) => None,
-            }
+        let job_socket = match self.jobs.coordination_socket() {
+            Ok(socket) => match self.jobs.ensure_endpoint().await {
+                Ok(()) => Some(socket),
+                Err(error) => {
+                    warn!(%error, "Antigravity job recovery coordinator is unavailable");
+                    None
+                }
+            },
+            Err(_) => None,
         };
         for (thread, turn) in pending {
             let context = self.antigravity_turn_context(&thread).await;
