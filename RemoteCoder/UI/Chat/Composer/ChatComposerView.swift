@@ -383,10 +383,8 @@ struct ChatComposerView: View {
 
     private var leadingActions: some View {
         HStack(spacing: LayoutMetrics.actionSpacing) {
-            if screen.currentAgentProvider.acceptsAttachments {
-                attachmentMenu
-                    .composerControlHitRegion()
-            }
+            attachmentMenu
+                .composerControlHitRegion()
 
             #if os(macOS)
             if let usage = screen.contextWindowUsage {

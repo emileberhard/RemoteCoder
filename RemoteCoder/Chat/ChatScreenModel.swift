@@ -1029,10 +1029,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let pins: [VisualPin]
         if case .composed = resolved.content { pins = draft.attachments.compactMap(\.visualPin) }
         else { pins = [] }
-        let provider = sessionID.map(AgentProvider.provider(forThreadID:)) ?? settings.model.provider
-        let directInput = provider == .antigravity
-            ? try Self.directText(resolved, pins: pins, visualSource: visualSource) : nil
-        let visualContext = directInput == nil ? captureVisualContext(pins: pins, source: visualSource, fixing: fixing) : nil
+        let visualContext = captureVisualContext(pins: pins, source: visualSource, fixing: fixing)
         let threadTarget: TurnDispatcher.ThreadTarget = sessionID.map { .existing($0) }
             ?? draft.newChat?.forkPoint.map { .fork($0) } ?? .start
         // A send that lands in an already-running turn is a steer, not a new turn.
@@ -1070,7 +1067,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         try Task.checkCancellation()
         guard target.acceptsWork else { throw CancellationError() }
         if currentConversationID == conversationID { observe(session) }
-        do { await publish(try await session.submit(userMessage, input: directInput ?? prepared.text, expectedQuestionVersion: expectedQuestionVersion)) }
+        do { await publish(try await session.submit(userMessage, input: prepared.text, expectedQuestionVersion: expectedQuestionVersion)) }
         catch { throw MessageSaveError(underlying: error) }
         let shown = ContinuousClock.now
         try await committed(userMessage, in: session, conversationID: conversationID, feedback: feedback)
@@ -1084,7 +1081,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         if currentConversationID == conversationID { observe(session) }
 
         let submission = TurnDispatcher.Submission(
-            draft: draft, conversationID: conversationID, userMessageID: userMessage.id, input: directInput ?? prepared.text,
+            draft: draft, conversationID: conversationID, userMessageID: userMessage.id, input: prepared.text,
             interactionMode: interactionMode, settings: settings)
         if let steering {
             target.dispatcher.steer(submission, activeTurn: steering.turn, context: steering.context)
@@ -1103,22 +1100,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         TurnDispatcher.Settings(model: model, reasoning: reasoningSelection,
                                 serviceTier: serviceTierOverride, speedState: speedState,
                                 workingDirectory: workingDirectory, selectionRevision: settingsSelectionRevision)
-    }
-
-    private struct DirectTextOnly: LocalizedError {
-        var errorDescription: String? { "Gemini receives typed text only. Remove attachments and visual context to send." }
-    }
-
-    private static func directText(_ resolved: ResolvedDispatchMessage, pins: [VisualPin],
-                                   visualSource: (VisualID, VisualVersion)?) throws -> String {
-        guard case .composed(let content) = resolved.content, resolved.fileAttachments.isEmpty, pins.isEmpty, visualSource == nil
-        else { throw DirectTextOnly() }
-        return content.runs.map { run in
-            switch run {
-            case .text(let text): text
-            case .paste(let entry): entry.text
-            }
-        }.joined()
     }
 
     private func resolvedMessageForDispatch() -> ResolvedDispatchMessage {
@@ -1870,7 +1851,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     var acceptsAttachments: Bool {
         target.acceptsWork && currentDraft != nil && acceptsConversationInput && currentConversationDispatchBlock != .otherClient
-            && currentAgentProvider.acceptsAttachments
     }
 
     var canSteerCurrentConversation: Bool {

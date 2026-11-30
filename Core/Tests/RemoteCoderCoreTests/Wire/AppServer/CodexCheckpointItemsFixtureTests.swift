@@ -45,7 +45,7 @@ struct CodexCheckpointItemsFixtureTests {
             .reasoning(id: "r", summary: ["summary"], content: ["detail"]),
             .commandExecution(id: "c", command: "pwd", cwd: "/repo", status: .completed, commandActions: [],
                               aggregatedOutput: "/repo", exitCode: 0, durationMs: 12),
-            .fileChange(id: "f", changes: [.init(path: "a.swift", kind: .add)], status: .completed),
+            .fileChange(id: "f", changes: [.init(path: "a.swift", kind: .add, diff: "+a")], status: .completed),
             .mcpToolCall(id: "m", server: "files", tool: "read", status: .completed, arguments: .object([:]),
                          result: .init(structuredContent: nil), error: nil, durationMs: nil, media: []),
             .dynamicToolCall(id: "d", namespace: nil, tool: "run", status: .completed, arguments: .object([:]),

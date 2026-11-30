@@ -123,8 +123,12 @@ enum ConversationItemPresentation {
             case 1: changes.first?.path
             default: clamp(changes.map { URL(fileURLWithPath: $0.path).lastPathComponent }.joined(separator: ", "), limit: 200)
             }
-            let details = changes.prefix(20).enumerated().map { idx, change in
-                detail("file_\(idx + 1)", "\(change.kind) \(change.path)", limit: 400)
+            let details = changes.prefix(20).enumerated().flatMap { idx, change in
+                var entries = [detail("file_\(idx + 1)", "\(change.kind) \(change.path)", limit: 400)]
+                if let diff = change.diff, !diff.isEmpty {
+                    entries.append(detail("diff", diff, limit: 2400))
+                }
+                return entries
             }
             return JobTimelineEvent(
                 id: "\(jobID)-\(id)",
@@ -245,6 +249,12 @@ enum ConversationItemPresentation {
             var details: [JobTimelineEventDetail] = []
             if let action {
                 details.append(detail("action", webSearchActionDescription(action), limit: 800))
+                if let arguments = action.objectValue?["arguments"] {
+                    details.append(detail("arguments", prettyJSON(arguments), limit: 1200))
+                }
+                if let output = action.objectValue?["output"]?.stringValue {
+                    details.append(detail("output", output, limit: 2400))
+                }
             }
             return JobTimelineEvent(
                 id: "\(jobID)-\(id)",

@@ -144,6 +144,20 @@ extension CodexAppServerV2 {
     struct FileUpdateChange: Codable, Sendable, Hashable {
         let path: String
         let kind: PatchChangeKind
+        let diff: String?
+
+        init(path: String, kind: PatchChangeKind, diff: String? = nil) {
+            self.path = path
+            self.kind = kind
+            self.diff = diff.map { String($0.prefix(2_400)) }
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(path: try fields.decode(String.self, forKey: .path),
+                      kind: try fields.decode(PatchChangeKind.self, forKey: .kind),
+                      diff: try fields.decodeIfPresent(String.self, forKey: .diff))
+        }
     }
 
     enum PatchChangeKind: Sendable, Hashable {

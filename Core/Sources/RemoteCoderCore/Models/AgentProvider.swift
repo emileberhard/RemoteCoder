@@ -31,13 +31,6 @@ enum AgentProvider: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    var acceptsAttachments: Bool {
-        switch self {
-        case .codex, .claude: true
-        case .antigravity: false
-        }
-    }
-
     var replaysFromGatewayHistory: Bool {
         switch self {
         case .codex: false
