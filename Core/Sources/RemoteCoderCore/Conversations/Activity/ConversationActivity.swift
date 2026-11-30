@@ -17,7 +17,7 @@ struct ConversationActivity: Equatable {
             let covered = switch AgentProvider.provider(forThreadID: sessionID) {
             case .codex: external.codexAvailable
             case .claude: external.claudeAvailable
-            case .antigravity: false
+            case .antigravity: external.antigravityAvailable
             }
             guard covered else { return nil }
             return external
@@ -30,6 +30,7 @@ struct ConversationActivity: Equatable {
         let waitingSince: [String: Int64]
         let claudeAvailable: Bool
         let codexAvailable: Bool
+        let antigravityAvailable: Bool
     }
 
     private let coverage: Coverage?
@@ -45,7 +46,8 @@ struct ConversationActivity: Equatable {
                          waitingSince: Dictionary(snapshot.externalActivity.sessions.compactMap { session in
                              session.waitingSince.map { (session.threadId, $0) } }, uniquingKeysWith: max),
                          claudeAvailable: snapshot.externalActivity.claudeAvailable,
-                         codexAvailable: snapshot.externalActivity.codexAvailable && snapshot.coverage.codex))
+                         codexAvailable: snapshot.externalActivity.codexAvailable && snapshot.coverage.codex,
+                         antigravityAvailable: snapshot.coverage.covers(.antigravity)))
         }
         self.coverage = coverage
         agentOwners = snapshot?.agentOwners ?? [:]

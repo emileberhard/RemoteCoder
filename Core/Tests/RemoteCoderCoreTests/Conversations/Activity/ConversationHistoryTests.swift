@@ -80,12 +80,28 @@ struct ConversationHistoryTests {
         #expect(snapshot.canConfirmInactivity(for: "claude_thread"))
     }
 
+    @Test func coveredAntigravityConversationsAcceptFollowUpsWhenIdle() {
+        let threadID = "antigravity_conversation"
+        let turn = CodexGatewayDaemon.ActiveTurn(threadId: threadID, turnId: "turn", startedAtUnixSeconds: 0,
+            startedAtSequence: nil, promptPreview: "Test", cwd: nil)
+        let running = ConversationActivity(snapshot: activitySnapshot(active: [turn], antigravityAvailable: true))
+        #expect(running.state(for: threadID) == .working)
+        let idle = ConversationActivity(snapshot: activitySnapshot(antigravityAvailable: true))
+        #expect(idle.state(for: threadID) == .idle)
+        #expect(idle.dispatchBlock(for: threadID) == nil)
+        let oldGateway = ConversationActivity(snapshot: activitySnapshot())
+        #expect(oldGateway.state(for: threadID) == .unknown)
+        #expect(oldGateway.dispatchBlock(for: threadID) == .unknown)
+    }
+
     private func activitySnapshot(
         sessions: [CodexGatewayDaemon.ExternalActivity.SessionActivity] = [],
         active: [CodexGatewayDaemon.ActiveTurn] = [],
-        claudeAvailable: Bool = true
+        claudeAvailable: Bool = true,
+        antigravityAvailable: Bool? = nil
     ) -> CodexGatewayDaemon.ActiveTurnsResponse {
-        .init(epoch: "epoch", revision: 1, activeTurns: active, coverage: .init(codex: true, claude: true),
+        .init(epoch: "epoch", revision: 1, activeTurns: active,
+              coverage: .init(codex: true, claude: true, antigravity: antigravityAvailable),
               externalActivity: .init(sessions: sessions, claudeAvailable: claudeAvailable, codexAvailable: true),
               agentOwners: [:])
     }

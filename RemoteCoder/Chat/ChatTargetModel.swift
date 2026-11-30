@@ -370,7 +370,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         var desired: [String: ConversationSession] = [:]
         if isOnScreen {
             for screen in presentingScreens.prefix(Self.presentingScreenCapacity) {
-                guard let thread = screen.activeSessionID, !thread.hasPrefix("claude_"),
+                guard let thread = screen.activeSessionID,
+                      !AgentProvider.provider(forThreadID: thread).replaysFromGatewayHistory,
                       let session = screen.selectedConversation else { continue }
                 desired[thread] = session
             }
@@ -1576,7 +1577,9 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         // Historical settings events are superseded by the current thread read.
         case .settings: true
         case .turnEvent(let turnEvent):
-            isShown(turnEvent.threadID) && !turnEvent.threadID.hasPrefix("claude_") && observation.state(of: turnEvent.threadID) != .detached
+            isShown(turnEvent.threadID)
+                && !AgentProvider.provider(forThreadID: turnEvent.threadID).replaysFromGatewayHistory
+                && observation.state(of: turnEvent.threadID) != .detached
         default: false
         }
     }
