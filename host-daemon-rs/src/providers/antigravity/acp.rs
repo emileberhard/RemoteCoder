@@ -20,7 +20,7 @@ const CHILD_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 pub(super) enum AcpEvent {
     Update { session_id: String, update: Value },
-    PermissionDeclined,
+    PermissionDeclined { tool_call_id: Option<String> },
 }
 
 #[derive(Debug)]
@@ -268,10 +268,19 @@ async fn read_until_closed(
         match (method, message.get("id")) {
             (Some(method), Some(id)) => {
                 let reply = answer_server_request(method, id, message.get("params"));
-                if method == "session/request_permission"
-                    && events.send(AcpEvent::PermissionDeclined).await.is_err()
-                {
-                    return "event consumer stopped";
+                if method == "session/request_permission" {
+                    let tool_call_id = message
+                        .get("params")
+                        .and_then(|params| params.pointer("/toolCall/toolCallId"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    if events
+                        .send(AcpEvent::PermissionDeclined { tool_call_id })
+                        .await
+                        .is_err()
+                    {
+                        return "event consumer stopped";
+                    }
                 }
                 let mut bytes = serde_json::to_vec(&reply).unwrap_or_default();
                 bytes.push(b'\n');

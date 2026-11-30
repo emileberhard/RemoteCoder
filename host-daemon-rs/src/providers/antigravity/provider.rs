@@ -14,7 +14,9 @@ use super::store::{
     Header, INTERRUPTED_BY_STOP, MAX_CWD_BYTES, MAX_PROMPT_BYTES, MAX_REPLY_BYTES, MAX_TITLE_BYTES,
     Store, StoreFull, ThreadRecord, TurnRecord, TurnStatus, UNSAVED_ENDING,
 };
-use super::{AntigravitySettings, NEON_MODEL, new_thread_id, valid_thread_id, wire};
+use super::{
+    AntigravitySettings, NEON_MODEL, bounded_prefix, new_thread_id, timeline, valid_thread_id, wire,
+};
 use crate::providers::claude::projection::{
     ItemsListParams, ItemsView, SortDirection, TurnsListParams, paginate,
 };
@@ -139,7 +141,6 @@ struct ActiveTurn {
 struct TurnContext {
     thread_id: String,
     turn_id: String,
-    agent_item_id: String,
     text: String,
     model: String,
     effort: String,
@@ -157,7 +158,6 @@ struct OpenSession {
 
 #[derive(Default)]
 struct StreamState {
-    reply_started: bool,
     declined: usize,
     overflowed: bool,
 }
@@ -363,6 +363,35 @@ impl Antigravity {
                 .expect("Antigravity turns poisoned")
                 .contains_key(&settings.thread_id);
         Ok(json!({"status": if busy { "nextTurn" } else { "applied" }}))
+    }
+
+    pub(crate) async fn rename(&self, thread_id: &str, name: &str) -> Result<(), RpcError> {
+        if !valid_thread_id(thread_id) {
+            return Err(invalid("threadId must name an Antigravity conversation"));
+        }
+        let title = bounded_prefix(name.trim(), MAX_TITLE_BYTES).to_owned();
+        if title.is_empty() {
+            return Err(invalid("thread name must not be empty"));
+        }
+        let store = Arc::clone(&self.store);
+        let (id, stored) = (thread_id.to_owned(), title.clone());
+        tokio::task::spawn_blocking(move || store.rename(&id, &stored))
+            .await
+            .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
+            .map_err(save_error)?
+            .ok_or_else(|| missing_thread(thread_id))?;
+        if let Some(Slot::Running(turn)) = self
+            .active
+            .lock()
+            .expect("Antigravity turns poisoned")
+            .get(thread_id)
+        {
+            let mut record = turn.record.lock().expect("Antigravity record poisoned");
+            record.title = Some(title.clone());
+            record.renamed = true;
+        }
+        self.emit(wire::name_updated(thread_id, &title)).await;
+        Ok(())
     }
 
     pub(crate) fn list_threads(&self, params: &Value) -> Result<Value, RpcError> {
@@ -581,7 +610,6 @@ impl Antigravity {
         let context = TurnContext {
             thread_id: request.thread_id.clone(),
             turn_id: turn.id.clone(),
-            agent_item_id: turn.agent_item_id.clone(),
             text: request.text,
             model: record.model.clone(),
             effort: record.effort.clone(),
@@ -658,6 +686,7 @@ impl Antigravity {
             error: None,
             started_at_ms: now_ms,
             completed_at_ms: None,
+            steps: Vec::new(),
         };
         record.turns.push(turn.clone());
         record.updated_at = now_ms.div_euclid(1000);
@@ -886,8 +915,15 @@ impl Antigravity {
         state: &mut StreamState,
     ) {
         let update = match event {
-            AcpEvent::PermissionDeclined => {
+            AcpEvent::PermissionDeclined { tool_call_id } => {
                 state.declined += 1;
+                if let Some(call_id) = tool_call_id {
+                    self.update_turn(context, |turn, _| {
+                        timeline::decline(turn, &call_id);
+                        Vec::new()
+                    })
+                    .await;
+                }
                 return;
             }
             AcpEvent::Update {
@@ -896,54 +932,60 @@ impl Antigravity {
             } if id == session_id => update,
             AcpEvent::Update { .. } => return,
         };
+        let text = || {
+            update
+                .get("content")
+                .filter(|content| content.get("type").and_then(Value::as_str) == Some("text"))
+                .and_then(|content| content.get("text"))
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+        };
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("agent_message_chunk") => {
-                let Some(text) = update
-                    .get("content")
-                    .filter(|content| content.get("type").and_then(Value::as_str) == Some("text"))
-                    .and_then(|content| content.get("text"))
-                    .and_then(Value::as_str)
-                    .filter(|text| !text.is_empty())
-                else {
+                let Some(text) = text() else {
                     return;
                 };
                 if state.overflowed {
                     return;
                 }
-                let fits = {
-                    let mut record = context.record.lock().expect("Antigravity record poisoned");
-                    let Some(turn) = record.turn_mut(&context.turn_id) else {
-                        return;
-                    };
-                    let fits = turn.reply.len() + text.len() <= MAX_REPLY_BYTES;
-                    if fits {
-                        turn.reply.push_str(text);
+                let mut fits = true;
+                self.update_turn(context, |turn, now_ms| {
+                    fits = turn.reply.len() + text.len() <= MAX_REPLY_BYTES;
+                    if !fits {
+                        return Vec::new();
                     }
-                    fits
-                };
-                if !fits {
-                    state.overflowed = true;
-                    return;
+                    timeline::message_chunk(&context.thread_id, turn, text, now_ms)
+                })
+                .await;
+                state.overflowed = !fits;
+            }
+            Some("agent_thought_chunk") => {
+                if let Some(text) = text() {
+                    self.update_turn(context, |turn, now_ms| {
+                        timeline::thought_chunk(&context.thread_id, turn, text, now_ms)
+                    })
+                    .await;
                 }
-                if !state.reply_started {
-                    state.reply_started = true;
-                    let item =
-                        json!({"type": "agentMessage", "id": context.agent_item_id, "text": ""});
-                    self.emit(wire::item_started(
+            }
+            Some("tool_call" | "tool_call_update") => {
+                self.update_turn(context, |turn, now_ms| {
+                    timeline::tool_update(&context.thread_id, turn, &update, now_ms)
+                })
+                .await;
+            }
+            Some("usage_update") => {
+                let count = |key: &str| update.get(key).and_then(Value::as_u64);
+                if let (Some(used), Some(size)) = (count("used"), count("size"))
+                    && size > 0
+                {
+                    self.emit(wire::context_usage(
                         &context.thread_id,
                         &context.turn_id,
-                        item,
-                        crate::time::unix_millis(),
+                        used,
+                        size,
                     ))
                     .await;
                 }
-                self.emit(wire::agent_delta(
-                    &context.thread_id,
-                    &context.turn_id,
-                    &context.agent_item_id,
-                    text,
-                ))
-                .await;
             }
             Some("session_info_update") => {
                 let Some(title) = update
@@ -957,12 +999,24 @@ impl Antigravity {
                 };
                 let snapshot = {
                     let mut record = context.record.lock().expect("Antigravity record poisoned");
+                    if record.renamed {
+                        return;
+                    }
                     record.title = Some(title.to_owned());
                     record.clone()
                 };
-                if self.persist(snapshot).await.is_ok() {
-                    self.emit(wire::name_updated(&context.thread_id, title))
-                        .await;
+                match self.persist(snapshot).await {
+                    Ok(saved) if saved.renamed => {
+                        let mut record =
+                            context.record.lock().expect("Antigravity record poisoned");
+                        record.title = saved.title;
+                        record.renamed = true;
+                    }
+                    Ok(_) => {
+                        self.emit(wire::name_updated(&context.thread_id, title))
+                            .await;
+                    }
+                    Err(_) => {}
                 }
             }
             _ => {
@@ -971,9 +1025,26 @@ impl Antigravity {
         }
     }
 
+    async fn update_turn(
+        &self,
+        context: &TurnContext,
+        change: impl FnOnce(&mut TurnRecord, i64) -> Vec<Value>,
+    ) {
+        let notifications = {
+            let mut record = context.record.lock().expect("Antigravity record poisoned");
+            let Some(turn) = record.turn_mut(&context.turn_id) else {
+                return;
+            };
+            change(turn, crate::time::unix_millis())
+        };
+        for notification in notifications {
+            self.emit(notification).await;
+        }
+    }
+
     async fn finish(&self, context: &TurnContext, outcome: Outcome) {
         let now_ms = crate::time::unix_millis();
-        let (record, mut turn) = {
+        let (record, mut turn, closed) = {
             let mut record = context.record.lock().expect("Antigravity record poisoned");
             record.updated_at = now_ms.div_euclid(1000);
             let Some(turn) = record.turn_mut(&context.turn_id) else {
@@ -985,8 +1056,9 @@ impl Antigravity {
                 Outcome::Failed(message) => (TurnStatus::Failed, Some(message)),
             };
             turn.completed_at_ms = Some(now_ms);
+            let closed = timeline::close_all(&context.thread_id, turn, now_ms);
             let turn = turn.clone();
-            (record.clone(), turn)
+            (record.clone(), turn, closed)
         };
         if let Err(error) = self.persist(record).await {
             tracing::warn!(
@@ -1000,14 +1072,8 @@ impl Antigravity {
             .lock()
             .expect("Antigravity turns poisoned")
             .remove(&context.thread_id);
-        if !turn.reply.is_empty() {
-            self.emit(wire::item_completed(
-                &context.thread_id,
-                &turn.id,
-                wire::agent_item(&turn),
-                now_ms,
-            ))
-            .await;
+        for notification in closed {
+            self.emit(notification).await;
         }
         self.emit(wire::turn_completed(&context.thread_id, &turn))
             .await;
@@ -1260,9 +1326,7 @@ impl Antigravity {
         match slot {
             Some(Some(record)) => {
                 let mut record = record.lock().expect("Antigravity record poisoned").clone();
-                if let Some(effort) = self.store.effort(thread_id) {
-                    record.effort = effort;
-                }
+                self.store.overlay(&mut record);
                 Ok(record)
             }
             Some(None) => self.load(thread_id).await,
@@ -1340,14 +1404,6 @@ fn save_error(error: anyhow::Error) -> RpcError {
             format!("Saving the Antigravity conversation failed: {error:#}"),
         ),
     }
-}
-
-fn bounded_prefix(text: &str, max_bytes: usize) -> &str {
-    let mut end = text.len().min(max_bytes);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 fn discovery_session(path: &std::path::Path) -> Option<String> {

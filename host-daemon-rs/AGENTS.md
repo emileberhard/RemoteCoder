@@ -2087,8 +2087,8 @@ carries a pinned `agy`; other hosts leave the variable unset.
 - **Routing.** `antigravity_route` (`rpc/dispatch.rs`) is deny-by-default.
   `thread/start` routes here only with `params.provider = "antigravity"`;
   `thread/resume`, `thread/read`, `thread/items/list`, `thread/turns/list`,
-  `conversation/settings/update`, `turn/start` and `turn/interrupt` route here
-  only for an `antigravity_<uuid>` thread id; `antigravity/status` and
+  `conversation/settings/update`, `thread/name/set`, `turn/start` and
+  `turn/interrupt` route here only for an `antigravity_<uuid>` thread id; `antigravity/status` and
   `antigravity/thread/list` take no thread. Any other method that names an
   Antigravity thread in a `*ThreadId(s)` parameter is refused, so Codex and
   Claude never receive one. `daemon/replayNotifications` stays neutral.
@@ -2108,6 +2108,32 @@ carries a pinned `agy`; other hosts leave the variable unset.
   slot is live, and `applied` otherwise; a running turn's reads report the
   stored value. The answer carries no warning or turn id. A service tier is
   refused, and no `thread/settings/updated` is sent.
+- **Thinking timeline.** A turn's `steps` record what Gemini did, in order:
+  thought chunks become `reasoning` items streamed through
+  `item/reasoning/summaryTextDelta`, Google's `search_web` becomes a
+  `webSearch` item whose query is Google's own search title, every other tool
+  becomes a `dynamicToolCall` named by its tool identifier with empty
+  arguments, and the reply is split into `agentMessage` segments at each
+  thought or tool; the first segment keeps the turn's agent item id and
+  `reply` stays the whole text. Tool titles, arguments and outputs never reach
+  a client or the record, because they carry command lines, paths and
+  results. A declined tool fails with RemoteCoder's fixed reason. A turn keeps
+  at most 128 steps and 64 KiB of thought text, live and saved alike; past
+  either cap the extra thought or tool is dropped and the reply continues in
+  its current segment. Ending a turn, by any outcome or by the store's
+  settlement, closes open steps, and a tool still running is saved as
+  failed. Reads rebuild the same item ids and order from the record, and a
+  record without steps reads as one agent message.
+- **Context usage.** Each ACP `usage_update` becomes
+  `thread/tokenUsage/updated` with `used` as the context size and `size` as
+  the window; ACP reports nothing else, so no breakdown is sent.
+- **Manual names win.** `thread/name/set` runs through the gateway's rename
+  owner, which records manual-name protection, and `Antigravity::rename`
+  saves the name with `renamed` set under the publication lock. Every later
+  save keeps a manual name, and Gemini's `session_info_update` titles stop
+  applying. `conversation/title/regenerate` stays refused: it needs a side
+  question in the conversation's own context, which ACP cannot ask without
+  adding a turn.
 - **Direct text only.** `TurnRequest` forwards the user's typed text and
   nothing else: no gateway context, attachments, instructions or
   agent-generated prompts. It refuses a message starting with `/` (after
@@ -2148,8 +2174,8 @@ carries a pinned `agy`; other hosts leave the variable unset.
 - **Bounded history, admitted up front.** Each thread is one JSON record in
   `<state>/antigravity/threads`, written with `private_state::replace` and read
   with `private_state::read_bounded`. Limits: 10,000 threads, 1 GiB in total,
-  16 MiB per record, 256 KiB per prompt, 1 MiB per reply, 1 KiB per title and
-  4 KiB per working directory. A new thread or turn reserves room for its
+  16 MiB per record, 256 KiB per prompt, 1 MiB per reply, 64 KiB of thoughts
+  and 128 steps per turn, 1 KiB per title and 4 KiB per working directory. A new thread or turn reserves room for its
   worst case first and is refused as `capacity` when the store or the
   conversation is full; nothing is evicted or trimmed. Each save rechecks the
   thread count and total bytes under one publication lock, so a creation or
@@ -2167,8 +2193,9 @@ carries a pinned `agy`; other hosts leave the variable unset.
   log of about 12 KB under the profile's `antigravity-cli/log`; Google owns
   that directory and RemoteCoder does not prune it.
 - **Status and failures.** `antigravity/status` reports `enabled`, `status`,
-  the plan tier (never the account) and whether Neon is available; there is
-  no quota meter, and provider errors reach the turn verbatim. A setup
+  the plan tier (never the account) and whether Neon is available; ACP
+  reports no quota, so there is no quota meter, and provider errors reach the
+  turn verbatim. A setup
   failure keeps the gateway running: status reports `unavailable` with the
   reason, no Neon row is offered, and every other Antigravity method returns
   `unavailable`. An unexpected failure during a turn marks it interrupted and

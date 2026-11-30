@@ -782,6 +782,48 @@
     }
    }
   },
+  "searchToolCall": {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "64cd5903-c1f9-4362-83ce-2aa35edb595b",
+    "update": {
+     "sessionUpdate": "tool_call",
+     "toolCallId": "call_683006309718648471",
+     "name": "search_web",
+     "args": {
+      "query": "Artemis II launch date NASA"
+     },
+     "status": "in_progress",
+     "kind": "search",
+     "title": "\"Artemis II launch date NASA\" on Web",
+     "rawInput": {
+      "query": "Artemis II launch date NASA"
+     }
+    }
+   }
+  },
+  "searchToolCallCompleted": {
+   "jsonrpc": "2.0",
+   "method": "session/update",
+   "params": {
+    "sessionId": "64cd5903-c1f9-4362-83ce-2aa35edb595b",
+    "update": {
+     "sessionUpdate": "tool_call_update",
+     "toolCallId": "call_683006309718648471",
+     "name": "search_web",
+     "args": {
+      "query": "Artemis II launch date NASA"
+     },
+     "status": "completed",
+     "kind": "search",
+     "title": "\"Artemis II launch date NASA\" on Web",
+     "rawInput": {
+      "query": "Artemis II launch date NASA"
+     }
+    }
+   }
+  },
   "promptResponseEndTurn": {
    "jsonrpc": "2.0",
    "result": {

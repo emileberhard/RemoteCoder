@@ -19,6 +19,11 @@ pub(super) const MAX_PROMPT_BYTES: usize = 256 << 10;
 pub(super) const MAX_REPLY_BYTES: usize = 1 << 20;
 pub(super) const MAX_TITLE_BYTES: usize = 1 << 10;
 pub(super) const MAX_CWD_BYTES: usize = 4 << 10;
+pub(super) const MAX_STEPS: usize = 128;
+pub(super) const MAX_THOUGHT_BYTES: usize = 64 << 10;
+pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 256;
+pub(super) const MAX_CALL_ID_BYTES: usize = 256;
+const STEP_BYTES: usize = 1 << 10;
 pub(super) const INTERRUPTED_BY_STOP: &str = "RemoteCoder stopped while this response was running";
 pub(super) const UNSAVED_ENDING: &str = "RemoteCoder could not save how this response ended";
 const CONVERSATION_FULL: &str =
@@ -35,6 +40,8 @@ pub(super) struct ThreadRecord {
     pub(super) effort: String,
     pub(super) cwd: String,
     pub(super) title: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) renamed: bool,
     pub(super) created_at: i64,
     pub(super) updated_at: i64,
     pub(super) turns: Vec<TurnRecord>,
@@ -53,6 +60,137 @@ pub(super) struct TurnRecord {
     pub(super) error: Option<String>,
     pub(super) started_at_ms: i64,
     pub(super) completed_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Step {
+    pub(super) id: String,
+    pub(super) kind: StepKind,
+    pub(super) started_at_ms: i64,
+    pub(super) completed_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(super) enum StepKind {
+    Thought {
+        text: String,
+    },
+    Message {
+        start: usize,
+    },
+    Search {
+        call_id: String,
+        query: String,
+        status: ToolStatus,
+    },
+    Tool {
+        call_id: String,
+        tool: String,
+        status: ToolStatus,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        declined: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum ToolStatus {
+    InProgress,
+    Completed,
+    Failed,
+}
+
+impl Step {
+    pub(super) fn is_stream(&self) -> bool {
+        matches!(
+            self.kind,
+            StepKind::Thought { .. } | StepKind::Message { .. }
+        )
+    }
+
+    pub(super) fn call_id(&self) -> Option<&str> {
+        match &self.kind {
+            StepKind::Search { call_id, .. } | StepKind::Tool { call_id, .. } => Some(call_id),
+            StepKind::Thought { .. } | StepKind::Message { .. } => None,
+        }
+    }
+
+    pub(super) fn close(&mut self, now_ms: i64) -> bool {
+        if self.completed_at_ms.is_some() {
+            return false;
+        }
+        self.completed_at_ms = Some(now_ms);
+        if let StepKind::Search { status, .. } | StepKind::Tool { status, .. } = &mut self.kind
+            && *status == ToolStatus::InProgress
+        {
+            *status = ToolStatus::Failed;
+        }
+        true
+    }
+}
+
+impl TurnRecord {
+    pub(super) fn open_stream(&self) -> Option<&Step> {
+        self.steps
+            .last()
+            .filter(|step| step.is_stream() && step.completed_at_ms.is_none())
+    }
+
+    pub(super) fn close_stream(&mut self, now_ms: i64) -> Option<usize> {
+        let index = self.steps.len().checked_sub(1)?;
+        let step = &mut self.steps[index];
+        (step.is_stream() && step.close(now_ms)).then_some(index)
+    }
+
+    pub(super) fn close_steps(&mut self, now_ms: i64) -> Vec<usize> {
+        self.steps
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, step)| step.close(now_ms).then_some(index))
+            .collect()
+    }
+
+    pub(super) fn has_room_for_activity(&self) -> bool {
+        self.steps.len() + 2 <= MAX_STEPS
+    }
+
+    pub(super) fn thought_bytes(&self) -> usize {
+        self.steps
+            .iter()
+            .map(|step| match &step.kind {
+                StepKind::Thought { text } => text.len(),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    pub(super) fn message_text(&self, index: usize) -> &str {
+        let StepKind::Message { start } = self.steps[index].kind else {
+            return "";
+        };
+        let end = self.steps[index + 1..]
+            .iter()
+            .find_map(|step| match step.kind {
+                StepKind::Message { start } => Some(start),
+                _ => None,
+            })
+            .unwrap_or(self.reply.len());
+        self.reply.get(start..end).unwrap_or_default()
+    }
+
+    pub(super) fn step_by_call(&self, call_id: &str) -> Option<usize> {
+        self.steps
+            .iter()
+            .position(|step| step.call_id() == Some(call_id))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +229,7 @@ impl ThreadRecord {
             effort,
             cwd,
             title: None,
+            renamed: false,
             created_at: now,
             updated_at: now,
             turns: Vec::new(),
@@ -119,6 +258,7 @@ impl ThreadRecord {
                 turn.status = status;
                 turn.error = Some(reason.to_owned());
                 turn.completed_at_ms = Some(now_ms);
+                turn.close_steps(now_ms);
                 settled = true;
             }
         }
@@ -129,6 +269,7 @@ impl ThreadRecord {
         Header {
             thread_id: self.thread_id.clone(),
             title: self.title.clone(),
+            renamed: self.renamed,
             first_input: self
                 .turns
                 .first()
@@ -154,6 +295,7 @@ impl ThreadRecord {
 pub(super) struct Header {
     pub(super) thread_id: String,
     pub(super) title: Option<String>,
+    renamed: bool,
     pub(super) first_input: Option<String>,
     pub(super) model: String,
     pub(super) effort: String,
@@ -206,7 +348,12 @@ impl std::fmt::Display for StoreFull {
 impl std::error::Error for StoreFull {}
 
 pub(super) fn turn_reservation(prompt_bytes: usize) -> u64 {
-    JSON_ESCAPE_FACTOR * (prompt_bytes + MAX_REPLY_BYTES + MAX_TITLE_BYTES) as u64
+    JSON_ESCAPE_FACTOR
+        * (prompt_bytes
+            + MAX_REPLY_BYTES
+            + MAX_TITLE_BYTES
+            + MAX_THOUGHT_BYTES
+            + MAX_STEPS * STEP_BYTES) as u64
         + TURN_OVERHEAD_BYTES
 }
 
@@ -325,13 +472,16 @@ impl Store {
         read_record(&self.path(thread_id)).map(|(record, _)| Some(record))
     }
 
-    pub(super) fn effort(&self, thread_id: &str) -> Option<String> {
-        self.index
-            .lock()
-            .expect("Antigravity index poisoned")
-            .headers
-            .get(thread_id)
-            .map(|header| header.effort.clone())
+    pub(super) fn overlay(&self, record: &mut ThreadRecord) {
+        let index = self.index.lock().expect("Antigravity index poisoned");
+        let Some(header) = index.headers.get(&record.thread_id) else {
+            return;
+        };
+        header.effort.clone_into(&mut record.effort);
+        if header.renamed {
+            record.title.clone_from(&header.title);
+            record.renamed = true;
+        }
     }
 
     pub(super) fn save(&self, mut record: ThreadRecord) -> Result<ThreadRecord> {
@@ -339,11 +489,23 @@ impl Store {
             .publication
             .lock()
             .expect("Antigravity publication poisoned");
-        if let Some(effort) = self.effort(&record.thread_id) {
-            record.effort = effort;
-        }
+        self.overlay(&mut record);
         self.publish(&record)?;
         Ok(record)
+    }
+
+    pub(super) fn rename(&self, thread_id: &str, title: &str) -> Result<Option<ThreadRecord>> {
+        let _publication = self
+            .publication
+            .lock()
+            .expect("Antigravity publication poisoned");
+        let Some(mut record) = self.load(thread_id)? else {
+            return Ok(None);
+        };
+        record.title = Some(title.to_owned());
+        record.renamed = true;
+        self.publish(&record)?;
+        Ok(Some(record))
     }
 
     pub(super) fn save_with_effort(
@@ -355,6 +517,7 @@ impl Store {
             .publication
             .lock()
             .expect("Antigravity publication poisoned");
+        self.overlay(&mut record);
         effort.clone_into(&mut record.effort);
         self.publish(&record)?;
         Ok(record)

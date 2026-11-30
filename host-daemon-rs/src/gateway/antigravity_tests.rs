@@ -161,6 +161,30 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
         assert!(replay.get("error").is_none(), "{replay}");
         assert_eq!(mentions_antigravity(&replay["result"]), sees);
     }
+
+    let rename = object(json!({"threadId": thread, "name": "Mine"}));
+    for (client, rx, renamed) in [
+        (&legacy, &mut legacy_rx, false),
+        (&opted, &mut opted_rx, true),
+    ] {
+        drain(rx);
+        gateway
+            .handle_antigravity_rpc(client, AntigravityMethod::Rename, &rename)
+            .await
+            .unwrap();
+        let answer = next(rx, |frame| frame["id"] == 1).await;
+        assert_eq!(answer.get("error").is_none(), renamed, "{answer}");
+    }
+    gateway
+        .handle_antigravity_rpc(
+            &opted,
+            AntigravityMethod::ThreadRead,
+            &object(json!({"threadId": thread})),
+        )
+        .await
+        .unwrap();
+    let read = next(&mut opted_rx, |frame| frame["id"] == 1).await;
+    assert_eq!(read["result"]["thread"]["name"], "Mine");
 }
 
 #[tokio::test]

@@ -547,3 +547,23 @@ async fn a_watched_question_marks_its_unread_row_until_its_coverage_is_lost() {
         "{requests:?}"
     );
 }
+
+#[tokio::test]
+async fn provider_conversations_without_async_questions_are_refused_before_any_read() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = Provider::incident();
+    let (gateway, _responder) = gateway(root.path(), Arc::clone(&provider)).await;
+    for thread in [
+        "antigravity_0b7d4a4e-7c52-4c35-9d55-0e4f7f3a9f10",
+        "claude_0b7d4a4e-7c52-4c35-9d55-0e4f7f3a9f10",
+    ] {
+        let error = gateway
+            .ensure_question_watch(thread, None)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("Codex conversations only"),
+            "{error}"
+        );
+    }
+}

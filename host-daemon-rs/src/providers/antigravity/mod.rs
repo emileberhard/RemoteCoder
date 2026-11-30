@@ -3,6 +3,7 @@ mod policy;
 mod provider;
 mod settings;
 mod store;
+mod timeline;
 mod wire;
 
 #[cfg(test)]
@@ -23,6 +24,14 @@ fn valid_thread_id(thread_id: &str) -> bool {
     thread_id
         .strip_prefix(THREAD_PREFIX)
         .is_some_and(crate::ids::is_session_uuid)
+}
+
+fn bounded_prefix(text: &str, max_bytes: usize) -> &str {
+    let mut end = text.len().min(max_bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 fn new_thread_id() -> String {

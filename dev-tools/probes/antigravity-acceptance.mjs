@@ -138,7 +138,8 @@ try {
     const read = ok(await second.rpc("thread/read", { threadId: thread, includeTurns: true })).thread;
     const live = client.frames.filter(frame => frame.method === "item/completed" && frame.params?.turnId === first)
         .map(frame => frame.params.item);
-    assert.equal(live.length, 2, "the first turn did not complete a user and an agent item");
+    assert(live.some(item => item.type === "userMessage") && live.some(item => item.type === "agentMessage"),
+        "the first turn did not complete a user and an agent item");
     const persistedFirst = read.turns.find(entry => entry.id === first);
     record("second-client-read", { turns: read.turns.map(entry => ({ id: entry.id, status: entry.status,
         items: entry.items.map(item => `${item.type}:${item.id}`) })) });
@@ -179,6 +180,18 @@ try {
         activeTurns: ok(await restarted.rpc("daemon/activeTurns")).activeTurns.length });
     assert.equal(late.length, 0);
 
+    const searched = await turn(restarted, thread, "Search the web for the launch date of NASA's Artemis II mission and answer in one sentence.");
+    const searchedDone = await restarted.until(completion(thread, searched));
+    const liveSteps = restarted.frames.filter(frame => frame.method === "item/completed" && frame.params?.turnId === searched
+        && frame.params.item.type !== "userMessage").map(frame => frame.params.item);
+    const savedSteps = ok(await restarted.rpc("thread/read", { threadId: thread, includeTurns: true })).thread.turns
+        .find(entry => entry.id === searched).items.slice(1);
+    record("thinking-timeline", { status: searchedDone.params.turn.status, live: liveSteps.map(item => item.type),
+        saved: savedSteps.map(item => item.type), thoughtDeltas: restarted.frames.filter(frame =>
+            frame.method === "item/reasoning/summaryTextDelta" && frame.params?.turnId === searched).length });
+    assert(liveSteps.some(item => item.type === "webSearch"), "the search did not appear in the timeline");
+    assert.deepEqual(savedSteps.map(item => item.id), liveSteps.map(item => item.id));
+
     const nonce = randomBytes(12).toString("hex");
     const file = join(lab.root, "probe-note.txt");
     await writeFile(file, `${nonce}\n`, { mode: 0o600 });
@@ -186,7 +199,9 @@ try {
     const mentionDone = await restarted.until(completion(thread, mention));
     const mentionReply = reply(restarted.frames, thread, mention);
     record("at-path-read", { status: mentionDone.params.turn.status, error: mentionDone.params.turn.error?.message,
-        readTheFile: mentionReply.includes(nonce) });
+        readTheFile: mentionReply.includes(nonce), steps: restarted.frames.filter(frame => frame.method === "item/completed"
+            && frame.params?.turnId === mention && frame.params.item.type !== "userMessage")
+            .map(frame => [frame.params.item.type, frame.params.item.tool, frame.params.item.status].filter(Boolean).join(":")) });
 
     const legacyAfter = await connect(lab);
     const legacyThreads = ok(await legacyAfter.rpc("thread/list", { limit: 50 }));

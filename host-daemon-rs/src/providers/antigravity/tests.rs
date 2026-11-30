@@ -94,6 +94,31 @@ def prompt(request):
                 break
         update("toolCallUpdateFailed")
         result(request, frames["promptResponseEndTurn"]["result"]); return
+    if text == "think":
+        update("agentThoughtChunk")
+        update("agentMessageChunk", content={"type": "text", "text": "Looking it up. "})
+        update("searchToolCall")
+        update("searchToolCallCompleted")
+        update("agentThoughtChunk", content={"type": "text", "text": "**Checking**\n\nThe date is confirmed."})
+        update("agentMessageChunk", content={"type": "text", "text": "Done."})
+        update("usageUpdate", used=9296)
+        result(request, frames["promptResponseEndTurn"]["result"]); return
+    if text == "slow_tool":
+        update("agentThoughtChunk")
+        update("toolCall")
+        cancelled.wait(10)
+        result(request, frames["promptResponseCancelled"]["result"]); return
+    if text == "big_thought":
+        for index in range(70):
+            update("agentThoughtChunk", content={"type": "text", "text": "y" * 1024})
+        update("agentMessageChunk", content={"type": "text", "text": "ok"})
+        result(request, frames["promptResponseEndTurn"]["result"]); return
+    if text == "many_tools":
+        for index in range(200):
+            update("searchToolCall", toolCallId="call_%d" % index)
+            update("searchToolCallCompleted", toolCallId="call_%d" % index)
+            update("agentMessageChunk", content={"type": "text", "text": "%d " % index})
+        result(request, frames["promptResponseEndTurn"]["result"]); return
     update("sessionInfoUpdate", title="Pong Reply")
     update("agentMessageChunk", content={"type": "text", "text": "po"})
     update("agentMessageChunk", content={"type": "text", "text": "ng"})
@@ -835,5 +860,230 @@ fn publication_enforces_the_store_limits_that_admission_checked_earlier() {
     grown.title = Some("grown".to_owned());
     assert!(full(store.save(grown.clone()).unwrap_err()));
     assert!(full(store.save_with_effort(grown, "xhigh").unwrap_err()));
-    assert_eq!(store.effort("antigravity_first").as_deref(), Some("high"));
+    assert_eq!(
+        store.load("antigravity_first").unwrap().unwrap().effort,
+        "high"
+    );
+}
+
+fn live_items(events: &[Value]) -> Vec<Value> {
+    let mut items: Vec<Value> = Vec::new();
+    for event in events {
+        if event["method"] == "item/completed" && event["params"]["item"]["type"] != "userMessage" {
+            items.push(event["params"]["item"].clone());
+        }
+    }
+    items
+}
+
+async fn read_items(harness: &Harness, thread: &str) -> Vec<Value> {
+    let read = harness
+        .provider
+        .read_thread(&json!({"threadId": thread, "includeTurns": true}))
+        .await
+        .unwrap();
+    read["thread"]["turns"][0]["items"].as_array().unwrap()[1..].to_vec()
+}
+
+fn fixture_thought() -> String {
+    let fixture: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE).unwrap()).unwrap();
+    fixture["frames"]["agentThoughtChunk"]["params"]["update"]["content"]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn thoughts_searches_and_reply_segments_keep_their_order_and_ids_after_restart() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    harness.turn(&thread, "think").await;
+    let events = harness.until_completed().await;
+    let live = live_items(&events);
+    assert_eq!(
+        live.iter()
+            .map(|item| item["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "reasoning",
+            "agentMessage",
+            "webSearch",
+            "reasoning",
+            "agentMessage"
+        ]
+    );
+    assert_eq!(live[0]["summary"], json!([fixture_thought()]));
+    assert_eq!(live[1]["text"], "Looking it up. ");
+    assert_eq!(live[2]["query"], "\"Artemis II launch date NASA\" on Web");
+    assert_eq!(
+        live[3]["summary"],
+        json!(["**Checking**\n\nThe date is confirmed."])
+    );
+    assert_eq!(live[4]["text"], "Done.");
+    let thought_deltas: String = events
+        .iter()
+        .filter(|event| {
+            event["method"] == "item/reasoning/summaryTextDelta"
+                && event["params"]["itemId"] == live[0]["id"]
+        })
+        .map(|event| event["params"]["delta"].as_str().unwrap())
+        .collect();
+    assert_eq!(thought_deltas, fixture_thought());
+    let started: Vec<&Value> = events
+        .iter()
+        .filter(|event| {
+            event["method"] == "item/started" && event["params"]["item"]["type"] != "userMessage"
+        })
+        .map(|event| &event["params"]["item"]["id"])
+        .collect();
+    assert_eq!(
+        started,
+        live.iter().map(|item| &item["id"]).collect::<Vec<_>>()
+    );
+    let usage = events
+        .iter()
+        .find(|event| event["method"] == "thread/tokenUsage/updated")
+        .unwrap();
+    assert_eq!(
+        usage["params"]["tokenUsage"],
+        json!({"total": {"totalTokens": 9296}, "last": {"totalTokens": 9296}, "modelContextWindow": 1048576})
+    );
+
+    assert_eq!(read_items(&harness, &thread).await, live);
+    let harness = harness.restart("normal").await;
+    assert_eq!(read_items(&harness, &thread).await, live);
+    let page = harness
+        .provider
+        .items_page(serde_json::from_value(json!({"threadId": thread, "limit": 50})).unwrap())
+        .await
+        .unwrap();
+    let entries = page["data"].as_array().unwrap();
+    assert_eq!(entries.len(), 6);
+    for entry in &entries[1..] {
+        assert_eq!(entry["isComplete"], true);
+        assert!(entry["startedAtMs"].as_i64().unwrap() <= entry["completedAtMs"].as_i64().unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_declined_tool_shows_only_its_name_and_the_refusal() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    harness.turn(&thread, "tool").await;
+    let events = harness.until_completed().await;
+    let live = live_items(&events);
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0]["type"], "dynamicToolCall");
+    assert_eq!(live[0]["tool"], "run_command");
+    assert_eq!(live[0]["status"], "failed");
+    assert_eq!(live[0]["success"], false);
+    assert_eq!(live[0]["arguments"], json!({}));
+    assert!(
+        live[0]["contentItems"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("declined")
+    );
+    let read = read_items(&harness, &thread).await;
+    assert_eq!(read, live);
+    let serialized = serde_json::to_string(&(events, read)).unwrap();
+    assert!(!serialized.contains("ls -la"));
+    assert!(!serialized.contains("List files"));
+    assert!(!serialized.contains("permission check failed"));
+}
+
+#[tokio::test]
+async fn stop_closes_the_open_thought_and_fails_the_running_tool() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    let turn = harness.turn(&thread, "slow_tool").await;
+    let mut seen = Vec::new();
+    loop {
+        let Some(AntigravityEvent::Notification(message)) = harness.events.recv().await else {
+            continue;
+        };
+        let tool_started = message["method"] == "item/started"
+            && message["params"]["item"]["type"] == "dynamicToolCall";
+        seen.push(message);
+        if tool_started {
+            break;
+        }
+    }
+    harness.provider.interrupt(&thread, &turn).await.unwrap();
+    seen.extend(harness.until_completed().await);
+    let live = live_items(&seen);
+    assert_eq!(
+        live.iter()
+            .map(|item| item["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["reasoning", "dynamicToolCall"]
+    );
+    assert_eq!(live[1]["status"], "failed");
+    assert_eq!(
+        seen.last().unwrap()["params"]["turn"]["status"],
+        "interrupted"
+    );
+    let harness = harness.restart("normal").await;
+    assert_eq!(read_items(&harness, &thread).await, live);
+}
+
+#[tokio::test]
+async fn thoughts_and_steps_stay_within_their_caps_and_live_matches_saved() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    harness.turn(&thread, "big_thought").await;
+    let events = harness.until_completed().await;
+    let live = live_items(&events);
+    let thought = live[0]["summary"][0].as_str().unwrap();
+    assert_eq!(thought.len(), super::store::MAX_THOUGHT_BYTES);
+    let deltas: usize = events
+        .iter()
+        .filter(|event| event["method"] == "item/reasoning/summaryTextDelta")
+        .map(|event| event["params"]["delta"].as_str().unwrap().len())
+        .sum();
+    assert_eq!(deltas, thought.len());
+    assert_eq!(read_items(&harness, &thread).await, live);
+
+    let second = harness.thread().await;
+    harness.turn(&second, "many_tools").await;
+    let events = harness.until_completed().await;
+    let live = live_items(&events);
+    assert!(live.len() <= super::store::MAX_STEPS);
+    let reply: String = live
+        .iter()
+        .filter(|item| item["type"] == "agentMessage")
+        .map(|item| item["text"].as_str().unwrap())
+        .collect();
+    assert!(reply.starts_with("0 1 ") && reply.ends_with("199 "));
+    assert_eq!(read_items(&harness, &second).await, live);
+}
+
+#[tokio::test]
+async fn a_manual_name_survives_the_running_turn_and_later_gemini_titles() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    harness.turn(&thread, "slow").await;
+    harness
+        .provider
+        .rename(&thread, "  My name  ")
+        .await
+        .unwrap();
+    let events = harness.until_completed().await;
+    assert!(events.iter().any(|event| {
+        event["method"] == "thread/name/updated" && event["params"]["threadName"] == "My name"
+    }));
+    harness.turn(&thread, "pong").await;
+    let events = harness.until_completed().await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["method"] == "thread/name/updated")
+    );
+    let harness = harness.restart("normal").await;
+    let read = harness
+        .provider
+        .read_thread(&json!({"threadId": thread, "includeTurns": false}))
+        .await
+        .unwrap();
+    assert_eq!(read["thread"]["name"], "My name");
 }

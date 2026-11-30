@@ -1,8 +1,10 @@
 use serde_json::{Value, json};
 
-use super::store::{Header, ThreadRecord, TurnRecord, TurnStatus};
+use super::store::{Header, StepKind, ThreadRecord, ToolStatus, TurnRecord, TurnStatus};
 
 pub(super) const MODEL_PROVIDER: &str = "antigravity";
+const DECLINED_TOOL: &str =
+    "RemoteCoder declined this tool; Gemini chats here cannot run commands or change files";
 const MODEL_ID_PREFIX: &str = "antigravity/";
 
 pub(super) fn model_id(native_model: &str) -> String {
@@ -60,11 +62,89 @@ pub(super) fn agent_item(turn: &TurnRecord) -> Value {
     json!({"type": "agentMessage", "id": turn.agent_item_id, "text": turn.reply})
 }
 
+pub(super) fn step_item(turn: &TurnRecord, index: usize) -> Value {
+    let step = &turn.steps[index];
+    match &step.kind {
+        StepKind::Thought { text } => {
+            let summary: Vec<&str> = (!text.is_empty())
+                .then_some(text.as_str())
+                .into_iter()
+                .collect();
+            json!({"type": "reasoning", "id": step.id, "summary": summary, "content": []})
+        }
+        StepKind::Message { .. } => {
+            json!({"type": "agentMessage", "id": step.id, "text": turn.message_text(index)})
+        }
+        StepKind::Search { query, .. } => json!({
+            "type": "webSearch",
+            "id": step.id,
+            "query": query,
+            "action": {"type": "search", "query": query, "queries": Value::Null},
+        }),
+        StepKind::Tool {
+            tool,
+            status,
+            declined,
+            ..
+        } => {
+            let mut item = json!({
+                "type": "dynamicToolCall",
+                "id": step.id,
+                "namespace": Value::Null,
+                "tool": tool,
+                "status": match status {
+                    ToolStatus::InProgress => "inProgress",
+                    ToolStatus::Completed => "completed",
+                    ToolStatus::Failed => "failed",
+                },
+                "arguments": {},
+            });
+            if *status != ToolStatus::InProgress {
+                item["success"] = json!(*status == ToolStatus::Completed);
+            }
+            if *declined {
+                item["contentItems"] = json!([{"type": "inputText", "text": DECLINED_TOOL}]);
+            }
+            if let Some(completed) = step.completed_at_ms {
+                item["durationMs"] = json!((completed - step.started_at_ms).max(0));
+            }
+            item
+        }
+    }
+}
+
+fn reply_items(turn: &TurnRecord) -> Vec<(String, Value, i64, Option<i64>)> {
+    if turn.steps.is_empty() {
+        let completed = turn.completed_at_ms;
+        return (!turn.reply.is_empty())
+            .then(|| {
+                (
+                    turn.agent_item_id.clone(),
+                    agent_item(turn),
+                    turn.started_at_ms,
+                    completed,
+                )
+            })
+            .into_iter()
+            .collect();
+    }
+    turn.steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            (
+                step.id.clone(),
+                step_item(turn, index),
+                step.started_at_ms,
+                step.completed_at_ms,
+            )
+        })
+        .collect()
+}
+
 pub(super) fn turn_items(turn: &TurnRecord) -> Vec<Value> {
     let mut items = vec![user_item(turn)];
-    if !turn.reply.is_empty() {
-        items.push(agent_item(turn));
-    }
+    items.extend(reply_items(turn).into_iter().map(|(_, item, _, _)| item));
     items
 }
 
@@ -119,20 +199,17 @@ pub(super) fn item_entries(record: &ThreadRecord, turn_id: Option<&str>) -> Vec<
                 "item": user_item(turn),
             }),
         });
-        if !turn.reply.is_empty() {
+        for (id, item, started, completed) in reply_items(turn) {
             let mut entry = json!({
-                "startedAtMs": turn.started_at_ms,
-                "isComplete": turn.status != TurnStatus::InProgress,
+                "startedAtMs": started,
+                "isComplete": completed.is_some() || turn.status != TurnStatus::InProgress,
                 "turnId": turn.id,
-                "item": agent_item(turn),
+                "item": item,
             });
-            if let Some(completed) = turn.completed_at_ms {
+            if let Some(completed) = completed.or(turn.completed_at_ms) {
                 entry["completedAtMs"] = json!(completed);
             }
-            entries.push(ItemEntry {
-                id: turn.agent_item_id.clone(),
-                value: entry,
-            });
+            entries.push(ItemEntry { id, value: entry });
         }
     }
     entries
@@ -196,6 +273,25 @@ pub(super) fn agent_delta(thread_id: &str, turn_id: &str, item_id: &str, delta: 
     notification(
         "item/agentMessage/delta",
         json!({"threadId": thread_id, "turnId": turn_id, "itemId": item_id, "delta": delta}),
+    )
+}
+
+pub(super) fn thought_delta(thread_id: &str, turn_id: &str, item_id: &str, delta: &str) -> Value {
+    notification(
+        "item/reasoning/summaryTextDelta",
+        json!({"threadId": thread_id, "turnId": turn_id, "itemId": item_id, "delta": delta, "summaryIndex": 0}),
+    )
+}
+
+pub(super) fn context_usage(thread_id: &str, turn_id: &str, used: u64, size: u64) -> Value {
+    let used = json!({"totalTokens": used});
+    notification(
+        "thread/tokenUsage/updated",
+        json!({
+            "threadId": thread_id,
+            "turnId": turn_id,
+            "tokenUsage": {"total": used, "last": used, "modelContextWindow": size},
+        }),
     )
 }
 
