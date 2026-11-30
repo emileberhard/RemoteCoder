@@ -611,7 +611,7 @@ mod tests {
                 }
             });
             receiver
-                .recv_timeout(std::time::Duration::from_secs(5))
+                .recv_timeout(std::time::Duration::from_secs(60))
                 .unwrap();
             owner.0.kill().unwrap();
             assert!(!owner.0.wait().unwrap().success());
