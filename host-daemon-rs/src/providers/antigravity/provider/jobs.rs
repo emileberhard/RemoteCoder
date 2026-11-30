@@ -23,7 +23,7 @@ impl From<Refusal> for JobRefusal {
 
 fn classify(error: RpcError) -> JobRefusal {
     match error.code {
-        RpcCode::Internal | RpcCode::Unavailable => JobRefusal::Retry(error.message),
+        RpcCode::Unavailable => JobRefusal::Retry(error.message),
         _ => JobRefusal::Final(error.message),
     }
 }
@@ -133,7 +133,7 @@ impl Antigravity {
         match self
             .inspect_job(thread_id, input_id)
             .await
-            .map_err(classify)?
+            .map_err(|error| JobRefusal::Retry(error.message))?
         {
             JobTurn::Absent => {}
             JobTurn::Running { turn_id }

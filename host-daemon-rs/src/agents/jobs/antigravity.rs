@@ -170,9 +170,7 @@ pub(super) async fn inspect(gateway: &Gateway, job: &JobRecord) -> Result<Inspec
                         Some(reason) => format!(
                             "{reason}. RemoteCoder never sends an accepted prompt again; Continue this job to resume the same Gemini session"
                         ),
-                        None => {
-                            "Someone stopped this Antigravity response in its conversation".into()
-                        }
+                        None => "This Antigravity response was stopped before it finished".into(),
                     },
                 },
             }

@@ -138,8 +138,8 @@ by input id; a dispatching job without one was never sent and dispatches again,
 and every other state comes from the saved turn's status. An interrupted turn
 ends the job stopped with may-have-run effects and is never replayed. The
 provider's refusals are typed: temporary pressure retries on the driver's
-backoff, while a full store or conversation, invalid input or an unavailable
-model finalizes the job failed before anything was sent. Antigravity jobs
+backoff, while a full store or conversation, a storage failure, invalid input
+or an unavailable model finalizes the job failed before anything was sent. Antigravity jobs
 schedule no provider retries.
 
 The native queue remains the sole Codex queue. Its replay uses the same stable

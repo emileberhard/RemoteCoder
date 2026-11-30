@@ -2186,9 +2186,10 @@ carries a pinned `agy`; other hosts leave the variable unset.
   `client_id` is the job's input id and is saved before `session/prompt` is
   sent; a dispatch retry finds that turn instead of sending the prompt again,
   and a job whose input has no saved turn was never sent. Slot conflicts, the
-  active-turn cap, closing and I/O errors retry on the job driver's backoff; a
-  full store or conversation, invalid input or an unavailable Neon ends the job
-  failed. Stop cancels the job's turn. Steering returns `deliveryState: failed`,
+  active-turn cap and a closing gateway retry on the job driver's backoff; a
+  full store or conversation, a storage failure, invalid input or an
+  unavailable Neon ends the job failed. A launcher forwards these jobs only to
+  peers advertising `agent.jobs.antigravity.v1`. Stop cancels the job's turn. Steering returns `deliveryState: failed`,
   and native adoption and `agent/messages` refuse these threads. Apps without
   the opt-in header see the job's row with `openConversation: false`.
 - **No completion push in v1.** Antigravity turns notify connected opted-in

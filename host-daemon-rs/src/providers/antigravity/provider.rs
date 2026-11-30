@@ -638,10 +638,7 @@ impl Antigravity {
                     .lock()
                     .expect("Antigravity turns poisoned")
                     .remove(&request.thread_id);
-                return Err(match error.code {
-                    RpcCode::Internal => Refusal::Retry(error),
-                    _ => Refusal::Final(error),
-                });
+                return Err(Refusal::Final(error));
             }
         };
         let stop = CancellationToken::new();
