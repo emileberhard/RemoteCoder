@@ -9,7 +9,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct ExecutionGates(Mutex<HashMap<JobId, Weak<RwLock<()>>>>);
 
-pub(crate) struct MessageExecution {
+pub(crate) struct ExecutionAdmission {
     _admission: OwnedRwLockReadGuard<()>,
 }
 
@@ -35,7 +35,7 @@ impl ExecutionGates {
 }
 
 impl JobStore {
-    pub(crate) async fn message_execution(&self, id: JobId) -> Result<MessageExecution> {
+    pub(crate) async fn message_execution(&self, id: JobId) -> Result<ExecutionAdmission> {
         let gate = self.executions.gate(&id).await?;
         let admission = gate.read_owned().await;
         self.access(move |inner| {
@@ -56,8 +56,28 @@ impl JobStore {
         })
         .await
         .context("message target execution could not be admitted")?;
-        Ok(MessageExecution {
+        Ok(ExecutionAdmission {
             _admission: admission,
         })
+    }
+
+    pub(crate) async fn dispatch_admission(
+        &self,
+        id: JobId,
+        revision: u64,
+    ) -> Result<Option<ExecutionAdmission>> {
+        let gate = self.executions.gate(&id).await?;
+        let admission = gate.read_owned().await;
+        let unchanged = self
+            .access(move |inner| {
+                let job = inner.job(&id)?;
+                Ok(job.revision == revision
+                    && matches!(job.stop, StopState::NotRequested)
+                    && !is_terminal(job))
+            })
+            .await?;
+        Ok(unchanged.then_some(ExecutionAdmission {
+            _admission: admission,
+        }))
     }
 }

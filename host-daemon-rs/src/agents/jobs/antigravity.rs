@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail, ensure};
 
 use super::model::*;
+use super::store::JobStore;
 use crate::gateway::Gateway;
 use crate::providers::antigravity::{Antigravity, JobRefusal, JobTurn};
 
@@ -43,14 +44,14 @@ pub(super) async fn create(
     })
 }
 
-pub(super) async fn start(gateway: &Gateway, job: &JobRecord) -> Result<Attempt<ExecutionBinding>> {
+pub(super) async fn start(
+    gateway: &Gateway,
+    store: &JobStore,
+    job: &JobRecord,
+) -> Result<Option<Attempt<ExecutionBinding>>> {
     ensure!(
         job.source == JobSource::Runtime,
         "imported input cannot be dispatched"
-    );
-    ensure!(
-        matches!(job.stop, StopState::NotRequested),
-        "the job has a durable Stop request"
     );
     ensure!(
         job.provider_retries.is_empty(),
@@ -70,6 +71,12 @@ pub(super) async fn start(gateway: &Gateway, job: &JobRecord) -> Result<Attempt<
     {
         ensure!(retained == &input_id, "the retained input identity changed");
     }
+    let Some(_admission) = store
+        .dispatch_admission(job.job_id.clone(), job.revision)
+        .await?
+    else {
+        return Ok(None);
+    };
     let dispatched = provider
         .dispatch_job(
             &conversation.thread_id,
@@ -78,14 +85,14 @@ pub(super) async fn start(gateway: &Gateway, job: &JobRecord) -> Result<Attempt<
             effort.as_deref(),
         )
         .await;
-    Ok(match attempt(dispatched)? {
+    Ok(Some(match attempt(dispatched)? {
         Attempt::Done(turn_id) => Attempt::Done(ExecutionBinding {
             conversation: conversation.clone(),
             input_id,
             turn_id,
         }),
         Attempt::Refused(reason) => Attempt::Refused(reason),
-    })
+    }))
 }
 
 pub(super) async fn inspect(gateway: &Gateway, job: &JobRecord) -> Result<Inspection> {

@@ -1306,3 +1306,77 @@ async fn cluster_job_suffix_range_preserves_ambiguity_after_reload() {
         vec![first.job_id]
     );
 }
+
+#[tokio::test]
+async fn stop_waits_for_a_dispatch_reservation_and_then_fences_dispatch() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(open_store(directory.path().into()).await.unwrap());
+    let original = job(44);
+    store.admit(original.clone()).await.unwrap();
+    let bound = store
+        .bind(original.job_id.clone(), 0, conversation(), 101)
+        .await
+        .unwrap();
+    let dispatching = store
+        .advance(
+            bound.job_id.clone(),
+            bound.revision,
+            ExecutionState::Dispatching {
+                conversation: conversation(),
+                input_id: bound.current_input_id(),
+            },
+            102,
+        )
+        .await
+        .unwrap();
+    let id = dispatching.job_id.clone();
+    let reservation = store
+        .dispatch_admission(id.clone(), dispatching.revision)
+        .await
+        .unwrap()
+        .expect("an unchanged job is admitted for dispatch");
+    let mut local = tokio::spawn({
+        let (store, id) = (store.clone(), id.clone());
+        async move {
+            store
+                .request_stop(id, "stop-during-reservation".into(), 103)
+                .await
+        }
+    });
+    let mut peer = tokio::spawn({
+        let (store, id) = (store.clone(), id.clone());
+        async move {
+            store
+                .cancel_remote(crate::wire::cluster::CancelFence {
+                    protocol: crate::wire::cluster::PROTOCOL,
+                    host: "remote-host".into(),
+                    membership: "member-a".into(),
+                    job_id: id,
+                    at: 104,
+                })
+                .await
+        }
+    });
+    let held = std::time::Duration::from_millis(200);
+    assert!(tokio::time::timeout(held, &mut local).await.is_err());
+    assert!(tokio::time::timeout(held, &mut peer).await.is_err());
+    assert_eq!(
+        store.read(id.clone()).await.unwrap().stop,
+        StopState::NotRequested
+    );
+
+    drop(reservation);
+    local.await.unwrap().unwrap();
+    peer.await.unwrap().unwrap();
+    let stopped = store.read(id.clone()).await.unwrap();
+    assert!(matches!(stopped.stop, StopState::Requested { .. }));
+    for revision in [dispatching.revision, stopped.revision] {
+        assert!(
+            store
+                .dispatch_admission(id.clone(), revision)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+}

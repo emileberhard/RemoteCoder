@@ -518,7 +518,9 @@ impl JobStore {
         mutation_id: String,
         at_ms: i64,
     ) -> Result<JobRecord> {
+        let execution = self.executions.mutation(&id).await?;
         self.access(move |inner| {
+            let _execution = execution;
             ensure!(
                 !mutation_id.is_empty() && mutation_id.len() <= 200,
                 "invalid Stop mutation identity"
