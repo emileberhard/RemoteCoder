@@ -1,0 +1,206 @@
+use super::transport::ClientFrame;
+use super::{ClientTx, Gateway};
+use crate::notifications::history::NotificationOrigin;
+use crate::notifications::{notification_thread_id, should_store_notification_method};
+use crate::observability::journal::Source;
+use crate::providers::antigravity::{
+    Antigravity, AntigravityEvent, AntigravitySettings, TurnRequest,
+};
+use crate::providers::claude::projection::{ItemsListParams, TurnsListParams};
+use crate::rpc::dispatch::AntigravityMethod;
+use crate::rpc::error::RpcCode;
+use crate::rpc::{RpcError, RpcResult};
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use tracing::warn;
+
+impl Gateway {
+    pub(crate) fn install_antigravity(
+        self: &Arc<Self>,
+        settings: AntigravitySettings,
+    ) -> Result<()> {
+        let (events, receiver) = mpsc::channel(1024);
+        let provider = match Antigravity::start(settings, events) {
+            Ok(provider) => provider,
+            Err(error) => {
+                let message = format!("{error:#}");
+                tracing::error!(error = %message, "Antigravity could not start; Codex and Claude keep running");
+                let _ = self.antigravity_setup_failure.set(message);
+                return Ok(());
+            }
+        };
+        anyhow::ensure!(
+            self.antigravity.set(provider).is_ok(),
+            "the Antigravity provider is already installed"
+        );
+        let gateway = Arc::clone(self);
+        let task = tokio::spawn(
+            Arc::clone(self).run_task_logged("antigravity_event_loop", async move {
+                gateway.antigravity_event_loop(receiver).await
+            }),
+        );
+        *self
+            .antigravity_task
+            .lock()
+            .expect("Antigravity task slot poisoned") = Some(task);
+        Ok(())
+    }
+
+    pub(crate) fn antigravity(&self) -> Option<&Arc<Antigravity>> {
+        self.antigravity.get()
+    }
+
+    pub(super) async fn stop_antigravity(&self) {
+        if let Some(provider) = self.antigravity() {
+            provider.shutdown().await;
+        }
+    }
+
+    async fn antigravity_event_loop(self: Arc<Self>, mut events: mpsc::Receiver<AntigravityEvent>) {
+        while let Some(event) = events.recv().await {
+            match event {
+                AntigravityEvent::Notification(message) => {
+                    self.ingest_antigravity_notification(message).await;
+                }
+                AntigravityEvent::ActiveTurnsChanged => self.activity.mark_changed(),
+            }
+        }
+    }
+
+    async fn ingest_antigravity_notification(&self, mut message: Value) {
+        let frame = match ClientFrame::prepare(&mut message, self.tool_media.as_ref()).await {
+            Ok(frame) => frame,
+            Err(error) => {
+                warn!(%error, "failed to encode Antigravity notification");
+                return;
+            }
+        };
+        let method = message["method"].as_str().unwrap_or_default();
+        let sequence = match frame.text() {
+            Some(raw) if should_store_notification_method(method) => Some(
+                self.record_notification_history(
+                    raw,
+                    notification_thread_id(&message),
+                    NotificationOrigin::Provider,
+                )
+                .await
+                .sequence,
+            ),
+            _ => None,
+        };
+        let frame = match frame.stamp(&message, sequence) {
+            Ok(frame) => frame,
+            Err(error) => {
+                warn!(%error, "failed to annotate Antigravity notification");
+                return;
+            }
+        };
+        let recipients: Vec<ClientTx> = self
+            .snapshot_clients()
+            .into_iter()
+            .filter(|client| client.antigravity)
+            .collect();
+        for client in &recipients {
+            let _ = self.deliver_or_drop(client, frame.clone().into_command());
+        }
+        if let Some(payload) = frame.text() {
+            self.journal_broadcast(payload, Source::Gateway, &recipients);
+        }
+    }
+
+    pub(super) async fn handle_antigravity_rpc(
+        &self,
+        out: &ClientTx,
+        method: AntigravityMethod,
+        object: &serde_json::Map<String, Value>,
+    ) -> Result<()> {
+        let id = object.get("id").cloned().unwrap_or(Value::Null);
+        let params = object.get("params").cloned().unwrap_or(Value::Null);
+        let rpc_method = object.get("method").and_then(Value::as_str);
+        let response = match self.antigravity() {
+            _ if !out.antigravity => Err(RpcError::new(
+                RpcCode::Unavailable,
+                "Update RemoteCoder to open Antigravity conversations",
+            )),
+            Some(provider) => antigravity_rpc(provider, method, &params).await,
+            None => match (method, self.antigravity_setup_failure.get()) {
+                (AntigravityMethod::Status, Some(error)) => Ok(json!({
+                    "enabled": true,
+                    "status": "unavailable",
+                    "plan": Value::Null,
+                    "modelAvailable": Value::Null,
+                    "error": error,
+                })),
+                (AntigravityMethod::Status, None) => Ok(json!({"enabled": false})),
+                (AntigravityMethod::ThreadList, None) => {
+                    Ok(json!({"data": [], "nextCursor": Value::Null}))
+                }
+                (_, Some(error)) => Err(RpcError::new(
+                    RpcCode::Unavailable,
+                    format!("Antigravity could not start on this host: {error}"),
+                )),
+                (_, None) => Err(RpcError::new(
+                    RpcCode::Unavailable,
+                    "Antigravity is not set up on this host",
+                )),
+            },
+        };
+        self.respond(out, id, response, rpc_method)
+            .await
+            .map(|_| ())
+    }
+
+    pub(super) fn antigravity_model_rows(&self, client: &ClientTx) -> Vec<Value> {
+        match self.antigravity() {
+            Some(provider) if client.antigravity => provider.model_rows(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+async fn antigravity_rpc(
+    provider: &Arc<Antigravity>,
+    method: AntigravityMethod,
+    params: &Value,
+) -> RpcResult {
+    match method {
+        AntigravityMethod::Status => Ok(provider.health()),
+        AntigravityMethod::ThreadList => provider.list_threads(params),
+        AntigravityMethod::ThreadStart => provider.start_thread(params).await,
+        AntigravityMethod::ThreadResume => provider.resume_thread(params).await,
+        AntigravityMethod::ThreadRead => provider.read_thread(params).await,
+        AntigravityMethod::ItemsPage => {
+            let request: ItemsListParams = decode(params)?;
+            provider.items_page(request).await
+        }
+        AntigravityMethod::TurnsPage => {
+            let request: TurnsListParams = decode(params)?;
+            provider.turns_page(request).await
+        }
+        AntigravityMethod::TurnStart => {
+            provider.start_turn(TurnRequest::from_params(params)?).await
+        }
+        AntigravityMethod::TurnInterrupt => {
+            let field = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
+            let (thread_id, turn_id) = (field("threadId"), field("turnId"));
+            if thread_id.is_empty() || turn_id.is_empty() {
+                return Err(RpcError::new(
+                    RpcCode::InvalidParams,
+                    "threadId and turnId are required",
+                ));
+            }
+            provider
+                .interrupt(thread_id, turn_id)
+                .await
+                .map(|()| json!({}))
+        }
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(params: &Value) -> Result<T, RpcError> {
+    serde_json::from_value(params.clone()).map_err(|error| {
+        RpcError::new(RpcCode::InvalidRequest, format!("Invalid request: {error}"))
+    })
+}

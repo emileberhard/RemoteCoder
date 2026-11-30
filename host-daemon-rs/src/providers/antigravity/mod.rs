@@ -1,0 +1,38 @@
+mod acp;
+mod policy;
+mod provider;
+mod settings;
+mod store;
+mod wire;
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+pub(crate) use provider::{Antigravity, AntigravityEvent, TurnRequest};
+pub(crate) use settings::AntigravitySettings;
+
+const THREAD_PREFIX: &str = "antigravity_";
+pub(crate) const NEON_MODEL: &str = "gemini-4-neon";
+pub(crate) const CLIENT_PROVIDERS_HEADER: &str = "x-remotecoder-agent-providers";
+
+pub(crate) fn is_antigravity_thread_id(thread_id: &str) -> bool {
+    thread_id.starts_with(THREAD_PREFIX)
+}
+
+fn valid_thread_id(thread_id: &str) -> bool {
+    thread_id
+        .strip_prefix(THREAD_PREFIX)
+        .is_some_and(crate::ids::is_session_uuid)
+}
+
+fn new_thread_id() -> String {
+    format!("{THREAD_PREFIX}{}", crate::ids::new_session_uuid())
+}
+
+pub(crate) fn client_accepts(header: Option<&str>) -> bool {
+    header.is_some_and(|value| {
+        value
+            .split(',')
+            .any(|provider| provider.trim().eq_ignore_ascii_case("antigravity"))
+    })
+}

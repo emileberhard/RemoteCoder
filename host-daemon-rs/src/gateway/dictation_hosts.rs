@@ -300,6 +300,7 @@ mod tests {
         let (tx, rx) = mpsc::channel(16);
         (
             ClientTx {
+                antigravity: false,
                 grant: crate::auth::installation_credentials::Grant::Operator,
                 content_subscriptions: Arc::default(),
                 query_response: None,

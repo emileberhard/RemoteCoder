@@ -11,6 +11,11 @@
       "consumers": ["host-daemon-rs/src/gateway/activity.rs", "Core/Tests/RemoteCoderCoreTests/Gateway/GatewayOwnedContractTests.swift"]
     },
     {
+      "path": "antigravity/acp-frames.json",
+      "contract": "Scrubbed ACP v1 frames captured from Google's Antigravity CLI 1.5.20: initialize, session/new with config options, model and thought-level confirmation, streamed message and thought chunks, a declined permission request, end_turn and cancelled prompt results and an unknown-model error. The gateway's fake ACP agent replays them.",
+      "consumers": ["host-daemon-rs/src/providers/antigravity/tests.rs"]
+    },
+    {
       "path": "attached-files-block.json",
       "contract": "The plain-text block and message the composer appends for uploaded files; the app and the live upload probe send the same bytes.",
       "consumers": ["dev-tools/tests/test_rc_gateway.py", "Core/Tests/RemoteCoderCoreTests/Files/FileAttachmentTests.swift", "web-client/tests/turn-dispatcher.test.ts"]

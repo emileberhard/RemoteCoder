@@ -71,9 +71,10 @@ impl Gateway {
             task.abort();
             let _ = task.await;
         }
-        let (claude_capture, codex_capture) = tokio::join!(
+        let (claude_capture, codex_capture, ()) = tokio::join!(
             self.suspend_claude_for_restart(),
-            self.suspend_codex_for_restart()
+            self.suspend_codex_for_restart(),
+            self.stop_antigravity()
         );
         if let Some(receipt) = &self.shutdown_receipt
             && let Err(error) = receipt.finish(&codex_capture, &claude_capture).await

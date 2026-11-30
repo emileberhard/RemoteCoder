@@ -2066,6 +2066,95 @@ Claude. The `RC_CLAUDE_*` settings are in
     of what ran is the stream's `result.modelUsage`, not the requested id.
     Internal `/model` echoes never open turns.
 
+## Antigravity provider
+
+The gateway runs Gemini 4 Neon plain-text chats through Google's unmodified
+Antigravity CLI (`agy`) over ACP v1 on stdio. `RC_ANTIGRAVITY_BIN` names the
+absolute path to the pinned `agy`; unset, the provider is absent. Google owns
+sign-in (the OS account's native `agy` login), model access, the plan tier and
+each conversation's native context. The gateway owns the process lifecycle,
+stable thread and turn ids and a bounded display history. Only the Mac mini
+carries a pinned `agy`; other hosts leave the variable unset.
+
+- **Client opt-in.** Released apps decode only Codex and Claude, so a client
+  sees Antigravity only when its WebSocket upgrade sends
+  `X-RemoteCoder-Agent-Providers: antigravity` (`ClientTx.antigravity`).
+  `daemon/ready` carries `capabilities.antigravity: true` only to such a
+  client on a host with the provider installed. Neon model rows,
+  `antigravity_` threads, their notifications, replay frames and
+  `daemon/activeTurns` entries reach opted-in clients only; any request from
+  another client that names Antigravity is refused.
+- **Routing.** `antigravity_route` (`rpc/dispatch.rs`) is deny-by-default.
+  `thread/start` routes here only with `params.provider = "antigravity"`;
+  `thread/resume`, `thread/read`, `thread/items/list`, `thread/turns/list`,
+  `turn/start` and `turn/interrupt` route here only for an
+  `antigravity_<uuid>` thread id; `antigravity/status` and
+  `antigravity/thread/list` take no thread. Any other method that names an
+  Antigravity thread in a `*ThreadId(s)` parameter is refused, so Codex and
+  Claude never receive one. `daemon/replayNotifications` stays neutral.
+- **Direct text only.** `TurnRequest` forwards the user's typed text and
+  nothing else: no gateway context, attachments, instructions or
+  agent-generated prompts. It refuses a message starting with `/` (after
+  leading whitespace), because `agy` would run it as a command, and a message
+  over 256 KiB. The app enforces the same boundary at
+  `ChatScreenModel`'s dispatch. A second message while a turn runs is refused
+  as `conflict`; there is no steering.
+- **No code tools.** At provider start, `policy::enforce` sets
+  `toolPermission: "strict"` in the profile's `antigravity-cli/settings.json`
+  and reads it back. Sessions run in the empty `<state>/antigravity/scratch`
+  directory with no MCP servers, and every `session/request_permission` is
+  declined. An
+  `@path` mention makes Gemini ask for a read tool; the decline ends the turn
+  as failed with the real reason instead of a silent empty reply.
+- **One process per turn.** Each turn spawns
+  `agy acp --gemini-dir <profile> --disable-telemetry` with a cleared
+  environment and fixed `PATH`, in its own process group, killed on drop.
+  The first turn of a thread calls `session/new`; later turns and turns after
+  a restart call `session/resume` on the same native session, so Google keeps
+  the context and the gateway never re-sends history. Each prompt first sets
+  and reads back the Neon model and effort, so a turn never runs on another
+  model. Raw ACP frames and
+  `agy` stderr are never journaled.
+- **Stop is per thread.** `turn/interrupt` sends `session/cancel` for that
+  thread's session; a process that has not ended 10 s later is shut down.
+  Other threads keep running.
+- **Planned restarts interrupt without recovery.** This is the approved
+  exception to automatic exact turn recovery. SIGTERM stops every running
+  Antigravity turn through the same stop path and saves it as interrupted,
+  with its thread and turn ids and native session unchanged. Nothing resumes
+  or replays it, including a turn a planned restart catches mid-reply: ACP v1
+  cannot reattach a running prompt, and sending it again would duplicate the
+  prompt to Google. The user's next message continues the same native
+  session. `antigravity-acceptance.mjs` proves the ids, status and context
+  survive and that no turn starts by itself.
+- **No completion push in v1.** Antigravity turns notify connected opted-in
+  clients only and send no APNs completion push.
+- **Bounded history, admitted up front.** Each thread is one JSON record in
+  `<state>/antigravity/threads`, written with `private_state::replace` and read
+  with `private_state::read_bounded`. Limits: 10,000 threads, 1 GiB in total,
+  16 MiB per record, 256 KiB per prompt, 1 MiB per reply, 1 KiB per title and
+  4 KiB per working directory. A new thread or turn reserves room for its
+  worst case first and is refused as `capacity` when the store or the
+  conversation is full; nothing is evicted or trimmed. A reply that reaches
+  1 MiB cancels the turn and keeps its first MiB as a failed turn. An ending
+  that cannot be saved is reported as failed with that reason. Opening the
+  store settles any unfinished turn as interrupted.
+- **Discovery.** At start the provider reads the Neon model configuration and
+  plan tier from a discovery session whose id it keeps in
+  `<state>/antigravity/discovery-session` and resumes on later starts; it
+  creates one only when resume fails, so restarts add no Google conversation.
+  A failed discovery retries six times with exponential backoff from 300 s,
+  then waits for the next start. Each `agy` process still writes one Google
+  log of about 12 KB under the profile's `antigravity-cli/log`; Google owns
+  that directory and RemoteCoder does not prune it.
+- **Status and failures.** `antigravity/status` reports `enabled`, `status`,
+  the plan tier (never the account) and whether Neon is available; there is
+  no quota meter, and provider errors reach the turn verbatim. A setup
+  failure keeps the gateway running: status reports `unavailable` with the
+  reason, no Neon row is offered, and every other Antigravity method returns
+  `unavailable`. An unexpected failure during a turn marks it interrupted and
+  never replays it.
+
 ## Agent tools (`src/agents/tools/`)
 
 - Agent-initiated calls use `request_call`, `call_status`, `steer_call` and

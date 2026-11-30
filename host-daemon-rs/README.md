@@ -56,6 +56,8 @@ With no router configuration, Codex uses its native login in the managed home,
 and Claude uses your own unmodified Claude Code CLI login. Claude defaults to
 `~/.claude` and retains the host's existing settings/MCP configuration. You can
 select an explicit CLI/home through `RC_CLAUDE_PATH`/`RC_CLAUDE_HOME`.
+Gemini 4 Neon chats run only when `RC_ANTIGRAVITY_BIN` names Google's `agy`;
+they use that OS account's own `agy` sign-in and plan.
 Router-only account management, title inference and speech relay are unavailable
 unless a router is configured. Unknown usage stays unknown.
 

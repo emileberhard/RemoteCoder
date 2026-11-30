@@ -449,6 +449,9 @@ async fn run(
         .cluster_link()
         .await?
         .configure_routes(settings.cluster_routes.clone())?;
+    if !recovery_only && let Some(antigravity) = settings.antigravity.clone() {
+        gateway.install_antigravity(antigravity)?;
+    }
     gateway.start().await?;
 
     let served = serve_started(&settings, &gateway, router, journal.clone(), recovery_only).await;

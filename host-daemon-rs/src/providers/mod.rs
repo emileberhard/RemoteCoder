@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod antigravity;
 pub mod claude;
 pub mod codex;
 pub(crate) mod external;

@@ -69,6 +69,7 @@ impl Gateway {
         mut socket: WebSocket,
         cancelled: tokio_util::sync::CancellationToken,
         grant: crate::auth::installation_credentials::Grant,
+        antigravity: bool,
     ) {
         let client_id = self.next_client_id.fetch_add(1, Ordering::Relaxed);
         if self.is_draining() {
@@ -99,6 +100,7 @@ impl Gateway {
         let (tx, out_rx) = mpsc::channel::<ClientCommand>(CLIENT_OUTBOUND_QUEUE_SIZE);
         let (lane_tx, lane_rx) = mpsc::channel::<UpstreamFrame>(CLIENT_UPSTREAM_QUEUE_SIZE);
         let out_tx = ClientTx {
+            antigravity,
             grant: grant.clone(),
             query_response: None,
             content_subscriptions: Arc::default(),
@@ -120,11 +122,14 @@ impl Gateway {
                 .await;
             return;
         }
-        let ready = serde_json::json!({
+        let mut ready = serde_json::json!({
             "notificationEpoch": notification_epoch,
             "notificationSequence": opened_after,
             "capabilities": {"cancelRequest": true, "claudeAccount": true}
         });
+        if out_tx.antigravity && self.antigravity().is_some() {
+            ready["capabilities"]["antigravity"] = serde_json::json!(true);
+        }
         self.admit_client(&out_tx, upstream.is_none(), ready);
         if waiting_for_codex && self.codex_ready().await {
             self.close_degraded_clients();
@@ -693,7 +698,9 @@ impl Gateway {
             bytes = raw.len(),
             "rpc client->gateway received"
         );
-        let Some(owned) = request.owned.filter(|_| request.method != "thread/start") else {
+        let Some(owned) = request.owned.filter(|owned| {
+            request.method != "thread/start" || matches!(owned.target, OwnedTarget::Antigravity(_))
+        }) else {
             let start_permit = if request.method == "thread/start" {
                 let Some(permit) = self.request_budgets.command.try_acquire(raw.len()) else {
                     self.journal.transport(

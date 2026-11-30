@@ -179,7 +179,7 @@ impl Gateway {
             .sequence
     }
 
-    async fn record_notification_history(
+    pub(super) async fn record_notification_history(
         &self,
         raw: &str,
         thread_id: Option<String>,
@@ -198,7 +198,8 @@ impl Gateway {
         req_id: Option<Value>,
         params: Option<Value>,
     ) -> Result<()> {
-        let request = ReplayRequest::from_params(params.as_ref());
+        let request =
+            ReplayRequest::from_params(params.as_ref()).including_antigravity(out_tx.antigravity);
         let page = self
             .core
             .lock()

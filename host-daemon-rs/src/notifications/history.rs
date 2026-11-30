@@ -198,6 +198,11 @@ impl NotificationHistory {
                     .thread_id
                     .as_deref()
                     .is_some_and(|thread_id| entry.thread_id.as_deref() != Some(thread_id))
+                || (!request.antigravity
+                    && entry
+                        .thread_id
+                        .as_deref()
+                        .is_some_and(crate::providers::antigravity::is_antigravity_thread_id))
             {
                 through_sequence = entry.sequence;
                 continue;
@@ -281,6 +286,7 @@ pub(crate) struct ReplayRequest {
     epoch: Option<String>,
     thread_id: Option<String>,
     limit: usize,
+    antigravity: bool,
 }
 
 impl ReplayRequest {
@@ -303,7 +309,13 @@ impl ReplayRequest {
                 .filter(|value| *value > 0)
                 .unwrap_or(NOTIFICATION_HISTORY_MAX_SIZE)
                 .min(NOTIFICATION_HISTORY_MAX_SIZE),
+            antigravity: false,
         }
+    }
+
+    pub(crate) fn including_antigravity(mut self, included: bool) -> Self {
+        self.antigravity = included;
+        self
     }
 }
 

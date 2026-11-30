@@ -647,6 +647,7 @@ mod tests {
         gateway.clients.insert(
             12,
             crate::gateway::ClientTx {
+                antigravity: false,
                 grant: crate::auth::installation_credentials::Grant::Operator,
                 content_subscriptions: Arc::default(),
                 query_response: None,

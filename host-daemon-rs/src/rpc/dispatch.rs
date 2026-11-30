@@ -1,3 +1,4 @@
+use crate::providers::antigravity::is_antigravity_thread_id;
 use serde_json::{Map, Value};
 
 use super::error::{RpcCode, RpcData, RpcError};
@@ -904,7 +905,138 @@ pub(crate) fn method_spec(method: &str) -> MethodSpec {
 #[derive(Clone, Copy)]
 pub(crate) enum OwnedTarget {
     Claude(ClaudeMethod),
+    Antigravity(AntigravityMethod),
     Gateway(OwnedRoute),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AntigravityMethod {
+    Status,
+    ThreadList,
+    ThreadStart,
+    ThreadResume,
+    ThreadRead,
+    ItemsPage,
+    TurnsPage,
+    TurnStart,
+    TurnInterrupt,
+}
+
+const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
+    (
+        "antigravity/status",
+        AntigravityMethod::Status,
+        RequestLifetime::Status,
+    ),
+    (
+        "antigravity/thread/list",
+        AntigravityMethod::ThreadList,
+        RequestLifetime::Query,
+    ),
+    (
+        "thread/start",
+        AntigravityMethod::ThreadStart,
+        RequestLifetime::Command,
+    ),
+    (
+        "thread/resume",
+        AntigravityMethod::ThreadResume,
+        RequestLifetime::Command,
+    ),
+    (
+        "thread/read",
+        AntigravityMethod::ThreadRead,
+        RequestLifetime::Query,
+    ),
+    (
+        "thread/items/list",
+        AntigravityMethod::ItemsPage,
+        RequestLifetime::Query,
+    ),
+    (
+        "thread/turns/list",
+        AntigravityMethod::TurnsPage,
+        RequestLifetime::Query,
+    ),
+    (
+        "turn/start",
+        AntigravityMethod::TurnStart,
+        RequestLifetime::Command,
+    ),
+    (
+        "turn/interrupt",
+        AntigravityMethod::TurnInterrupt,
+        RequestLifetime::Urgent,
+    ),
+];
+
+const ANTIGRAVITY_NEUTRAL_METHODS: &[&str] = &["daemon/replayNotifications"];
+
+fn antigravity_route(
+    method: &str,
+    object: &Map<String, Value>,
+) -> Option<Result<OwnedRequest, RpcError>> {
+    let params = object.get("params").and_then(Value::as_object);
+    let field = |key: &str| {
+        params
+            .and_then(|params| params.get(key))
+            .and_then(Value::as_str)
+    };
+    let thread = field("threadId").filter(|thread| is_antigravity_thread_id(thread));
+    let requested = field("provider") == Some("antigravity");
+    let elsewhere = params.is_some_and(|params| {
+        params.iter().any(|(key, value)| {
+            key != "threadId"
+                && (key.ends_with("hreadId") || key.ends_with("hreadIds"))
+                && mentions_antigravity(value)
+        })
+    });
+    let entry = ANTIGRAVITY_METHODS
+        .iter()
+        .find(|(name, _, _)| *name == method);
+    let unscoped = |target: &AntigravityMethod| {
+        matches!(
+            target,
+            AntigravityMethod::Status | AntigravityMethod::ThreadList
+        )
+    };
+    if entry.is_none_or(|(_, target, _)| !unscoped(target))
+        && thread.is_none()
+        && !requested
+        && !elsewhere
+    {
+        return None;
+    }
+    if thread.is_some() && !requested && !elsewhere && ANTIGRAVITY_NEUTRAL_METHODS.contains(&method)
+    {
+        return None;
+    }
+    let addressed = match entry {
+        Some((_, target, _)) if unscoped(target) => !elsewhere && thread.is_none(),
+        Some((_, AntigravityMethod::ThreadStart, _)) => requested && thread.is_none() && !elsewhere,
+        Some(_) => thread.is_some() && !requested && !elsewhere,
+        None => false,
+    };
+    Some(match entry {
+        Some((_, target, lifetime)) if addressed => Ok(OwnedRequest {
+            target: OwnedTarget::Antigravity(*target),
+            lifetime: *lifetime,
+        }),
+        _ => Err(RpcError::new(
+            RpcCode::InvalidRequest,
+            format!("{method} is not available in Antigravity conversations"),
+        )),
+    })
+}
+
+fn mentions_antigravity(value: &Value) -> bool {
+    match value {
+        Value::String(thread) => is_antigravity_thread_id(thread),
+        Value::Array(threads) => threads
+            .iter()
+            .any(|thread| thread.as_str().is_some_and(is_antigravity_thread_id)),
+        _ => false,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1001,6 +1133,25 @@ impl DispatchPlan {
         if method == GUARDED_CODEX_COMPACTION {
             return Self::refuse(id, RpcCode::MethodNotFound, "Method not found");
         }
+        match antigravity_route(&method, &object) {
+            Some(Err(error)) => return Self::Refuse { id, error },
+            Some(Ok(_)) if id.is_null() => {
+                return Self::refuse(
+                    Value::Null,
+                    RpcCode::InvalidRequest,
+                    "A non-null id is required for this gateway method",
+                );
+            }
+            Some(Ok(owned)) => {
+                return Self::Request(ClientRequest {
+                    starts_new_work: starts_new_work(&method),
+                    object,
+                    method,
+                    owned: Some(owned),
+                });
+            }
+            None => {}
+        }
         if is_claude_queue_request(&method, &object) {
             return Self::Refuse {
                 id,
@@ -1085,6 +1236,62 @@ mod tests {
             ));
             assert_eq!(accepted.object["id"].as_str().unwrap().len(), 512);
         }
+    }
+
+    #[test]
+    fn antigravity_requests_route_by_explicit_provider_and_refuse_everything_else() {
+        let target = |method: &str, params: Value| {
+            let Value::Object(object) = json!({"id": 1, "method": method, "params": params}) else {
+                unreachable!()
+            };
+            antigravity_route(method, &object)
+        };
+        let owned = |method: &str, params: Value| match target(method, params) {
+            Some(Ok(OwnedRequest {
+                target: OwnedTarget::Antigravity(method),
+                ..
+            })) => method,
+            _ => panic!("{method} was not routed to Antigravity"),
+        };
+        let thread = "antigravity_0b7d4a4e-7c52-4c35-9d55-0e4f7f3a9f10";
+        assert_eq!(
+            owned("thread/start", json!({"provider": "antigravity"})),
+            AntigravityMethod::ThreadStart
+        );
+        assert_eq!(
+            owned("turn/start", json!({"threadId": thread})),
+            AntigravityMethod::TurnStart
+        );
+        assert_eq!(
+            owned("turn/interrupt", json!({"threadId": thread, "turnId": "t"})),
+            AntigravityMethod::TurnInterrupt
+        );
+        assert_eq!(
+            owned("antigravity/status", json!({})),
+            AntigravityMethod::Status
+        );
+        for (method, params) in [
+            ("thread/compact/start", json!({"threadId": thread})),
+            ("thread/fork", json!({"threadId": thread})),
+            ("turn/steer", json!({"threadId": thread})),
+            (
+                "thread/start",
+                json!({"provider": "antigravity", "threadId": thread}),
+            ),
+            ("thread/list", json!({"sourceThreadIds": [thread]})),
+            (
+                "turn/start",
+                json!({"threadId": thread, "provider": "antigravity"}),
+            ),
+        ] {
+            assert!(
+                matches!(target(method, params), Some(Err(_))),
+                "{method} reached Antigravity or a native path"
+            );
+        }
+        assert!(target("daemon/replayNotifications", json!({"threadId": thread})).is_none());
+        assert!(target("turn/start", json!({"threadId": "019a"})).is_none());
+        assert!(target("thread/start", json!({"provider": "claude"})).is_none());
     }
 
     #[test]

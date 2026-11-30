@@ -51,6 +51,9 @@ impl Gateway {
                     .await?;
                 return self.handle_claude_rpc(out, claude, object).await;
             }
+            OwnedTarget::Antigravity(antigravity) => {
+                return self.handle_antigravity_rpc(out, antigravity, object).await;
+            }
             OwnedTarget::Gateway(route) => route,
         };
         let response = match route {
@@ -110,7 +113,15 @@ impl Gateway {
                 self.conversation_search_provider.is_some(),
                 self.visual_state.is_some(),
             ),
-            OwnedRoute::ModelList => self.model_list(params).await,
+            OwnedRoute::ModelList => self.model_list(params).await.map(|mut listing| {
+                let rows = self.antigravity_model_rows(out);
+                if listing["nextCursor"].is_null()
+                    && let Some(models) = listing["data"].as_array_mut()
+                {
+                    models.extend(rows);
+                }
+                listing
+            }),
             OwnedRoute::Rename => self.rename_thread(&params).await,
             OwnedRoute::RegenerateTitle => self.regenerate_title_rpc(&params).await,
             OwnedRoute::Subscriptions => out.content_subscriptions.replace(params),

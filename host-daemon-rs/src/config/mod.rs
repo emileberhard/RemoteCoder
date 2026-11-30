@@ -188,6 +188,7 @@ pub(crate) struct Settings {
     pub codex_child_env: HashMap<String, String>,
     pub push: crate::push::PushConfiguration,
     pub claude: ClaudeSettings,
+    pub antigravity: Option<crate::providers::antigravity::AntigravitySettings>,
     pub router: Option<crate::providers::router::RouterConfig>,
     pub dictation_access: Option<crate::http::dictation::DictationAccess>,
     pub conversation_search_provider: Option<std::sync::Arc<crate::sessions::meaning::Provider>>,
@@ -278,6 +279,8 @@ impl Settings {
         let router = crate::providers::router::RouterConfig::load(sources)?;
         let external_providers = crate::providers::external::load(sources)?;
         let claude = ClaudeSettings::load(sources, &host_paths, port, router.clone())?;
+        let antigravity =
+            crate::providers::antigravity::AntigravitySettings::load(sources, &host_paths)?;
 
         Ok(Self {
             host_paths,
@@ -295,6 +298,7 @@ impl Settings {
             codex_child_env,
             push,
             claude,
+            antigravity,
             speech_clients,
             dictation_access: crate::http::dictation::DictationAccess::load(
                 sources,

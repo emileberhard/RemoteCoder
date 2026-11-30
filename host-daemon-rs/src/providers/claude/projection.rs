@@ -1430,12 +1430,12 @@ fn ordered_by_index(rows: Vec<Row>, index: &Index) -> Vec<Row> {
         .collect()
 }
 
-struct Page {
-    selected: Vec<usize>,
-    has_more: bool,
+pub(crate) struct Page {
+    pub(crate) selected: Vec<usize>,
+    pub(crate) has_more: bool,
 }
 
-fn paginate(
+pub(crate) fn paginate(
     positions: Range<usize>,
     anchor: Option<(usize, bool)>,
     limit: Option<u32>,

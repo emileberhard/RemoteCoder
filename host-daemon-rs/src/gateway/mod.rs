@@ -7,6 +7,7 @@ pub(crate) mod agent_jobs_codex;
 mod agent_jobs_native;
 mod agent_messages;
 mod agent_routes;
+mod antigravity;
 mod cluster;
 mod conversation_links;
 mod fork_note;
@@ -125,6 +126,7 @@ struct ClientTx {
     tx: mpsc::Sender<ClientCommand>,
     closed: tokio_util::sync::CancellationToken,
     query_response: Option<Arc<transport::queries::ResponseClaim>>,
+    antigravity: bool,
 }
 
 impl ClientTx {
@@ -350,6 +352,9 @@ pub(crate) struct Gateway {
     claude_auth_task: Mutex<Option<JoinHandle<()>>>,
     claude_notification_hook_health: Mutex<Option<Value>>,
     claude_agent: std::sync::Mutex<Option<Arc<ClaudeSupervisor>>>,
+    antigravity: std::sync::OnceLock<Arc<crate::providers::antigravity::Antigravity>>,
+    antigravity_task: std::sync::Mutex<Option<JoinHandle<()>>>,
+    antigravity_setup_failure: std::sync::OnceLock<String>,
     claude_notification_task: Mutex<Option<JoinHandle<()>>>,
     voice: VoiceCoordinator,
     mcp_tokens: McpTokens,
@@ -584,6 +589,9 @@ impl Gateway {
             claude_auth_task: Mutex::new(None),
             claude_notification_hook_health: Mutex::new(None),
             claude_agent: std::sync::Mutex::new(None),
+            antigravity: std::sync::OnceLock::new(),
+            antigravity_task: std::sync::Mutex::new(None),
+            antigravity_setup_failure: std::sync::OnceLock::new(),
             claude_notification_task: Mutex::new(None),
             voice: VoiceCoordinator::default(),
             mcp_tokens: McpTokens::new(),
@@ -998,6 +1006,16 @@ impl Gateway {
         if let Some(agent) = self.take_claude_agent() {
             agent.stop_all().await;
         }
+        self.stop_antigravity().await;
+        let task = self
+            .antigravity_task
+            .lock()
+            .expect("Antigravity task slot poisoned")
+            .take();
+        if let Some(task) = task {
+            task.abort();
+            let _ = task.await;
+        }
         let task = self.claude_notification_task.lock().await.take();
         if let Some(task) = task {
             task.abort();
@@ -1141,5 +1159,7 @@ fn thread_cwd(thread: &Value) -> String {
         .to_string()
 }
 
+#[cfg(test)]
+mod antigravity_tests;
 #[cfg(test)]
 mod tests;

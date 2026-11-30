@@ -1,0 +1,694 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use super::{Antigravity, AntigravityEvent, AntigravitySettings, TurnRequest};
+use crate::rpc::error::RpcCode;
+
+const FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../protocol-fixtures/antigravity/acp-frames.json"
+);
+
+const FAKE_AGENT: &str = r#"
+import json, os, sys, threading, queue, time
+if sys.argv[1:2] == ["probe"] or MODE == "exit_at_start":
+    sys.exit(0)
+frames = json.load(open(FIXTURE))["frames"]
+log = open(LOG, "a")
+incoming = queue.Queue()
+answers = queue.Queue()
+cancelled = threading.Event()
+SESSION = "fake-session"
+
+def reader():
+    for line in sys.stdin:
+        message = json.loads(line)
+        log.write(json.dumps(message) + "\n"); log.flush()
+        if message.get("method") == "session/cancel":
+            cancelled.set()
+        (incoming if "method" in message else answers).put(message)
+    incoming.put(None)
+    answers.put(None)
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n"); sys.stdout.flush()
+
+def result(request, value):
+    send({"jsonrpc": "2.0", "id": request["id"], "result": value})
+
+def update(frame, **changes):
+    message = json.loads(json.dumps(frames[frame]))
+    message["params"]["sessionId"] = SESSION
+    message["params"]["update"].update(changes)
+    send(message)
+
+def config(model):
+    options = json.loads(json.dumps(frames["sessionNewResponse"]["result"]["configOptions"]))
+    for option in options:
+        if option["id"] == "model":
+            option["currentValue"] = model
+    return options
+
+state = {"model": "gemini-3.8-flash" if MODE == "neon_unselected" else "gemini-4-neon", "effort": "high"}
+
+def current():
+    options = config(state["model"])
+    for option in options:
+        if option["id"] == "thought_level":
+            option["currentValue"] = state["effort"]
+    return options
+
+def prompt(request):
+    text = request["params"]["prompt"][0]["text"]
+    if text == "slow":
+        for index in range(100):
+            if cancelled.is_set():
+                result(request, frames["promptResponseCancelled"]["result"]); return
+            update("agentMessageChunk", content={"type": "text", "text": "word%d " % index})
+            time.sleep(0.05)
+        result(request, frames["promptResponseEndTurn"]["result"]); return
+    if text == "flood":
+        for index in range(1100):
+            if cancelled.is_set():
+                result(request, frames["promptResponseCancelled"]["result"]); return
+            update("agentMessageChunk", content={"type": "text", "text": "x" * 1024})
+        if cancelled.wait(5):
+            result(request, frames["promptResponseCancelled"]["result"]); return
+        result(request, frames["promptResponseEndTurn"]["result"]); return
+    if text == "tool":
+        update("toolCall")
+        ask = json.loads(json.dumps(frames["requestPermission"]))
+        ask["id"] = "perm-1"
+        ask["params"]["sessionId"] = SESSION
+        send(ask)
+        while True:
+            answer = answers.get()
+            if answer is None:
+                return
+            if answer.get("id") == "perm-1":
+                break
+        update("toolCallUpdateFailed")
+        result(request, frames["promptResponseEndTurn"]["result"]); return
+    update("sessionInfoUpdate", title="Pong Reply")
+    update("agentMessageChunk", content={"type": "text", "text": "po"})
+    update("agentMessageChunk", content={"type": "text", "text": "ng"})
+    result(request, frames["promptResponseEndTurn"]["result"])
+
+threading.Thread(target=reader, daemon=True).start()
+while True:
+    request = incoming.get()
+    if request is None:
+        break
+    method = request.get("method")
+    if "id" not in request or method is None:
+        continue
+    if method == "initialize":
+        result(request, frames["initializeResponse"]["result"])
+    elif method == "session/new":
+        if MODE == "hang_open" and os.path.exists(LOG + ".discovered"):
+            continue
+        if MODE == "hang_open":
+            open(LOG + ".discovered", "w").close()
+        response = json.loads(json.dumps(frames["sessionNewResponse"]["result"]))
+        response["sessionId"] = SESSION
+        response["configOptions"] = current()
+        result(request, response)
+        update("availableCommandsUpdate")
+    elif method == "session/resume":
+        result(request, {"configOptions": current()})
+        update("availableCommandsUpdate")
+    elif method == "session/set_config_option":
+        option, value = request["params"]["configId"], request["params"]["value"]
+        if option == "model" and MODE == "neon_unselected":
+            error = json.loads(json.dumps(frames["unknownModelError"]))
+            error["id"] = request["id"]
+            send(error); continue
+        state["model" if option == "model" else "effort"] = value
+        result(request, {"configOptions": current()})
+    elif method == "session/prompt":
+        threading.Thread(target=prompt, args=(request,), daemon=True).start()
+    elif method == "session/close":
+        result(request, {})
+"#;
+
+struct Harness {
+    _root: tempfile::TempDir,
+    root: PathBuf,
+    log: PathBuf,
+    provider: Arc<Antigravity>,
+    events: mpsc::Receiver<AntigravityEvent>,
+}
+
+pub(crate) fn fake_agent(root: &Path, mode: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let log = root.join("acp.log");
+    let path = root.join("agy");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/usr/bin/env python3\nFIXTURE = {FIXTURE:?}\nLOG = {:?}\nMODE = {mode:?}\n{FAKE_AGENT}",
+            log.display().to_string()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match std::process::Command::new(&path).arg("probe").status() {
+            Ok(status) => {
+                assert!(status.success(), "the fake agent failed its probe");
+                return path;
+            }
+            Err(error)
+                if error.raw_os_error() == Some(libc::ETXTBSY)
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("the fake agent cannot run: {error}"),
+        }
+    }
+}
+
+impl Harness {
+    async fn start(mode: &str) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        Self::start_in(directory, root, mode).await
+    }
+
+    async fn start_in(directory: tempfile::TempDir, root: PathBuf, mode: &str) -> Self {
+        let binary = fake_agent(&root, mode);
+        let (sender, events) = mpsc::channel(1024);
+        let provider =
+            Antigravity::start(AntigravitySettings::for_test(&binary, &root), sender).unwrap();
+        let harness = Self {
+            log: root.join("acp.log"),
+            _root: directory,
+            root,
+            provider,
+            events,
+        };
+        harness.wait_for_discovery().await;
+        harness
+    }
+
+    async fn restart(self, mode: &str) -> Self {
+        self.provider.shutdown().await;
+        let Self { _root, root, .. } = self;
+        Self::start_in(_root, root, mode).await
+    }
+
+    async fn wait_for_discovery(&self) {
+        for _ in 0..200 {
+            if self.provider.health()["status"] != "unknown" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("discovery did not finish");
+    }
+
+    async fn thread(&self) -> String {
+        let started = self
+            .provider
+            .start_thread(&json!({"model": "gemini-4-neon", "cwd": "/work/repo"}))
+            .await
+            .unwrap();
+        started["thread"]["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn turn(&self, thread: &str, text: &str) -> String {
+        let started = self
+            .provider
+            .start_turn(request(thread, text))
+            .await
+            .unwrap();
+        started["turn"]["id"].as_str().unwrap().to_owned()
+    }
+
+    async fn until_completed(&mut self) -> Vec<Value> {
+        let mut seen = Vec::new();
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(20), self.events.recv())
+                .await
+                .expect("turn did not complete")
+                .expect("event channel closed");
+            if let AntigravityEvent::Notification(message) = event {
+                let done = message["method"] == "turn/completed";
+                seen.push(message);
+                if done {
+                    return seen;
+                }
+            }
+        }
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn methods(&self) -> Vec<String> {
+        self.requests()
+            .iter()
+            .filter_map(|request| request["method"].as_str().map(str::to_owned))
+            .collect()
+    }
+}
+
+fn request(thread: &str, text: &str) -> TurnRequest {
+    TurnRequest::from_params(&json!({
+        "threadId": thread,
+        "input": [{"type": "text", "text": text, "text_elements": []}],
+        "clientUserMessageId": "client-1",
+    }))
+    .unwrap()
+}
+
+fn methods_of(events: &[Value]) -> Vec<&str> {
+    events
+        .iter()
+        .map(|event| event["method"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_turn_streams_persists_and_resumes_its_native_session_after_restart() {
+    let mut harness = Harness::start("normal").await;
+    assert_eq!(harness.provider.health()["plan"], "Google AI Pro");
+    let rows = harness.provider.model_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "gemini-4-neon");
+    assert_eq!(rows[0]["displayName"], "Gemini 4 Neon");
+    assert_eq!(rows[0]["agentProvider"], "antigravity");
+    assert_eq!(
+        rows[0]["supportedReasoningEfforts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|effort| effort["reasoningEffort"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["low", "medium", "high", "xhigh"]
+    );
+
+    let thread = harness.thread().await;
+    let turn = harness.turn(&thread, "hello").await;
+    let events = harness.until_completed().await;
+    assert_eq!(
+        methods_of(&events),
+        [
+            "turn/started",
+            "item/started",
+            "item/completed",
+            "thread/name/updated",
+            "item/started",
+            "item/agentMessage/delta",
+            "item/agentMessage/delta",
+            "item/completed",
+            "turn/completed",
+        ]
+    );
+    assert_eq!(events[2]["params"]["item"]["content"][0]["text"], "hello");
+    assert_eq!(events[2]["params"]["item"]["clientId"], "client-1");
+    assert_eq!(events[7]["params"]["item"]["text"], "pong");
+    assert_eq!(events[8]["params"]["turn"]["status"], "completed");
+    assert!(
+        events
+            .iter()
+            .all(|event| event["params"]["threadId"] == thread)
+    );
+
+    let prompts: Vec<Value> = harness
+        .requests()
+        .into_iter()
+        .filter(|request| request["method"] == "session/prompt")
+        .collect();
+    assert_eq!(
+        prompts[0]["params"]["prompt"],
+        json!([{"type": "text", "text": "hello"}])
+    );
+
+    let read = harness
+        .provider
+        .read_thread(&json!({"threadId": thread, "includeTurns": true}))
+        .await
+        .unwrap();
+    assert_eq!(read["thread"]["name"], "Pong Reply");
+    assert_eq!(read["thread"]["modelProvider"], "antigravity");
+    let turns = read["thread"]["turns"].as_array().unwrap();
+    assert_eq!(turns[0]["id"], turn);
+    assert_eq!(turns[0]["items"][1]["text"], "pong");
+    let listed = harness.provider.list_threads(&Value::Null).unwrap();
+    assert_eq!(listed["data"][0]["id"], thread);
+
+    let mut harness = harness.restart("normal").await;
+    let reread = harness
+        .provider
+        .read_thread(&json!({"threadId": thread, "includeTurns": true}))
+        .await
+        .unwrap();
+    assert_eq!(reread["thread"]["turns"], read["thread"]["turns"]);
+    harness.turn(&thread, "again").await;
+    harness.until_completed().await;
+    let resumed: Vec<Value> = harness
+        .requests()
+        .into_iter()
+        .filter(|request| request["method"] == "session/resume")
+        .collect();
+    assert_eq!(resumed.len(), 2, "discovery and the turn each resume");
+    assert!(
+        resumed
+            .iter()
+            .all(|request| request["params"]["sessionId"] == "fake-session")
+    );
+    assert_eq!(
+        harness
+            .methods()
+            .iter()
+            .filter(|method| *method == "session/new")
+            .count(),
+        2,
+        "the restarted discovery reused its saved session"
+    );
+    assert_eq!(
+        std::fs::read_to_string(harness.root.join("discovery-session")).unwrap(),
+        "fake-session"
+    );
+    let items = harness
+        .provider
+        .items_page(serde_json::from_value(json!({"threadId": thread})).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(items["data"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn stop_while_the_session_opens_never_sends_the_prompt() {
+    let mut harness = Harness::start("hang_open").await;
+    let thread = harness.thread().await;
+    let turn = harness.turn(&thread, "hello").await;
+    for _ in 0..200 {
+        if harness
+            .methods()
+            .iter()
+            .filter(|method| *method == "session/new")
+            .count()
+            >= 2
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    harness.provider.interrupt(&thread, &turn).await.unwrap();
+    let events = harness.until_completed().await;
+    assert_eq!(
+        events.last().unwrap()["params"]["turn"]["status"],
+        "interrupted"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !harness
+            .methods()
+            .iter()
+            .any(|method| method == "session/prompt")
+    );
+    assert!(harness.provider.active_turns().is_empty());
+}
+
+#[tokio::test]
+async fn stop_mid_stream_cancels_the_prompt_and_keeps_the_partial_reply() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    let turn = harness.turn(&thread, "slow").await;
+    loop {
+        let Some(AntigravityEvent::Notification(message)) = harness.events.recv().await else {
+            continue;
+        };
+        if message["method"] == "item/agentMessage/delta" {
+            break;
+        }
+    }
+    let stopped = tokio::time::Instant::now();
+    harness.provider.interrupt(&thread, &turn).await.unwrap();
+    assert!(stopped.elapsed() < Duration::from_secs(5));
+    let events = harness.until_completed().await;
+    assert_eq!(
+        events.last().unwrap()["params"]["turn"]["status"],
+        "interrupted"
+    );
+    assert!(
+        harness
+            .methods()
+            .iter()
+            .any(|method| method == "session/cancel")
+    );
+    let read = harness
+        .provider
+        .read_thread(&json!({"threadId": thread, "includeTurns": true}))
+        .await
+        .unwrap();
+    let reply = read["thread"]["turns"][0]["items"][1]["text"]
+        .as_str()
+        .unwrap();
+    assert!(reply.starts_with("word0 "));
+    assert!(!reply.contains("word99"));
+}
+
+#[tokio::test]
+async fn a_declined_tool_request_ends_the_turn_with_the_real_reason() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    harness.turn(&thread, "tool").await;
+    let events = harness.until_completed().await;
+    let completed = &events.last().unwrap()["params"]["turn"];
+    assert_eq!(completed["status"], "failed");
+    assert!(
+        completed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("declined its tool request")
+    );
+    let answer = harness
+        .requests()
+        .into_iter()
+        .find(|request| request["id"] == "perm-1")
+        .unwrap();
+    assert_eq!(
+        answer["result"]["outcome"],
+        json!({"outcome": "selected", "optionId": "deny"})
+    );
+}
+
+#[tokio::test]
+async fn a_leading_slash_is_refused_and_inline_slashes_pass() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    for command in [
+        "/compact",
+        "  /Schedule every hour",
+        "/Users/someone/notes.txt",
+    ] {
+        let refused = TurnRequest::from_params(&json!({
+            "threadId": thread,
+            "input": [{"type": "text", "text": command, "text_elements": []}],
+        }))
+        .err()
+        .unwrap();
+        assert_eq!(refused.code, RpcCode::InvalidParams, "{command}");
+    }
+    harness
+        .turn(
+            &thread,
+            "notes live in /Users/someone/notes.txt and say a/b",
+        )
+        .await;
+    let events = harness.until_completed().await;
+    assert_eq!(
+        events.last().unwrap()["params"]["turn"]["status"],
+        "completed"
+    );
+}
+
+#[tokio::test]
+async fn a_call_after_agy_exits_fails_at_once_with_the_reason() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let settings = AntigravitySettings::for_test(&fake_agent(&root, "exit_at_start"), &root);
+    std::fs::create_dir_all(settings.scratch_dir()).unwrap();
+    let (process, mut events) = super::acp::AcpProcess::spawn(&settings, "tester").unwrap();
+    while events.recv().await.is_some() {}
+    assert!(matches!(
+        process.call("initialize", json!({})).await,
+        Err(super::acp::AcpError::Closed("process exited"))
+    ));
+}
+
+#[tokio::test]
+async fn a_second_prompt_while_one_runs_is_refused() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    let turn = harness.turn(&thread, "slow").await;
+    let busy = harness
+        .provider
+        .start_turn(request(&thread, "steer"))
+        .await
+        .unwrap_err();
+    assert_eq!(busy.code, RpcCode::Conflict);
+    harness.provider.interrupt(&thread, &turn).await.unwrap();
+    harness.until_completed().await;
+}
+
+#[tokio::test]
+async fn an_overlong_reply_stops_the_turn_and_keeps_its_first_mebibyte() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    harness.turn(&thread, "flood").await;
+    let events = harness.until_completed().await;
+    let streamed: usize = events
+        .iter()
+        .filter(|event| event["method"] == "item/agentMessage/delta")
+        .map(|event| event["params"]["delta"].as_str().unwrap().len())
+        .sum();
+    assert_eq!(streamed, 1 << 20);
+    let done = events.last().unwrap();
+    assert_eq!(done["params"]["turn"]["status"], "failed");
+    assert!(
+        done["params"]["turn"]["error"]
+            .to_string()
+            .contains("1 MiB")
+    );
+    assert!(
+        harness
+            .methods()
+            .iter()
+            .any(|method| method == "session/cancel")
+    );
+    let read = harness
+        .provider
+        .read_thread(&json!({"threadId": thread, "includeTurns": true}))
+        .await
+        .unwrap();
+    let reply = read["thread"]["turns"][0]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "agentMessage")
+        .unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .len();
+    assert_eq!(reply, 1 << 20);
+}
+
+#[test]
+fn an_oversized_prompt_is_refused_before_it_reaches_gemini() {
+    let refused = TurnRequest::from_params(&json!({
+        "threadId": "antigravity_0b7d4a4e-7c52-4c35-9d55-0e4f7f3a9f10",
+        "input": [{"type": "text", "text": "x".repeat((256 << 10) + 1), "text_elements": []}],
+    }))
+    .err()
+    .unwrap();
+    assert_eq!(refused.code, RpcCode::Capacity);
+}
+
+#[tokio::test]
+async fn an_ending_that_cannot_be_saved_is_reported_as_a_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    let turn = harness.turn(&thread, "slow").await;
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(20), harness.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let AntigravityEvent::Notification(message) = event
+            && message["method"] == "item/agentMessage/delta"
+        {
+            break;
+        }
+    }
+    let threads = harness.root.join("threads");
+    std::fs::set_permissions(&threads, std::fs::Permissions::from_mode(0o500)).unwrap();
+    harness.provider.interrupt(&thread, &turn).await.unwrap();
+    let done = harness.until_completed().await.pop().unwrap();
+    std::fs::set_permissions(&threads, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(done["params"]["turn"]["status"], "failed");
+    assert!(
+        done["params"]["turn"]["error"]
+            .to_string()
+            .contains("could not save how this response ended")
+    );
+    let read = harness
+        .provider
+        .read_thread(&json!({"threadId": thread, "includeTurns": true}))
+        .await
+        .unwrap();
+    assert_eq!(read["thread"]["turns"][0]["status"], "failed");
+}
+
+#[tokio::test]
+async fn a_rejected_model_selection_fails_with_the_provider_error() {
+    let mut harness = Harness::start("neon_unselected").await;
+    let thread = harness.thread().await;
+    harness.turn(&thread, "hello").await;
+    let events = harness.until_completed().await;
+    let completed = &events.last().unwrap()["params"]["turn"];
+    assert_eq!(completed["status"], "failed");
+    assert_eq!(
+        completed["error"]["message"],
+        "Unknown model ID: gemini-4-neon"
+    );
+    assert!(
+        !harness
+            .methods()
+            .iter()
+            .any(|method| method == "session/prompt")
+    );
+}
+
+#[tokio::test]
+async fn the_profile_keeps_strict_tool_permission() {
+    let harness = Harness::start("normal").await;
+    let settings: Value = serde_json::from_slice(
+        &std::fs::read(harness.root.join("gemini/antigravity-cli/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(settings["toolPermission"], "strict");
+}
+
+#[test]
+fn turn_input_accepts_text_only() {
+    let image = TurnRequest::from_params(&json!({
+        "threadId": "antigravity_00000000-0000-4000-8000-000000000000",
+        "input": [{"type": "image", "url": "data:image/png;base64,AA=="}],
+    }));
+    assert!(image.is_err());
+}
+
+#[tokio::test]
+async fn shutdown_closes_input_so_the_agent_exits_without_being_killed() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let settings = AntigravitySettings::for_test(&fake_agent(&root, "normal"), &root);
+    std::fs::create_dir_all(settings.scratch_dir()).unwrap();
+    let (process, _events) = super::acp::AcpProcess::spawn(&settings, "tester").unwrap();
+    process
+        .call("initialize", json!({"protocolVersion": 1}))
+        .await
+        .unwrap()
+        .within(Duration::from_secs(10))
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    process.shutdown().await;
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
