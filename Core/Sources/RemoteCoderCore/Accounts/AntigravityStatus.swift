@@ -16,6 +16,7 @@ struct AntigravityStatus: Decodable, Equatable, Sendable {
     }
 
     let enabled: Bool
+    let steersRunningTurns: Bool?
     let plan: String?
     let modelAvailable: Bool?
     let error: String?

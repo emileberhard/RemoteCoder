@@ -1855,6 +1855,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     var canSteerCurrentConversation: Bool {
         hasManagedTurnInCurrentConversation
+            && (currentAgentProvider != .antigravity || target.antigravityStatus?.steersRunningTurns == true)
     }
 
     private var hasManagedTurnInCurrentConversation: Bool {

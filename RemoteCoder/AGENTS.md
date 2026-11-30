@@ -1328,6 +1328,7 @@ entrypoint linked above.
   and lists `antigravity/thread/list` only while `daemon/ready` advertises
   `capabilities.antigravity`. Sends use the standard attachment, pin and visual
   context path. Opened turns replay from gateway history as Claude's do.
+  When the host advertises `steersRunningTurns` in its Antigravity status,
   Composer Send steers the matching active turn through `turn/steer`, including
   when the conversation belongs to a job. The Neon row ignores Codex model and effort visibility; `ModelPickerPreferences`
   configures Codex and Claude only. Its id `antigravity/gemini-4-neon` stays

@@ -14,6 +14,8 @@ struct AntigravityStatusTests {
         #expect(status.health == .ready)
         #expect(status.plan == "Google AI Pro")
         #expect(status.modelAvailable == true)
+        #expect(status.steersRunningTurns == nil)
+        #expect(try decode(#"{"enabled":true,"steersRunningTurns":true}"#).steersRunningTurns == true)
     }
 
     @Test func aSetupFailureKeepsItsReasonAndLeavesThePlanUnknown() throws {

@@ -109,6 +109,7 @@ try {
     record("neon-offer", { id: row.id, displayName: row.displayName,
         efforts: row.supportedReasoningEfforts.map(effort => effort.reasoningEffort), defaultEffort: row.defaultReasoningEffort });
     const status = ok(await client.rpc("antigravity/status"));
+    assert.equal(status.steersRunningTurns, true, "the host did not advertise steering");
     record("status", { status: status.status, plan: status.plan, modelAvailable: status.modelAvailable });
     assert(!legacyModels.data.some(mentionsAntigravity), "an old client received an Antigravity model row");
     const prober = await connect(lab);

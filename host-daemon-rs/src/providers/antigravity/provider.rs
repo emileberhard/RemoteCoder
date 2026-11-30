@@ -419,6 +419,7 @@ impl Antigravity {
             .then_some(catalog.offer.is_some());
         json!({
             "enabled": true,
+            "steersRunningTurns": true,
             "status": status,
             "plan": catalog.plan,
             "modelAvailable": model_available,
