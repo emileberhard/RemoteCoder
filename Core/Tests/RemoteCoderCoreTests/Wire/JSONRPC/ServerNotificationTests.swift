@@ -66,6 +66,17 @@ struct ServerNotificationTests {
         #expect(!unserved.antigravity)
     }
 
+    @Test func aReadyNotificationAndAPushCarryTheAntigravityStatus() throws {
+        let status = AntigravityStatusTests.healthWithQuota
+        guard case .daemonReady(let ready) = try decode(#"{"method":"daemon/ready","params":{"notificationEpoch":"e1","notificationSequence":3,"#
+                + #""capabilities":{"antigravity":true},"antigravity":"# + status + "}}"),
+              case .antigravityStatusChanged(let pushed) = try decode(#"{"method":"antigravity/status/changed","params":"# + status + "}") else {
+            Issue.record("Expected daemon/ready and antigravity/status/changed"); return
+        }
+        #expect(ready.antigravityStatus?.quota?.windows?.map(\.id) == ["gemini-weekly", "gemini-5h"])
+        #expect(pushed == ready.antigravityStatus)
+    }
+
     @Test func aReadyNotificationCarriesProviderHealth() throws {
         guard case .daemonReady(let ready) = try decode(#"""
         {"method":"daemon/ready","params":{"notificationEpoch":"e1","notificationSequence":3,

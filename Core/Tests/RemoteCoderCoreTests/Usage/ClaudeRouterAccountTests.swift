@@ -72,6 +72,16 @@ struct ClaudeRouterAccountTests {
         #expect(sample.usageRows(now: Date(timeIntervalSince1970: 9900)).allSatisfy { !$0.isStale })
     }
 
+    @Test func aWindowObservationDecidesStalenessWhileTheAccountObservationPacesTheWarning() {
+        let window = AccountUsageWindow(id: "five-hour", label: "Five hours", durationMinutes: 300,
+            usedPercent: 80, resetsAt: 18000, model: nil, observedAt: 9800)
+        let row = account(id: "one", observed: 9000, windows: [window]).usageRow(for: window, now: Date(timeIntervalSince1970: 10500))
+        #expect(row.id == "claude-one-five-hour")
+        #expect(!row.isStale)
+        #expect(row.remainingPercent == 20)
+        #expect(row.runOutWarning?.lead == 6750)
+    }
+
     @Test func modelLimitsKeepTheirOwnRowAndTierNamesThePlan() throws {
         let windows = [AccountUsageWindow(id: "weekly", label: "Weekly", durationMinutes: 10080,
             usedPercent: 50, resetsAt: 604800, model: nil),

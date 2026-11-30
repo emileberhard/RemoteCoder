@@ -18,6 +18,16 @@ const FAKE_AGENT: &str = r#"
 import json, os, sys, threading, queue, time
 if sys.argv[1:2] == ["probe"] or MODE == "exit_at_start":
     sys.exit(0)
+if sys.argv[1:3] == ["-p", "/usage"]:
+    with open(LOG + ".usage", "a") as usage_log:
+        usage_log.write(" ".join(sys.argv[1:]) + "\n")
+    bucket = lambda id, window, left, reset: {"id": id, "window": window, "remaining_fraction": left, "reset_time": reset}
+    print(json.dumps({"status": "SUCCESS", "num_turns": 0, "usage": {"total_tokens": 0},
+        "command": {"name": "usage", "data": {"groups": [
+            {"name": "Gemini Models", "buckets": [bucket("gemini-weekly", "weekly", 0.75, "2026-12-06T21:55:19Z"),
+                bucket("gemini-5h", "5h", 1, "1970-01-01T00:00:00Z")]},
+            {"name": "Claude and GPT models", "buckets": [bucket("3p-weekly", "weekly", 1, "1970-01-01T00:00:00Z")]}]}}}))
+    sys.exit(0)
 frames = json.load(open(FIXTURE))["frames"]
 log = open(LOG, "a")
 incoming = queue.Queue()
@@ -328,6 +338,37 @@ fn methods_of(events: &[Value]) -> Vec<&str> {
         .iter()
         .map(|event| event["method"].as_str().unwrap())
         .collect()
+}
+
+#[tokio::test]
+async fn the_first_discovery_reads_quota_once_and_publishes_it() {
+    let mut harness = Harness::start("normal").await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !matches!(
+            harness.events.recv().await,
+            Some(AntigravityEvent::QuotaChanged)
+        ) {}
+    })
+    .await
+    .expect("the quota was never published");
+    let quota = &harness.provider.health()["quota"];
+    assert_eq!(quota["error"], Value::Null);
+    assert_eq!(
+        quota["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|window| (
+                window["id"].as_str().unwrap(),
+                window["usedPercent"].as_f64().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [("gemini-weekly", 25.0), ("gemini-5h", 0.0)]
+    );
+    assert_eq!(
+        std::fs::read_to_string(harness.root.join("acp.log.usage")).unwrap(),
+        "-p /usage --output-format json --print-timeout 30s\n"
+    );
 }
 
 #[tokio::test]

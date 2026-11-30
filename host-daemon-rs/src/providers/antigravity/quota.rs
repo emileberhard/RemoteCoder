@@ -364,3 +364,206 @@ async fn sleep_until(deadline: Option<Instant>) {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(700);
+
+    fn usage(changes: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let mut output = json!({
+            "conversation_id": "", "status": "SUCCESS", "num_turns": 0, "duration_seconds": 0,
+            "usage": {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0,
+                "cache_read_tokens": 0, "total_tokens": 0},
+            "command": {"name": "usage", "data": {"groups": [
+                {"name": "Gemini Models", "buckets": [
+                    {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                        "remaining_fraction": 0.9828372001647949, "reset_time": "2026-12-06T21:55:19Z"},
+                    {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                        "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"}]},
+                {"name": "Claude and GPT models", "buckets": [
+                    {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                        "remaining_fraction": 0.5, "reset_time": "2026-12-01T00:00:00Z"}]}]}},
+        });
+        changes(&mut output);
+        serde_json::to_vec(&output).unwrap()
+    }
+
+    fn window() -> UsageWindow {
+        parse_usage(&usage(|_| {}), 1.0).unwrap().remove(0)
+    }
+
+    fn reading(state: &mut QuotaState, now: Instant) {
+        state.phase = Phase::Reading { again: false };
+        state.last_read = Some(now - READ_FLOOR * 10);
+    }
+
+    #[test]
+    fn activity_starts_one_wait_and_its_deadline_reads() {
+        let now = Instant::now();
+        let mut state = QuotaState::default();
+        assert_eq!(state.on(QuotaEvent::Activity, now, WAIT), None);
+        assert_eq!(state.deadline(), Some(now + WAIT));
+        let later = now + Duration::from_secs(5);
+        assert_eq!(state.on(QuotaEvent::Activity, later, WAIT * 2), None);
+        assert_eq!(state.deadline(), Some(now + WAIT));
+        assert_eq!(
+            state.on(QuotaEvent::Deadline, now + WAIT, WAIT),
+            Some(QuotaAction::Read)
+        );
+        assert_eq!(state.phase, Phase::Reading { again: false });
+        assert_eq!(state.deadline(), None);
+    }
+
+    #[test]
+    fn activity_during_a_read_leaves_one_trailing_wait() {
+        let now = Instant::now();
+        let mut state = QuotaState::default();
+        reading(&mut state, now);
+        assert_eq!(state.on(QuotaEvent::Activity, now, WAIT), None);
+        let done = now + Duration::from_secs(2);
+        assert_eq!(
+            state.on(QuotaEvent::ReadFinished(Ok(vec![window()])), done, WAIT),
+            None
+        );
+        assert_eq!(state.deadline(), Some(done + WAIT));
+        let mut quiet = QuotaState::default();
+        reading(&mut quiet, now);
+        quiet.on(QuotaEvent::ReadFinished(Ok(vec![window()])), done, WAIT);
+        assert_eq!(quiet.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn a_request_reads_at_once_outside_the_floor_and_is_a_no_op_inside_it() {
+        let now = Instant::now();
+        let mut idle = QuotaState::default();
+        assert_eq!(
+            idle.on(QuotaEvent::Requested, now, WAIT),
+            Some(QuotaAction::Read)
+        );
+        idle.on(QuotaEvent::ReadFinished(Ok(vec![window()])), now, WAIT);
+        let inside = now + READ_FLOOR - Duration::from_secs(1);
+        assert_eq!(idle.on(QuotaEvent::Requested, inside, WAIT), None);
+        assert_eq!(idle.phase, Phase::Idle);
+        idle.on(QuotaEvent::Activity, inside, WAIT);
+        assert_eq!(idle.on(QuotaEvent::Requested, inside, WAIT), None);
+        assert_eq!(idle.deadline(), Some(inside + WAIT));
+        assert_eq!(
+            idle.on(QuotaEvent::Requested, now + READ_FLOOR, WAIT),
+            Some(QuotaAction::Read)
+        );
+        assert_eq!(idle.on(QuotaEvent::Requested, now + READ_FLOOR, WAIT), None);
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_last_windows_and_counts_for_the_floor() {
+        let now = Instant::now();
+        let mut state = QuotaState::default();
+        reading(&mut state, now);
+        state.on(QuotaEvent::ReadFinished(Ok(vec![window()])), now, WAIT);
+        let failed = now + READ_FLOOR * 2;
+        state.on(QuotaEvent::Requested, failed, WAIT);
+        state.on(
+            QuotaEvent::ReadFinished(Err(QuotaError::Exit(Some(1)))),
+            failed,
+            WAIT,
+        );
+        let snapshot = serde_json::to_value(state.snapshot()).unwrap();
+        assert_eq!(snapshot["windows"][0]["id"], "gemini-weekly");
+        assert_eq!(snapshot["error"], "agy exited with status 1");
+        assert_eq!(state.on(QuotaEvent::Requested, failed, WAIT), None);
+    }
+
+    #[test]
+    fn a_model_turn_stops_every_later_read() {
+        let now = Instant::now();
+        let mut state = QuotaState::default();
+        reading(&mut state, now);
+        state.on(QuotaEvent::Activity, now, WAIT);
+        state.on(
+            QuotaEvent::ReadFinished(Err(QuotaError::RanModelTurn)),
+            now,
+            WAIT,
+        );
+        assert_eq!(state.phase, Phase::Stopped);
+        let later = now + WAIT * 10;
+        for event in [
+            QuotaEvent::Requested,
+            QuotaEvent::Activity,
+            QuotaEvent::Deadline,
+        ] {
+            assert_eq!(state.on(event, later, WAIT), None);
+        }
+        assert_eq!(state.deadline(), None);
+        assert_eq!(
+            serde_json::to_value(state.snapshot()).unwrap(),
+            json!({"windows": null, "error": "agy ran a model turn for /usage; quota reads stopped"})
+        );
+    }
+
+    #[test]
+    fn usage_keeps_only_gemini_windows_in_the_app_format() {
+        let windows =
+            serde_json::to_value(parse_usage(&usage(|_| {}), 1_796_052_600.0).unwrap()).unwrap();
+        assert_eq!(
+            windows,
+            json!([
+                {"id": "gemini-weekly", "label": "Weekly", "durationMinutes": 10080,
+                    "usedPercent": (1.0 - 0.9828372001647949) * 100.0, "resetsAt": 1_796_594_119.0,
+                    "model": null, "observedAt": 1_796_052_600.0},
+                {"id": "gemini-5h", "label": "5-hour", "durationMinutes": 300, "usedPercent": 0.0,
+                    "resetsAt": null, "model": null, "observedAt": 1_796_052_600.0},
+            ])
+        );
+    }
+
+    #[test]
+    fn unknown_windows_are_skipped_and_missing_gemini_buckets_fail() {
+        let skipped = parse_usage(
+            &usage(|output| {
+                output["command"]["data"]["groups"][0]["buckets"][1]["window"] = json!("daily");
+            }),
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(skipped.len(), 1);
+        let missing = usage(|output| {
+            output["command"]["data"]["groups"]
+                .as_array_mut()
+                .unwrap()
+                .remove(0);
+        });
+        assert_eq!(
+            parse_usage(&missing, 1.0).unwrap_err(),
+            QuotaError::Unexpected("missing gemini buckets")
+        );
+        assert_eq!(
+            parse_usage(b"Signed out", 1.0).unwrap_err(),
+            QuotaError::Unexpected("not JSON")
+        );
+    }
+
+    #[test]
+    fn usage_that_cannot_prove_it_ran_no_model_turn_trips_the_guard() {
+        let changes: [fn(&mut Value); 4] = [
+            |output| output["num_turns"] = json!(1),
+            |output| output["usage"]["total_tokens"] = json!(12),
+            |output| output["command"]["name"] = json!("prompt"),
+            |output| {
+                output.as_object_mut().unwrap().remove("num_turns");
+            },
+        ];
+        for change in changes {
+            assert_eq!(
+                parse_usage(&usage(change), 1.0).unwrap_err(),
+                QuotaError::RanModelTurn
+            );
+        }
+        assert_eq!(
+            parse_usage(&usage(|output| output["status"] = json!("ERROR")), 1.0).unwrap_err(),
+            QuotaError::Unexpected("status is not SUCCESS")
+        );
+    }
+}

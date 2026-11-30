@@ -165,6 +165,17 @@ On macOS, run it from a shell in the logged-in GUI session: a tmux server
 started outside it runs in launchd's Background session, where `agy` reports
 `Authentication required`.
 
+`bun dev-tools/probes/antigravity-quota.mjs <gateway-binary> <absolute-agy>`
+uses the same isolated lab and session rules for the Gemini quota: the opted-in
+`daemon/ready` snapshot, the startup read from that snapshot or its push, a
+refresh inside the 60 s
+floor that starts no `agy` read, a refresh after it that pushes newer windows,
+one short Neon turn whose activity read lands within the 10–15 minute wait, the
+reconnect snapshot matching that push, an old client without the snapshot or
+refresh, no leftover `agy` processes and an unchanged `agy` binary. It runs
+three real `-p /usage` reads, so run it once per `agy` pin bump, never in a loop.
+The shared client helpers both probes use live in `probes/antigravity-client.mjs`.
+
 ## rc-gateway
 
 - **Config discovery:** CLI flags, then `RC_CODEX_GATEWAY_*` env vars, then the

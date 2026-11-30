@@ -3,86 +3,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { IsolatedGateway } from "./isolated-gateway.mjs";
+import { completion, connect, neonRow, ok, opted, reply, turn } from "./antigravity-client.mjs";
 
 const [binary, agy] = process.argv.slice(2);
 assert(binary && agy, "usage: bun antigravity-acceptance.mjs <gateway-binary> <absolute-agy-binary>");
-const opted = { "X-RemoteCoder-Agent-Providers": "antigravity" };
+const mentionsAntigravity = frame => JSON.stringify(frame).includes("antigravity");
 const receipt = [];
 const record = (step, detail) => { receipt.push({ step, ...detail }); console.log(JSON.stringify({ step, ...detail })); };
-
-async function connect(lab, headers = {}) {
-    const ws = new WebSocket(lab.base.replace("http:", "ws:") + "/ws", {
-        headers: { Authorization: `Bearer ${lab.token}`, ...headers },
-    });
-    await new Promise((resolve, reject) => {
-        ws.onopen = resolve;
-        ws.onerror = () => reject(new Error("WebSocket did not open"));
-    });
-    const frames = [];
-    const pending = new Map();
-    const waiters = new Set();
-    let next = 0;
-    ws.onmessage = event => {
-        const message = JSON.parse(String(event.data));
-        frames.push(message);
-        const waiter = pending.get(message.id);
-        if (waiter && message.method === undefined) {
-            pending.delete(message.id);
-            waiter(message);
-        }
-        for (const check of waiters) check();
-    };
-    const rpc = (method, params = {}) => new Promise((resolve, reject) => {
-        const id = ++next;
-        const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method} timed out`)); }, 120000);
-        pending.set(id, message => { clearTimeout(timer); resolve(message); });
-        ws.send(JSON.stringify({ id, method, params }));
-    });
-    const until = (predicate, seconds = 180) => new Promise((resolve, reject) => {
-        const check = () => {
-            const found = frames.find(predicate);
-            if (found) { waiters.delete(check); clearTimeout(timer); resolve(found); }
-        };
-        const timer = setTimeout(() => { waiters.delete(check); reject(new Error("Expected frame did not arrive")); }, seconds * 1000);
-        waiters.add(check);
-        check();
-    });
-    const init = await rpc("initialize", { clientInfo: { name: "provider_acceptance", title: "Provider acceptance", version: "1" },
-        capabilities: { experimentalApi: true } });
-    assert(!init.error, "initialize failed");
-    ws.send(JSON.stringify({ method: "initialized", params: {} }));
-    const client = { ws, rpc, until, frames, close: () => ws.close() };
-    lab.clients.add(client);
-    return client;
-}
-
-const ok = response => {
-    assert(!response.error, JSON.stringify(response.error));
-    return response.result;
-};
-const completion = (thread, turn) => frame => frame.method === "turn/completed"
-    && frame.params?.threadId === thread && frame.params?.turn?.id === turn;
-const reply = (frames, thread, turn) => frames
-    .filter(frame => frame.method === "item/agentMessage/delta" && frame.params?.threadId === thread && frame.params?.turnId === turn)
-    .map(frame => frame.params.delta).join("");
-const mentionsAntigravity = frame => JSON.stringify(frame).includes("antigravity");
-
-async function turn(client, thread, text) {
-    const started = ok(await client.rpc("turn/start", {
-        threadId: thread, clientUserMessageId: randomUUID(), input: [{ type: "text", text, text_elements: [] }],
-    }));
-    return started.turn.id;
-}
-
-async function neonRow(client) {
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-        const listing = ok(await client.rpc("model/list", { includeHidden: true }));
-        const row = listing.data.find(model => model.agentProvider === "antigravity");
-        if (row) return row;
-        await Bun.sleep(2000);
-    }
-    throw new Error("The Neon row never appeared");
-}
 
 function agyProcesses() {
     const listing = Bun.spawnSync(["ps", "-axo", "pid=,comm="]).stdout.toString();

@@ -30,6 +30,48 @@ struct AntigravityStatusTests {
         #expect(status.health == .unknown)
     }
 
+    static let healthWithQuota = #"""
+    {"enabled":true,"status":"ok","plan":"Google AI Pro","modelAvailable":true,"error":null,"quota":{"windows":[
+     {"id":"gemini-weekly","label":"Weekly","durationMinutes":10080,"usedPercent":1.7162799835205078,"resetsAt":1796594119.0,"model":null,"observedAt":1796052600.0},
+     {"id":"gemini-5h","label":"5-hour","durationMinutes":300,"usedPercent":0.0,"resetsAt":null,"model":null,"observedAt":1796052600.0}],
+     "error":null}}
+    """#
+
+    @Test func quotaKeepsAnOldGatewayDistinctFromAnUncheckedOrFailedRead() throws {
+        #expect(try decode(#"{"enabled":true,"status":"ok"}"#).quota == nil)
+        let unchecked = try decode(#"{"enabled":true,"status":"ok","quota":{"windows":null,"error":null}}"#)
+        #expect(unchecked.quota == AntigravityStatus.Quota(windows: nil, error: nil))
+        #expect(unchecked.usageRows(now: .now).isEmpty)
+
+        let read = try decode(Self.healthWithQuota)
+        let now = Date(timeIntervalSince1970: 1_796_052_700)
+        #expect(read.quota?.observedAt == 1_796_052_600)
+        #expect(read.resetDates == [Date(timeIntervalSince1970: 1_796_594_119)])
+        let rows = read.usageRows(now: now)
+        #expect(rows.map(\.kind) == [.weekly, .fiveHour])
+        #expect(rows.map(\.remainingPercent) == [98, 100])
+        #expect(rows.allSatisfy { !$0.isStale })
+
+        let failed = try decode(Self.healthWithQuota.replacingOccurrences(of: #""error":null}}"#, with: #""error":"agy timed out"}}"#))
+        #expect(failed.quota?.error == "agy timed out")
+        #expect(failed.usageRows(now: now).allSatisfy { $0.isStale })
+    }
+
+    @Test func aPassedResetShowsTheWindowFull() {
+        let window = AccountUsageWindow(id: "gemini-5h", label: "5-hour", durationMinutes: 300, usedPercent: 40,
+                                        resetsAt: 1000, model: nil, observedAt: 500)
+        #expect(window.settled(at: Date(timeIntervalSince1970: 999)) == window)
+        let settled = window.settled(at: Date(timeIntervalSince1970: 1000))
+        #expect(settled.usedPercent == 0)
+        #expect(settled.resetsAt == nil)
+        #expect(settled.observedAt == 500)
+        let row = settled.usageRow(id: "row", isStale: false, warningObservedAt: Date(timeIntervalSince1970: 500),
+                                   now: Date(timeIntervalSince1970: 1000))
+        #expect(row.remainingPercent == 100)
+        #expect(row.resetText == nil)
+        #expect(row.runOutWarning == nil)
+    }
+
     @Test func anUnprobedOrUnrecognizedStatusStaysUnknown() throws {
         #expect(try decode(#"{"enabled":true,"status":"unknown"}"#).health == .unknown)
         #expect(try decode(#"{"enabled":true,"status":"degraded"}"#).health == .unknown)

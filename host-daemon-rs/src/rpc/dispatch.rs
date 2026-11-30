@@ -1297,6 +1297,10 @@ mod tests {
             AntigravityMethod::Status
         );
         assert_eq!(
+            owned("antigravity/quota/refresh", json!({})),
+            AntigravityMethod::QuotaRefresh
+        );
+        assert_eq!(
             owned("conversation/settings/update", json!({"threadId": thread})),
             AntigravityMethod::UpdateSettings
         );
