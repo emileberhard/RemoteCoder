@@ -148,8 +148,12 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     private var connectionGeneration = UUID()
     private var wireSequence: UInt64 = 0
     private var didInitialize: Bool = false
-    private var supportsRequestCancellation = false
-    private(set) var servesAntigravity = false
+    private var connectionReady: CodexGatewayNotification?
+    private var daemonReady: ServerNotification.DaemonReady? {
+        guard case .daemonReady(let ready) = connectionReady?.server else { return nil }
+        return ready
+    }
+    var servesAntigravity: Bool { daemonReady?.antigravity ?? false }
     private var connectionInFlight: Task<Void, Error>?
     private var reconnect = GatewayReconnectPolicy()
     private var lastConnectionFailure: (any Error)?
@@ -250,6 +254,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         AsyncStream(bufferingPolicy: .bufferingNewest(512)) { continuation in
             guard !isRetired else { continuation.finish(); return }
             let id = hub.add(continuation)
+            if let connectionReady { continuation.yield(connectionReady) }
             continuation.onTermination = { @Sendable [self] _ in
                 Task {
                     await removeNotificationContinuation(id: id)
@@ -537,8 +542,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         }
 
         didInitialize = false
-        supportsRequestCancellation = false
-        servesAntigravity = false
+        connectionReady = nil
         do {
             try await initializeConnectedIfNeeded()
             guard generation == connectionGeneration, webSocket === task else { throw ClientError.connectionClosed }
@@ -809,8 +813,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         standby?.cancel()
         standby = nil
         didInitialize = false
-        supportsRequestCancellation = false
-        servesAntigravity = false
+        connectionReady = nil
         initializeInFlight = nil
         contentSubscriptionSync?.task.cancel()
         contentSubscriptionSync = nil
@@ -1135,7 +1138,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         guard generation == connectionGeneration, let request = pending.remove(id: id) else { return false }
         request.timeoutTask.cancel()
         request.fail(error)
-        guard supportsRequestCancellation, let webSocket else { return true }
+        guard daemonReady?.cancelRequest == true, let webSocket else { return true }
         struct Cancellation: Encodable {
             let jsonrpc = "2.0"
             let method = "$/cancelRequest"
@@ -1286,10 +1289,6 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
                         }
                     }
                 case .notification(let notification, let server, let sequence):
-                    if case .daemonReady(let ready) = server {
-                        supportsRequestCancellation = ready.cancelRequest
-                        servesAntigravity = ready.antigravity
-                    }
                     PerfBuild.recordFrame(rawString)
                     logWebSocketFrame(
                         direction: "gateway->client",
@@ -1557,6 +1556,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     }
 
     private func handleNotification(_ note: CodexGatewayNotification) {
+        if case .daemonReady = note.server { connectionReady = note }
         let method = note.method
         // .debug: fires per notification; the gateway journal holds every
         // notify frame with its payload.

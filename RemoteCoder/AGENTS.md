@@ -509,6 +509,11 @@ entrypoint linked above.
     it on every restart and advances it to the replay response's latest sequence
     after applying the batch. Disconnect replay routes its whole batch off-main,
     then applies the routed events in order, one main-actor apply per event.
+  - `daemon/ready` arrives once per connection and carries its epoch, provider
+    health and Gemini status. `GatewayClient` keeps the current connection's
+    ready and yields it first to a stream subscribed after it arrived: a pump
+    stopped for the background restarts after the foreground pass has already
+    reconnected, and clears those values when it starts.
   - The stream is `bufferingNewest(512)` and can drop older stamped frames. The
     client finishes the stream once buffered values drain, keeps the lowest
     dropped sequence as a replay floor and emits a `historyGap` connection

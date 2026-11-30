@@ -222,6 +222,31 @@ struct GatewayEventPumpTests {
         }
     }
 
+    @Test func aPumpStartedOnAnOpenConnectionStillAppliesItsReady() async throws {
+        let temporary = TemporaryHostStorage()
+        defer { temporary.cleanUp() }
+        let hostID = UUID()
+        let sessions = ConversationSessions(hostID: hostID,
+            sessionIndex: ConversationIndex(hostID: hostID, storage: temporary.storage),
+            contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
+        let socket = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let port = try await socket.start()
+        let client = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
+            authToken: "fixture", hostLabel: "Fixture"), routes: nil)
+        let sink = LinkRecordingSink()
+        let pump = GatewayEventPump(gateway: client, conversations: sessions, sink: sink)
+        defer {
+            let stopped = pump.stop()
+            await client.retire()
+            await socket.stop()
+            for task in stopped { await task.value }
+        }
+        try await client.connectIfNeeded()
+        pump.startIfNeeded()
+        #expect(await waitUntil { sink.links.last == .connected && !sink.healths.isEmpty })
+        #expect(await socket.acceptedConnections == 1)
+    }
+
     @Test func aPlannedRestartReadsAsRestartingUntilTheGatewayAdmitsTheClientAgain() async throws {
         try await withRecordingPump(timeouts: GatewayClient.Timeouts()) { _, socket, sink in
             #expect(sink.connectivity.last == .connected(.configured))
