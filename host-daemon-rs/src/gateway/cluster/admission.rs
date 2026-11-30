@@ -4,20 +4,23 @@ fn unsupported_by_peer(
     hello: &HelloReceipt,
     operation: &AdmissionOperation,
 ) -> Option<&'static str> {
-    use crate::agents::jobs::model::ExecutionSettings;
-    let settings = match operation {
-        AdmissionOperation::Start(spec) => Some(&spec.settings),
-        AdmissionOperation::Continue(request) => request.settings.as_ref(),
-    };
-    let (capability, feature) = match settings {
-        Some(ExecutionSettings::Codex {
-            service_tier: Some(tier),
-            ..
-        }) if tier == "ultrafast" => (ULTRAFAST_JOBS_CAPABILITY, "delegated Ultrafast"),
-        Some(ExecutionSettings::Antigravity { .. }) => {
-            (ANTIGRAVITY_JOBS_CAPABILITY, "Antigravity jobs")
+    use crate::agents::jobs::model::{ExecutionSettings, Provider};
+    let (provider, settings) = match operation {
+        AdmissionOperation::Start(spec) => (spec.settings.provider(), Some(&spec.settings)),
+        AdmissionOperation::Continue(request) => {
+            (request.job_id.provider(), request.settings.as_ref())
         }
-        _ => return None,
+    };
+    let ultrafast = matches!(
+        settings,
+        Some(ExecutionSettings::Codex { service_tier: Some(tier), .. }) if tier == "ultrafast"
+    );
+    let (capability, feature) = if provider == Provider::Antigravity {
+        (ANTIGRAVITY_JOBS_CAPABILITY, "Antigravity jobs")
+    } else if ultrafast {
+        (ULTRAFAST_JOBS_CAPABILITY, "delegated Ultrafast")
+    } else {
+        return None;
     };
     (!hello
         .capabilities
@@ -584,5 +587,89 @@ impl Gateway {
             }
         };
         Ok(json!(receipt))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::jobs::model::{ExecutionSettings, JobId, Provider};
+    use crate::wire::agent_jobs::{ContinueParams, ContinueRecipient};
+
+    fn hello(capabilities: &[&str]) -> HelloReceipt {
+        HelloReceipt {
+            version: "fixture".into(),
+            protocol: PROTOCOL,
+            host: "peer".into(),
+            incarnation: "incarnation".into(),
+            capabilities: capabilities.iter().map(|value| (*value).into()).collect(),
+            routes: vec![],
+            load: HostLoad {
+                cpu_percent: None,
+                memory_pressure: None,
+                active_agents: 0,
+            },
+        }
+    }
+
+    fn continuation(provider: Provider, settings: Option<ExecutionSettings>) -> AdmissionOperation {
+        let job_id = JobId::for_mutation(provider, "capability-fixture").unwrap();
+        AdmissionOperation::Continue(ContinueParams {
+            agent_id: job_id.as_str().into(),
+            job_id,
+            prompt: "Continue".into(),
+            settings,
+            expected_previous_job_id: None,
+            intent: Default::default(),
+            recipient: ContinueRecipient::Current,
+            caller: Caller::Operator,
+        })
+    }
+
+    fn codex(service_tier: Option<&str>) -> ExecutionSettings {
+        ExecutionSettings::Codex {
+            model: "gpt-6.1-sol".into(),
+            model_provider: "openai".into(),
+            effort: "high".into(),
+            service_tier: service_tier.map(str::to_owned),
+            cyber_access_program: None,
+        }
+    }
+
+    #[test]
+    fn an_inherited_antigravity_continuation_needs_the_peer_capability() {
+        let inherited = continuation(Provider::Antigravity, None);
+        assert_eq!(
+            unsupported_by_peer(&hello(&[]), &inherited),
+            Some("Antigravity jobs")
+        );
+        assert_eq!(
+            unsupported_by_peer(&hello(&[ANTIGRAVITY_JOBS_CAPABILITY]), &inherited),
+            None
+        );
+        assert_eq!(
+            unsupported_by_peer(&hello(&[]), &continuation(Provider::Codex, None)),
+            None
+        );
+    }
+
+    #[test]
+    fn ultrafast_still_needs_its_own_capability() {
+        let ultrafast = continuation(Provider::Codex, Some(codex(Some("ultrafast"))));
+        assert_eq!(
+            unsupported_by_peer(&hello(&[ANTIGRAVITY_JOBS_CAPABILITY]), &ultrafast),
+            Some("delegated Ultrafast")
+        );
+        assert_eq!(
+            unsupported_by_peer(&hello(&[ULTRAFAST_JOBS_CAPABILITY]), &ultrafast),
+            None
+        );
+        assert_eq!(
+            unsupported_by_peer(
+                &hello(&[]),
+                &continuation(Provider::Codex, Some(codex(None)))
+            ),
+            None
+        );
     }
 }
