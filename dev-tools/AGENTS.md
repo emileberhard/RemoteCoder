@@ -147,6 +147,21 @@ queue-started turn, that message runs exactly once, the queue is never held,
 and the next message still runs as its own successor turn. The receipt holds identities and
 timings only. Success removes the lab root; failure retains it as evidence.
 
+## Antigravity acceptance probe
+
+`bun dev-tools/probes/antigravity-acceptance.mjs <gateway-binary> <absolute-agy>`
+starts an isolated gateway with Claude off and `RC_ANTIGRAVITY_BIN` set, using
+the OS account's own `agy` sign-in; it never copies or switches a Google
+account. It runs real Gemini 4 Neon turns: the offered row and status, a
+streamed reply, a reconnect during a turn followed by Stop, a second client
+reading the same ids, a planned restart that catches a busy turn (same turn
+ids, the busy turn interrupted, no turn starting by itself) and native context
+after it, the leading-slash refusal, an `@path` mention ending in a declined
+tool request, and an old client that sees no Antigravity rows, threads or
+replay and still starts a Codex thread. Each step prints identities and
+statuses only. Run it only where `agy` is installed and signed in; a host
+without Neon access fails the first step instead of testing another model.
+
 ## rc-gateway
 
 - **Config discovery:** CLI flags, then `RC_CODEX_GATEWAY_*` env vars, then the
