@@ -944,7 +944,8 @@ struct ConversationState: Sendable {
                     turn.items[value.id]?.position = previous?.position ?? entry.startedAtOrdinal
                     continue
                 }
-                if previous?.completed == false && !complete { continue }
+                if let previous, !previous.completed, !complete,
+                   previous.hasStreamingPrefix || !Self.extendsStreamedText(value, of: previous.value) { continue }
                 let started = entry.startedAtMs.map { Date(timeIntervalSince1970: TimeInterval($0) / 1000) }
                 var item = Item(value: value, position: entry.startedAtOrdinal ?? previous?.position,
                                 date: previous?.date ?? started ?? turn.startedAt,
@@ -1092,6 +1093,25 @@ struct ConversationState: Sendable {
     /// A turn that exists only on this device until the gateway names the real one.
     static func localTurnID(_ id: some CustomStringConvertible) -> String { "local-\(id)" }
     static func isLocalTurnID(_ id: String) -> Bool { id.hasPrefix("local-") }
+
+    private static func extendsStreamedText(_ incoming: CodexAppServerV2.ThreadItem,
+                                            of shown: CodexAppServerV2.ThreadItem) -> Bool {
+        func extends(_ parts: [String], _ shownParts: [String]) -> Bool {
+            parts.count >= shownParts.count && zip(shownParts, parts).enumerated().allSatisfy { index, pair in
+                index == shownParts.count - 1 ? pair.1.hasPrefix(pair.0) : pair.1 == pair.0
+            }
+        }
+        guard incoming != shown else { return false }
+        switch (shown, incoming) {
+        case let (.agentMessage(_, shownText, _, _, _), .agentMessage(_, text, _, _, _)),
+             let (.plan(_, shownText), .plan(_, text)):
+            return text.hasPrefix(shownText)
+        case let (.reasoning(_, shownSummary, shownContent), .reasoning(_, summary, content)):
+            return extends(summary, shownSummary) && extends(content, shownContent)
+        default:
+            return false
+        }
+    }
 
     private func resolvedTurnID(_ raw: String) -> String {
         if turns[raw] != nil { return raw }
