@@ -52,8 +52,8 @@ impl Gateway {
             .as_str()
             .context("threadId is required")?
             .to_owned();
-        if self.agent_conversation(&thread)?.provider == crate::agents::jobs::model::Provider::Codex
-        {
+        let provider = self.agent_conversation(&thread)?.provider;
+        if provider == crate::agents::jobs::model::Provider::Codex {
             return self.job_native_call(method, params).await;
         }
         let request = if method == "thread/items/list" {
@@ -61,6 +61,17 @@ impl Gateway {
         } else {
             crate::rpc::HistoryPageRequest::Turns(decode(params)?)
         };
+        if provider == crate::agents::jobs::model::Provider::Antigravity {
+            let antigravity = self.job_antigravity()?;
+            return Ok(match request {
+                crate::rpc::HistoryPageRequest::Items(params) => {
+                    antigravity.items_page(params).await?
+                }
+                crate::rpc::HistoryPageRequest::Turns(params) => {
+                    antigravity.turns_page(params).await?
+                }
+            });
+        }
         let active = self.claude_active_turn_id(&thread).await;
         let (page, _) = self
             .claude_history

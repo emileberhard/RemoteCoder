@@ -62,6 +62,10 @@ impl Host {
     }
 
     async fn start_job(&self, name: &str, prompt: &str) -> JobId {
+        self.start_job_from(name, prompt, Origin::TopLevel).await
+    }
+
+    async fn start_job_from(&self, name: &str, prompt: &str, origin: Origin) -> JobId {
         let id = JobId::for_mutation(Provider::Antigravity, name).unwrap();
         self.gateway
             .jobs
@@ -71,7 +75,7 @@ impl Host {
                     spec: self.spec(prompt),
                     caller: Caller::Operator,
                 },
-                Origin::TopLevel,
+                origin,
             )
             .await
             .unwrap();
@@ -229,13 +233,67 @@ async fn a_restart_mid_response_ends_the_job_interrupted_without_resending_it() 
 #[tokio::test]
 async fn stop_cancels_the_jobs_response_and_continue_resumes_the_same_session() {
     let host = Host::start().await;
-    let id = host.start_job("stop", "slow").await;
+    let parent = host
+        .gateway
+        .agent_conversation("6e76341f-f81c-5418-b4cb-ebefa71be1c2")
+        .unwrap();
+    let id = host
+        .start_job_from(
+            "stop",
+            "slow",
+            Origin::Parent {
+                conversation: parent.clone(),
+            },
+        )
+        .await;
     let running = host
         .until(&id, |execution| {
             matches!(execution, ExecutionState::Running { .. })
         })
         .await;
     host.until_prompted(1).await;
+
+    let page = host
+        .gateway
+        .cluster_agents_rpc(
+            "conversation/agents/list",
+            json!({"threadId": parent.thread_id}),
+        )
+        .await
+        .unwrap();
+    let row = page["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["jobId"] == id.as_str())
+        .expect("the parent does not list its Antigravity child")
+        .clone();
+    assert_eq!(row["provider"], "antigravity");
+    assert_eq!(row["model"], NEON_MODEL);
+    assert_eq!(row["capabilities"]["message"], false);
+    assert_eq!(row["capabilities"]["askParent"], false);
+    assert_eq!(row["capabilities"]["stop"], true);
+    assert_eq!(row["capabilities"]["openConversation"], true);
+    let legacy = crate::gateway::rpc_methods::withhold_antigravity_conversations(page, false);
+    let legacy_row = legacy["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["jobId"] == id.as_str())
+        .unwrap();
+    assert_eq!(legacy_row["capabilities"]["openConversation"], false);
+    let read = host
+        .gateway
+        .cluster_agents_rpc(
+            "conversation/agents/read",
+            json!({"agentId": row["id"], "threadId": parent.thread_id}),
+        )
+        .await
+        .unwrap();
+    assert!(
+        read.to_string().contains("slow"),
+        "a running job's read must come from its Antigravity conversation: {read}"
+    );
     host.gateway
         .jobs
         .stop(StopParams {

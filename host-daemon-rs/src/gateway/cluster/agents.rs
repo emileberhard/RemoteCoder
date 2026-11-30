@@ -220,11 +220,8 @@ fn runtime_row(owner: &str, root: &str, view: &agent_jobs::JobView) -> Agent {
     } else {
         State::Unknown
     };
-    let provider = if view.job.job_id.as_str().starts_with("agent-codex-") {
-        "codex"
-    } else {
-        "claude"
-    };
+    let provider = view.job.job_id.provider();
+    let text_only = provider == crate::agents::jobs::model::Provider::Antigravity;
     Agent {
         id: format!("job:{}", view.job.agent_id),
         owner_host_id: owner.into(),
@@ -236,14 +233,14 @@ fn runtime_row(owner: &str, root: &str, view: &agent_jobs::JobView) -> Agent {
         parent_id: None,
         owner_thread_id: root.into(),
         thread_id: thread.clone(),
-        provider: provider.into(),
+        provider: provider.as_str().into(),
         source: "runtime".into(),
         title: job_title(&view.job).unwrap_or_else(|| "Agent".into()),
         model: job_model(&view.job).map(str::to_owned),
         capabilities: Capabilities {
             inspect: known,
             open_conversation: thread.is_some(),
-            message: known && thread.is_some(),
+            message: known && thread.is_some() && !(text_only && state.may_be_running()),
             continue_work: known
                 && thread.is_some()
                 && !state.may_be_running()
@@ -252,7 +249,7 @@ fn runtime_row(owner: &str, root: &str, view: &agent_jobs::JobView) -> Agent {
                     .as_ref()
                     .is_some_and(|agent| agent.tool_scope.is_some()),
             stop: known && state.may_be_running(),
-            ask_parent: view.parent.is_some(),
+            ask_parent: view.parent.is_some() && !text_only,
         },
         state,
         execution_id: known.then(|| view.job.job_id.as_str().to_owned()),
@@ -278,13 +275,7 @@ fn intent_row(intent: &RemoteIntent) -> Result<Agent> {
         thread_id: None,
         provider: match &intent.request.operation {
             AdmissionOperation::Start(spec) => spec.settings.provider().as_str(),
-            AdmissionOperation::Continue(request) => {
-                if request.job_id.as_str().starts_with("agent-codex-") {
-                    "codex"
-                } else {
-                    "claude"
-                }
-            }
+            AdmissionOperation::Continue(request) => request.job_id.provider().as_str(),
         }
         .into(),
         source: "remote_intent".into(),

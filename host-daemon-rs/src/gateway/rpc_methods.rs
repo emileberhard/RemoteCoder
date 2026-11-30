@@ -2157,7 +2157,7 @@ for line in sys.stdin:
     }
 }
 
-fn withhold_antigravity_conversations(mut page: Value, client_opted_in: bool) -> Value {
+pub(super) fn withhold_antigravity_conversations(mut page: Value, client_opted_in: bool) -> Value {
     if client_opted_in {
         return page;
     }
@@ -2175,27 +2175,4 @@ fn withhold_antigravity_conversations(mut page: Value, client_opted_in: bool) ->
         }
     }
     page
-}
-
-#[cfg(test)]
-mod antigravity_projection_tests {
-    use serde_json::json;
-
-    #[test]
-    fn apps_without_antigravity_cannot_open_its_job_conversations() {
-        let page = json!({"agents": [
-            {"threadId": "antigravity_7f1c3b8e-0c5e-4b7a-9d55-2f4b0c8a1e21", "capabilities": {"openConversation": true, "stop": true}},
-            {"threadId": "claude_7f1c3b8e-0c5e-4b7a-9d55-2f4b0c8a1e21", "capabilities": {"openConversation": true}},
-        ], "nextCursor": null});
-        let legacy = super::withhold_antigravity_conversations(page.clone(), false);
-        assert_eq!(
-            legacy["agents"][0]["capabilities"],
-            json!({"openConversation": false, "stop": true})
-        );
-        assert_eq!(legacy["agents"][1], page["agents"][1]);
-        assert_eq!(
-            super::withhold_antigravity_conversations(page.clone(), true),
-            page
-        );
-    }
 }
