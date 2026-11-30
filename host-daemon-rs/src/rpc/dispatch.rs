@@ -918,6 +918,7 @@ pub(crate) enum AntigravityMethod {
     ThreadRead,
     ItemsPage,
     TurnsPage,
+    UpdateSettings,
     TurnStart,
     TurnInterrupt,
 }
@@ -957,6 +958,11 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
         "thread/turns/list",
         AntigravityMethod::TurnsPage,
         RequestLifetime::Query,
+    ),
+    (
+        "conversation/settings/update",
+        AntigravityMethod::UpdateSettings,
+        RequestLifetime::Command,
     ),
     (
         "turn/start",
@@ -1269,6 +1275,10 @@ mod tests {
         assert_eq!(
             owned("antigravity/status", json!({})),
             AntigravityMethod::Status
+        );
+        assert_eq!(
+            owned("conversation/settings/update", json!({"threadId": thread})),
+            AntigravityMethod::UpdateSettings
         );
         for (method, params) in [
             ("thread/compact/start", json!({"threadId": thread})),

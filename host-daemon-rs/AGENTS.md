@@ -2087,8 +2087,8 @@ carries a pinned `agy`; other hosts leave the variable unset.
 - **Routing.** `antigravity_route` (`rpc/dispatch.rs`) is deny-by-default.
   `thread/start` routes here only with `params.provider = "antigravity"`;
   `thread/resume`, `thread/read`, `thread/items/list`, `thread/turns/list`,
-  `turn/start` and `turn/interrupt` route here only for an
-  `antigravity_<uuid>` thread id; `antigravity/status` and
+  `conversation/settings/update`, `turn/start` and `turn/interrupt` route here
+  only for an `antigravity_<uuid>` thread id; `antigravity/status` and
   `antigravity/thread/list` take no thread. Any other method that names an
   Antigravity thread in a `*ThreadId(s)` parameter is refused, so Codex and
   Claude never receive one. `daemon/replayNotifications` stays neutral.
@@ -2098,6 +2098,14 @@ carries a pinned `agy`; other hosts leave the variable unset.
   alone translates between them. `thread/start` and `turn/start` also accept
   the bare native id that 4.39.0 apps may have cached; every response reports
   the client id.
+- **Thinking level.** The thread record's effort is the conversation's
+  setting, and the store owns it: `conversation/settings/update` and a
+  `turn/start` effort change it through `Store::set_effort` under the
+  publication lock, every other save keeps the stored value, and a running
+  turn's reads report it. An update answers `applied` while the thread is
+  idle and `nextTurn` while a turn starts or runs, because each prompt fixes
+  its effort when its session opens; it carries no warning or turn id. A
+  service tier is refused, and no `thread/settings/updated` is sent.
 - **Direct text only.** `TurnRequest` forwards the user's typed text and
   nothing else: no gateway context, attachments, instructions or
   agent-generated prompts. It refuses a message starting with `/` (after

@@ -319,12 +319,44 @@ impl Store {
         read_record(&self.path(thread_id)).map(|(record, _)| Some(record))
     }
 
-    pub(super) fn save(&self, record: &ThreadRecord) -> Result<()> {
-        let bytes = encode(record)?;
+    pub(super) fn effort(&self, thread_id: &str) -> Option<String> {
+        self.index
+            .lock()
+            .expect("Antigravity index poisoned")
+            .headers
+            .get(thread_id)
+            .map(|header| header.effort.clone())
+    }
+
+    pub(super) fn save(&self, mut record: ThreadRecord) -> Result<ThreadRecord> {
         let _publication = self
             .publication
             .lock()
             .expect("Antigravity publication poisoned");
+        if let Some(effort) = self.effort(&record.thread_id) {
+            record.effort = effort;
+        }
+        self.publish(&record)?;
+        Ok(record)
+    }
+
+    pub(super) fn set_effort(&self, thread_id: &str, effort: &str) -> Result<Option<ThreadRecord>> {
+        let _publication = self
+            .publication
+            .lock()
+            .expect("Antigravity publication poisoned");
+        let Some(mut record) = self.load(thread_id)? else {
+            return Ok(None);
+        };
+        if record.effort != effort {
+            effort.clone_into(&mut record.effort);
+            self.publish(&record)?;
+        }
+        Ok(Some(record))
+    }
+
+    fn publish(&self, record: &ThreadRecord) -> Result<()> {
+        let bytes = encode(record)?;
         self.index
             .lock()
             .expect("Antigravity index poisoned")

@@ -10,6 +10,7 @@ use crate::providers::claude::projection::{ItemsListParams, TurnsListParams};
 use crate::rpc::dispatch::AntigravityMethod;
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
+use crate::wire::gateway::ConversationSettingsUpdate;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -178,6 +179,11 @@ async fn antigravity_rpc(
         AntigravityMethod::TurnsPage => {
             let request: TurnsListParams = decode(params)?;
             provider.turns_page(request).await
+        }
+        AntigravityMethod::UpdateSettings => {
+            let settings = ConversationSettingsUpdate::from_params(params.clone())
+                .map_err(|error| RpcError::new(RpcCode::InvalidParams, error.to_string()))?;
+            provider.update_settings(settings).await
         }
         AntigravityMethod::TurnStart => {
             provider.start_turn(TurnRequest::from_params(params)?).await

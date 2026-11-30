@@ -20,6 +20,7 @@ use crate::providers::claude::projection::{
 };
 use crate::rpc::RpcError;
 use crate::rpc::error::{ErrorKind, RpcCode, RpcData};
+use crate::wire::gateway::ConversationSettingsUpdate;
 
 const MAX_ACTIVE_TURNS: usize = 8;
 const INITIALIZE_LIMIT: Duration = Duration::from_secs(30);
@@ -338,6 +339,31 @@ impl Antigravity {
         }))
     }
 
+    pub(crate) async fn update_settings(
+        &self,
+        settings: ConversationSettingsUpdate,
+    ) -> Result<Value, RpcError> {
+        self.refuse_when_closing()?;
+        if !valid_thread_id(&settings.thread_id) {
+            return Err(invalid("threadId must name an Antigravity conversation"));
+        }
+        self.validate_model(&settings.model)?;
+        if settings.service_tier.flatten().is_some() {
+            return Err(invalid("Gemini 4 Neon has no service tiers"));
+        }
+        let effort = match settings.effort {
+            Some(effort) => self.validate_effort(&effort)?,
+            None => self.default_effort(),
+        };
+        self.store_effort(&settings.thread_id, effort).await?;
+        let busy = self
+            .active
+            .lock()
+            .expect("Antigravity turns poisoned")
+            .contains_key(&settings.thread_id);
+        Ok(json!({"status": if busy { "nextTurn" } else { "applied" }}))
+    }
+
     pub(crate) fn list_threads(&self, params: &Value) -> Result<Value, RpcError> {
         #[derive(Default, Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -620,7 +646,7 @@ impl Antigravity {
             .admit_turn(&request.thread_id, request.text.len(), running)
             .map_err(|message| RpcError::new(RpcCode::Capacity, message))?;
         if let Some(effort) = effort {
-            record.effort = effort;
+            self.store_effort(&request.thread_id, effort).await?;
         }
         let now_ms = crate::time::unix_millis();
         let turn = TurnRecord {
@@ -1234,7 +1260,13 @@ impl Antigravity {
             None => None,
         };
         match slot {
-            Some(Some(record)) => Ok(record.lock().expect("Antigravity record poisoned").clone()),
+            Some(Some(record)) => {
+                let mut record = record.lock().expect("Antigravity record poisoned").clone();
+                if let Some(effort) = self.store.effort(thread_id) {
+                    record.effort = effort;
+                }
+                Ok(record)
+            }
             Some(None) => self.load(thread_id).await,
             None => {
                 let mut record = self.load(thread_id).await?;
@@ -1255,25 +1287,40 @@ impl Antigravity {
             .await
             .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
             .map_err(|error| RpcError::new(RpcCode::Internal, format!("{error:#}")))?
-            .ok_or_else(|| {
-                invalid(format!(
-                    "Antigravity conversation {thread_id} was not found"
-                ))
-            })
+            .ok_or_else(|| missing_thread(thread_id))
     }
 
     async fn persist(&self, record: ThreadRecord) -> Result<ThreadRecord, RpcError> {
         let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || store.save(&record).map(|()| record))
+        tokio::task::spawn_blocking(move || store.save(record))
             .await
             .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
-            .map_err(|error| match error.downcast_ref::<StoreFull>() {
-                Some(full) => RpcError::new(RpcCode::Capacity, full.to_string()),
-                None => RpcError::new(
-                    RpcCode::Internal,
-                    format!("Saving the Antigravity conversation failed: {error:#}"),
-                ),
-            })
+            .map_err(save_error)
+    }
+
+    async fn store_effort(&self, thread_id: &str, effort: String) -> Result<(), RpcError> {
+        let store = Arc::clone(&self.store);
+        let id = thread_id.to_owned();
+        tokio::task::spawn_blocking(move || store.set_effort(&id, &effort))
+            .await
+            .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
+            .map_err(save_error)?
+            .map(|_| ())
+            .ok_or_else(|| missing_thread(thread_id))
+    }
+}
+
+fn missing_thread(thread_id: &str) -> RpcError {
+    invalid(format!("Antigravity conversation {thread_id} was not found"))
+}
+
+fn save_error(error: anyhow::Error) -> RpcError {
+    match error.downcast_ref::<StoreFull>() {
+        Some(full) => RpcError::new(RpcCode::Capacity, full.to_string()),
+        None => RpcError::new(
+            RpcCode::Internal,
+            format!("Saving the Antigravity conversation failed: {error:#}"),
+        ),
     }
 }
 

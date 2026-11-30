@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 
 use super::{Antigravity, AntigravityEvent, AntigravitySettings, TurnRequest};
 use crate::rpc::error::RpcCode;
+use crate::wire::gateway::ConversationSettingsUpdate;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -578,6 +579,94 @@ async fn a_second_prompt_while_one_runs_is_refused() {
     harness.until_completed().await;
 }
 
+fn settings(thread: &str, effort: &str, service_tier: Value) -> ConversationSettingsUpdate {
+    ConversationSettingsUpdate::from_params(json!({
+        "threadId": thread,
+        "model": "antigravity/gemini-4-neon",
+        "effort": effort,
+        "serviceTier": service_tier,
+        "summary": "detailed",
+    }))
+    .unwrap()
+}
+
+impl Harness {
+    fn requested_efforts(&self) -> Vec<String> {
+        self.requests()
+            .iter()
+            .filter(|request| {
+                request["method"] == "session/set_config_option"
+                    && request["params"]["configId"] == "thought_level"
+            })
+            .map(|request| request["params"]["value"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    async fn effort(&self, thread: &str) -> Value {
+        self.provider
+            .resume_thread(&json!({"threadId": thread}))
+            .await
+            .unwrap()["reasoningEffort"]
+            .clone()
+    }
+}
+
+#[tokio::test]
+async fn a_thinking_level_change_reaches_the_next_prompt_and_survives_completion_and_restart() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    let idle = harness
+        .provider
+        .update_settings(settings(&thread, "medium", Value::Null))
+        .await
+        .unwrap();
+    assert_eq!(idle, json!({"status": "applied"}));
+
+    harness.turn(&thread, "slow").await;
+    let running = harness
+        .provider
+        .update_settings(settings(&thread, "low", Value::Null))
+        .await
+        .unwrap();
+    assert_eq!(running, json!({"status": "nextTurn"}));
+    assert_eq!(harness.effort(&thread).await, "low");
+    harness.until_completed().await;
+    assert_eq!(harness.effort(&thread).await, "low");
+
+    let mut harness = harness.restart("normal").await;
+    assert_eq!(harness.effort(&thread).await, "low");
+    harness.turn(&thread, "hello").await;
+    harness.until_completed().await;
+    let mut explicit = request(&thread, "hello");
+    explicit.effort = Some("xhigh".to_owned());
+    harness.provider.start_turn(explicit).await.unwrap();
+    harness.until_completed().await;
+    assert_eq!(harness.effort(&thread).await, "xhigh");
+    assert_eq!(harness.requested_efforts(), ["medium", "low", "xhigh"]);
+}
+
+#[tokio::test]
+async fn a_settings_change_outside_neon_is_refused_without_saving() {
+    let harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    for (update, code) in [
+        (settings(&thread, "max", Value::Null), RpcCode::InvalidParams),
+        (settings(&thread, "low", json!("fast")), RpcCode::InvalidParams),
+        (
+            settings(
+                "antigravity_0b7d4a4e-7c52-4c35-9d55-0e4f7f3a9f10",
+                "low",
+                Value::Null,
+            ),
+            RpcCode::InvalidParams,
+        ),
+    ] {
+        let error = harness.provider.update_settings(update).await.unwrap_err();
+        assert_eq!(error.code, code);
+    }
+    assert_eq!(harness.effort(&thread).await, "high");
+}
+
 #[tokio::test]
 async fn an_overlong_reply_stops_the_turn_and_keeps_its_first_mebibyte() {
     let mut harness = Harness::start("normal").await;
@@ -743,12 +832,12 @@ fn publication_enforces_the_store_limits_that_admission_checked_earlier() {
     let full = |error: anyhow::Error| error.downcast_ref::<StoreFull>().is_some();
     store.fill_for_test(9_999, 0);
     assert!(store.admit_thread(0).is_ok() && store.admit_thread(0).is_ok());
-    store.save(&record("antigravity_first")).unwrap();
-    assert!(full(store.save(&record("antigravity_second")).unwrap_err()));
+    store.save(record("antigravity_first")).unwrap();
+    assert!(full(store.save(record("antigravity_second")).unwrap_err()));
     assert!(!threads.join("antigravity_second.json").exists());
     store.fill_for_test(0, 1 << 30);
-    store.save(&record("antigravity_first")).unwrap();
+    store.save(record("antigravity_first")).unwrap();
     let mut grown = record("antigravity_first");
     grown.title = Some("grown".to_owned());
-    assert!(full(store.save(&grown).unwrap_err()));
+    assert!(full(store.save(grown).unwrap_err()));
 }
