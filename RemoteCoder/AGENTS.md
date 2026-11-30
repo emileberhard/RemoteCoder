@@ -1325,7 +1325,8 @@ entrypoint linked above.
   steer. Opened turns replay from gateway history as Claude's do. The Neon
   row ignores Codex model and effort visibility; `ModelPickerPreferences`
   configures Codex and Claude only. Its id `antigravity/gemini-4-neon` stays
-  distinct from a routed Claude row of the same Google model, and
+  distinct from a routed Claude row of the same Google model, `pickerTitle`
+  names it `Gemini 4 Neon · Antigravity`, and
   `AgentProvider.provider(forModelID:)` keeps a saved `antigravity/` id with
   Antigravity before the catalog loads.
 - **Model defaults and restoration.**

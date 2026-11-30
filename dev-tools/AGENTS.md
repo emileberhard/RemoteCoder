@@ -161,6 +161,9 @@ tool request, and an old client that sees no Antigravity rows, threads or
 replay and still starts a Codex thread. Each step prints identities and
 statuses only. Run it only where `agy` is installed and signed in; a host
 without Neon access fails the first step instead of testing another model.
+On macOS, run it from a shell in the logged-in GUI session: a tmux server
+started outside it runs in launchd's Background session, where `agy` reports
+`Authentication required`.
 
 ## rc-gateway
 

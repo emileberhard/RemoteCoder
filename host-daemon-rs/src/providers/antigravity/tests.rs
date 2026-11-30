@@ -300,14 +300,6 @@ async fn a_turn_streams_persists_and_resumes_its_native_session_after_restart() 
         ["low", "medium", "high", "xhigh"]
     );
 
-    assert!(
-        harness
-            .provider
-            .start_thread(&json!({"model": "gemini-4-neon"}))
-            .await
-            .is_err(),
-        "the Router's model id never starts an Antigravity conversation"
-    );
     let thread = harness.thread().await;
     let turn = harness.turn(&thread, "hello").await;
     let events = harness.until_completed().await;
@@ -405,6 +397,28 @@ async fn a_turn_streams_persists_and_resumes_its_native_session_after_restart() 
         .await
         .unwrap();
     assert_eq!(items["data"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_bare_neon_id_still_starts_a_thread_that_reports_the_client_id() {
+    let harness = Harness::start("normal").await;
+    let started = harness
+        .provider
+        .start_thread(&json!({"model": "gemini-4-neon"}))
+        .await
+        .unwrap();
+    assert_eq!(started["model"], "antigravity/gemini-4-neon");
+    assert_eq!(started["thread"]["model"], "antigravity/gemini-4-neon");
+    for other in ["antigravity/gemini-3.8-flash", "gemini-3.8-flash"] {
+        assert!(
+            harness
+                .provider
+                .start_thread(&json!({"model": other}))
+                .await
+                .is_err(),
+            "{other} started an Antigravity conversation"
+        );
+    }
 }
 
 #[tokio::test]

@@ -2095,8 +2095,9 @@ carries a pinned `agy`; other hosts leave the variable unset.
 - **Model identity.** Clients see the model as `antigravity/gemini-4-neon`,
   so it never collides with a routed Claude row for the same Google model.
   Thread records and ACP keep `agy`'s native `gemini-4-neon`; `wire.rs`
-  alone translates between them, and `thread/start` and `turn/start` accept
-  only the client id.
+  alone translates between them. `thread/start` and `turn/start` also accept
+  the bare native id that 4.39.0 apps may have cached; every response reports
+  the client id.
 - **Direct text only.** `TurnRequest` forwards the user's typed text and
   nothing else: no gateway context, attachments, instructions or
   agent-generated prompts. It refuses a message starting with `/` (after

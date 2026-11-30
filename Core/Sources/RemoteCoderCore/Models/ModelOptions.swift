@@ -116,7 +116,8 @@ struct ModelOption: Identifiable, Hashable, Sendable {
     }
 
     var pickerTitle: String {
-        modelProvider.map { "\(displayName) · \($0.name)" } ?? displayName
+        if let modelProvider { return "\(displayName) · \(modelProvider.name)" }
+        return provider == .antigravity ? "\(displayName) · \(provider.displayName)" : displayName
     }
 
     var automaticCyberAccessProgram: CodexAppServerV2.CyberAccessProgram? {

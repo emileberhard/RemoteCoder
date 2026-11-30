@@ -31,15 +31,21 @@ struct TargetModelCatalogTests {
         await service.refresh()
         let preferences = ModelPickerPreferences(defaults: defaults)
         let catalog = TargetModelCatalog(service: service, preferences: preferences, defaults: defaults)
-        #expect(catalog.options(for: .antigravity).map(\.pickerTitle) == ["Gemini 4 Neon"])
+        #expect(catalog.options(for: .antigravity).map(\.pickerTitle) == ["Gemini 4 Neon · Antigravity"])
         #expect(catalog.options(for: .claude).filter { $0.id == "gemini-4-neon" }.map(\.pickerTitle) == ["Gemini 4 Neon · Router"])
         #expect(catalog.options(for: .codex).allSatisfy { $0.provider == .codex })
         #expect(catalog.provider(forModelID: "antigravity/gemini-4-neon") == .antigravity)
         #expect(catalog.provider(forModelID: "gemini-4-neon") == .claude)
-        #expect(catalog.option(id: "antigravity/gemini-4-neon", threadID: "antigravity_existing", modelProvider: nil, effort: nil,
-                               reportedSpeed: nil)?.isListed == true)
-        #expect(catalog.option(id: "gemini-4-neon", threadID: "claude_existing", modelProvider: nil, effort: nil,
-                               reportedSpeed: nil)?.modelProvider?.id == "router")
+        let reopenedNeon = catalog.option(id: "antigravity/gemini-4-neon", threadID: "antigravity_existing",
+                                          modelProvider: ThreadModelProvider("antigravity", threadID: "antigravity_existing"),
+                                          effort: nil, reportedSpeed: nil)
+        #expect(reopenedNeon?.isListed == true)
+        #expect(reopenedNeon?.provider == .antigravity)
+        let reopenedRoute = catalog.option(id: "gemini-4-neon", threadID: "claude_existing",
+                                           modelProvider: ThreadModelProvider("router", threadID: "claude_existing"),
+                                           effort: nil, reportedSpeed: nil)
+        #expect(reopenedRoute?.isListed == true)
+        #expect(reopenedRoute?.pickerTitle == "Gemini 4 Neon · Router")
         let entry = try #require(service.catalog?.entry(for: "antigravity/gemini-4-neon"))
         preferences.setModelVisible(false, for: entry)
         #expect(catalog.options(for: .antigravity).map(\.id) == ["antigravity/gemini-4-neon"])

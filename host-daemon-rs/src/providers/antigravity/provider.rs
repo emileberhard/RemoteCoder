@@ -1159,7 +1159,7 @@ impl Antigravity {
     }
 
     fn validate_model(&self, model: &str) -> Result<(), RpcError> {
-        if wire::native_model(model) != Some(NEON_MODEL) {
+        if model != NEON_MODEL && wire::native_model(model) != Some(NEON_MODEL) {
             return Err(invalid(format!(
                 "Antigravity conversations use {}, not {model}",
                 wire::model_id(NEON_MODEL)
