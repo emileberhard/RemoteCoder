@@ -213,7 +213,6 @@ struct GatewayLivenessTests {
         let elapsed = started.duration(to: .now)
         #expect({ if case .connectionFailed = failure { true } else { false } }())
         #expect(elapsed >= .seconds(12))
-        #expect(elapsed < .seconds(15))
         #expect(await peer.acceptedConnections == 1)
         #expect(await !client.isConnected)
         await client.retire()

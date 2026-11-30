@@ -194,20 +194,30 @@ struct FileImportOwnershipTests {
         #expect(await waitUntil { draft.attachments.first?.file?.uploaded != nil })
     }
 
-    @Test func fileStagedWhilePausedUploadsOnceTheAppIsActive() async throws {
+    @Test(.timeLimit(.minutes(1))) func fileStagedWhilePausedUploadsOnceTheAppIsActive() async throws {
         let fixture = try Fixture()
         defer { await fixture.close() }
         let draft = try #require(await fixture.drafts.draft(for: .newChatFixture))
         let source = try DeferredImportFile.scratchFile(named: "late.txt", containing: Data("late".utf8))
         let (released, release) = AsyncStream<Void>.makeStream()
-        fixture.imports.add([.inOwnDirectory { for await _ in released { break }; return source }], to: draft)
+        let (results, stagingFinished) = AsyncStream<AttachmentStagingResult>.makeStream()
+        fixture.imports.add([.inOwnDirectory { for await _ in released { break }; return source }], to: draft, onStaged: {
+            stagingFinished.yield($0)
+            stagingFinished.finish()
+        })
         fixture.imports.pauseUntilActive()
-        release.yield()
-        #expect(await waitUntil { draft.attachments.count == 1 && !fixture.imports.isStaging(draftID: draft.id) })
-        try await Task.sleep(for: .milliseconds(50))
+        release.finish()
+        var stagingResults = results.makeAsyncIterator()
+        let result = await stagingResults.next()
+        try #require(result == .accepted)
+        try #require(draft.attachments.count == 1)
+        let file = try #require(draft.attachments.first?.file)
+        #expect(!fixture.imports.isStaging(draftID: draft.id))
+        #expect(fixture.imports.uploads[file.id] == nil)
         #expect(await fixture.gateway.starts == 0)
         fixture.imports.resumeWaiting()
         await fixture.gateway.waitFor(.starts, 1)
+        #expect(await fixture.gateway.uploads.map(\.id) == [file.id])
     }
 
     @Test func deletedDraftReleasesItsRunningUploadAndAFileStillStaging() async throws {

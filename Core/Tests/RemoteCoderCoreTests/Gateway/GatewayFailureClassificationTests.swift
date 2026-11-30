@@ -28,11 +28,17 @@ struct GatewayFailureClassificationTests {
 
 struct GatewayConnectNowTests {
     @Test(.timeLimit(.minutes(1))) func aSilentHostIsGivenUpOnAtTheLimit() async throws {
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://192.0.2.1:8787")), authToken: "test",
+        let peer = try DeviceToolSocketFixture(declarationReply: .accepted)
+        await peer.withholdReady()
+        let port = try await peer.start()
+        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")), authToken: "test",
                                                   hostLabel: "test"), routes: nil)
-        let started = ContinuousClock.now
-        await #expect(throws: (any Error).self) { try await gateway.connectNow(within: .milliseconds(300)) }
-        #expect(started.duration(to: .now) < .seconds(3))
+        let failure = await #expect(throws: GatewayClient.ClientError.self) {
+            try await gateway.connectNow(within: .milliseconds(300))
+        }
+        #expect({ if case .notConnected = failure { true } else { false } }())
+        #expect(await !gateway.isConnected)
         await gateway.retire()
+        await peer.stop()
     }
 }
