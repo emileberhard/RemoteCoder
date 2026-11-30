@@ -125,7 +125,7 @@ impl Gateway {
                 RpcCode::Unavailable,
                 "Update RemoteCoder to open Antigravity conversations",
             )),
-            Some(provider) => antigravity_rpc(self, provider, method, &params).await,
+            Some(provider) => antigravity_rpc(provider, method, &params).await,
             None => match (method, self.antigravity_setup_failure.get()) {
                 (AntigravityMethod::Status, Some(error)) => Ok(json!({
                     "enabled": true,
@@ -162,11 +162,11 @@ impl Gateway {
 }
 
 async fn antigravity_rpc(
-    gateway: &Arc<Gateway>,
     provider: &Arc<Antigravity>,
     method: AntigravityMethod,
     params: &Value,
 ) -> RpcResult {
+    let field = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
     match method {
         AntigravityMethod::Status => Ok(provider.health()),
         AntigravityMethod::ThreadList => provider.list_threads(params),
@@ -189,9 +189,11 @@ async fn antigravity_rpc(
         AntigravityMethod::TurnStart => {
             provider.start_turn(TurnRequest::from_params(params)?).await
         }
-        AntigravityMethod::Rename => gateway.rename_thread(params).await,
+        AntigravityMethod::Rename => provider
+            .rename(field("threadId"), field("name"))
+            .await
+            .map(|()| json!({})),
         AntigravityMethod::TurnInterrupt => {
-            let field = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
             let (thread_id, turn_id) = (field("threadId"), field("turnId"));
             if thread_id.is_empty() || turn_id.is_empty() {
                 return Err(RpcError::new(

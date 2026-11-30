@@ -2129,11 +2129,12 @@ carries a pinned `agy`; other hosts leave the variable unset.
 - **Context usage.** Each ACP `usage_update` becomes
   `thread/tokenUsage/updated` with `used` as the context size and `size` as
   the window; ACP reports nothing else, so no breakdown is sent.
-- **Manual names win.** `thread/name/set` runs through the gateway's rename
-  owner, which records manual-name protection, and `Antigravity::rename`
-  saves the name with `renamed` set under the publication lock. Every later
-  save keeps a manual name, and Gemini's `session_info_update` titles stop
-  applying. `conversation/title/regenerate` stays refused: it needs a side
+- **Manual names win.** `thread/name/set` goes straight to
+  `Antigravity::rename` for opted-in clients only. It never touches
+  conversation marks, so no marks delta, `marks/read` entry or
+  `thread/name/updated` reaches a legacy socket. The provider saves the name
+  with `renamed` set; every later save keeps a manual name, and Gemini's
+  `session_info_update` titles stop applying. `conversation/title/regenerate` stays refused: it needs a side
   question in the conversation's own context, which ACP cannot ask without
   adding a turn.
 - **Direct text only.** `TurnRequest` forwards the user's typed text and

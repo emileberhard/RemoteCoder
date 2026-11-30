@@ -175,6 +175,23 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
         let answer = next(rx, |frame| frame["id"] == 1).await;
         assert_eq!(answer.get("error").is_none(), renamed, "{answer}");
     }
+    let named = next(&mut opted_rx, |frame| {
+        frame["method"] == "thread/name/updated"
+    })
+    .await;
+    assert_eq!(named["params"]["threadId"], thread.as_str());
+    assert_eq!(named["params"]["threadName"], "Mine");
+    let leaked: Vec<Value> = drain(&mut legacy_rx)
+        .into_iter()
+        .filter(mentions_antigravity)
+        .collect();
+    assert!(leaked.is_empty(), "{leaked:?}");
+    let marks = gateway
+        .marks
+        .read(crate::time::unix_seconds() as i64)
+        .await
+        .unwrap();
+    assert!(!mentions_antigravity(&json!(marks)), "{}", json!(marks));
     gateway
         .handle_antigravity_rpc(
             &opted,
