@@ -226,10 +226,39 @@ fn is_label(value: &str) -> bool {
 }
 
 fn single_line(text: &str, max_bytes: usize) -> String {
-    let line = text
+    let mut line = String::new();
+    let words = text
         .split(|c: char| c.is_whitespace() || c.is_control())
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    bounded_prefix(&line, max_bytes).to_owned()
+        .filter(|word| !word.is_empty());
+    for word in words {
+        if !line.is_empty() {
+            if line.len() == max_bytes {
+                break;
+            }
+            line.push(' ');
+        }
+        let kept = bounded_prefix(word, max_bytes - line.len());
+        line.push_str(kept);
+        if kept.len() < word.len() {
+            break;
+        }
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::single_line;
+
+    #[test]
+    fn a_search_title_becomes_one_line_within_its_byte_cap() {
+        assert_eq!(
+            single_line("  \"Artemis II\"\n\tlaunch\u{7}date ", 64),
+            "\"Artemis II\" launch date"
+        );
+        assert_eq!(single_line("ab cd", 4), "ab c");
+        assert_eq!(single_line("é é", 3), "é ");
+        assert_eq!(single_line("é é", 2), "é");
+        assert_eq!(single_line("éé", 3), "é");
+    }
 }
