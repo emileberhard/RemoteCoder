@@ -146,7 +146,7 @@ extension CodexAppServerV2 {
         let kind: PatchChangeKind
         let diff: String?
 
-        init(path: String, kind: PatchChangeKind, diff: String? = nil) {
+        init(path: String, kind: PatchChangeKind, diff: String?) {
             self.path = path
             self.kind = kind
             self.diff = diff.map { String($0.prefix(2_400)) }
