@@ -365,9 +365,12 @@ Never restore an older store snapshot over jobs admitted or changed afterwards.
 A job record with `antigravity` settings or an `agent-antigravity-` id requires
 a gateway that knows the provider; an older gateway refuses to open that store.
 A remote Antigravity job writes its spec into the originating host's store too,
-so both hosts become one-way at the first such job. Upgrade every launcher and
-target host before the first Antigravity job and roll forward afterwards. As
-with retries, never restore an older store snapshot over later jobs.
+so both hosts become one-way at the first such job. Only an upgraded launcher
+can name the provider, and it forwards an Antigravity start or settings change
+only to a peer whose `cluster/hello` advertises `agent.jobs.antigravity.v1`,
+refusing it as `unsupported` otherwise. Roll forward once a host has stored an
+Antigravity job. As with retries, never restore an older store snapshot over
+later jobs.
 
 ## Host identity
 

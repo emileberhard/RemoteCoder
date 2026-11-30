@@ -1,20 +1,29 @@
 use super::*;
 
-fn peer_lacks_ultrafast(hello: &HelloReceipt, operation: &AdmissionOperation) -> bool {
+fn unsupported_by_peer(
+    hello: &HelloReceipt,
+    operation: &AdmissionOperation,
+) -> Option<&'static str> {
+    use crate::agents::jobs::model::ExecutionSettings;
     let settings = match operation {
         AdmissionOperation::Start(spec) => Some(&spec.settings),
         AdmissionOperation::Continue(request) => request.settings.as_ref(),
     };
-    matches!(
-        settings,
-        Some(crate::agents::jobs::model::ExecutionSettings::Codex {
+    let (capability, feature) = match settings {
+        Some(ExecutionSettings::Codex {
             service_tier: Some(tier),
             ..
-        }) if tier == "ultrafast"
-    ) && !hello
+        }) if tier == "ultrafast" => (ULTRAFAST_JOBS_CAPABILITY, "delegated Ultrafast"),
+        Some(ExecutionSettings::Antigravity { .. }) => {
+            (ANTIGRAVITY_JOBS_CAPABILITY, "Antigravity jobs")
+        }
+        _ => return None,
+    };
+    (!hello
         .capabilities
         .iter()
-        .any(|capability| capability == ULTRAFAST_JOBS_CAPABILITY)
+        .any(|advertised| advertised == capability))
+    .then_some(feature)
 }
 
 impl Gateway {
@@ -91,10 +100,10 @@ impl Gateway {
                 )
             };
             let hello:HelloReceipt=decode(link.call(&member.host,"cluster/hello",json!({"protocol":PROTOCOL,"host":identity.host_id,"incarnation":identity.incarnation})).await.map_err(|error|crate::cluster::link::LinkError {class:if error.class==ErrorClass::Unsupported {ErrorClass::Unsupported}else{ErrorClass::Unavailable},transmitted:false,..error})?)?;
-            if peer_lacks_ultrafast(&hello, &operation) {
+            if let Some(feature) = unsupported_by_peer(&hello, &operation) {
                 return Err(cluster_error(
                     ErrorClass::Unsupported,
-                    format!("Target host {host} does not support delegated Ultrafast yet"),
+                    format!("Target host {host} does not support {feature} yet"),
                 )
                 .into());
             }
@@ -361,7 +370,7 @@ impl Gateway {
                         .confirm_remote_stop(intent.request.job_id)
                         .await?;
                 }
-            } else if peer_lacks_ultrafast(&hello, &intent.request.operation)
+            } else if unsupported_by_peer(&hello, &intent.request.operation).is_some()
                 || self
                     .send_remote_intent(intent.request.job_id)
                     .await
