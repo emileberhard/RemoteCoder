@@ -20,11 +20,12 @@ pub(super) const MAX_PROMPT_BYTES: usize = 256 << 10;
 pub(super) const MAX_REPLY_BYTES: usize = 1 << 20;
 pub(super) const MAX_TITLE_BYTES: usize = 1 << 10;
 pub(super) const MAX_CWD_BYTES: usize = 4 << 10;
-pub(super) const MAX_STEPS: usize = 128;
+pub(super) const MAX_STEPS: usize = 384;
 pub(super) const MAX_THOUGHT_BYTES: usize = 64 << 10;
 pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 256;
 pub(super) const MAX_CALL_ID_BYTES: usize = 256;
-const STEP_BYTES: usize = 5 << 10;
+pub(super) const MAX_STEP_DETAILS_BYTES: usize = 8 << 10;
+const STEP_METADATA_BYTES: usize = 2 << 10;
 pub(super) const INTERRUPTED_BY_STOP: &str = "RemoteCoder stopped while this response was running";
 pub(super) const UNSAVED_ENDING: &str = "RemoteCoder could not save how this response ended";
 const CONVERSATION_FULL: &str =
@@ -56,6 +57,8 @@ pub(super) struct TurnRecord {
     pub(super) agent_item_id: String,
     pub(super) client_id: Option<String>,
     pub(super) input: String,
+    #[serde(default, skip_serializing_if = "no_images")]
+    pub(super) image_count: u8,
     pub(super) reply: String,
     pub(super) status: TurnStatus,
     pub(super) error: Option<String>,
@@ -63,6 +66,10 @@ pub(super) struct TurnRecord {
     pub(super) completed_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) steps: Vec<Step>,
+}
+
+fn no_images(count: &u8) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -79,6 +86,16 @@ pub(super) struct Step {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ToolDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) projection: Option<ToolProjection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) process_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) media: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) diff: Option<String>,
     pub(super) title: Option<String>,
     pub(super) arguments: Value,
     pub(super) output: Option<String>,
@@ -87,6 +104,15 @@ pub(super) struct ToolDetails {
     pub(super) edit: bool,
     pub(super) added: bool,
     pub(super) exit_code: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum ToolProjection {
+    Dynamic,
+    Command,
+    File,
+    Mcp { server: String, tool: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -365,11 +391,8 @@ impl std::error::Error for StoreFull {}
 
 pub(super) fn turn_reservation(prompt_bytes: usize) -> u64 {
     JSON_ESCAPE_FACTOR
-        * (prompt_bytes
-            + MAX_REPLY_BYTES
-            + MAX_TITLE_BYTES
-            + MAX_THOUGHT_BYTES
-            + MAX_STEPS * STEP_BYTES) as u64
+        * (prompt_bytes + MAX_REPLY_BYTES + MAX_TITLE_BYTES + MAX_THOUGHT_BYTES) as u64
+        + (MAX_STEPS * (MAX_STEP_DETAILS_BYTES + STEP_METADATA_BYTES)) as u64
         + TURN_OVERHEAD_BYTES
 }
 
@@ -465,22 +488,61 @@ impl Store {
 
     pub(super) fn admit_turn(
         &self,
-        thread_id: &str,
-        prompt_bytes: usize,
+        record: &mut ThreadRecord,
+        prompt: &str,
         running: usize,
     ) -> Result<(), &'static str> {
-        let index = self.index.lock().expect("Antigravity index poisoned");
-        let current = index
-            .headers
-            .get(thread_id)
-            .map_or(0, |header| header.file_bytes);
-        if current + turn_reservation(prompt_bytes) > MAX_RECORD_BYTES {
-            return Err(CONVERSATION_FULL);
-        }
-        if index.total_bytes() + running as u64 * turn_reservation(MAX_PROMPT_BYTES)
-            > MAX_STORE_BYTES
-        {
+        let (current, total) = {
+            let index = self.index.lock().expect("Antigravity index poisoned");
+            let current = index
+                .headers
+                .get(&record.thread_id)
+                .map_or(0, |header| header.file_bytes);
+            (current, index.total_bytes())
+        };
+        let prompt_bytes = serde_json::to_vec(prompt)
+            .map_err(|_| CONVERSATION_FULL)?
+            .len() as u64;
+        let reserve = turn_reservation(0) + prompt_bytes;
+        if total + running as u64 * turn_reservation(MAX_PROMPT_BYTES) > MAX_STORE_BYTES {
             return Err(STORE_FULL);
+        }
+        let room = MAX_RECORD_BYTES.saturating_sub(reserve);
+        if current <= room {
+            return Ok(());
+        }
+        let mut size = serde_json::to_vec(record)
+            .map_err(|_| CONVERSATION_FULL)?
+            .len() as u64;
+        for details in record
+            .turns
+            .iter_mut()
+            .flat_map(|turn| &mut turn.steps)
+            .filter_map(|step| step.tool_details.as_deref_mut())
+        {
+            if size <= room {
+                return Ok(());
+            }
+            let renderable = details.media.is_some()
+                || matches!(&details.projection, Some(ToolProjection::Mcp { tool, .. })
+                    if tool == crate::agents::tools::PUBLISH_VISUAL);
+            if renderable {
+                continue;
+            }
+            let measure = |details: &ToolDetails| {
+                serde_json::to_vec(details)
+                    .expect("serializable tool details")
+                    .len() as u64
+            };
+            let before = measure(details);
+            details.arguments = Value::Null;
+            details.output = None;
+            details.diff = None;
+            details.result = None;
+            size -= before - measure(details);
+        }
+        if size > room {
+            return Err(CONVERSATION_FULL);
         }
         Ok(())
     }
@@ -659,4 +721,87 @@ fn read_record(path: &Path) -> Result<(ThreadRecord, u64)> {
         record.version
     );
     Ok((record, bytes.len() as u64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_coding_history_sheds_old_previews_and_keeps_turn_and_step_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().join("turns"), 0).unwrap();
+        let mut record = ThreadRecord::new(
+            "antigravity_00000000-0000-4000-8000-000000000001".into(),
+            "gemini-4-neon".into(),
+            "high".into(),
+            "/workspace".into(),
+            0,
+        );
+        record.turns = (0..100)
+            .map(|turn| TurnRecord {
+                id: format!("turn-{turn}"),
+                user_item_id: format!("user-{turn}"),
+                agent_item_id: format!("agent-{turn}"),
+                client_id: None,
+                input: "edit".into(),
+                image_count: 0,
+                reply: "done".into(),
+                status: TurnStatus::Completed,
+                error: None,
+                started_at_ms: 0,
+                completed_at_ms: Some(1),
+                steps: (0..40)
+                    .map(|step| Step {
+                        id: format!("step-{turn}-{step}"),
+                        kind: StepKind::Tool {
+                            call_id: format!("call-{step}"),
+                            tool: "run_command".into(),
+                            status: ToolStatus::Completed,
+                            declined: false,
+                        },
+                        tool_details: Some(Box::new(ToolDetails {
+                            projection: Some(ToolProjection::Command),
+                            cwd: Some("/workspace".into()),
+                            title: Some("pwd".into()),
+                            output: Some("x".repeat(2048)),
+                            ..ToolDetails::default()
+                        })),
+                        started_at_ms: 0,
+                        completed_at_ms: Some(1),
+                    })
+                    .collect(),
+            })
+            .collect();
+
+        store.publish(&record).unwrap();
+        assert!(
+            serde_json::to_vec(&record).unwrap().len() as u64 + turn_reservation(0)
+                > MAX_RECORD_BYTES
+        );
+        store.admit_turn(&mut record, "another edit", 1).unwrap();
+        assert!(
+            serde_json::to_vec(&record).unwrap().len() as u64 + turn_reservation(0)
+                <= MAX_RECORD_BYTES
+        );
+        assert_eq!(record.turns.len(), 100);
+        assert!(record.turns.iter().all(|turn| turn.steps.len() == 40));
+        assert_eq!(record.turns[0].steps[0].id, "step-0-0");
+        assert!(
+            record.turns[0].steps[0]
+                .tool_details
+                .as_ref()
+                .unwrap()
+                .output
+                .is_none()
+        );
+        assert!(
+            record.turns[99].steps[39]
+                .tool_details
+                .as_ref()
+                .unwrap()
+                .output
+                .is_some()
+        );
+    }
 }

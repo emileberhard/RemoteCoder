@@ -17,7 +17,6 @@ const MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
 const EVENT_QUEUE: usize = 1024;
 const OUTGOING_QUEUE: usize = 64;
 const EXIT_GRACE: Duration = Duration::from_secs(2);
-const CHILD_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 pub(super) struct AcpEvent {
     pub(super) session_id: String,
@@ -83,6 +82,7 @@ impl AcpProcess {
         settings: &AntigravitySettings,
         account: &str,
         cwd: &Path,
+        coordination_socket: Option<&Path>,
     ) -> std::io::Result<(Self, mpsc::Receiver<AcpEvent>)> {
         let mut command = agy_command(settings, account);
         command
@@ -97,6 +97,9 @@ impl AcpProcess {
             .arg("--disable-telemetry")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
+        if let Some(socket) = coordination_socket {
+            command.env("RC_AGENT_JOB_SOCKET", socket);
+        }
         let mut child = GroupChild::new(command.spawn()?);
         let stdin = child
             .stdin()
@@ -124,6 +127,17 @@ impl AcpProcess {
             },
             events_rx,
         ))
+    }
+
+    pub(super) fn process_identity(&self) -> Option<crate::platform::process::ProcessInstance> {
+        let pid = self.child.group?.as_raw();
+        match crate::platform::process::identify_instance(pid) {
+            Ok(identity) => identity,
+            Err(error) => {
+                tracing::warn!(pid, %error, "Antigravity process identity unavailable");
+                None
+            }
+        }
     }
 
     pub(super) async fn call(
@@ -198,22 +212,10 @@ pub(super) fn agy_command(settings: &AntigravitySettings, account: &str) -> Comm
     command
         .current_dir(&settings.native_home)
         .env_clear()
+        .envs(crate::providers::child_env::child_env())
         .env("HOME", &settings.native_home)
         .env("USER", account)
         .env("LOGNAME", account)
-        .env(
-            "PATH",
-            std::env::join_paths(
-                ["scripts", ".local/bin", ".local/share/mise/shims"]
-                    .map(|path| settings.native_home.join(path))
-                    .into_iter()
-                    .chain(std::env::split_paths(
-                        &std::env::var_os("PATH").unwrap_or_else(|| CHILD_PATH.into()),
-                    )),
-            )
-            .unwrap_or_else(|_| CHILD_PATH.into()),
-        )
-        .env("LANG", "en_US.UTF-8")
         .env("TMPDIR", std::env::temp_dir())
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
         .stderr(Stdio::null())

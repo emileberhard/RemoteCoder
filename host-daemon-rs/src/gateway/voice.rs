@@ -626,7 +626,10 @@ impl Gateway {
         match self.voice.request_agent_hangup(
             &transition,
             thread_id,
-            matches!(caller.provider, crate::providers::Provider::Claude),
+            matches!(
+                caller.provider,
+                crate::providers::ConversationProvider::Claude
+            ),
         ) {
             Some(AgentHangup::Scheduled {
                 realtime_thread_id,

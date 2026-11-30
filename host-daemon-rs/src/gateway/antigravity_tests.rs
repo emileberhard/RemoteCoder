@@ -55,6 +55,7 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
             &fake_agent(&root, "normal"),
             &root,
         ))
+        .await
         .unwrap();
     let (legacy_tx, mut legacy_rx) = mpsc::channel(1024);
     let (opted_tx, mut opted_rx) = mpsc::channel(1024);
@@ -219,6 +220,7 @@ async fn a_failed_antigravity_setup_keeps_the_gateway_and_reports_why() {
             &fake_agent(&root, "normal"),
             &root,
         ))
+        .await
         .unwrap();
     let (tx, mut rx) = mpsc::channel(64);
     let mut client = test_client(1, tx);

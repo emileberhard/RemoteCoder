@@ -3653,7 +3653,7 @@ async fn agent_hangup_without_a_farewell_watch_stops_immediately() {
         gateway
             .end_voice_call_for_agent(&crate::agents::tools::Caller {
                 turn_id: None,
-                provider: crate::providers::Provider::Claude,
+                provider: crate::providers::ConversationProvider::Claude,
                 thread_id: Some("claude-session-1".to_string()),
             })
             .await
@@ -3680,17 +3680,17 @@ async fn agent_end_refuses_missing_foreign_and_wrong_provider_identity() {
     for caller in [
         crate::agents::tools::Caller {
             turn_id: None,
-            provider: crate::providers::Provider::Claude,
+            provider: crate::providers::ConversationProvider::Claude,
             thread_id: None,
         },
         crate::agents::tools::Caller {
             turn_id: None,
-            provider: crate::providers::Provider::Claude,
+            provider: crate::providers::ConversationProvider::Claude,
             thread_id: Some("unrelated-thread".to_string()),
         },
         crate::agents::tools::Caller {
             turn_id: None,
-            provider: crate::providers::Provider::Codex,
+            provider: crate::providers::ConversationProvider::Codex,
             thread_id: Some("claude-session-1".to_string()),
         },
     ] {
@@ -6703,7 +6703,7 @@ async fn agent_compaction_dispatches_once_after_the_exact_turn_finishes() {
         .await;
     let dispatch = |turn_id| {
         let caller = crate::agents::tools::Caller {
-            provider: crate::providers::Provider::Codex,
+            provider: crate::providers::ConversationProvider::Codex,
             thread_id: Some(thread.into()),
             turn_id: Some(turn_id),
         };
@@ -6767,7 +6767,7 @@ async fn agent_compaction_discards_interrupted_requests_and_preserves_new_work()
             "method":"turn/started","params":{"threadId":thread,"turn":{"id":reply,"status":"inProgress"}}
         })).await;
         let caller = crate::agents::tools::Caller {
-            provider: crate::providers::Provider::Codex,
+            provider: crate::providers::ConversationProvider::Codex,
             thread_id: Some(thread.into()),
             turn_id: Some(reply.into()),
         };

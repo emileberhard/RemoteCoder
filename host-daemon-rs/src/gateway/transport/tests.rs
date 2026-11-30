@@ -4,7 +4,7 @@ use super::*;
 use crate::agents::tools::{Caller, ToolOutcome};
 use crate::gateway::RESTARTING_CLOSE_CODE;
 use crate::gateway::device_tools::PhotoArguments;
-use crate::providers::Provider;
+use crate::providers::ConversationProvider as Provider;
 use crate::test_support::TestGateway;
 use tokio_util::sync::CancellationToken;
 

@@ -131,6 +131,7 @@ impl Antigravity {
         prompt: &str,
         effort: Option<&str>,
         session_context: String,
+        coordination_socket: std::path::PathBuf,
     ) -> Result<String, JobRefusal> {
         match self
             .inspect_job(thread_id, input_id)
@@ -147,13 +148,15 @@ impl Antigravity {
         let request = TurnRequest {
             thread_id: thread_id.to_owned(),
             text: prompt.to_owned(),
+            image_count: 0,
             prompt: vec![json!({"type": "text", "text": prompt})],
             session_context,
+            coordination_socket: Some(coordination_socket),
             client_id: Some(input_id.to_owned()),
             model: Some(NEON_MODEL.to_owned()),
             effort: effort.map(str::to_owned),
         };
-        Ok(self.begin_turn(request).await?.id)
+        Ok(self.begin_turn(request, |_, _| {}).await?.id)
     }
 
     pub(crate) async fn inspect_job(
@@ -226,7 +229,9 @@ mod tests {
             AntigravitySettings::for_test(&fake_agent(root, "normal"), root),
             events,
             crate::agents::mcp::McpTokens::default(),
+            None,
         )
+        .await
         .unwrap();
         tokio::time::timeout(Duration::from_secs(60), async {
             while provider.health()["status"] == "unknown" {
@@ -269,7 +274,14 @@ mod tests {
         );
         assert!(
             provider
-                .dispatch_job(&thread, "input-1", "held", None, String::new())
+                .dispatch_job(
+                    &thread,
+                    "input-1",
+                    "held",
+                    None,
+                    String::new(),
+                    root.join("caller.sock")
+                )
                 .await
                 .is_ok()
         );
@@ -326,7 +338,14 @@ mod tests {
         );
         assert!(
             provider
-                .dispatch_job(&thread, "input-1", "held", None, String::new())
+                .dispatch_job(
+                    &thread,
+                    "input-1",
+                    "held",
+                    None,
+                    String::new(),
+                    root.join("caller.sock")
+                )
                 .await
                 .is_ok()
         );
@@ -363,7 +382,14 @@ mod tests {
         provider.store.fill_for_test(0, 1 << 30);
         assert!(matches!(
             provider
-                .dispatch_job(&first, "input-1", "pong", None, String::new())
+                .dispatch_job(
+                    &first,
+                    "input-1",
+                    "pong",
+                    None,
+                    String::new(),
+                    root.join("caller.sock")
+                )
                 .await,
             Err(JobRefusal::Final(_))
         ));

@@ -723,9 +723,9 @@ async fn user_alert_gate_preserves_roots_and_silences_all_child_events() {
         let caller = crate::agents::tools::Caller {
             turn_id: None,
             provider: if thread.starts_with("claude_") {
-                crate::providers::Provider::Claude
+                crate::providers::ConversationProvider::Claude
             } else {
-                crate::providers::Provider::Codex
+                crate::providers::ConversationProvider::Codex
             },
             thread_id: Some(thread.into()),
         };
@@ -1536,6 +1536,7 @@ async fn an_antigravity_child_lists_without_codex_subtree_reads() {
                 &agy,
             ),
         )
+        .await
         .unwrap();
     let root = "8c43d12f-8038-5d28-be95-ef14cc47faf3";
     let child = "antigravity_00000000-0000-4000-8000-000000000001";

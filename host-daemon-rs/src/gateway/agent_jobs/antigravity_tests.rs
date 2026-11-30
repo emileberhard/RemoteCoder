@@ -141,6 +141,7 @@ async fn launch(root: &Path) -> TestGateway {
             &fake_agent(&agy, "normal"),
             &agy,
         ))
+        .await
         .unwrap();
     let provider = gateway.job_antigravity().unwrap();
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -185,6 +186,10 @@ async fn a_job_runs_once_in_its_own_workspace_with_agent_tools() {
         .expect("the job opened its workspace");
     assert_eq!(opened["_processCwd"], work);
     assert_eq!(
+        opened["_coordinationSocket"],
+        json!(host.gateway.jobs.coordination_socket().unwrap())
+    );
+    assert_eq!(
         opened["params"]["mcpServers"][0]["name"],
         crate::agents::tools::NAMESPACE
     );
@@ -228,6 +233,7 @@ async fn a_job_runs_once_in_its_own_workspace_with_agent_tools() {
             "Reply with exactly: pong",
             None,
             String::new(),
+            host.gateway.jobs.coordination_socket().unwrap(),
         )
         .await
         .unwrap_or_else(|_| panic!("a repeated dispatch must find the accepted turn"));
@@ -328,6 +334,22 @@ async fn stop_cancels_the_jobs_response_and_continue_resumes_the_same_session() 
         })
         .await;
     host.until_prompted(1).await;
+    let pid = host.acp("session/prompt")[0]["_pid"].as_i64().unwrap() as i32;
+    let process = crate::platform::process::identify_instance(pid)
+        .unwrap()
+        .unwrap();
+    let proven = host.gateway.job_process_context(process).await.unwrap();
+    let binding = running.execution.binding().unwrap();
+    assert_eq!(proven.conversation, binding.conversation);
+    assert_eq!(proven.turn_id.as_deref(), Some(binding.turn_id.as_str()));
+    let captured = host.gateway.jobs.contexts.capture(proven).await;
+    let caller = Caller::Captured {
+        context_id: captured.context_id,
+    };
+    assert!(
+        matches!(host.gateway.resolve_job_caller(&caller).await.unwrap(),
+        Origin::Parent { conversation } if conversation == binding.conversation)
+    );
 
     let page = host
         .gateway
@@ -386,6 +408,7 @@ async fn stop_cancels_the_jobs_response_and_continue_resumes_the_same_session() 
         }
     ));
     assert_eq!(host.acp("session/cancel").len(), 1);
+    assert!(host.gateway.resolve_job_caller(&caller).await.is_err());
 
     let next = JobId::for_mutation(Provider::Antigravity, "continue").unwrap();
     host.gateway

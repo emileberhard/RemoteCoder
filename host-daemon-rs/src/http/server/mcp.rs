@@ -10,7 +10,10 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use tracing::warn;
 
+use crate::agents::mcp::McpRuntimeIdentity;
+use crate::agents::tools;
 use crate::gateway::Gateway;
+use crate::providers::ConversationProvider;
 
 use super::HttpState;
 use super::auth::{authorize, bearer_token};
@@ -46,74 +49,111 @@ pub(super) async fn mcp_post(
         body: &parsed,
     };
 
+    let verified = identity.as_ref();
+    let antigravity_turn = match verified.map(|identity| &identity.runtime) {
+        Some(McpRuntimeIdentity::Antigravity { turn_id }) => Some(turn_id),
+        _ => None,
+    };
     match crate::agents::mcp::route(&incoming) {
         crate::agents::mcp::Action::Accepted => StatusCode::ACCEPTED.into_response(),
-        crate::agents::mcp::Action::Respond { status, body } => (
-            StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            Json(body),
-        )
-            .into_response(),
+        crate::agents::mcp::Action::Respond { status, mut body } => {
+            if antigravity_turn.is_some()
+                && let Some(entries) = body
+                    .pointer_mut("/result/tools")
+                    .and_then(serde_json::Value::as_array_mut)
+            {
+                entries.retain_mut(|entry| {
+                    let name = entry["name"].as_str().unwrap_or_default();
+                    if !tools::available_in_antigravity(name) {
+                        return false;
+                    }
+                    if name == tools::NOTIFY_USER
+                        && let Some(properties) = entry
+                            .pointer_mut("/inputSchema/properties")
+                            .and_then(serde_json::Value::as_object_mut)
+                    {
+                        properties.remove(crate::agents::mcp::NOTIFICATION_PERMIT_FIELD);
+                    }
+                    true
+                });
+            }
+            (
+                StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                Json(body),
+            )
+                .into_response()
+        }
         crate::agents::mcp::Action::CallTool {
             id,
             name,
             mut arguments,
         } => {
-            if name == crate::agents::tools::NOTIFY_USER {
-                let permission = bearer_token(&headers)
-                    .ok_or("nativeClaudeRootProofMissing")
-                    .and_then(|token| {
-                        gateway
-                            .mcp_tokens()
-                            .consume_notification_permit(token, &arguments)
-                    });
-                if let Err(reason) = permission {
-                    gateway.record_user_alert_suppression(
-                        identity.as_ref().map(|value| value.thread_id.as_str()),
-                        "userAlert",
-                        None,
-                        reason,
+            let bearer = bearer_token(&headers);
+            let thread = verified.map(|identity| identity.thread_id.as_str());
+            let (provider, turn_id) = if let (Some(thread), Some(turn)) = (thread, antigravity_turn)
+            {
+                if bearer
+                    .and_then(|token| gateway.mcp_tokens().identify(token))
+                    .as_ref()
+                    != verified
+                    || !gateway
+                        .antigravity()
+                        .is_some_and(|provider| provider.accepts_mcp_call(thread, turn))
+                {
+                    return tool_reply(
+                        &id,
+                        tools::ToolOutcome::error(
+                            "The Antigravity tool lease no longer owns this turn.",
+                        ),
                     );
-                    let outcome = crate::agents::tools::ToolOutcome::error(
-                        "Notification caller was not verified by the runtime hook. Retry from the root conversation when notification authorization is available.",
-                    );
-                    return (
-                        StatusCode::OK,
-                        Json(crate::agents::mcp::tool_response(&id, &outcome)),
-                    )
-                        .into_response();
                 }
-                crate::agents::mcp::remove_notification_permit(&mut arguments);
-            }
-            let thread_id = identity.map(|identity| identity.thread_id);
-            let (provider, turn_id) = match thread_id.as_deref() {
-                Some(thread) if crate::providers::antigravity::is_antigravity_thread_id(thread) => {
-                    (
-                        crate::providers::Provider::Antigravity,
-                        gateway
-                            .antigravity()
-                            .and_then(|provider| provider.active_turn_id(thread)),
-                    )
+                (ConversationProvider::Antigravity, Some(turn.clone()))
+            } else {
+                if name == tools::NOTIFY_USER {
+                    let permission =
+                        bearer
+                            .ok_or("nativeClaudeRootProofMissing")
+                            .and_then(|token| {
+                                gateway
+                                    .mcp_tokens()
+                                    .consume_notification_permit(token, &arguments)
+                            });
+                    if let Err(reason) = permission {
+                        gateway.record_user_alert_suppression(thread, "userAlert", None, reason);
+                        return tool_reply(
+                            &id,
+                            tools::ToolOutcome::error(
+                                "Notification caller was not verified by the runtime hook. Retry from the root conversation when notification authorization is available.",
+                            ),
+                        );
+                    }
                 }
-                Some(thread) => (
-                    crate::providers::Provider::Claude,
-                    gateway.claude_active_turn_id(thread).await,
-                ),
-                None => (crate::providers::Provider::Claude, None),
+                let turn_id = match thread {
+                    Some(thread) => gateway.claude_active_turn_id(thread).await,
+                    None => None,
+                };
+                (ConversationProvider::Claude, turn_id)
             };
-            let caller = crate::agents::tools::Caller {
+            crate::agents::mcp::remove_notification_permit(&mut arguments);
+            let caller = tools::Caller {
                 turn_id,
                 provider,
-                thread_id,
+                thread_id: thread.map(str::to_owned),
             };
-            let outcome =
-                crate::agents::tools::dispatch(&gateway, &name, &arguments, &caller).await;
-            (
-                StatusCode::OK,
-                Json(crate::agents::mcp::tool_response(&id, &outcome)),
+            tool_reply(
+                &id,
+                tools::dispatch(&gateway, &name, &arguments, &caller).await,
             )
-                .into_response()
         }
     }
+}
+
+fn tool_reply(id: &serde_json::Value, outcome: tools::ToolOutcome) -> Response {
+    (
+        StatusCode::OK,
+        Json(crate::agents::mcp::tool_response(id, &outcome)),
+    )
+        .into_response()
 }
 
 async fn mcp_runtime_owner(
@@ -134,6 +174,9 @@ pub(super) async fn mcp_notification_hook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let McpRuntimeIdentity::Claude { session_uuid } = &identity.runtime else {
+        return StatusCode::NO_CONTENT.into_response();
+    };
     let input = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
     if let Some(arguments) = bearer_token(&headers).and_then(|token| {
         gateway
@@ -145,10 +188,9 @@ pub(super) async fn mcp_notification_hook(
         )
         .into_response();
     }
-    let reason =
-        crate::providers::claude::notification_hook::decide(&input, &identity.session_uuid)
-            .suppression_reason()
-            .unwrap_or("nativeClaudeNotificationArgumentsInvalid");
+    let reason = crate::providers::claude::notification_hook::decide(&input, session_uuid)
+        .suppression_reason()
+        .unwrap_or("nativeClaudeNotificationArgumentsInvalid");
     gateway.record_user_alert_suppression(Some(&identity.thread_id), "userAlert", None, reason);
     StatusCode::NO_CONTENT.into_response()
 }

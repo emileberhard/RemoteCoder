@@ -36,12 +36,6 @@ impl ClaudeCommand {
     }
 }
 
-/// Environment variables the Claude child is allowed to inherit.
-///
-/// `PATH` is handled separately, and `TERM` is
-/// forced to `dumb` so the CLI never emits interactive control sequences.
-const INHERITED_ENV_KEYS: [&str; 4] = ["HOME", "USER", "SHELL", "LANG"];
-
 /// Credential-shaped variables that must never reach the child.
 ///
 /// Matches the interactive guard (`env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN
@@ -59,24 +53,7 @@ pub(crate) fn child_env() -> HashMap<String, String> {
 }
 
 fn child_env_from(value_for: impl Fn(&str) -> Option<String>) -> HashMap<String, String> {
-    let mut env: HashMap<String, String> = HashMap::new();
-
-    for key in INHERITED_ENV_KEYS {
-        if let Some(value) = value_for(key)
-            && !value.trim().is_empty()
-        {
-            env.insert(key.to_string(), value);
-        }
-    }
-
-    // The inherited PATH keeps the agent tools available after env_clear.
-    let path = value_for("PATH")
-        .filter(|path| !path.trim().is_empty())
-        .unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into());
-    env.insert("PATH".to_string(), path);
-
-    // Non-interactive output only.
-    env.insert("TERM".to_string(), "dumb".to_string());
+    let mut env = crate::providers::child_env::child_env_from(value_for);
 
     // The gateway's own MCP server speaks exactly one protocol revision and has
     // no legacy handshake path, so revision selection is pinned rather than left

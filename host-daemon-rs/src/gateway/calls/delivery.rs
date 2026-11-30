@@ -1,7 +1,7 @@
 use super::{CALL_SECONDS, CallState, RING_SECONDS, required_string};
 use crate::agents::tools::Caller;
 use crate::gateway::Gateway;
-use crate::providers::Provider;
+use crate::providers::ConversationProvider as Provider;
 use crate::time::unix_seconds;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::{Value, json};
@@ -232,6 +232,11 @@ impl Gateway {
             .thread_id
             .as_deref()
             .context("missing managed conversation")?;
+        ensure!(
+            caller.provider != Provider::Antigravity
+                && !crate::providers::antigravity::is_antigravity_thread_id(thread_id),
+            "RemoteCoder voice calls are unavailable for Antigravity conversations"
+        );
         if caller.provider == Provider::Claude {
             let agent = self.claude_agent().context("Claude provider unavailable")?;
             ensure!(

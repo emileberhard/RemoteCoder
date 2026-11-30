@@ -2115,7 +2115,10 @@ carries a pinned `agy`; other hosts leave the variable unset.
   commands as `commandExecution`, edits as `fileChange`, web searches as
   `webSearch`, MCP calls as `mcpToolCall` when the ACP name identifies the
   server, and reads, fetches and other tools as detailed `dynamicToolCall`
-  items. Failed searches retain their id as failed dynamic items. Replies
+  items. Each new step keeps its initial item type and id. ACP updates fill in
+  arguments, output and status as they arrive. Edits carry a unified diff.
+  RemoteCoder's existing media store keeps compact MCP image references and
+  visual metadata for history replay. Replies
   split into `agentMessage` segments around thought and tool steps. Ending
   or settling a turn closes open steps and fails tools still running.
   Reopening a thread replays the same ids, order and bounded details.
@@ -2135,22 +2138,36 @@ carries a pinned `agy`; other hosts leave the variable unset.
 - **Workspace and input.** The stored conversation directory is the process
   cwd and the ACP session cwd. Inputs include composed application text,
   attachment and visual-context text, inline images and application context.
+  Reopened history displays a bounded marker for each submitted image.
+  A missing directory refuses admission and preserves the conversation's ids.
   A leading slash is refused so typed text cannot execute a CLI slash command.
   A second message while a turn runs is refused as `conflict`.
 - **One process per turn.** The gateway spawns
   `agy acp --gemini-dir ~/.gemini --dangerously-skip-permissions --process-per-session --disable-telemetry`
-  in its own process group. ACP new and resume requests carry the same
-  loopback MCP registry Claude uses and a scoped token revoked with the turn.
-  The gateway supplies shared RemoteCoder instructions and conversation links
-  through Antigravity's session system prompt append capability. The operator
-  owns the normal Antigravity profile, rules, skills and configured MCP servers.
+  in its own process group with the same PATH and SHELL policy as Claude.
+  [Google's ACP documentation](https://antigravity.google/docs/ide/extensions/acp/#flags)
+  requires `--process-per-session` for client-configured HTTP MCP servers. The gateway sends the loopback registry and its
+  exact-turn lease over ACP stdio. The lease is revalidated at dispatch and
+  revoked with the turn. Tools without an Antigravity implementation are
+  omitted from discovery and refused at dispatch. The initiating app
+  installation supplies device tools for that turn. Turn completion cancels
+  pending device operations.
+  The gateway supplies shared RemoteCoder instructions, conversation links
+  and, when configured, the full `~/.gemini/config/remotecoder-system-prompt.md`
+  through ACP `systemPrompt.append` before the first action. It journals an
+  unavailable capability and fails the turn if a configured prompt cannot
+  be appended. The operator owns the native profile, rules, skills and
+  configured MCP servers.
   The first turn calls `session/new` and later turns use the exact native
   `session/resume` id. On upgrade, the gateway copies dedicated-profile
   conversation stores and their native artifacts into the normal profile
   before starting discovery and leaves the source for cutover verification.
-  It never replaces an existing native entry. The migration receipt prevents
-  repeat copying. The operator can retire the old profile after checking
-  resume and removing any rollback requirement. Model and effort are confirmed
+  A same-named native file must have identical bytes. A conflict fails
+  migration visibly and leaves the receipt unwritten. The native profile is
+  authoritative after cutover. The receipt ends migration, so later turns
+  written by a rollback build stay in its dedicated profile. The operator can
+  retire that profile after verifying resume and ending the rollback window.
+  Model and effort are confirmed
   before each prompt. Raw ACP frames and `agy` stderr stay out of the journal.
 - **Stop is per thread.** `turn/interrupt` sends `session/cancel` for that
   thread's session; a process that has not ended 10 s later is shut down.
@@ -2171,8 +2188,9 @@ carries a pinned `agy`; other hosts leave the variable unset.
   its job id (`Antigravity::job_thread_id`), and its prompt is the job's spec,
   checked at admission against the same 256 KiB and leading-`/` limits. The
   session runs in the recorded job directory with the same profile and MCP
-  access as interactive turns. Antigravity accepts full-scope jobs and refuses
-  read-only job scope. The turn's
+  access as interactive turns. The scoped agents CLI socket verifies the
+  calling process against the running Antigravity process and exact turn.
+  Antigravity accepts full-scope jobs and refuses read-only job scope. The turn's
   `client_id` is the job's input id and is saved before `session/prompt` is
   sent; a dispatch retry finds that turn instead of sending the prompt again,
   and a job whose input has no saved turn was never sent. Slot conflicts, the
@@ -2188,9 +2206,11 @@ carries a pinned `agy`; other hosts leave the variable unset.
   `<state>/antigravity/threads`, written with `private_state::replace` and read
   with `private_state::read_bounded`. Limits: 10,000 threads, 1 GiB in total,
   16 MiB per record, 256 KiB per prompt, 1 MiB per reply, 64 KiB of thoughts
-  and 128 steps per turn, 1 KiB per title and 4 KiB per working directory. A new thread or turn reserves room for its
-  worst case first and is refused as `capacity` when the store or the
-  conversation is full; nothing is evicted or trimmed. Each save rechecks the
+  and 384 steps per turn, 1 KiB per title and 4 KiB per working directory.
+  Admission reserves encoded step bounds. At the record limit it sheds older
+  arguments, outputs and diffs while retaining turns, step ids and media or
+  visual references. If the record still cannot fit, admission refuses it
+  as `capacity`. Each save rechecks the
   thread count and total bytes under one publication lock, so a creation or
   growth that raced past admission is refused as `capacity` before it is
   written; a save that does not grow the store is always accepted. A reply that reaches

@@ -1,5 +1,5 @@
 use super::*;
-use crate::providers::Provider;
+use crate::providers::ConversationProvider as Provider;
 use crate::test_support::TestGateway;
 use tokio::sync::mpsc;
 
@@ -830,4 +830,38 @@ async fn stored_original(store: &UploadStore, digest: &str) -> crate::files::upl
         axum::body::Bytes::from_static(JPEG),
     )]);
     store.append(&id, declaration, append, body).await.unwrap()
+}
+
+#[tokio::test]
+async fn antigravity_camera_uses_the_admitted_turn_and_cancels_the_operation_at_end() {
+    let gateway = TestGateway::new();
+    let (_phone, mut receiver) = connect(&gateway, 1, Some("phone"));
+    declare(&gateway, 1);
+    let mut identity = caller("antigravity_thread", "turn");
+    identity.provider = Provider::Antigravity;
+    gateway.device_tools.record_driver(1, "antigravity_thread");
+    assert!(
+        gateway
+            .invoke_device_photo(&identity, PhotoArguments::default())
+            .await
+            .is_error
+    );
+    gateway
+        .device_tools
+        .record_turn_driver(1, "antigravity_thread", "turn");
+    let work = gateway.invoke_device_photo(&identity, PhotoArguments::default());
+    tokio::pin!(work);
+    assert!(futures_util::poll!(&mut work).is_pending());
+    let request = notification(&mut receiver).await;
+    gateway
+        .device_tools
+        .turn_ended("antigravity_thread", "turn");
+    assert!(work.await.is_error);
+    assert_eq!(
+        gateway
+            .device_tools
+            .result(1, photo_result(&request["params"]["operationId"]))
+            .unwrap(),
+        json!({"accepted":false})
+    );
 }

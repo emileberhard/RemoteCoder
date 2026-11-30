@@ -450,7 +450,7 @@ async fn run(
         .await?
         .configure_routes(settings.cluster_routes.clone())?;
     if !recovery_only && let Some(antigravity) = settings.antigravity.clone() {
-        gateway.install_antigravity(antigravity)?;
+        gateway.install_antigravity(antigravity).await?;
     }
     gateway.start().await?;
 

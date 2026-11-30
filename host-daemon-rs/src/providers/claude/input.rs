@@ -2,13 +2,8 @@ use serde::ser::SerializeSeq;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
-/// One base64 image as Claude's streaming input accepts it.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ClaudeImage {
-    pub media_type: String,
-    pub base64_data: String,
-}
+pub(super) use crate::providers::input::InputImage as ClaudeImage;
+use crate::providers::input::{UserInput, wrap_app_context};
 
 /// A user turn: prompt text plus any attached images.
 ///
@@ -76,41 +71,11 @@ impl ClaudeUserInput {
         self.text.trim().is_empty() && self.images.is_empty()
     }
 
-    /// Parses the app-server `turn/start` / `turn/steer` `input` array.
-    ///
-    /// Unsupported image encodings are an error rather than a silent drop: an
-    /// attachment that never reaches Claude looks to the user like the model
-    /// ignored it.
     pub(crate) fn from_input_items(input: Option<&Value>) -> Result<Self, String> {
-        let Some(items) = input.and_then(Value::as_array) else {
-            return Ok(Self::default());
-        };
-
-        let mut texts: Vec<&str> = Vec::new();
-        let mut images: Vec<ClaudeImage> = Vec::new();
-        for item in items {
-            match item.get("type").and_then(Value::as_str) {
-                Some("text") | None => {
-                    if let Some(text) = item.get("text").and_then(Value::as_str) {
-                        texts.push(text);
-                    }
-                }
-                Some("image") => {
-                    let url = item
-                        .get("url")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| "image input is missing url".to_string())?;
-                    images.push(parse_data_url(url)?);
-                }
-                Some(other) => {
-                    return Err(format!("unsupported input item type: {other}"));
-                }
-            }
-        }
-
+        let input = UserInput::from_input_items(input)?;
         Ok(Self {
-            text: texts.join("\n"),
-            images,
+            text: input.text,
+            images: input.images,
             ..Self::default()
         })
     }
@@ -140,16 +105,7 @@ impl Serialize for ClaudeContent<'_> {
             })?;
         }
         if let Some(note) = &input.context_note {
-            let escaped = note
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-            let wrapped = format!(
-                "{}\n{}\n{}",
-                crate::prompt_summary::REMOTE_CODER_NOTE_START,
-                escaped,
-                crate::prompt_summary::REMOTE_CODER_NOTE_END
-            );
+            let wrapped = wrap_app_context(note);
             blocks.serialize_element(&TextBlock {
                 kind: "text",
                 text: &wrapped,
@@ -189,24 +145,6 @@ struct ImageSource<'a> {
     kind: &'static str,
     media_type: &'a str,
     data: &'a str,
-}
-
-/// `data:image/png;base64,<payload>` is the only form the iOS client sends;
-/// Claude has no way to fetch a remote URL for us.
-fn parse_data_url(url: &str) -> Result<ClaudeImage, String> {
-    let rest = url
-        .strip_prefix("data:")
-        .ok_or_else(|| "image input must be a data: URL".to_string())?;
-    let (media_type, payload) = rest
-        .split_once(";base64,")
-        .ok_or_else(|| "image input must be base64-encoded".to_string())?;
-    if media_type.is_empty() || payload.is_empty() {
-        return Err("image input is empty".to_string());
-    }
-    Ok(ClaudeImage {
-        media_type: media_type.to_string(),
-        base64_data: payload.to_string(),
-    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

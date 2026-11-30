@@ -317,6 +317,18 @@ impl Gateway {
         &self,
         process: ProcessInstance,
     ) -> Result<Option<ProvenCaller>> {
+        if let Some(provider) = self.antigravity() {
+            for ancestor in ancestry(process).map_while(Result::ok) {
+                if let Some((thread_id, turn_id)) = provider.owned_process_session(ancestor) {
+                    return Ok(Some(ProvenCaller {
+                        conversation: self.agent_conversation(&thread_id)?,
+                        process: ancestor,
+                        turn_id: Some(turn_id),
+                        tool_call_id: None,
+                    }));
+                }
+            }
+        }
         let native = tokio::time::timeout(
             std::time::Duration::from_secs(3),
             self.call_control("daemon/toolContext", process.native_value()),
@@ -439,6 +451,19 @@ impl Gateway {
             }),
             Caller::Captured { context_id } => {
                 let saved = self.jobs.contexts.get(context_id).await?;
+                if saved.conversation.provider == Provider::Antigravity {
+                    ensure!(
+                        crate::platform::process::identify_instance(saved.process.pid)?
+                            == Some(saved.process)
+                            && self
+                                .antigravity()
+                                .and_then(|provider| provider.owned_process_session(saved.process))
+                                .is_some_and(|(thread, turn)| thread
+                                    == saved.conversation.thread_id
+                                    && Some(turn) == saved.turn_id),
+                        "captured Antigravity runtime no longer owns this turn"
+                    );
+                }
                 if saved.conversation.provider == Provider::Claude {
                     let managed = match self.claude_agent() {
                         Some(provider) => provider

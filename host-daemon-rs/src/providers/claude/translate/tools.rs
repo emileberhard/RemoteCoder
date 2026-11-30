@@ -2,6 +2,7 @@ use super::{
     MAX_PENDING_TOOL_BYTES, MAX_PENDING_TOOLS, MAX_PROVIDER_ID_BYTES, Translated, TurnTranslator,
 };
 use crate::providers::claude::capacity::CapacityExceeded;
+use crate::providers::tool_items::{self, CommandExecution, McpCall};
 use serde_json::{Map, Value, json};
 
 #[derive(Debug, Clone)]
@@ -277,42 +278,28 @@ fn command_execution_item(
     cwd: &str,
     outcome: &ToolOutcome,
 ) -> Value {
-    let command = input
-        .get("command")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-
-    let mut item = Map::new();
-    item.insert("type".to_string(), json!("commandExecution"));
-    item.insert("id".to_string(), json!(tool_use_id));
-    item.insert("command".to_string(), json!(command));
-    item.insert("cwd".to_string(), json!(cwd));
-    item.insert("processId".to_string(), Value::Null);
-    item.insert("status".to_string(), json!(outcome.status()));
-    // Required by the app's decoder even when empty.
-    item.insert("commandActions".to_string(), json!([]));
-
-    if let ToolOutcome::Finished {
-        tool_use_result,
-        result_text,
-        ..
-    } = outcome
-    {
-        let aggregated = tool_use_result
+    let output = match outcome {
+        ToolOutcome::Finished {
+            tool_use_result,
+            result_text,
+            ..
+        } => tool_use_result
             .as_ref()
             .and_then(aggregated_shell_output)
-            .or_else(|| result_text.clone());
-        item.insert(
-            "aggregatedOutput".to_string(),
-            aggregated.map_or(Value::Null, Value::String),
-        );
-        item.insert("exitCode".to_string(), Value::Null);
+            .or_else(|| result_text.clone()),
+        _ => None,
+    };
+    CommandExecution {
+        id: tool_use_id,
+        command: input["command"].as_str().unwrap_or_default(),
+        cwd,
+        process_id: None,
+        status: outcome.status(),
+        output: output.as_deref(),
+        exit_code: None,
+        duration_ms: outcome.duration_ms(),
     }
-    if let Some(duration_ms) = outcome.duration_ms() {
-        item.insert("durationMs".to_string(), json!(duration_ms));
-    }
-
-    Value::Object(item)
+    .item()
 }
 
 fn aggregated_shell_output(tool_use_result: &Value) -> Option<String> {
@@ -376,20 +363,14 @@ fn file_change_item(
                 .is_none_or(Value::is_null),
             ToolOutcome::InProgress => true,
         };
-    let kind = if created {
-        json!({ "type": "add" })
-    } else {
-        json!({ "type": "update", "movePath": Value::Null })
-    };
-
     let diff = recorded_diff(created, outcome);
-
-    json!({
-        "type": "fileChange",
-        "id": tool_use_id,
-        "changes": [{ "path": path, "kind": kind, "diff": diff }],
-        "status": outcome.status(),
-    })
+    tool_items::file_change(
+        tool_use_id,
+        path,
+        created,
+        diff.as_deref(),
+        outcome.status(),
+    )
 }
 
 fn recorded_diff(created: bool, outcome: &ToolOutcome) -> Option<String> {
@@ -443,47 +424,41 @@ fn mcp_tool_call_item(
     input: &Value,
     outcome: &ToolOutcome,
 ) -> Value {
-    let mut item = Map::new();
-    item.insert("type".to_string(), json!("mcpToolCall"));
-    item.insert("id".to_string(), json!(tool_use_id));
-    item.insert("server".to_string(), json!(server));
-    item.insert("tool".to_string(), json!(tool));
-    item.insert("status".to_string(), json!(outcome.status()));
-    item.insert("arguments".to_string(), input.clone());
-
-    if let ToolOutcome::Finished {
-        is_error,
-        result_text,
-        images,
-        ..
-    } = outcome
-    {
-        let text = if *is_error {
-            item.insert(
-                "error".to_string(),
-                json!({ "message": result_text.clone().unwrap_or_default() }),
-            );
-            None
-        } else {
-            result_text.as_ref()
-        };
-        if text.is_some() || !images.is_empty() {
-            let content: Vec<Value> = text
-                .into_iter()
-                .map(|text| json!({ "type": "text", "text": text }))
+    let (result, error) = match outcome {
+        ToolOutcome::InProgress => (None, None),
+        ToolOutcome::Finished {
+            is_error,
+            result_text,
+            images,
+            tool_use_result,
+            ..
+        } => {
+            let error = is_error.then(|| result_text.as_deref().unwrap_or_default());
+            let content: Vec<_> = result_text
+                .iter()
+                .filter(|_| !*is_error)
+                .map(|text| json!({"type": "text", "text": text}))
                 .chain(images.iter().cloned())
                 .collect();
-            item.insert(
-                "result".to_string(),
-                json!({ "content": content, "structuredContent": Value::Null }),
-            );
+            let structured = tool_use_result
+                .as_ref()
+                .and_then(|result| result.get("structuredContent"));
+            let result = (!content.is_empty() || structured.is_some())
+                .then(|| json!({"content": content, "structuredContent": structured}));
+            (result, error)
         }
+    };
+    McpCall {
+        id: tool_use_id,
+        server,
+        tool,
+        status: outcome.status(),
+        arguments: input,
+        result: result.as_ref(),
+        error,
+        duration_ms: outcome.duration_ms(),
     }
-    if let Some(duration_ms) = outcome.duration_ms() {
-        item.insert("durationMs".to_string(), json!(duration_ms));
-    }
-
-    Value::Object(item)
+    .item()
 }
 
 fn dynamic_tool_call_item(

@@ -1,6 +1,9 @@
 use serde_json::{Value, json};
 
-use super::store::{Header, Step, StepKind, ThreadRecord, ToolStatus, TurnRecord, TurnStatus};
+use super::store::{
+    Header, Step, StepKind, ThreadRecord, ToolProjection, ToolStatus, TurnRecord, TurnStatus,
+};
+use crate::providers::tool_items::{self, CommandExecution, McpCall};
 
 pub(super) const MODEL_PROVIDER: &str = "antigravity";
 pub(super) const WEB_SEARCH_TOOL: &str = "search_web";
@@ -53,6 +56,11 @@ pub(super) fn user_item(turn: &TurnRecord) -> Value {
         "id": turn.user_item_id,
         "content": [{"type": "text", "text": turn.input, "textElements": []}],
     });
+    for _ in 0..turn.image_count {
+        if let Some(content) = item["content"].as_array_mut() {
+            content.push(json!({"type": "text", "text": "[Image attachment]", "textElements": []}));
+        }
+    }
     if let Some(client_id) = &turn.client_id {
         item["clientId"] = json!(client_id);
     }
@@ -79,8 +87,15 @@ pub(super) fn step_item(turn: &TurnRecord, index: usize) -> Value {
         StepKind::Search {
             status: ToolStatus::Failed,
             ..
-        } => tool_item(step, WEB_SEARCH_TOOL, ToolStatus::Failed, false),
-        StepKind::Search { query, .. } => {
+        } if step
+            .tool_details
+            .as_ref()
+            .and_then(|details| details.projection.as_ref())
+            .is_none() =>
+        {
+            tool_item(step, WEB_SEARCH_TOOL, ToolStatus::Failed, false)
+        }
+        StepKind::Search { query, status, .. } => {
             let mut action = json!({"type": "search", "query": query, "queries": Value::Null});
             if let Some(details) = &step.tool_details {
                 if !details.arguments.is_null() {
@@ -89,6 +104,9 @@ pub(super) fn step_item(turn: &TurnRecord, index: usize) -> Value {
                 if let Some(output) = &details.output {
                     action["output"] = json!(output);
                 }
+            }
+            if *status == ToolStatus::Failed {
+                action["status"] = json!("failed");
             }
             json!({"type": "webSearch", "id": step.id, "query": query, "action": action})
         }
@@ -111,53 +129,95 @@ fn tool_item(step: &Step, tool: &str, status: ToolStatus, declined: bool) -> Val
         .completed_at_ms
         .map(|ended| (ended - step.started_at_ms).max(0));
     if let Some(details) = &step.tool_details {
-        if let Some(cwd) = &details.cwd {
-            return json!({
-                "type": "commandExecution", "id": step.id,
-                "command": details.arguments["CommandLine"].as_str().or(details.title.as_deref()).unwrap_or(tool),
-                "cwd": cwd, "status": status_name, "commandActions": [],
-                "aggregatedOutput": details.output, "exitCode": details.exit_code, "durationMs": duration,
-            });
-        }
-        if details.edit
-            && let Some(path) = &details.path
-        {
-            let kind = if details.added {
-                json!({"type": "add"})
-            } else {
-                json!({"type": "update", "movePath": null})
-            };
-            return json!({
-                "type": "fileChange", "id": step.id, "status": status_name,
-                "changes": [{"path": path, "kind": kind, "diff": details.output}],
-            });
-        }
-        let remote_tool = tool
-            .strip_prefix("mcp_remotecoder_")
-            .map(|name| format!("mcp__{}__{name}", crate::agents::tools::NAMESPACE));
-        if let Some(tool) = remote_tool
-            .as_deref()
-            .or_else(|| tool.starts_with("mcp__").then_some(tool))
-        {
-            let outcome = match status {
-                ToolStatus::InProgress => {
-                    crate::providers::claude::translate::tools::ToolOutcome::InProgress
-                }
-                _ => crate::providers::claude::translate::tools::ToolOutcome::Finished {
-                    is_error: status == ToolStatus::Failed,
-                    result_text: details.output.clone(),
-                    tool_use_result: None,
+        let legacy;
+        let projection = match &details.projection {
+            Some(projection) => projection,
+            None if details.cwd.is_some() => &ToolProjection::Command,
+            None if details.edit && details.path.is_some() => &ToolProjection::File,
+            None => {
+                legacy = super::timeline::mcp_name(tool)
+                    .map(|(server, tool)| ToolProjection::Mcp {
+                        server: server.into(),
+                        tool: tool.into(),
+                    })
+                    .unwrap_or(ToolProjection::Dynamic);
+                &legacy
+            }
+        };
+        match projection {
+            ToolProjection::Command => {
+                return CommandExecution {
+                    id: &step.id,
+                    command: details.arguments["CommandLine"]
+                        .as_str()
+                        .or(details.title.as_deref())
+                        .unwrap_or(tool),
+                    cwd: details.cwd.as_deref().unwrap_or_default(),
+                    process_id: details.process_id.as_deref(),
+                    status: status_name,
+                    output: details.output.as_deref(),
+                    exit_code: details.exit_code,
                     duration_ms: duration,
-                    images: Vec::new(),
-                },
-            };
-            return crate::providers::claude::translate::tools::tool_item(
-                &step.id,
-                tool,
-                &details.arguments,
-                "",
-                outcome,
-            );
+                }
+                .item();
+            }
+            ToolProjection::File => {
+                let diff = details.diff.as_deref().or_else(|| {
+                    details
+                        .projection
+                        .is_none()
+                        .then_some(details.output.as_deref())
+                        .flatten()
+                });
+                return tool_items::file_change(
+                    &step.id,
+                    details.path.as_deref().unwrap_or_default(),
+                    details.added,
+                    diff,
+                    status_name,
+                );
+            }
+            ToolProjection::Mcp { server, tool } => {
+                let mut arguments = details.arguments.clone();
+                if arguments["title"].is_null()
+                    && let Some(title) = &details.title
+                {
+                    if arguments.is_null() {
+                        arguments = json!({});
+                    }
+                    arguments["title"] = json!(title);
+                }
+                let fallback = (status == ToolStatus::Completed)
+                    .then_some(details.output.as_ref()).flatten()
+                    .map(|text| json!({"content": [{"type": "text", "text": text}], "structuredContent": null}));
+                let error = (status == ToolStatus::Failed).then(|| {
+                    details
+                        .output
+                        .as_deref()
+                        .or_else(|| {
+                            details.result.as_ref().and_then(|result| {
+                                result.pointer("/content/0/text").and_then(Value::as_str)
+                            })
+                        })
+                        .unwrap_or("Antigravity reported a tool failure")
+                });
+                let mut item = McpCall {
+                    id: &step.id,
+                    server,
+                    tool,
+                    status: status_name,
+                    arguments: &arguments,
+                    result: details.result.as_ref().or(fallback.as_ref()),
+                    error,
+                    duration_ms: duration,
+                }
+                .item();
+                if let Some(media) = &details.media {
+                    item["rcMedia"] = media.clone();
+                }
+                return item;
+            }
+            ToolProjection::Dynamic => {}
         }
     }
     let details = step.tool_details.as_deref();

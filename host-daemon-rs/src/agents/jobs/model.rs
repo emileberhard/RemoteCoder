@@ -12,23 +12,7 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Provider {
-    Codex,
-    Claude,
-    Antigravity,
-}
-
-impl Provider {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::Claude => "claude",
-            Self::Antigravity => "antigravity",
-        }
-    }
-}
+pub(crate) use crate::providers::ConversationProvider as Provider;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[serde(try_from = "String", into = "String")]

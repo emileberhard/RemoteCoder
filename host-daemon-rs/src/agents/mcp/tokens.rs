@@ -52,7 +52,13 @@ pub(crate) fn remove_notification_permit(arguments: &mut Value) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct McpIdentity {
     pub thread_id: String,
-    pub session_uuid: String,
+    pub runtime: McpRuntimeIdentity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum McpRuntimeIdentity {
+    Claude { session_uuid: String },
+    Antigravity { turn_id: String },
 }
 
 pub(crate) struct McpTokenLease {
@@ -80,17 +86,36 @@ impl McpTokens {
     /// Mints a token for one runtime. Any token previously held by the same
     /// session is dropped, so a respawn never leaves a usable stale token.
     pub(crate) fn mint(&self, thread_id: &str, session_uuid: &str) -> String {
+        self.mint_runtime(
+            thread_id,
+            McpRuntimeIdentity::Claude {
+                session_uuid: session_uuid.into(),
+            },
+        )
+    }
+
+    fn mint_runtime(&self, thread_id: &str, runtime: McpRuntimeIdentity) -> String {
         let token = random_token();
         let mut tokens = self.lock();
         tokens
             .tokens
-            .retain(|_, identity| identity.session_uuid != session_uuid);
+            .retain(|_, identity| match (&identity.runtime, &runtime) {
+                (
+                    McpRuntimeIdentity::Claude { session_uuid: old },
+                    McpRuntimeIdentity::Claude { session_uuid },
+                ) => old != session_uuid,
+                (
+                    McpRuntimeIdentity::Antigravity { .. },
+                    McpRuntimeIdentity::Antigravity { .. },
+                ) => identity.thread_id != thread_id,
+                _ => true,
+            });
         tokens.prune_permits();
         tokens.tokens.insert(
             token.clone(),
             McpIdentity {
-                thread_id: thread_id.to_string(),
-                session_uuid: session_uuid.to_string(),
+                thread_id: thread_id.into(),
+                runtime,
             },
         );
         token
@@ -100,6 +125,18 @@ impl McpTokens {
         McpTokenLease {
             tokens: self.clone(),
             value: self.mint(thread_id, session_uuid),
+        }
+    }
+
+    pub(crate) fn antigravity_lease(&self, thread_id: &str, turn_id: &str) -> McpTokenLease {
+        McpTokenLease {
+            tokens: self.clone(),
+            value: self.mint_runtime(
+                thread_id,
+                McpRuntimeIdentity::Antigravity {
+                    turn_id: turn_id.into(),
+                },
+            ),
         }
     }
 
@@ -121,7 +158,10 @@ impl McpTokens {
     pub(crate) fn issue_notification_permit(&self, token: &str, hook: &Value) -> Option<Value> {
         let mut state = self.lock();
         let identity = state.tokens.get(token)?;
-        if crate::providers::claude::notification_hook::decide(hook, &identity.session_uuid)
+        let McpRuntimeIdentity::Claude { session_uuid } = &identity.runtime else {
+            return None;
+        };
+        if crate::providers::claude::notification_hook::decide(hook, session_uuid)
             != crate::providers::claude::notification_hook::Decision::Root
         {
             return None;
@@ -247,6 +287,22 @@ mod tests {
     fn root_hook(session: &str) -> Value {
         json!({"hook_event_name":"PreToolUse","tool_name":crate::providers::claude::notification_hook::TOOL,
             "session_id":session,"tool_input":{"title":"Fixture","body":"Root notification"}})
+    }
+
+    #[test]
+    fn antigravity_leases_bind_the_exact_turn_and_cannot_issue_claude_permits() {
+        let tokens = McpTokens::new();
+        let first = tokens.antigravity_lease("antigravity_thread", "first");
+        assert!(
+            tokens
+                .issue_notification_permit(first.value(), &root_hook("first"))
+                .is_none()
+        );
+        let next = tokens.antigravity_lease("antigravity_thread", "next");
+        assert!(tokens.identify(first.value()).is_none());
+        drop(first);
+        assert!(matches!(tokens.identify(next.value()).unwrap().runtime,
+            McpRuntimeIdentity::Antigravity { turn_id } if turn_id == "next"));
     }
 
     #[test]
@@ -381,7 +437,9 @@ mod tests {
             tokens.identify(&token),
             Some(McpIdentity {
                 thread_id: "claude_abc".to_string(),
-                session_uuid: "session-1".to_string(),
+                runtime: McpRuntimeIdentity::Claude {
+                    session_uuid: "session-1".into()
+                },
             })
         );
         assert_eq!(tokens.identify("not-a-token"), None);

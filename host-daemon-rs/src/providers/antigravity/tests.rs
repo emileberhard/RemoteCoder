@@ -38,7 +38,7 @@ SESSION = "fake-session"
 def reader():
     for line in sys.stdin:
         message = json.loads(line)
-        log.write(json.dumps({**message, "_processCwd": os.getcwd(), "_argv": sys.argv[1:]}) + "\n"); log.flush()
+        log.write(json.dumps({**message, "_processCwd": os.getcwd(), "_argv": sys.argv[1:], "_pid": os.getpid(), "_coordinationSocket": os.environ.get("RC_AGENT_JOB_SOCKET")}) + "\n"); log.flush()
         if message.get("method") == "session/cancel":
             cancelled.set()
         (incoming if "method" in message else answers).put(message)
@@ -239,7 +239,9 @@ impl Harness {
             AntigravitySettings::for_test(&binary, &root),
             sender,
             crate::agents::mcp::McpTokens::default(),
+            None,
         )
+        .await
         .unwrap();
         let harness = Self {
             log: root.join("acp.log"),
@@ -282,7 +284,7 @@ impl Harness {
     async fn turn(&self, thread: &str, text: &str) -> String {
         let started = self
             .provider
-            .start_turn(request(thread, text))
+            .start_turn(request(thread, text), |_, _| {})
             .await
             .unwrap();
         started["turn"]["id"].as_str().unwrap().to_owned()
@@ -643,7 +645,8 @@ async fn a_call_after_agy_exits_fails_at_once_with_the_reason() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let settings = AntigravitySettings::for_test(&fake_agent(&root, "exit_at_start"), &root);
-    let (process, mut events) = super::acp::AcpProcess::spawn(&settings, "tester", &root).unwrap();
+    let (process, mut events) =
+        super::acp::AcpProcess::spawn(&settings, "tester", &root, None).unwrap();
     while events.recv().await.is_some() {}
     assert!(matches!(
         process.call("initialize", json!({})).await,
@@ -658,7 +661,7 @@ async fn a_second_prompt_while_one_runs_is_refused() {
     let turn = harness.turn(&thread, "slow").await;
     let busy = harness
         .provider
-        .start_turn(request(&thread, "steer"))
+        .start_turn(request(&thread, "steer"), |_, _| {})
         .await
         .unwrap_err();
     assert_eq!(busy.code, RpcCode::Conflict);
@@ -726,7 +729,11 @@ async fn a_thinking_level_change_reaches_the_next_prompt_and_survives_completion
     harness.until_completed().await;
     let mut explicit = request(&thread, "hello");
     explicit.effort = Some("xhigh".to_owned());
-    harness.provider.start_turn(explicit).await.unwrap();
+    harness
+        .provider
+        .start_turn(explicit, |_, _| {})
+        .await
+        .unwrap();
     harness.until_completed().await;
     assert_eq!(harness.effort(&thread).await, "xhigh");
     assert_eq!(harness.requested_efforts(), ["medium", "low", "xhigh"]);
@@ -872,7 +879,7 @@ fn turn_input_converts_images_and_keeps_app_context_out_of_the_display_text() {
     );
     assert_eq!(
         image.prompt[1]["text"],
-        "<remote_coder_context>\nApp-provided context.\n</remote_coder_context>"
+        "<remotecoder_note>\nApp-provided context.\n</remotecoder_note>"
     );
 }
 
@@ -881,7 +888,8 @@ async fn shutdown_closes_input_so_the_agent_exits_without_being_killed() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let settings = AntigravitySettings::for_test(&fake_agent(&root, "normal"), &root);
-    let (process, _events) = super::acp::AcpProcess::spawn(&settings, "tester", &root).unwrap();
+    let (process, _events) =
+        super::acp::AcpProcess::spawn(&settings, "tester", &root, None).unwrap();
     process
         .call("initialize", json!({"protocolVersion": 1}))
         .await
@@ -1127,21 +1135,9 @@ async fn a_failed_or_stopped_search_never_reads_as_completed() {
     harness.provider.interrupt(&thread, &turn).await.unwrap();
     seen.extend(harness.until_completed().await);
     let live = live_items(&seen);
-    assert_eq!(
+    assert!(
         live.iter()
-            .map(|item| (
-                &item["type"],
-                &item["tool"],
-                &item["status"],
-                &item["success"]
-            ))
-            .collect::<Vec<_>>(),
-        [(
-            &json!("dynamicToolCall"),
-            &json!("search_web"),
-            &json!("failed"),
-            &json!(false)
-        ); 2]
+            .all(|item| item["type"] == "webSearch" && item["action"]["status"] == "failed")
     );
     assert_eq!(
         live.iter()
@@ -1247,4 +1243,41 @@ async fn a_manual_name_survives_the_running_turn_and_later_gemini_titles() {
         .await
         .unwrap();
     assert_eq!(read["thread"]["name"], "My name");
+}
+
+#[tokio::test]
+async fn vanished_workspace_refuses_without_admitting_or_replacing_the_session() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    let first = harness.turn(&thread, "first").await;
+    harness.until_completed().await;
+    let working_directory = harness.root.join("workspace");
+    std::fs::remove_dir(&working_directory).unwrap();
+
+    let error = harness
+        .provider
+        .start_turn(request(&thread, "second"), |_, _| {
+            panic!("missing workspace was admitted")
+        })
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("working directory"));
+    let history = harness
+        .provider
+        .read_thread(&json!({"threadId": thread, "includeTurns": true}))
+        .await
+        .unwrap();
+    assert_eq!(history["thread"]["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(history["thread"]["turns"][0]["id"], first);
+
+    std::fs::create_dir(&working_directory).unwrap();
+    harness.turn(&thread, "third").await;
+    harness.until_completed().await;
+    assert!(
+        harness
+            .requests()
+            .iter()
+            .any(|request| request["method"] == "session/resume"
+                && request["params"]["sessionId"] == "fake-session")
+    );
 }

@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -14,16 +15,16 @@ use super::acp::{AcpError, AcpEvent, AcpProcess};
 use super::quota::{self, QuotaHandle};
 use super::store::{
     Header, INTERRUPTED_BY_STOP, MAX_CWD_BYTES, MAX_PROMPT_BYTES, MAX_REPLY_BYTES, MAX_TITLE_BYTES,
-    Store, StoreFull, ThreadRecord, TurnRecord, TurnStatus, UNSAVED_ENDING,
+    Store, StoreFull, ThreadRecord, ToolProjection, TurnRecord, TurnStatus, UNSAVED_ENDING,
 };
 use super::{
     AntigravitySettings, NEON_MODEL, bounded_prefix, new_thread_id, timeline, valid_thread_id, wire,
 };
 use crate::agents::mcp::{McpTokenLease, McpTokens};
-use crate::providers::claude::ClaudeUserInput;
 use crate::providers::claude::projection::{
     ItemsListParams, ItemsView, SortDirection, TurnsListParams, paginate,
 };
+use crate::providers::input::{UserInput, wrap_app_context};
 use crate::rpc::RpcError;
 use crate::rpc::error::{ErrorKind, RpcCode, RpcData};
 use crate::wire::gateway::ConversationSettingsUpdate;
@@ -48,6 +49,7 @@ pub(crate) enum AntigravityEvent {
     Notification(Value),
     ActiveTurnsChanged,
     QuotaChanged,
+    SessionContextUnavailable { thread_id: String },
 }
 
 pub(crate) struct ActiveTurnInfo {
@@ -60,8 +62,10 @@ pub(crate) struct ActiveTurnInfo {
 pub(crate) struct TurnRequest {
     pub(crate) thread_id: String,
     pub(crate) text: String,
+    pub(crate) image_count: u8,
     pub(crate) prompt: Vec<Value>,
     pub(crate) session_context: String,
+    pub(crate) coordination_socket: Option<PathBuf>,
     pub(crate) client_id: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
@@ -74,7 +78,7 @@ impl TurnRequest {
             .and_then(Value::as_str)
             .filter(|thread| valid_thread_id(thread))
             .ok_or_else(|| invalid("threadId must name an Antigravity conversation"))?;
-        let input = ClaudeUserInput::from_input_items(params.get("input"))
+        let input = UserInput::from_input_items(params.get("input"))
             .map_err(|message| invalid(&message))?;
         if input.is_empty() {
             return Err(invalid("input text or image is required"));
@@ -86,6 +90,12 @@ impl TurnRequest {
         } else {
             validate_text(&text)?;
             prompt.push(json!({"type": "text", "text": text}));
+        }
+        let image_count = input.images.len();
+        if image_count > 16 {
+            return Err(invalid(
+                "At most 16 images can be attached to a Gemini turn",
+            ));
         }
         prompt.extend(input.images.into_iter().map(|image| {
             json!({"type": "image", "mimeType": image.media_type, "data": image.base64_data})
@@ -100,14 +110,16 @@ impl TurnRequest {
                 if context.len() > MAX_PROMPT_BYTES {
                     return Err(invalid("Antigravity application context exceeds 256 KiB"));
                 }
-                prompt.push(json!({"type":"text","text":format!("<remote_coder_context>\n{context}\n</remote_coder_context>")}));
+                prompt.push(json!({"type":"text","text":wrap_app_context(&context)}));
             }
         }
         Ok(Self {
             thread_id: thread_id.to_owned(),
             text,
+            image_count: image_count as u8,
             prompt,
             session_context: String::new(),
+            coordination_socket: None,
             client_id: string_param(params, "clientUserMessageId"),
             model: string_param(params, "model"),
             effort: string_param(params, "effort"),
@@ -172,6 +184,7 @@ enum Slot {
 
 struct ActiveTurn {
     turn_id: String,
+    process: Option<crate::platform::process::ProcessInstance>,
     started_at_ms: i64,
     prompt_preview: String,
     stop: CancellationToken,
@@ -184,6 +197,7 @@ struct TurnContext {
     turn_id: String,
     prompt: Vec<Value>,
     session_context: String,
+    coordination_socket: Option<PathBuf>,
     cwd: PathBuf,
     model: String,
     effort: String,
@@ -215,6 +229,7 @@ pub(crate) struct Antigravity {
     settings: AntigravitySettings,
     account: String,
     mcp_tokens: McpTokens,
+    tool_media: Option<crate::storage::tool_media::ToolMediaStore>,
     store: Arc<Store>,
     active: Mutex<HashMap<String, Slot>>,
     catalog: Mutex<Catalog>,
@@ -226,12 +241,15 @@ pub(crate) struct Antigravity {
 }
 
 impl Antigravity {
-    pub(crate) fn start(
+    pub(crate) async fn start(
         settings: AntigravitySettings,
         events: mpsc::Sender<AntigravityEvent>,
         mcp_tokens: McpTokens,
+        tool_media: Option<crate::storage::tool_media::ToolMediaStore>,
     ) -> anyhow::Result<Arc<Self>> {
-        super::migration::migrate(&settings)?;
+        let migration_settings = settings.clone();
+        tokio::task::spawn_blocking(move || super::migration::migrate(&migration_settings))
+            .await??;
         let account = nix::unistd::User::from_uid(nix::unistd::getuid())?
             .map(|user| user.name)
             .ok_or_else(|| anyhow::anyhow!("the OS account has no passwd entry"))?;
@@ -252,6 +270,7 @@ impl Antigravity {
             settings,
             account,
             mcp_tokens,
+            tool_media,
             store,
             active: Mutex::default(),
             catalog: Mutex::default(),
@@ -327,16 +346,32 @@ impl Antigravity {
         wire::status_changed(self.health())
     }
 
-    pub(crate) fn active_turn_id(&self, thread_id: &str) -> Option<String> {
-        match self
-            .active
-            .lock()
-            .expect("Antigravity turns poisoned")
-            .get(thread_id)
-        {
-            Some(Slot::Running(turn)) => Some(turn.turn_id.clone()),
-            _ => None,
+    pub(crate) fn owns_thread(&self, thread_id: &str) -> bool {
+        self.store.contains(thread_id)
+    }
+
+    pub(crate) fn accepts_mcp_call(&self, thread_id: &str, turn_id: &str) -> bool {
+        !self.closing.is_cancelled()
+            && matches!(
+                self.active.lock().expect("Antigravity turns poisoned").get(thread_id),
+                Some(Slot::Running(turn)) if turn.turn_id == turn_id && !turn.stop.is_cancelled()
+            )
+    }
+
+    pub(crate) fn owned_process_session(
+        &self,
+        process: crate::platform::process::ProcessInstance,
+    ) -> Option<(String, String)> {
+        if self.closing.is_cancelled() {
+            return None;
         }
+        let active = self.active.lock().expect("Antigravity turns poisoned");
+        active.iter().find_map(|(thread, slot)| match slot {
+            Slot::Running(turn) if turn.process == Some(process) && !turn.stop.is_cancelled() => {
+                Some((thread.clone(), turn.turn_id.clone()))
+            }
+            _ => None,
+        })
     }
 
     pub(crate) fn active_turns(&self) -> Vec<ActiveTurnInfo> {
@@ -649,9 +684,10 @@ impl Antigravity {
     pub(crate) async fn start_turn(
         self: &Arc<Self>,
         request: TurnRequest,
+        on_admitted: impl FnOnce(&str, &str) + Send,
     ) -> Result<Value, RpcError> {
         let turn = self
-            .begin_turn(request)
+            .begin_turn(request, on_admitted)
             .await
             .map_err(Refusal::into_error)?;
         Ok(
@@ -659,7 +695,11 @@ impl Antigravity {
         )
     }
 
-    async fn begin_turn(self: &Arc<Self>, request: TurnRequest) -> Result<TurnRecord, Refusal> {
+    async fn begin_turn(
+        self: &Arc<Self>,
+        request: TurnRequest,
+        on_admitted: impl FnOnce(&str, &str) + Send,
+    ) -> Result<TurnRecord, Refusal> {
         self.refuse_when_closing().map_err(Refusal::Retry)?;
         if let Some(model) = &request.model {
             self.validate_model(model).map_err(Refusal::Final)?;
@@ -704,6 +744,7 @@ impl Antigravity {
             turn_id: turn.id.clone(),
             prompt: request.prompt,
             session_context: request.session_context,
+            coordination_socket: request.coordination_socket,
             cwd: if record.cwd.is_empty() {
                 self.settings.native_home.clone()
             } else {
@@ -723,6 +764,7 @@ impl Antigravity {
                 context.thread_id.clone(),
                 Slot::Running(ActiveTurn {
                     turn_id: turn.id.clone(),
+                    process: None,
                     started_at_ms: turn.started_at_ms,
                     prompt_preview: crate::prompt_summary::prompt_summary(&turn.input).to_string(),
                     stop,
@@ -731,6 +773,7 @@ impl Antigravity {
                 }),
             );
         let thread_id = context.thread_id.clone();
+        on_admitted(&thread_id, &turn.id);
         self.emit(wire::turn_started(&thread_id, &turn)).await;
         let user_item = wire::user_item(&turn);
         self.emit(wire::item_started(
@@ -762,14 +805,35 @@ impl Antigravity {
         effort: Option<String>,
     ) -> Result<(ThreadRecord, TurnRecord), RpcError> {
         let mut record = self.load(&request.thread_id).await?;
+        let cwd = if record.cwd.is_empty() {
+            &self.settings.native_home
+        } else {
+            Path::new(&record.cwd)
+        };
+        if !tokio::fs::metadata(cwd)
+            .await
+            .is_ok_and(|metadata| metadata.is_dir())
+        {
+            return Err(invalid(format!(
+                "The Antigravity working directory {} is unavailable. Restore the directory to continue this conversation.",
+                cwd.display()
+            )));
+        }
         let running = self
             .active
             .lock()
             .expect("Antigravity turns poisoned")
             .len();
-        self.store
-            .admit_turn(&request.thread_id, request.text.len(), running)
-            .map_err(|message| RpcError::new(RpcCode::Capacity, message))?;
+        let store = Arc::clone(&self.store);
+        let text = request.text.clone();
+        let mut record = tokio::task::spawn_blocking(move || {
+            store
+                .admit_turn(&mut record, &text, running)
+                .map_err(|message| RpcError::new(RpcCode::Capacity, message))?;
+            Ok::<_, RpcError>(record)
+        })
+        .await
+        .map_err(|error| invalid(format!("Antigravity history admission failed: {error}")))??;
         let now_ms = crate::time::unix_millis();
         let turn = TurnRecord {
             id: crate::ids::new_session_uuid(),
@@ -777,6 +841,7 @@ impl Antigravity {
             agent_item_id: crate::ids::new_session_uuid(),
             client_id: request.client_id.clone(),
             input: request.text.clone(),
+            image_count: request.image_count,
             reply: String::new(),
             status: TurnStatus::InProgress,
             error: None,
@@ -899,16 +964,60 @@ impl Antigravity {
         }
     }
 
+    async fn profile_prompt(&self) -> Result<Option<String>, String> {
+        const MAX_BYTES: u64 = 256 << 10;
+        let path = self
+            .settings
+            .profile_dir
+            .join("config/remotecoder-system-prompt.md");
+        let file = match tokio::fs::File::open(&path).await {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(format!(
+                    "Cannot open Antigravity prompt {}: {error}",
+                    path.display()
+                ));
+            }
+        };
+        let mut prompt = String::new();
+        file.take(MAX_BYTES + 1)
+            .read_to_string(&mut prompt)
+            .await
+            .map_err(|error| {
+                format!("Cannot read Antigravity prompt {}: {error}", path.display())
+            })?;
+        if prompt.len() as u64 > MAX_BYTES || prompt.trim().is_empty() {
+            return Err(format!(
+                "Antigravity prompt {} is empty or exceeds {MAX_BYTES} bytes",
+                path.display()
+            ));
+        }
+        Ok(Some(prompt))
+    }
+
     async fn open(&self, context: &TurnContext) -> Result<OpenSession, String> {
         let cwd = &context.cwd;
-        let (process, events) =
-            AcpProcess::spawn(&self.settings, &self.account, cwd).map_err(|error| {
-                format!("Antigravity could not start in {}: {error}", cwd.display())
-            })?;
+        let (process, events) = AcpProcess::spawn(
+            &self.settings,
+            &self.account,
+            cwd,
+            context.coordination_socket.as_deref(),
+        )
+        .map_err(|error| format!("Antigravity could not start in {}: {error}", cwd.display()))?;
+        if let Some(Slot::Running(turn)) = self
+            .active
+            .lock()
+            .expect("Antigravity turns poisoned")
+            .get_mut(&context.thread_id)
+            && turn.turn_id == context.turn_id
+        {
+            turn.process = process.process_identity();
+        }
         let initialized = initialize(&process).await?;
         let token = self
             .mcp_tokens
-            .lease(&context.thread_id, &context.thread_id);
+            .antigravity_lease(&context.thread_id, &context.turn_id);
         let mut params = json!({
             "cwd": cwd,
             "mcpServers": [{
@@ -918,14 +1027,27 @@ impl Antigravity {
                 "headers": [{"name": "Authorization", "value": format!("Bearer {}", token.value())}],
             }],
         });
+        let profile_prompt = self.profile_prompt().await?;
         if initialized
             .pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append")
             .and_then(Value::as_bool)
             == Some(true)
-            && !context.session_context.is_empty()
         {
-            params["_meta"]["antigravity"]["systemPrompt"]["append"] =
-                json!(context.session_context);
+            let append = match profile_prompt {
+                Some(prompt) => format!("{prompt}\n\n{}", context.session_context),
+                None => context.session_context.clone(),
+            };
+            params["_meta"]["antigravity"]["systemPrompt"]["append"] = json!(append);
+        } else {
+            let _ = self
+                .events
+                .send(AntigravityEvent::SessionContextUnavailable {
+                    thread_id: context.thread_id.clone(),
+                })
+                .await;
+            if profile_prompt.is_some() {
+                return Err("Antigravity does not advertise systemPrompt.append for the configured RemoteCoder prompt".into());
+            }
         }
         let (session_id, result) = match &context.session_id {
             Some(session_id) => {
@@ -1008,6 +1130,25 @@ impl Antigravity {
             .map_err(|error| error.message)
     }
 
+    fn mcp_tool(context: &TurnContext, update: &Value) -> Option<(String, String)> {
+        let call_id = update["toolCallId"].as_str()?;
+        let mut record = context.record.lock().expect("Antigravity record poisoned");
+        let turn = record.turn_mut(&context.turn_id)?;
+        if let Some(index) = turn.step_by_call(call_id) {
+            return match turn.steps[index]
+                .tool_details
+                .as_deref()?
+                .projection
+                .as_ref()?
+            {
+                ToolProjection::Mcp { server, tool } => Some((server.clone(), tool.clone())),
+                _ => None,
+            };
+        }
+        let (server, tool) = timeline::mcp_name(update["name"].as_str()?)?;
+        Some((server.into(), tool.into()))
+    }
+
     async fn apply(
         &self,
         context: &TurnContext,
@@ -1018,7 +1159,7 @@ impl Antigravity {
         if event.session_id != session_id {
             return;
         }
-        let update = event.update;
+        let mut update = event.update;
         self.quota.activity();
         let text = || {
             update
@@ -1056,8 +1197,27 @@ impl Antigravity {
                 }
             }
             Some("tool_call" | "tool_call_update") => {
+                let mcp_result = match Self::mcp_tool(context, &update) {
+                    Some((server, tool)) => {
+                        timeline::take_mcp_result(
+                            &mut update,
+                            self.tool_media.as_ref(),
+                            &server,
+                            &tool,
+                        )
+                        .await
+                    }
+                    None => timeline::McpResult::default(),
+                };
                 self.update_turn(context, |turn, now_ms| {
-                    timeline::tool_update(&context.thread_id, &context.cwd, turn, &update, now_ms)
+                    timeline::tool_update(
+                        &context.thread_id,
+                        &context.cwd,
+                        turn,
+                        &update,
+                        mcp_result,
+                        now_ms,
+                    )
                 })
                 .await;
             }
@@ -1214,7 +1374,7 @@ impl Antigravity {
 
     async fn discover(&self) -> Result<(), String> {
         let cwd = &self.settings.state_dir;
-        let (process, _events) = AcpProcess::spawn(&self.settings, &self.account, cwd)
+        let (process, _events) = AcpProcess::spawn(&self.settings, &self.account, cwd, None)
             .map_err(|error| format!("Antigravity could not start: {error}"))?;
         initialize(&process).await?;
         let path = self.settings.discovery_session_path();

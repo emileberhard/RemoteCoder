@@ -221,7 +221,7 @@ fn runtime_row(owner: &str, root: &str, view: &agent_jobs::JobView) -> Agent {
         State::Unknown
     };
     let provider = view.job.job_id.provider();
-    let text_only = provider == crate::agents::jobs::model::Provider::Antigravity;
+    let supports_live_messaging = provider != crate::agents::jobs::model::Provider::Antigravity;
     Agent {
         id: format!("job:{}", view.job.agent_id),
         owner_host_id: owner.into(),
@@ -240,7 +240,9 @@ fn runtime_row(owner: &str, root: &str, view: &agent_jobs::JobView) -> Agent {
         capabilities: Capabilities {
             inspect: known,
             open_conversation: thread.is_some(),
-            message: known && thread.is_some() && !(text_only && state.may_be_running()),
+            message: known
+                && thread.is_some()
+                && (supports_live_messaging || !state.may_be_running()),
             continue_work: known
                 && thread.is_some()
                 && !state.may_be_running()
@@ -249,7 +251,7 @@ fn runtime_row(owner: &str, root: &str, view: &agent_jobs::JobView) -> Agent {
                     .as_ref()
                     .is_some_and(|agent| agent.tool_scope.is_some()),
             stop: known && state.may_be_running(),
-            ask_parent: view.parent.is_some() && !text_only,
+            ask_parent: view.parent.is_some() && supports_live_messaging,
         },
         state,
         execution_id: known.then(|| view.job.job_id.as_str().to_owned()),

@@ -4,7 +4,7 @@ use super::{ClientTx, Gateway};
 use crate::agents::tools::Caller;
 use crate::http::lan::LanEndpoint;
 use crate::ids::new_session_uuid;
-use crate::providers::Provider;
+use crate::providers::ConversationProvider as Provider;
 use crate::push::PushEnvironment;
 use crate::rpc::RpcError;
 use crate::rpc::error::RpcCode;

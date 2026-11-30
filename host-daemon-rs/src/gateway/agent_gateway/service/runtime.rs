@@ -83,6 +83,18 @@ impl AgentService<'_> {
             }
             return origin_relation(agent.origin, &host);
         }
+        if identity.provider == Provider::Antigravity {
+            if let Some(origin) = self.gateway.jobs.classify(&identity).await? {
+                return origin_relation(origin, &host);
+            }
+            ensure!(
+                self.gateway
+                    .antigravity()
+                    .is_some_and(|provider| provider.owns_thread(thread)),
+                "Antigravity conversation could not be verified"
+            );
+            return Ok(ThreadRelation::Root);
+        }
         if identity.provider == Provider::Claude {
             let uuid = crate::providers::claude::session_uuid_from_thread_id(thread)
                 .context("Claude conversation identity is invalid")?;

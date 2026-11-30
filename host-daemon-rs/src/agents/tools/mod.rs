@@ -18,7 +18,7 @@ mod registry;
 
 pub(crate) use codex::codex_dynamic_tools;
 pub(crate) use codex::{CodexToolCall, codex_tool_call, declare_on_codex_request};
-pub(crate) use dispatch::{Caller, ToolContent, ToolOutcome, dispatch};
+pub(crate) use dispatch::{Caller, ToolContent, ToolOutcome, available_in_antigravity, dispatch};
 #[cfg(test)]
 pub(crate) use registry::END_VOICE_CALL;
 pub(crate) use registry::{COMPACT_CONTEXT, NAMESPACE, NOTIFY_USER, PUBLISH_VISUAL, definitions};

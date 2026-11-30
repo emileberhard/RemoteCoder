@@ -8,7 +8,6 @@ use crate::navigation::{
     RegisterNavigationDeviceParams, StartNavigationParams,
 };
 use crate::observability::journal::Source;
-use crate::providers::Provider;
 use crate::providers::claude::TurnControlError;
 use crate::rpc::dispatch::{ClaudeMethod, OwnedRoute, OwnedTarget};
 use crate::rpc::error::{ErrorKind, RETRY_AFTER_MS, RpcCode, RpcData};
@@ -1537,12 +1536,12 @@ impl Gateway {
         if self.is_draining() {
             return ToolOutcome::error("The gateway is restarting. Ask again after it reconnects.");
         }
-        if caller.provider == Provider::Antigravity {
+        if caller.provider == crate::providers::ConversationProvider::Antigravity {
             return ToolOutcome::error(
                 "RemoteCoder cannot request context compaction for Antigravity conversations.",
             );
         }
-        if caller.provider == Provider::Claude {
+        if caller.provider == crate::providers::ConversationProvider::Claude {
             let Some(agent) = self.claude_agent() else {
                 return ToolOutcome::error("Claude is unavailable.");
             };
@@ -1550,7 +1549,7 @@ impl Gateway {
                 return ToolOutcome::error("Compaction needs an active Claude chat turn.");
             }
         }
-        if caller.provider == Provider::Codex
+        if caller.provider == crate::providers::ConversationProvider::Codex
             && !self
                 .core
                 .lock()

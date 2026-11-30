@@ -93,6 +93,7 @@ pub(super) async fn start(
             &spec.prompt,
             effort.as_deref(),
             context,
+            gateway.jobs.coordination_socket()?,
         )
         .await;
     Ok(Some(match attempt(dispatched)? {

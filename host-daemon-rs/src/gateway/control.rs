@@ -704,7 +704,7 @@ impl Gateway {
                                 use futures_util::FutureExt;
                                 let caller = crate::agents::tools::Caller {
             turn_id: work_call.turn_id,
-                                    provider: crate::providers::Provider::Codex,
+                                    provider: crate::providers::ConversationProvider::Codex,
                                     thread_id: work_call.thread_id,
                                 };
                                 let work = crate::agents::tools::dispatch(&gateway, &work_call.tool, &work_call.arguments, &caller);
@@ -823,6 +823,13 @@ impl Gateway {
         oneshot::Receiver<Result<Value, String>>,
         PendingControlReply<'_>,
     )> {
+        anyhow::ensure!(
+            method != "thread/read"
+                || !params["threadId"]
+                    .as_str()
+                    .is_some_and(crate::providers::antigravity::is_antigravity_thread_id),
+            "Antigravity conversations are unavailable through the Codex control channel"
+        );
         let seq = self.next_control_request_id.fetch_add(1, Ordering::Relaxed);
         let control_id = format!("gw:internal:{seq}");
         let (reply_tx, reply_rx) = oneshot::channel();

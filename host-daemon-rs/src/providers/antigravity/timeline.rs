@@ -1,8 +1,11 @@
-use serde_json::{Value, json};
+use crate::agents::tools::NAMESPACE;
+use crate::providers::tool_items::unified_diff;
+use crate::storage::tool_media::ToolMediaStore;
+use serde_json::{Map, Value, json};
 
 use super::store::{
-    MAX_CALL_ID_BYTES, MAX_SEARCH_QUERY_BYTES, MAX_THOUGHT_BYTES, Step, StepKind, ToolStatus,
-    TurnRecord,
+    MAX_CALL_ID_BYTES, MAX_SEARCH_QUERY_BYTES, MAX_STEP_DETAILS_BYTES, MAX_THOUGHT_BYTES, Step,
+    StepKind, ToolDetails, ToolProjection, ToolStatus, TurnRecord,
 };
 use super::{bounded_prefix, wire};
 
@@ -91,6 +94,7 @@ pub(super) fn tool_update(
     cwd: &std::path::Path,
     turn: &mut TurnRecord,
     update: &Value,
+    result: McpResult,
     now_ms: i64,
 ) -> Vec<Value> {
     let mut out = Vec::new();
@@ -101,6 +105,7 @@ pub(super) fn tool_update(
     else {
         return out;
     };
+    let mut fresh = tool_details(update, cwd, result);
     let index = match turn.step_by_call(call_id) {
         Some(index) => index,
         None if !turn.has_room_for_activity() => return out,
@@ -114,7 +119,16 @@ pub(super) fn tool_update(
                 kind,
                 started_at_ms: now_ms,
                 completed_at_ms: None,
-                tool_details: Some(Box::new(tool_details(update, cwd))),
+                tool_details: Some(Box::new({
+                    let mut details = fresh.clone();
+                    details.projection = Some(projection(update));
+                    if !matches!(details.projection, Some(ToolProjection::Mcp { .. })) {
+                        details.result = None;
+                        details.media = None;
+                    }
+                    bound_details(&mut details);
+                    details
+                })),
             });
             out.push(wire::item_started(
                 thread_id,
@@ -129,13 +143,26 @@ pub(super) fn tool_update(
     if step.completed_at_ms.is_some() {
         return out;
     }
-    let fresh = tool_details(update, cwd);
+    if let StepKind::Tool { tool, .. } = &mut step.kind
+        && let Some(name) = update["name"].as_str().filter(|name| is_label(name))
+    {
+        name.clone_into(tool);
+    }
+    if let StepKind::Search { query, .. } = &mut step.kind
+        && let Some(title) = update["title"].as_str()
+    {
+        *query = single_line(title, MAX_SEARCH_QUERY_BYTES);
+    }
     if let Some(details) = &mut step.tool_details {
         if fresh.title.is_some() {
             details.title = fresh.title;
         }
-        if !fresh.arguments.is_null() {
-            details.arguments = fresh.arguments;
+        if let Some(arguments) = fresh.arguments.as_object_mut() {
+            if let Some(existing) = details.arguments.as_object_mut() {
+                existing.append(arguments);
+            } else {
+                details.arguments = fresh.arguments;
+            }
         }
         if fresh.output.is_some() {
             details.output = fresh.output;
@@ -146,8 +173,21 @@ pub(super) fn tool_update(
         if fresh.path.is_some() {
             details.path = fresh.path;
         }
+        if fresh.cwd.is_some() {
+            details.cwd = fresh.cwd;
+        }
+        if fresh.diff.is_some() {
+            details.diff = fresh.diff;
+        }
+        if fresh.process_id.is_some() {
+            details.process_id = fresh.process_id;
+        }
+        if matches!(details.projection, Some(ToolProjection::Mcp { .. })) {
+            merge_result(details, fresh.result, fresh.media);
+        }
         details.edit |= fresh.edit;
         details.added |= fresh.added;
+        bound_details(details);
     }
     let status = match update.get("status").and_then(Value::as_str) {
         Some("completed") => ToolStatus::Completed,
@@ -173,23 +213,88 @@ pub(super) fn tool_update(
     out
 }
 
-fn tool_details(update: &Value, cwd: &std::path::Path) -> super::store::ToolDetails {
+fn projection(update: &Value) -> ToolProjection {
+    let name = update["name"].as_str().unwrap_or_default();
+    if let Some((server, tool)) = mcp_name(name) {
+        return ToolProjection::Mcp {
+            server: server.into(),
+            tool: tool.into(),
+        };
+    }
+    match (update["kind"].as_str(), name) {
+        (Some("execute"), _) | (_, "run_command") => ToolProjection::Command,
+        (Some("edit"), _)
+        | (_, "write_to_file" | "replace_file_content" | "multi_replace_file_content") => {
+            ToolProjection::File
+        }
+        _ => ToolProjection::Dynamic,
+    }
+}
+
+pub(super) fn mcp_name(name: &str) -> Option<(&str, &str)> {
+    if name.len() > 256
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return None;
+    }
+    if let Some(native) = name.strip_prefix("mcp__") {
+        return native.split_once("__");
+    }
+    let rest = name.strip_prefix("mcp_")?;
+    let (server, tool) = rest.split_once('_')?;
+    (server == NAMESPACE).then_some((server, tool))
+}
+
+fn preview(value: &Value, bytes: usize) -> Value {
+    if let Some(text) = value.as_str() {
+        return json!(bounded_prefix(text, bytes));
+    }
+    let serialized = value.to_string();
+    if serialized.len() <= bytes {
+        value.clone()
+    } else {
+        json!({"preview": bounded_prefix(&serialized, bytes)})
+    }
+}
+
+fn tool_details(update: &Value, cwd: &std::path::Path, result: McpResult) -> ToolDetails {
     let get = |key| update.get(key).and_then(Value::as_str);
     let limited = |value: &str, max| bounded_prefix(value, max).to_owned();
     let raw = update.get("rawInput").or_else(|| update.get("args"));
-    let arguments = raw.map_or(Value::Null, |value| {
-        let encoded = value.to_string();
-        if encoded.len() <= 1024 {
-            value.clone()
-        } else {
-            json!({"preview": limited(&encoded, 1000)})
+    let raw_object = raw.and_then(Value::as_object);
+    let mut arguments = Map::new();
+    if let Some(raw) = raw_object {
+        for key in [
+            "CommandLine",
+            "cwd",
+            "Cwd",
+            "Path",
+            "TargetFile",
+            "path",
+            "title",
+        ] {
+            if let Some(value) = raw.get(key) {
+                arguments.insert(
+                    key.to_owned(),
+                    preview(value, if key == "CommandLine" { 2048 } else { 512 }),
+                );
+            }
         }
-    });
+        for (key, value) in raw.iter().take(24) {
+            if key.len() <= 128 && !arguments.contains_key(key) {
+                arguments.insert(key.clone(), preview(value, 512));
+            }
+        }
+    }
     let content = update["content"].as_array();
     let diff = content.and_then(|items| items.iter().find(|item| item["type"] == "diff"));
-    let text = update["rawOutput"]
+    let raw_out = &update["rawOutput"];
+    let text = raw_out
         .as_str()
-        .or_else(|| update["rawOutput"]["output"].as_str())
+        .or_else(|| raw_out["output"].as_str())
+        .or_else(|| raw_out["Output"].as_str())
         .or_else(|| {
             content.and_then(|items| {
                 items
@@ -197,45 +302,239 @@ fn tool_details(update: &Value, cwd: &std::path::Path) -> super::store::ToolDeta
                     .find_map(|item| item.pointer("/content/text").and_then(Value::as_str))
             })
         });
-    let output = if let Some(diff) = diff {
-        let new = diff["newText"].as_str().unwrap_or_default();
-        match diff["oldText"].as_str() {
-            Some(old) => Some(format!(
-                "- {}\n+ {}",
-                limited(old, 1000),
-                limited(new, 1000)
-            )),
-            None => Some(limited(new, 2048)),
-        }
-    } else {
-        text.map(|value| limited(value, 2048)).or_else(|| {
-            update
-                .get("rawOutput")
-                .filter(|output| !output.is_null() && **output != json!({}))
-                .map(|output| limited(&output.to_string(), 2048))
-        })
-    };
+    let output = text.map(|value| limited(value, 2048)).or_else(|| {
+        (!raw_out.is_null() && raw_out.as_object().is_none_or(|object| !object.is_empty()))
+            .then(|| limited(&raw_out.to_string(), 2048))
+    });
     let path = diff
         .and_then(|item| item["path"].as_str())
         .or_else(|| update.pointer("/locations/0/path").and_then(Value::as_str))
         .or_else(|| {
             raw.and_then(|input| {
-                input["Path"]
-                    .as_str()
-                    .or_else(|| input["TargetFile"].as_str())
+                ["Path", "TargetFile", "path"]
+                    .iter()
+                    .find_map(|key| input[*key].as_str())
             })
+        })
+        .map(|path| limited(path, 512));
+    let added = diff.is_some_and(|diff| diff["oldText"].is_null());
+    let unified = diff.zip(path.as_deref()).map(|(diff, path)| {
+        let line = update
+            .pointer("/locations/0/line")
+            .and_then(Value::as_u64)
+            .and_then(|line| usize::try_from(line).ok())
+            .unwrap_or(1)
+            .max(1);
+        let old = diff["oldText"]
+            .as_str()
+            .map(|text| bounded_prefix(text, 1024));
+        let new = diff["newText"].as_str().unwrap_or_default();
+        unified_diff(path, old, bounded_prefix(new, 1024), line)
+    });
+    let command = matches!(projection(update), ToolProjection::Command);
+    let explicit_cwd = raw
+        .and_then(|input| ["cwd", "Cwd"].iter().find_map(|key| input[*key].as_str()))
+        .or_else(|| get("cwd"));
+    let process_id = ["processId", "ProcessId", "pid"]
+        .iter()
+        .find_map(|key| update.get(key).or_else(|| raw_out.get(key)))
+        .and_then(|id| {
+            id.as_str()
+                .map(|id| limited(id, 128))
+                .or_else(|| id.as_u64().map(|id| id.to_string()))
         });
-    let command = (get("kind") == Some("execute") || get("name") == Some("run_command"))
-        && raw.is_some_and(|input| input["CommandLine"].is_string());
-    super::store::ToolDetails {
+    ToolDetails {
         title: get("title").map(|title| limited(title, 384)),
-        arguments,
+        arguments: if arguments.is_empty() {
+            Value::Null
+        } else {
+            Value::Object(arguments)
+        },
         output,
-        cwd: command.then(|| limited(&cwd.to_string_lossy(), 1024)),
-        path: path.map(|path| limited(path, 512)),
+        cwd: explicit_cwd
+            .map(|cwd| limited(cwd, 1024))
+            .or_else(|| command.then(|| limited(&cwd.to_string_lossy(), 1024))),
+        path,
         edit: diff.is_some() || get("kind") == Some("edit"),
-        added: diff.is_some_and(|diff| diff["oldText"].is_null()),
-        exit_code: update["rawOutput"]["exit_code"].as_i64(),
+        added,
+        exit_code: raw_out["exit_code"]
+            .as_i64()
+            .or_else(|| raw_out["ExitCode"].as_i64()),
+        process_id,
+        result: result.result,
+        media: result.media,
+        diff: unified,
+        ..ToolDetails::default()
+    }
+}
+
+fn bound_details(details: &mut ToolDetails) {
+    let fits = |details: &ToolDetails| {
+        serde_json::to_vec(details).is_ok_and(|bytes| bytes.len() <= MAX_STEP_DETAILS_BYTES)
+    };
+    if fits(details) {
+        return;
+    }
+    details.output = details
+        .output
+        .as_deref()
+        .map(|text| bounded_prefix(text, 640).into());
+    if let Some(arguments) = details.arguments.as_object_mut() {
+        arguments.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "CommandLine" | "cwd" | "Cwd" | "path" | "Path" | "TargetFile" | "title"
+            )
+        });
+        for value in arguments.values_mut() {
+            *value = preview(value, 512);
+        }
+    }
+    if !fits(details) {
+        details.output = None;
+        details.diff = None;
+        if let Some(result) = &mut details.result {
+            result["structuredContent"] = Value::Null;
+            if let Some(content) = result["content"].as_array_mut() {
+                content.truncate(1);
+                for entry in content {
+                    if let Some(text) = entry["text"].as_str() {
+                        entry["text"] = json!(bounded_prefix(text, 384));
+                    }
+                }
+            }
+        }
+    }
+    if !fits(details) {
+        details.arguments = details
+            .arguments
+            .as_object()
+            .map(|args| {
+                Value::Object(
+                    args.iter()
+                        .map(|(key, value)| (key.clone(), preview(value, 128)))
+                        .collect(),
+                )
+            })
+            .unwrap_or(Value::Null);
+        details.cwd = details
+            .cwd
+            .as_deref()
+            .map(|cwd| bounded_prefix(cwd, 384).into());
+        details.path = details
+            .path
+            .as_deref()
+            .map(|path| bounded_prefix(path, 384).into());
+    }
+    if !fits(details) {
+        details.result = None;
+        details.arguments = Value::Null;
+    }
+    if !fits(details) {
+        details.media = None;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct McpResult {
+    result: Option<Value>,
+    media: Option<Value>,
+}
+
+pub(super) async fn take_mcp_result(
+    update: &mut Value,
+    media: Option<&ToolMediaStore>,
+) -> McpResult {
+    let output = &update["rawOutput"];
+    let parsed = output
+        .as_str()
+        .filter(|text| text.starts_with('{'))
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let nested = parsed.as_ref().unwrap_or(output);
+    let candidates = [
+        nested,
+        &nested["result"],
+        &nested["output"],
+        &nested["Output"],
+    ];
+    let result = candidates
+        .into_iter()
+        .find(|item| item["content"].is_array() || item["structuredContent"].is_object());
+    let mut blocks = Vec::new();
+    if let Some(content) = result.and_then(|result| result["content"].as_array()) {
+        blocks.extend(content.iter().filter_map(result_block).take(8));
+    }
+    if let Some(content) = update["content"].as_array() {
+        let wrapped = content
+            .iter()
+            .filter_map(|entry| result_block(&entry["content"]))
+            .take(8);
+        for entry in wrapped {
+            if blocks.len() >= 8 {
+                break;
+            }
+            if !blocks.contains(&entry) {
+                blocks.push(entry);
+            }
+        }
+    }
+    let structured = result
+        .and_then(|result| result.get("structuredContent"))
+        .filter(|value| value.is_object())
+        .map(|value| preview(value, 2048));
+    if blocks.is_empty() && structured.is_none() {
+        return McpResult::default();
+    }
+    if result.is_some() {
+        update["rawOutput"] = Value::Null;
+    }
+    let mut item = json!({
+        "type": "mcpToolCall", "server": server, "tool": tool,
+        "result": {"content": blocks, "structuredContent": structured},
+    });
+    let _ = crate::wire::tool_media::compact_tool_media(&mut item, media).await;
+    McpResult {
+        result: item.get_mut("result").map(Value::take),
+        media: item.get_mut("rcMedia").map(Value::take),
+    }
+}
+
+fn result_block(entry: &Value) -> Option<Value> {
+    match entry["type"].as_str()? {
+        "text" => {
+            Some(json!({"type": "text", "text": bounded_prefix(entry["text"].as_str()?, 2048)}))
+        }
+        "image" => Some(
+            json!({"type": "image", "mimeType": entry["mimeType"].as_str()?,
+            "data": entry["data"].as_str()?}),
+        ),
+        _ => None,
+    }
+}
+
+fn merge_result(details: &mut ToolDetails, result: Option<Value>, media: Option<Value>) {
+    if let Some(mut result) = result {
+        if let Some(existing) = &mut details.result {
+            merge_unique(&mut existing["content"], result["content"].take());
+            if !result["structuredContent"].is_null() {
+                existing["structuredContent"] = result["structuredContent"].take();
+            }
+        } else {
+            details.result = Some(result);
+        }
+    }
+    if let Some(media) = media {
+        merge_unique(details.media.get_or_insert_with(|| json!([])), media);
+    }
+}
+
+fn merge_unique(existing: &mut Value, fresh: Value) {
+    if let (Some(existing), Value::Array(fresh)) = (existing.as_array_mut(), fresh) {
+        for value in fresh {
+            if existing.len() < 8 && !existing.contains(&value) {
+                existing.push(value);
+            }
+        }
     }
 }
 
@@ -284,13 +583,11 @@ fn tool_kind(update: &Value, call_id: &str) -> StepKind {
             .filter(|value| is_label(value))
     };
     let name = label("name");
-    if name == Some(wire::WEB_SEARCH_TOOL)
-        && let Some(query) = update
-            .get("title")
-            .and_then(Value::as_str)
+    if name == Some(wire::WEB_SEARCH_TOOL) {
+        let query = update["title"]
+            .as_str()
             .map(|title| single_line(title, MAX_SEARCH_QUERY_BYTES))
-            .filter(|query| !query.is_empty())
-    {
+            .unwrap_or_default();
         return StepKind::Search {
             call_id: call_id.to_owned(),
             query,
@@ -335,7 +632,83 @@ fn single_line(text: &str, max_bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::single_line;
+    use super::super::store::TurnStatus;
+    use super::*;
+    use std::path::Path;
+
+    fn scratch_turn() -> TurnRecord {
+        TurnRecord {
+            id: "turn".into(),
+            user_item_id: "user".into(),
+            agent_item_id: "agent".into(),
+            client_id: None,
+            input: "probe".into(),
+            image_count: 0,
+            reply: String::new(),
+            status: TurnStatus::InProgress,
+            error: None,
+            started_at_ms: 0,
+            completed_at_ms: None,
+            steps: vec![],
+        }
+    }
+
+    #[test]
+    fn command_and_late_fields_merge_without_changing_the_started_item_kind() {
+        let mut turn = scratch_turn();
+        let cwd = Path::new("/workspace");
+        let mut send =
+            |update| tool_update("thread", cwd, &mut turn, &update, McpResult::default(), 1);
+        let start =
+            send(json!({"toolCallId":"command", "kind":"execute", "title":"Running shell"}));
+        let id = &start[0]["params"]["item"]["id"];
+        assert_eq!(start[0]["params"]["item"]["type"], "commandExecution");
+        send(
+            json!({"toolCallId":"command", "rawInput":{"CommandLine":"pwd", "payload":"x".repeat(9000)}}),
+        );
+        let end = send(json!({"toolCallId":"command", "name":"run_command",
+            "rawInput":{"cwd":"/alternate"}, "rawOutput":{"output":"done","exit_code":0, "ProcessId":42},
+            "status":"completed"}));
+        let item = &end[0]["params"]["item"];
+        assert_eq!(item["id"], *id);
+        assert_eq!(item["type"], "commandExecution");
+        assert_eq!(item["command"], "pwd");
+        assert_eq!(item["cwd"], "/alternate");
+        assert_eq!(item["processId"], "42");
+        assert_eq!(item["aggregatedOutput"], "done");
+
+        let start = send(json!({"toolCallId":"late", "kind":"other"}));
+        let end = send(
+            json!({"toolCallId":"late", "kind":"edit", "name":"write_to_file",
+            "rawInput":{"TargetFile":"/workspace/late.txt"}, "status":"completed"}),
+        );
+        let first = &start[0]["params"]["item"];
+        let last = &end[0]["params"]["item"];
+        assert_eq!(first["id"], last["id"]);
+        assert_eq!(last["type"], "dynamicToolCall");
+        assert_eq!(last["tool"], "write_to_file");
+        assert_eq!(last["arguments"]["TargetFile"], "/workspace/late.txt");
+    }
+
+    #[tokio::test]
+    async fn compact_mcp_media_and_structured_result_survive_record_serialization() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ToolMediaStore::new(root.path().to_owned());
+        let mut turn = scratch_turn();
+        let mut update = json!({"toolCallId":"photo", "name":format!("mcp_{NAMESPACE}_take_photo"),
+            "status":"completed", "rawOutput":{"structuredContent":{"camera":"front"},
+            "content":[{"type":"image","mimeType":"image/png","data":"AA=="}]}});
+        let mcp_result = take_mcp_result(&mut update, Some(&store), NAMESPACE, "take_photo").await;
+        let output = tool_update("thread", root.path(), &mut turn, &update, mcp_result, 1);
+        let completed = &output[1]["params"]["item"];
+        let path = completed["rcMedia"][0]["path"].as_str().unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), [0]);
+        assert_eq!(completed["result"]["structuredContent"]["camera"], "front");
+        assert_eq!(completed["result"]["content"][0]["data"], "");
+        let bytes = serde_json::to_vec(&turn).unwrap();
+        let reopened: TurnRecord = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(&wire::step_item(&reopened, 0), completed);
+    }
 
     #[test]
     fn a_search_title_becomes_one_line_within_its_byte_cap() {

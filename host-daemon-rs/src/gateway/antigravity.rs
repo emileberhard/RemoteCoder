@@ -18,12 +18,19 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 impl Gateway {
-    pub(crate) fn install_antigravity(
+    pub(crate) async fn install_antigravity(
         self: &Arc<Self>,
         settings: AntigravitySettings,
     ) -> Result<()> {
         let (events, receiver) = mpsc::channel(1024);
-        let provider = match Antigravity::start(settings, events, self.mcp_tokens().clone()) {
+        let provider = match Antigravity::start(
+            settings,
+            events,
+            self.mcp_tokens().clone(),
+            self.tool_media.clone(),
+        )
+        .await
+        {
             Ok(provider) => provider,
             Err(error) => {
                 let message = format!("{error:#}");
@@ -65,6 +72,10 @@ impl Gateway {
                 AntigravityEvent::Notification(message) => {
                     self.ingest_antigravity_notification(message).await;
                 }
+                AntigravityEvent::SessionContextUnavailable { thread_id } => self.journal.runtime(
+                    "antigravity_session_context_unavailable",
+                    json!({"threadId": thread_id, "missingCapability": "systemPrompt.append"}),
+                ),
                 AntigravityEvent::ActiveTurnsChanged => self.activity.mark_changed(),
                 AntigravityEvent::QuotaChanged => {
                     if let Some(provider) = self.antigravity() {
@@ -77,6 +88,14 @@ impl Gateway {
     }
 
     pub(super) async fn ingest_antigravity_notification(&self, mut message: Value) {
+        if message["method"] == "turn/completed"
+            && let (Some(thread), Some(turn)) = (
+                message["params"]["threadId"].as_str(),
+                message["params"]["turn"]["id"].as_str(),
+            )
+        {
+            self.device_tools.turn_ended(thread, turn);
+        }
         self.jobs.notify_provider_event(&message);
         let frame = match ClientFrame::prepare(&mut message, self.tool_media.as_ref()).await {
             Ok(frame) => frame,
@@ -132,7 +151,7 @@ impl Gateway {
                 RpcCode::Unavailable,
                 "Update RemoteCoder to open Antigravity conversations",
             )),
-            Some(provider) => antigravity_rpc(self, provider, method, &params).await,
+            Some(provider) => antigravity_rpc(self, provider, out.id, method, &params).await,
             None => match (method, self.antigravity_setup_failure.get()) {
                 (AntigravityMethod::Status | AntigravityMethod::QuotaRefresh, Some(error)) => {
                     Ok(json!({
@@ -188,6 +207,7 @@ impl Gateway {
 async fn antigravity_rpc(
     gateway: &Gateway,
     provider: &Arc<Antigravity>,
+    client_id: u64,
     method: AntigravityMethod,
     params: &Value,
 ) -> RpcResult {
@@ -225,12 +245,18 @@ async fn antigravity_rpc(
         AntigravityMethod::TurnStart => {
             let mut request = TurnRequest::from_params(params)?;
             request.session_context =
-                crate::providers::claude::session_context::REMOTE_CODER_CONTEXT.to_owned();
+                crate::providers::session_context::REMOTE_CODER_CONTEXT.to_owned();
             if let Some(links) = gateway.antigravity_session_links(&request.thread_id).await {
                 request.session_context.push_str("\n\n");
                 request.session_context.push_str(&links);
             }
-            provider.start_turn(request).await
+            provider
+                .start_turn(request, |thread, turn| {
+                    gateway
+                        .device_tools
+                        .record_turn_driver(client_id, thread, turn);
+                })
+                .await
         }
         AntigravityMethod::Rename => provider
             .rename(field("threadId"), field("name"))

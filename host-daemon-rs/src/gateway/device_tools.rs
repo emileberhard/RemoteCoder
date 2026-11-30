@@ -307,7 +307,7 @@ enum Driver {
 #[derive(Default)]
 struct State {
     connections: HashMap<u64, Connection>,
-    drivers: IndexMap<String, Driver>,
+    drivers: IndexMap<(String, Option<String>), Driver>,
     pending: HashMap<String, Pending>,
     ended_turns: IndexMap<(String, String), Instant>,
 }
@@ -414,8 +414,17 @@ impl DeviceTools {
     }
 
     pub(super) fn record_driver(&self, client_id: u64, thread: &str) {
+        self.record_input_driver(client_id, thread, None);
+    }
+
+    pub(super) fn record_turn_driver(&self, client_id: u64, thread: &str, turn: &str) {
+        self.record_input_driver(client_id, thread, Some(turn));
+    }
+
+    fn record_input_driver(&self, client_id: u64, thread: &str, turn: Option<&str>) {
         let mut state = self.state.lock().expect("device tools poisoned");
-        state.drivers.shift_remove(thread);
+        let key = (thread.to_owned(), turn.map(str::to_owned));
+        state.drivers.shift_remove(&key);
         let Some(connection) = state.connections.get(&client_id) else {
             return;
         };
@@ -432,11 +441,14 @@ impl DeviceTools {
             Some(installation) => Driver::Installation(installation),
             None => Driver::Cleared,
         };
-        state.drivers.insert(thread.to_string(), driver);
+        state.drivers.insert(key, driver);
     }
 
     pub(super) fn turn_ended(&self, thread: &str, turn: &str) {
         let mut state = self.state.lock().expect("device tools poisoned");
+        state
+            .drivers
+            .shift_remove(&(thread.into(), Some(turn.into())));
         state
             .ended_turns
             .retain(|_, ended| ended.elapsed() < DEADLINE);
@@ -519,7 +531,10 @@ impl DeviceTools {
             {
                 return ToolOutcome::error(CANCELLED);
             }
-            let installation = match state.drivers.get(thread) {
+            let driver_turn = (caller.provider
+                == crate::providers::ConversationProvider::Antigravity)
+                .then(|| turn.clone());
+            let installation = match state.drivers.get(&(thread.clone(), driver_turn)) {
                 Some(Driver::Installation(installation)) => installation.clone(),
                 Some(Driver::Cleared) => return ToolOutcome::error(NO_DRIVER),
                 None => return ToolOutcome::error(UNKNOWN_DRIVER),

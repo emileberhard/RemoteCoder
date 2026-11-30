@@ -11,7 +11,7 @@ use super::registry::{
 };
 use crate::gateway::Gateway;
 use crate::gateway::calls::RequestCall;
-use crate::providers::Provider;
+use crate::providers::ConversationProvider as Provider;
 
 /// Who is calling. The thread id comes from the gateway's own records — the
 /// per-runtime MCP token for Claude, the request params for Codex — never from
@@ -390,12 +390,25 @@ impl ToolCall {
 }
 
 /// Runs one tool and journals the attempt with its outcome.
+pub(crate) fn available_in_antigravity(name: &str) -> bool {
+    !matches!(
+        name,
+        COMPACT_CONTEXT | REQUEST_CALL | END_CALL | END_VOICE_CALL | STEER_CALL
+    )
+}
+
 pub(crate) async fn dispatch(
     gateway: &Arc<Gateway>,
     tool: &str,
     arguments: &Value,
     caller: &Caller,
 ) -> ToolOutcome {
+    if caller.provider == Provider::Antigravity && !available_in_antigravity(tool) {
+        return ToolOutcome::error(
+            "This RemoteCoder tool is unavailable for Antigravity conversations.",
+        );
+    }
+
     let started = Instant::now();
     let decoded = ToolCall::decode(tool, arguments);
     let audit = decoded

@@ -1,27 +1,45 @@
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod antigravity;
+pub(crate) mod child_env;
 pub mod claude;
 pub mod codex;
 pub(crate) mod external;
+pub(crate) mod input;
 pub(crate) mod router;
+pub(crate) mod session_context;
+mod tool_items;
 
-/// Which agent surface a call arrived on. Recorded on every journal line so a
-/// dispatch can be traced back to the thread that made it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Provider {
     Codex,
     Claude,
-    Antigravity,
 }
 
 impl Provider {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
-            Provider::Antigravity => "antigravity",
             Provider::Codex => "codex",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ConversationProvider {
+    Codex,
+    Claude,
+    Antigravity,
+}
+
+impl ConversationProvider {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
         }
     }
 }
