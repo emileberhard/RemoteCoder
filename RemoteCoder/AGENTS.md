@@ -1328,7 +1328,12 @@ entrypoint linked above.
   distinct from a routed Claude row of the same Google model, `pickerTitle`
   names it `Gemini 4 Neon · Antigravity`, and
   `AgentProvider.provider(forModelID:)` keeps a saved `antigravity/` id with
-  Antigravity before the catalog loads.
+  Antigravity before the catalog loads. `AgentProvider` owns which chat
+  actions a provider supports (`forksConversations`, `compactsOnRequest`,
+  `tracksChanges`, `regeneratesTitles`, `asksAsyncQuestions`); Antigravity
+  offers none of them, so its chats show no edit, fork, compact, changes,
+  regenerate or question reads. Rename works. Accounts reads each host's
+  `antigravity/status` (`docs/usage-status.md`).
 - **Model defaults and restoration.**
   - `NewChatDefaults` owns independent new-chat model and reasoning policies:
     last manually selected (the default) or a fixed choice in Settings.

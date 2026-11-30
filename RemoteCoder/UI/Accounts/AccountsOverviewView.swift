@@ -7,6 +7,7 @@ struct AccountsOverviewView: View {
     @State private var detailClaudeAccountID: String?
     @State private var renaming: Rename?
     @State private var nameDraft = ""
+    @State private var gemini: [GeminiHostStatus] = []
     private var names: AccountNameStore { workspace.accountDirectory.names }
     private var router: RouterAccountDirectory { workspace.accountDirectory.router }
 
@@ -78,13 +79,18 @@ struct AccountsOverviewView: View {
                     }
                 }
             }
+            if !gemini.isEmpty {
+                Section(AgentProvider.antigravity.displayName) {
+                    ForEach(gemini) { GeminiAccountRow(row: $0) }
+                }
+            }
             OrphanedAccountResetsView(redemptions: workspace.accountDirectory.resetRedemptions,
                 accountIDs: Set(workspace.accountDirectory.groups.map(\.id)),
                 onRetry: { id in Task { await workspace.accountDirectory.retryReset(groupID: id) } })
             OrphanedAccountResetsView(redemptions: router.resetRedemptions,
                 accountIDs: Set(router.accounts.map(\.id)),
                 onRetry: { id in Task { await router.retryReset(accountID: id) } })
-            if workspace.accountDirectory.groups.filter({ $0.provider == .codex }).isEmpty, router.accounts.isEmpty {
+            if workspace.accountDirectory.groups.filter({ $0.provider == .codex }).isEmpty, router.accounts.isEmpty, gemini.isEmpty {
                 Section {
                     if workspace.accountDirectory.hosts.contains(where: \.isRefreshing) {
                         ProgressView("Loading accounts…")
@@ -101,7 +107,7 @@ struct AccountsOverviewView: View {
                         Label("Some accounts couldn't be updated.", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("Refresh") { Task { await workspace.accountDirectory.refresh(interactive: true) } }
+                        Button("Refresh") { Task { await refresh() } }
                     }
                     #else
                     Label("Some accounts couldn't be updated. Pull to refresh.", systemImage: "exclamationmark.triangle")
@@ -112,8 +118,8 @@ struct AccountsOverviewView: View {
         }
         .navigationTitle("Accounts & Usage")
         .inlineNavigationTitle()
-        .refreshable { await workspace.accountDirectory.refresh(interactive: true) }
-        .task { await workspace.accountDirectory.refresh(interactive: true) }
+        .refreshable { await refresh() }
+        .task { await refresh() }
         .navigationDestination(item: $detailAccountID) { id in
             AccountUsageDetailView(workspace: workspace, accountID: id)
         }
@@ -130,6 +136,13 @@ struct AccountsOverviewView: View {
         } message: { target in
             Text("Leave empty to show \(names.defaultName(provider: target.provider, identity: target.identity)).")
         }
+    }
+
+    private func refresh() async {
+        let models = workspace.models
+        async let statuses = GeminiHostStatus.read(models)
+        await workspace.accountDirectory.refresh(interactive: true)
+        gemini = await statuses
     }
 }
 

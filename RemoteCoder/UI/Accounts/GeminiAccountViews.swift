@@ -1,0 +1,73 @@
+import SwiftUI
+
+struct GeminiHostStatus: Identifiable, Equatable {
+    enum Reading: Equatable {
+        case reported(AntigravityStatus)
+        case unreachable
+    }
+
+    let hostID: UUID
+    let hostName: String
+    let reading: Reading
+    var id: UUID { hostID }
+
+    @MainActor static func read(_ models: [ChatTargetModel]) async -> [GeminiHostStatus] {
+        await withTaskGroup(of: GeminiHostStatus?.self) { group in
+            for model in models {
+                let client = model.gatewayClient
+                let hostID = model.hostID
+                let hostName = model.hostDisplayName
+                group.addTask {
+                    let reading: Reading
+                    do {
+                        let status = try await client.antigravityStatus()
+                        guard status.enabled else { return nil }
+                        reading = .reported(status)
+                    } catch {
+                        guard await client.servesAntigravity else { return nil }
+                        reading = .unreachable
+                    }
+                    return GeminiHostStatus(hostID: hostID, hostName: hostName, reading: reading)
+                }
+            }
+            var rows: [GeminiHostStatus] = []
+            for await row in group { if let row { rows.append(row) } }
+            return rows.sorted { $0.hostName.localizedStandardCompare($1.hostName) == .orderedAscending }
+        }
+    }
+}
+
+struct GeminiAccountRow: View {
+    let row: GeminiHostStatus
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(row.hostName)
+                    .scaledFont(.subheadline.weight(.semibold))
+                if case .reported(let status) = row.reading, let plan = status.plan {
+                    Text(plan).scaledFont(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let problem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .scaledFont(.caption).foregroundStyle(.secondary)
+            }
+            Text("Quota not reported")
+                .scaledFont(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var problem: String? {
+        guard case .reported(let status) = row.reading else { return "Couldn't reach this host" }
+        switch (status.health, status.modelAvailable) {
+        case (.ready, true): return nil
+        case (.ready, false): return "Model unavailable on this account"
+        case (.unavailable, _): return status.error ?? "Unavailable"
+        case (.ready, nil), (.unknown, _): return "Not checked yet"
+        }
+    }
+}

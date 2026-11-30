@@ -50,6 +50,15 @@ Primer Octicons' `copilot-24` as packaged in Simple Icons 16.32.0 (MIT, GitHub).
 Each SVG records its source. Codex slots are classified by their reported window duration, never by
 a primary/secondary assumption.
 
+Antigravity has no ring. Accounts lists each host whose gateway reports it
+enabled through `antigravity/status`, with the Google plan tier but never the
+account. One line names an account problem: a setup failure with its reason,
+the model missing from the account, or not checked yet. A host whose read
+fails while it serves Antigravity reads as unreachable instead. "Quota not
+reported" stays constant because ACP reports no quota, and the app never
+estimates one. The read runs when Accounts opens or refreshes, with no poller.
+A chat's context use reaches the existing indicator from ACP `usage_update`.
+
 ## Provider health
 
 Each gateway reports every provider as `ready`, `fallback` (Codex turns run on

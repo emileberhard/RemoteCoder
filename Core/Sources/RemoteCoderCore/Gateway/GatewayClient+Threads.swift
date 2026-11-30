@@ -135,6 +135,11 @@ extension GatewayClient {
         )
     }
 
+    func antigravityStatus() async throws -> AntigravityStatus {
+        try await callDecodable(method: "antigravity/status", params: encodeToJSONValue(GatewayRequestParams.Empty()),
+                               timeout: timeouts.request)
+    }
+
     func readThread(threadID: String, includeTurns: Bool) async throws -> CodexAppServerV2.ThreadReadResponse {
         let params = CodexAppServerV2.ThreadReadParams(threadId: threadID, includeTurns: includeTurns)
         return try await callDecodable(
