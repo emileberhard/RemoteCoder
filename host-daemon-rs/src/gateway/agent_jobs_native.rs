@@ -5,6 +5,8 @@ use super::Gateway;
 use crate::agents::jobs::model::{
     ConversationIdentity, ExecutionBinding, ExecutionState, Provider,
 };
+use crate::rpc::RpcError;
+use crate::rpc::error::RpcCode;
 
 enum NativeInput<'a> {
     Turn(&'a str),
@@ -29,6 +31,7 @@ impl Gateway {
                 })
                 .transpose()?,
             Provider::Claude => self.claude_active_turn_id(&conversation.thread_id).await,
+            Provider::Antigravity => return Err(antigravity_native_unsupported()),
         };
         let Some(turn) = turn else { return Ok(None) };
         let binding = self
@@ -68,6 +71,7 @@ impl Gateway {
                 input,
             ),
             Provider::Codex => input.to_owned(),
+            Provider::Antigravity => return Err(antigravity_native_unsupported()),
         };
         self.native_binding(conversation, NativeInput::Input(&native_input))
             .await
@@ -127,6 +131,17 @@ impl Gateway {
         }
         Ok(None)
     }
+}
+
+fn antigravity_native_unsupported() -> anyhow::Error {
+    RpcError::new(
+        RpcCode::InvalidRequest,
+        "Antigravity conversations are reachable only through their delegated job; native adoption and input are unsupported",
+    )
+    .with_data(crate::rpc::error::RpcData::Raw(
+        serde_json::json!({"class":"unsupported","retryable":false}),
+    ))
+    .into()
 }
 
 #[cfg(test)]

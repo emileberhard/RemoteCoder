@@ -360,6 +360,7 @@ async fn settings(
             models::claude(model, effort, tier, &[])
         }
         Provider::Claude => models::claude(model, effort, tier, &model_catalog(endpoint).await?),
+        Provider::Antigravity => models::antigravity(model, effort, tier),
     }
 }
 
@@ -559,7 +560,8 @@ async fn spawn(endpoint: &Endpoint, arguments: SpawnArgs) -> Result<Value> {
     let provider = match arguments.provider_or_prompt.as_str() {
         "codex" => Provider::Codex,
         "claude" => Provider::Claude,
-        _ => bail!("Provider must be codex or claude"),
+        "antigravity" => Provider::Antigravity,
+        _ => bail!("Provider must be codex, claude or antigravity"),
     };
     let model = arguments.model.context("A fresh agent requires a model")?;
     let prompt = text(
@@ -601,6 +603,9 @@ async fn spawn(endpoint: &Endpoint, arguments: SpawnArgs) -> Result<Value> {
 }
 
 fn needs_catalog_for_continue(original: &ExecutionSettings, model_override: Option<&str>) -> bool {
+    if original.provider() == Provider::Antigravity {
+        return false;
+    }
     match model_override {
         Some(model) => original.provider() == Provider::Codex || !models::is_claude_alias(model),
         None => matches!(
@@ -631,6 +636,7 @@ fn continue_settings(
             effort.as_deref(),
             Some(if *fast { "fast" } else { "standard" }),
         ),
+        ExecutionSettings::Antigravity { effort, .. } => (effort.as_deref(), None),
     };
     let effective_effort = effort.or(current_effort);
     let effective_tier = tier.or(current_tier);
@@ -638,6 +644,7 @@ fn continue_settings(
         (_, Some(model)) => match original.provider() {
             Provider::Codex => models::codex(model, effective_effort, effective_tier, catalog)?,
             Provider::Claude => models::claude(model, effective_effort, effective_tier, catalog)?,
+            Provider::Antigravity => models::antigravity(model, effective_effort, effective_tier)?,
         },
         (ExecutionSettings::Claude { model, .. }, None)
             if !crate::providers::claude::exec::is_native_model(model) =>
@@ -683,6 +690,18 @@ fn update_settings(
                 );
                 *fast = tier == "fast";
             }
+        }
+        ExecutionSettings::Antigravity {
+            effort: selected_effort,
+            ..
+        } => {
+            if let Some(effort) = effort {
+                *selected_effort = Some(effort.to_owned());
+            }
+            ensure!(
+                tier.is_none_or(|tier| tier == "standard"),
+                "Gemini 4 Neon has no service tiers"
+            );
         }
     }
     current.validate_continuation(&selected)?;
@@ -1149,13 +1168,7 @@ fn human_listing(result: &Value) -> Result<String> {
         SpecEvidence::Expired { settings, cwd, .. } => (Some(settings), Some(cwd)),
         SpecEvidence::Unknown { .. } => (None, None),
     };
-    let model = model
-        .map(|settings| match settings {
-            ExecutionSettings::Codex { model, .. } | ExecutionSettings::Claude { model, .. } => {
-                model.as_str()
-            }
-        })
-        .unwrap_or("unknown");
+    let model = model.map_or("unknown", ExecutionSettings::model);
     let mut lines = vec![
         format!(
             "{}  {}",

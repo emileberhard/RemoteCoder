@@ -243,14 +243,17 @@ impl AgentService<'_> {
             let (title, model, settings_known) = match &view.job.spec {
                 SpecEvidence::Known { spec } => (
                     spec.display_title(),
-                    Some(settings_model(&spec.settings).to_owned()),
+                    Some(
+                        crate::agents::jobs::model::ExecutionSettings::model(&spec.settings)
+                            .to_owned(),
+                    ),
                     true,
                 ),
                 SpecEvidence::Expired {
                     title, settings, ..
                 } => (
                     title.clone(),
-                    Some(settings_model(settings).to_owned()),
+                    Some(crate::agents::jobs::model::ExecutionSettings::model(settings).to_owned()),
                     true,
                 ),
                 SpecEvidence::Unknown { .. } => (None, None, false),
@@ -279,19 +282,17 @@ impl AgentService<'_> {
                 parent_id,
                 owner_thread_id: root.to_owned(),
                 thread_id: thread.clone(),
-                provider: if view.job.job_id.as_str().starts_with("agent-codex-") {
-                    "codex"
-                } else {
-                    "claude"
-                }
-                .into(),
+                provider: view.job.job_id.provider().as_str().into(),
                 source: "runtime".into(),
                 title: title.unwrap_or_else(|| "Agent".into()),
                 model,
                 capabilities: Capabilities {
                     inspect: execution_known,
                     open_conversation: thread.is_some(),
-                    message: execution_known && thread.is_some() && state.is_running(),
+                    message: execution_known
+                        && thread.is_some()
+                        && state.is_running()
+                        && view.job.job_id.provider() != Provider::Antigravity,
                     continue_work: thread.is_some()
                         && settings_known
                         && continuation_known
@@ -420,13 +421,6 @@ impl AgentService<'_> {
             .agent_jobs_rpc(method, request)
             .await
             .map_err(|error| anyhow::anyhow!(error.message))
-    }
-}
-
-fn settings_model(settings: &crate::agents::jobs::model::ExecutionSettings) -> &str {
-    match settings {
-        crate::agents::jobs::model::ExecutionSettings::Codex { model, .. }
-        | crate::agents::jobs::model::ExecutionSettings::Claude { model, .. } => model,
     }
 }
 

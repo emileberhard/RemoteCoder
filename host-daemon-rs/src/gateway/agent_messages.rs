@@ -510,6 +510,9 @@ impl Gateway {
                 .await
                 .context(ADDRESS_GUIDANCE)?["thread"]
                 .clone(),
+            crate::agents::jobs::model::Provider::Antigravity => {
+                bail!("Antigravity conversations are reachable only through their delegated job")
+            }
         };
         let conversation = crate::agents::conversation_from_header(&header)?;
         ensure!(

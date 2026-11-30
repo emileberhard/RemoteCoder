@@ -1,8 +1,10 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
 use crate::agents::jobs::model::{CyberAccessProgram, ExecutionSettings, Provider};
 use crate::providers::claude::exec::is_native_model;
+
+const ANTIGRAVITY_PREFIX: &str = "antigravity/";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +74,7 @@ fn validate_external<'a>(
                 && selected.agent_provider.as_deref() != Some("codex"),
             "Codex catalog entries require spawn_agent codex MODEL; they cannot run through the Claude adapter"
         ),
+        Provider::Antigravity => bail!("Antigravity jobs use no external catalog entries"),
     }
     let model_provider = selected
         .model_provider
@@ -100,12 +103,43 @@ fn validate_external<'a>(
     Ok((model_provider, effort))
 }
 
+fn refuse_antigravity_id(input: &str) -> Result<()> {
+    ensure!(
+        !input.starts_with(ANTIGRAVITY_PREFIX),
+        "{input} is the native Antigravity model; use spawn_agent antigravity {} --host <member running agy>",
+        crate::providers::antigravity::NEON_MODEL
+    );
+    Ok(())
+}
+
+pub(super) fn antigravity(
+    input: &str,
+    effort: Option<&str>,
+    service_tier: Option<&str>,
+) -> Result<ExecutionSettings> {
+    let model = input.strip_prefix(ANTIGRAVITY_PREFIX).unwrap_or(input);
+    ensure!(
+        model == crate::providers::antigravity::NEON_MODEL,
+        "Antigravity jobs run only {}; {input} is not offered",
+        crate::providers::antigravity::NEON_MODEL
+    );
+    ensure!(
+        service_tier.is_none_or(|tier| tier == "standard"),
+        "Gemini 4 Neon has no service tiers"
+    );
+    Ok(ExecutionSettings::Antigravity {
+        model: model.to_owned(),
+        effort: effort.map(str::to_owned),
+    })
+}
+
 pub(super) fn codex(
     input: &str,
     effort: Option<&str>,
     service_tier: Option<&str>,
     models: &[Model],
 ) -> Result<ExecutionSettings> {
+    refuse_antigravity_id(input)?;
     let normalized = input.to_ascii_lowercase();
     let newest = |requested: &str| {
         models
@@ -196,6 +230,7 @@ pub(super) fn claude(
     service_tier: Option<&str>,
     models: &[Model],
 ) -> Result<ExecutionSettings> {
+    refuse_antigravity_id(input)?;
     if is_claude_alias(input) {
         ensure!(
             service_tier.is_none_or(|tier| matches!(tier, "standard" | "fast")),
@@ -235,6 +270,25 @@ pub(super) mod tests {
             {"id":"external/model","model":"external/model","modelProvider":"relay","agentProvider":"codex","supportedReasoningEfforts":[{"reasoningEffort":"none"}],"defaultReasoningEffort":"none"},
             {"id":"copilot/gemini-4-argon","model":"copilot/gemini-4-argon","modelProvider":"copilot","agentProvider":"claude","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}],"defaultReasoningEffort":"medium"}
         ])).unwrap()
+    }
+
+    #[test]
+    fn antigravity_runs_only_native_neon_and_codex_refuses_its_id() {
+        for input in ["gemini-4-neon", "antigravity/gemini-4-neon"] {
+            assert_eq!(
+                antigravity(input, Some("high"), None).unwrap(),
+                ExecutionSettings::Antigravity {
+                    model: "gemini-4-neon".into(),
+                    effort: Some("high".into()),
+                }
+            );
+        }
+        assert!(antigravity("gemini-4-argon", None, None).is_err());
+        assert!(antigravity("gemini-4-neon", None, Some("priority")).is_err());
+        let refused = codex("antigravity/gemini-4-neon", None, None, &catalog())
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("spawn_agent antigravity gemini-4-neon --host"));
     }
 
     #[test]

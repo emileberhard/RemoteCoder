@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 
+use super::antigravity::Attempt;
 use super::model::*;
 use super::owner::{JobOwner, now_ms};
 use super::result::{bounded_result, git_snapshot};
@@ -113,6 +114,17 @@ impl JobOwner {
                         ConversationBinding::Unknown { .. } => match spec.settings.provider() {
                             Provider::Codex => super::codex::create(&gateway, spec).await?,
                             Provider::Claude => gateway.job_new_claude_conversation()?,
+                            Provider::Antigravity => {
+                                match super::antigravity::create(&gateway, &job.job_id, spec)
+                                    .await?
+                                {
+                                    Attempt::Done(conversation) => conversation,
+                                    Attempt::Refused(reason) => {
+                                        self.refuse(&job, reason).await?;
+                                        continue;
+                                    }
+                                }
+                            }
                         },
                     };
                     store
@@ -163,6 +175,15 @@ impl JobOwner {
                     }
                     let binding = match conversation.provider {
                         Provider::Codex => super::codex::start(&gateway, &current).await,
+                        Provider::Antigravity => {
+                            match super::antigravity::start(&gateway, &current).await? {
+                                Attempt::Done(binding) => Ok(binding),
+                                Attempt::Refused(reason) => {
+                                    self.refuse(&current, reason).await?;
+                                    continue;
+                                }
+                            }
+                        }
                         Provider::Claude => {
                             gateway
                                 .job_claude()?
@@ -229,11 +250,24 @@ impl JobOwner {
                         } => {
                             anyhow::ensure!(
                                 job.execution.conversation() == Some(&target)
-                                    && retained == input_id(&job)?
-                                    && target.provider == Provider::Codex,
+                                    && retained == input_id(&job)?,
                                 "retryable input proof does not match the retained job"
                             );
-                            let binding = super::codex::start(&gateway, &job).await?;
+                            let binding = match target.provider {
+                                Provider::Codex => super::codex::start(&gateway, &job).await?,
+                                Provider::Antigravity => {
+                                    match super::antigravity::start(&gateway, &job).await? {
+                                        Attempt::Done(binding) => binding,
+                                        Attempt::Refused(reason) => {
+                                            self.refuse(&job, reason).await?;
+                                            continue;
+                                        }
+                                    }
+                                }
+                                Provider::Claude => {
+                                    bail!("retryable input proof does not match the retained job")
+                                }
+                            };
                             store
                                 .advance(
                                     id.clone(),
@@ -261,6 +295,9 @@ impl JobOwner {
                                             &self.evidence_file(&id).await?,
                                         )
                                         .await?
+                                }
+                                Provider::Antigravity => {
+                                    bail!("Antigravity jobs have no prepared dispatch")
                                 }
                             };
                             store
@@ -311,6 +348,9 @@ impl JobOwner {
                             match binding.conversation.provider {
                                 Provider::Codex => {
                                     super::codex::recover(&gateway, &recovering).await?;
+                                }
+                                Provider::Antigravity => {
+                                    bail!("Antigravity jobs are never recovered by resending input")
                                 }
                                 Provider::Claude => {
                                     gateway
@@ -366,6 +406,19 @@ impl JobOwner {
         Ok(true)
     }
 
+    async fn refuse(&self, job: &JobRecord, reason: String) -> Result<()> {
+        self.finalize(
+            job,
+            JobOutcome::Failed {
+                reason: reason.clone(),
+            },
+            ResultEvidence::Unavailable {
+                reason: format!("the provider refused the job before sending it: {reason}"),
+            },
+        )
+        .await
+    }
+
     async fn evidence_file(&self, id: &JobId) -> Result<PathBuf> {
         Ok(self
             .store()
@@ -382,6 +435,7 @@ impl JobOwner {
             .context("job has no exact provider conversation")?;
         match identity.provider {
             Provider::Codex => super::codex::inspect(gateway, job).await,
+            Provider::Antigravity => super::antigravity::inspect(gateway, job).await,
             Provider::Claude => {
                 if matches!(job.execution, ExecutionState::Dispatching { .. })
                     && let Some(previous) = job.provider_retries.last()
@@ -496,6 +550,7 @@ impl JobOwner {
         };
         match identity.provider {
             Provider::Codex => super::codex::stop(gateway, job).await,
+            Provider::Antigravity => super::antigravity::stop(gateway, job).await,
             Provider::Claude => {
                 gateway
                     .job_claude()?

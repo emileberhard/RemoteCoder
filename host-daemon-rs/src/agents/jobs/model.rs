@@ -17,6 +17,7 @@ fn is_zero(value: &u64) -> bool {
 pub(crate) enum Provider {
     Codex,
     Claude,
+    Antigravity,
 }
 
 impl Provider {
@@ -24,6 +25,7 @@ impl Provider {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
         }
     }
 }
@@ -39,6 +41,14 @@ impl JobId {
 
     pub(crate) fn initial_input_id(&self) -> String {
         crate::ids::hash_uuid("remotecoder-agent-input", &[self.as_str()])
+    }
+
+    pub(crate) fn provider(&self) -> Provider {
+        match self.0.split('-').nth(1) {
+            Some("codex") => Provider::Codex,
+            Some("antigravity") => Provider::Antigravity,
+            _ => Provider::Claude,
+        }
     }
 
     pub(crate) fn for_mutation(provider: Provider, mutation_id: &str) -> Result<Self, String> {
@@ -71,7 +81,7 @@ impl TryFrom<String> for JobId {
     fn try_from(value: String) -> Result<Self, Self::Error> {
         let mut parts = value.split('-');
         let valid = parts.next() == Some("agent")
-            && matches!(parts.next(), Some("codex" | "claude"))
+            && matches!(parts.next(), Some("codex" | "claude" | "antigravity"))
             && parts
                 .next()
                 .is_some_and(|part| part.len() == 19 && part.bytes().all(|b| b.is_ascii_digit()))
@@ -193,6 +203,10 @@ pub(crate) enum ExecutionSettings {
         effort: Option<String>,
         fast: bool,
     },
+    Antigravity {
+        model: String,
+        effort: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -206,6 +220,15 @@ impl ExecutionSettings {
         match self {
             Self::Codex { .. } => Provider::Codex,
             Self::Claude { .. } => Provider::Claude,
+            Self::Antigravity { .. } => Provider::Antigravity,
+        }
+    }
+
+    pub(crate) fn model(&self) -> &str {
+        match self {
+            Self::Codex { model, .. }
+            | Self::Claude { model, .. }
+            | Self::Antigravity { model, .. } => model,
         }
     }
 
@@ -249,6 +272,16 @@ impl ExecutionSettings {
                     "External models have no service tiers"
                 );
             }
+            (
+                Self::Antigravity {
+                    model: current_model,
+                    ..
+                },
+                Self::Antigravity { model, .. },
+            ) => ensure!(
+                current_model == model,
+                "Continue cannot change the conversation's model"
+            ),
             _ => bail!("Continue cannot change provider"),
         }
         Ok(())
@@ -700,5 +733,24 @@ mod display_title_tests {
             Some("Reviewer".into())
         );
         assert_eq!(spec(" \n ", None).display_title(), None);
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+
+    #[test]
+    fn a_job_id_names_its_provider_and_antigravity_settings_keep_their_stored_shape() {
+        for provider in [Provider::Codex, Provider::Claude, Provider::Antigravity] {
+            let id = JobId::for_mutation(provider, "fixture").unwrap();
+            assert_eq!(id.provider(), provider);
+            assert_eq!(JobId::try_from(id.as_str().to_owned()).unwrap(), id);
+        }
+        assert!(JobId::try_from("agent-gemini-0000000000000000001-00000000".to_owned()).is_err());
+        let stored = serde_json::json!({"provider": "antigravity", "model": "gemini-4-neon", "effort": "high"});
+        let settings: ExecutionSettings = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(settings.provider(), Provider::Antigravity);
+        assert_eq!(serde_json::to_value(&settings).unwrap(), stored);
     }
 }

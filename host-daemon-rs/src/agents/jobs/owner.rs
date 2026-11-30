@@ -242,10 +242,15 @@ impl JobOwner {
     async fn validate_settings(
         &self,
         settings: &ExecutionSettings,
+        prompt: &str,
         cwd: &Path,
         new: bool,
     ) -> Result<()> {
         match settings {
+            ExecutionSettings::Antigravity { model, effort } => {
+                self.gateway()?
+                    .job_validate_antigravity(prompt, model, effort.as_deref())?;
+            }
             ExecutionSettings::Codex {
                 model,
                 model_provider,
@@ -285,13 +290,14 @@ impl JobOwner {
     async fn validate_admission_settings(
         &self,
         settings: &ExecutionSettings,
+        prompt: &str,
         cwd: &Path,
         new: bool,
         id: &JobId,
         fingerprint: &str,
     ) -> Result<Option<AdmissionReceipt>> {
         let validation = self
-            .validate_settings(settings, cwd, new)
+            .validate_settings(settings, prompt, cwd, new)
             .await
             .and_then(|()| {
                 ensure!(
@@ -373,6 +379,7 @@ impl JobOwner {
         if let Some(receipt) = self
             .validate_admission_settings(
                 &request.spec.settings,
+                &request.spec.prompt,
                 &request.spec.cwd,
                 true,
                 &request.job_id,
@@ -613,6 +620,7 @@ impl JobOwner {
         if let Some(receipt) = self
             .validate_admission_settings(
                 &settings,
+                &request.prompt,
                 &cwd,
                 false,
                 &request.job_id,

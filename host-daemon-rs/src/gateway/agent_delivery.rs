@@ -21,10 +21,18 @@ impl Gateway {
                 "delivery provider home differs from the canonical owner",
             ));
         }
-        if conversation.provider == Provider::Codex {
-            return self
-                .job_deliver_codex(conversation, delivery_id, text, expected_turn)
-                .await;
+        match conversation.provider {
+            Provider::Codex => {
+                return self
+                    .job_deliver_codex(conversation, delivery_id, text, expected_turn)
+                    .await;
+            }
+            Provider::Antigravity => {
+                return Ok(serde_json::json!({"deliveryState": DeliveryState::Failed {
+                    reason: "Antigravity cannot take input while its response runs; wait for the job's result, then message it to continue".into(),
+                }}));
+            }
+            Provider::Claude => {}
         }
         let provider = self.job_claude()?;
         let message = crate::providers::claude::ParentMessage {

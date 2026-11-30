@@ -9,6 +9,10 @@ pub(crate) fn conversation_from_header(header: &Value) -> Result<ConversationIde
     let thread_id = header["id"]
         .as_str()
         .context("Conversation has no exact ID")?;
+    ensure!(
+        !crate::providers::antigravity::is_antigravity_thread_id(thread_id),
+        "Antigravity conversations have no native provider history identity"
+    );
     let provider = if thread_id.starts_with("claude_") {
         Provider::Claude
     } else {
@@ -23,9 +27,10 @@ pub(crate) fn conversation_from_header(header: &Value) -> Result<ConversationIde
         path.is_absolute(),
         "Conversation history path is not absolute"
     );
-    let directory = match provider {
-        Provider::Claude => "projects",
-        Provider::Codex => "sessions",
+    let directory = if provider == Provider::Claude {
+        "projects"
+    } else {
+        "sessions"
     };
     let home = path
         .ancestors()

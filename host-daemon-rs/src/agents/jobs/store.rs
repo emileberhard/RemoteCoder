@@ -706,16 +706,8 @@ impl Inner {
             } => (Some(cwd.clone()), title.clone(), Some(settings)),
             SpecEvidence::Unknown { .. } => (None, None, None),
         };
-        let provider = if job.job_id.as_str().starts_with("agent-codex-") {
-            Provider::Codex
-        } else {
-            Provider::Claude
-        };
-        let model = settings.map(|settings| match settings {
-            ExecutionSettings::Codex { model, .. } | ExecutionSettings::Claude { model, .. } => {
-                model.clone()
-            }
-        });
+        let provider = job.job_id.provider();
+        let model = settings.map(|settings| settings.model().to_owned());
         let conversation = self
             .agents
             .get(&job.agent_id)
@@ -1162,6 +1154,10 @@ fn validate_job(job: &JobRecord) -> Result<()> {
             ExecutionSettings::Claude { model, .. } => {
                 ensure!(!model.is_empty(), "Claude model is required")
             }
+            ExecutionSettings::Antigravity { model, .. } => ensure!(
+                model == crate::providers::antigravity::NEON_MODEL,
+                "Antigravity jobs run only Gemini 4 Neon"
+            ),
         }
         ensure!(
             job.job_id

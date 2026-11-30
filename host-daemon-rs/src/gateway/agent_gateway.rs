@@ -208,18 +208,19 @@ impl Gateway {
             .cloned())
     }
 
-    pub(super) fn agent_home_for_thread(&self, thread: &str) -> Result<PathBuf> {
-        let provider = if crate::providers::claude::is_claude_thread_id(thread) {
-            crate::providers::Provider::Claude
-        } else {
-            crate::providers::Provider::Codex
-        };
-        let home = if provider == crate::providers::Provider::Claude {
-            self.claude_settings.claude_home.clone()
-        } else {
-            self.codex_home()
+    fn agent_home(&self, provider: crate::agents::jobs::model::Provider) -> Result<PathBuf> {
+        use crate::agents::jobs::model::Provider;
+        let home = match provider {
+            Provider::Claude => self.claude_settings.claude_home.clone(),
+            Provider::Codex => self
+                .codex_home()
                 .context("Codex provider home is unavailable")?
-                .to_path_buf()
+                .to_path_buf(),
+            Provider::Antigravity => self
+                .antigravity()
+                .context("Antigravity provider home is unavailable")?
+                .home()
+                .to_path_buf(),
         };
         let home = home.canonicalize().unwrap_or(home);
         ensure!(
@@ -229,7 +230,7 @@ impl Gateway {
         Ok(home)
     }
 
-    pub(super) fn agent_conversation(
+    pub(crate) fn agent_conversation(
         &self,
         thread: &str,
     ) -> Result<crate::agents::jobs::model::ConversationIdentity> {
@@ -256,6 +257,12 @@ impl Gateway {
                 "Invalid Claude conversation identity"
             );
             Provider::Claude
+        } else if let Some(uuid) = thread.strip_prefix("antigravity_") {
+            ensure!(
+                crate::ids::is_session_uuid(uuid),
+                "Invalid Antigravity conversation identity"
+            );
+            Provider::Antigravity
         } else if crate::ids::is_session_uuid(thread) {
             Provider::Codex
         } else {
@@ -264,7 +271,7 @@ impl Gateway {
         Ok(ConversationIdentity {
             provider,
             provider_home: ProviderHome::Known {
-                path: self.agent_home_for_thread(thread)?,
+                path: self.agent_home(provider)?,
             },
             thread_id: thread.to_owned(),
         })

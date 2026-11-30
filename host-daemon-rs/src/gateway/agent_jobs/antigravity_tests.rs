@@ -1,0 +1,321 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::agents::jobs::model::*;
+use crate::providers::antigravity::tests::fake_agent;
+use crate::providers::antigravity::{Antigravity, AntigravitySettings, NEON_MODEL};
+use crate::test_support::TestGateway;
+use crate::wire::agent_jobs::{
+    Caller, ContinueIntent, ContinueParams, ContinueRecipient, StartParams, StopParams,
+};
+
+struct Host {
+    _directory: tempfile::TempDir,
+    root: PathBuf,
+    gateway: TestGateway,
+}
+
+impl Host {
+    async fn start() -> Self {
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("antigravity")).unwrap();
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        let gateway = launch(&root).await;
+        Self {
+            _directory: directory,
+            root,
+            gateway,
+        }
+    }
+
+    async fn restart(self) -> Self {
+        self.gateway.stop().await.unwrap();
+        let Self {
+            _directory, root, ..
+        } = self;
+        let gateway = launch(&root).await;
+        Self {
+            _directory,
+            root,
+            gateway,
+        }
+    }
+
+    fn provider(&self) -> std::sync::Arc<Antigravity> {
+        self.gateway.job_antigravity().unwrap()
+    }
+
+    fn spec(&self, prompt: &str) -> JobSpec {
+        JobSpec {
+            prompt: prompt.into(),
+            cwd: self.root.join("work"),
+            settings: ExecutionSettings::Antigravity {
+                model: NEON_MODEL.into(),
+                effort: None,
+            },
+            tool_scope: ToolScope::Full,
+            title: Some("Pong check".into()),
+        }
+    }
+
+    async fn start_job(&self, name: &str, prompt: &str) -> JobId {
+        let id = JobId::for_mutation(Provider::Antigravity, name).unwrap();
+        self.gateway
+            .jobs
+            .start(
+                StartParams {
+                    job_id: id.clone(),
+                    spec: self.spec(prompt),
+                    caller: Caller::Operator,
+                },
+                Origin::TopLevel,
+            )
+            .await
+            .unwrap();
+        id
+    }
+
+    async fn until(&self, id: &JobId, wanted: impl Fn(&ExecutionState) -> bool) -> JobRecord {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let job = self.gateway.jobs.read(id).await.unwrap().job;
+                if wanted(&job.execution) {
+                    return job;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("the job never reached the expected state")
+    }
+
+    async fn terminal(&self, id: &JobId) -> Terminal {
+        let job = self
+            .until(id, |execution| {
+                matches!(execution, ExecutionState::Terminal { .. })
+            })
+            .await;
+        let ExecutionState::Terminal { terminal } = job.execution else {
+            unreachable!()
+        };
+        terminal
+    }
+
+    fn acp(&self, method: &str) -> Vec<Value> {
+        std::fs::read_to_string(self.root.join("antigravity/acp.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|frame| frame["method"] == method)
+            .collect()
+    }
+
+    async fn until_prompted(&self, count: usize) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while self.acp("session/prompt").len() < count {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("Gemini never received the prompt");
+    }
+}
+
+async fn launch(root: &Path) -> TestGateway {
+    let agy = root.join("antigravity");
+    let gateway = TestGateway::with_native_runtime(root);
+    gateway
+        .install_antigravity(AntigravitySettings::for_test(
+            &fake_agent(&agy, "normal"),
+            &agy,
+        ))
+        .unwrap();
+    let provider = gateway.job_antigravity().unwrap();
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while provider.health()["status"] == "unknown" {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("Antigravity discovery did not finish");
+    gateway.jobs.start_driver().unwrap();
+    gateway
+}
+
+fn reply(terminal: &Terminal) -> &str {
+    match &terminal.result {
+        ResultEvidence::Available { result } => &result.text,
+        other => panic!("the job has no reply: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_job_runs_once_in_its_own_text_only_conversation_and_returns_the_reply() {
+    let host = Host::start().await;
+    let id = host.start_job("pong", "Reply with exactly: pong").await;
+    let terminal = host.terminal(&id).await;
+
+    assert_eq!(terminal.outcome, JobOutcome::Completed);
+    assert_eq!(reply(&terminal), "pong");
+    let binding = terminal
+        .execution
+        .clone()
+        .expect("the job kept its binding");
+    let thread = Antigravity::job_thread_id(id.as_str());
+    assert_eq!(binding.conversation.thread_id, thread);
+    assert_eq!(binding.conversation.provider, Provider::Antigravity);
+
+    let work = json!(host.root.join("work").to_str().unwrap());
+    for opened in host.acp("session/new") {
+        assert_eq!(opened["params"]["mcpServers"], json!([]));
+        assert_ne!(
+            opened["params"]["cwd"], work,
+            "a session must not run in the job's directory"
+        );
+    }
+    let prompts = host.acp("session/prompt");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(
+        prompts[0]["params"]["prompt"],
+        json!([{"type": "text", "text": "Reply with exactly: pong"}])
+    );
+
+    let again = host
+        .provider()
+        .dispatch_job(&thread, &binding.input_id, "Reply with exactly: pong", None)
+        .await
+        .unwrap_or_else(|_| panic!("a repeated dispatch must find the accepted turn"));
+    assert_eq!(again, binding.turn_id);
+    assert_eq!(
+        host.acp("session/prompt").len(),
+        1,
+        "an accepted prompt was sent twice"
+    );
+
+    host.gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_restart_mid_response_ends_the_job_interrupted_without_resending_it() {
+    let host = Host::start().await;
+    let id = host.start_job("restart", "slow").await;
+    host.until(&id, |execution| {
+        matches!(execution, ExecutionState::Running { .. })
+    })
+    .await;
+    host.until_prompted(1).await;
+
+    let host = host.restart().await;
+    let terminal = host.terminal(&id).await;
+
+    assert_eq!(
+        terminal.outcome,
+        JobOutcome::Stopped {
+            effects: EffectEvidence::MayHaveRun
+        }
+    );
+    let ResultEvidence::Unavailable { reason } = &terminal.result else {
+        panic!("an interrupted job reported a result");
+    };
+    assert!(reason.contains("RemoteCoder stopped while this response was running"));
+    assert!(reason.contains("never sends an accepted prompt again"));
+    assert_eq!(host.acp("session/prompt").len(), 1);
+    host.gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn stop_cancels_the_jobs_response_and_continue_resumes_the_same_session() {
+    let host = Host::start().await;
+    let id = host.start_job("stop", "slow").await;
+    let running = host
+        .until(&id, |execution| {
+            matches!(execution, ExecutionState::Running { .. })
+        })
+        .await;
+    host.until_prompted(1).await;
+    host.gateway
+        .jobs
+        .stop(StopParams {
+            job_id: id.clone(),
+            mutation_id: "stop-1".into(),
+        })
+        .await
+        .unwrap();
+    let terminal = host.terminal(&id).await;
+    assert!(matches!(
+        terminal.outcome,
+        JobOutcome::Stopped {
+            effects: EffectEvidence::MayHaveRun
+        }
+    ));
+    assert_eq!(host.acp("session/cancel").len(), 1);
+
+    let next = JobId::for_mutation(Provider::Antigravity, "continue").unwrap();
+    host.gateway
+        .jobs
+        .continue_job(
+            ContinueParams {
+                job_id: next.clone(),
+                agent_id: running.agent_id.clone(),
+                prompt: "Reply with exactly: pong".into(),
+                settings: None,
+                expected_previous_job_id: Some(id.clone()),
+                intent: ContinueIntent::Explicit,
+                recipient: ContinueRecipient::Current,
+                caller: Caller::Operator,
+            },
+            Origin::TopLevel,
+        )
+        .await
+        .unwrap();
+    let continued = host.terminal(&next).await;
+    assert_eq!(continued.outcome, JobOutcome::Completed);
+    assert_eq!(reply(&continued), "pong");
+    assert_eq!(
+        continued.execution.unwrap().conversation.thread_id,
+        Antigravity::job_thread_id(id.as_str()),
+        "Continue moved to another conversation"
+    );
+    assert_eq!(host.acp("session/prompt").len(), 2);
+    let resumed = host.acp("session/resume");
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0]["params"]["sessionId"], "fake-session");
+    host.gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_host_without_agy_refuses_the_job_before_storing_it() {
+    let directory = tempfile::tempdir_in("/tmp").unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let gateway = TestGateway::with_native_runtime(&root);
+    let id = JobId::for_mutation(Provider::Antigravity, "absent").unwrap();
+    let error = gateway
+        .jobs
+        .start(
+            StartParams {
+                job_id: id.clone(),
+                spec: JobSpec {
+                    prompt: "Reply with exactly: pong".into(),
+                    cwd: root.clone(),
+                    settings: ExecutionSettings::Antigravity {
+                        model: NEON_MODEL.into(),
+                        effort: None,
+                    },
+                    tool_scope: ToolScope::Full,
+                    title: None,
+                },
+                caller: Caller::Operator,
+            },
+            Origin::TopLevel,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("--host"),
+        "the refusal must name the remote-owner route: {error:#}"
+    );
+    assert!(gateway.jobs.store().await.unwrap().read(id).await.is_err());
+}

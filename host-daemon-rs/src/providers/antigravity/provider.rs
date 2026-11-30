@@ -24,6 +24,10 @@ use crate::rpc::RpcError;
 use crate::rpc::error::{ErrorKind, RpcCode, RpcData};
 use crate::wire::gateway::ConversationSettingsUpdate;
 
+mod jobs;
+
+pub(crate) use jobs::{JobRefusal, JobTurn};
+
 const MAX_ACTIVE_TURNS: usize = 8;
 const INITIALIZE_LIMIT: Duration = Duration::from_secs(30);
 const SESSION_LIMIT: Duration = Duration::from_secs(60);
@@ -81,20 +85,7 @@ impl TurnRequest {
             }
         }
         let text = texts.join("\n");
-        if text.trim().is_empty() {
-            return Err(invalid("input text is required"));
-        }
-        if text.trim_start().starts_with('/') {
-            return Err(invalid(
-                "Antigravity messages can't start with /; RemoteCoder sends Gemini plain messages only",
-            ));
-        }
-        if text.len() > MAX_PROMPT_BYTES {
-            return Err(RpcError::new(
-                RpcCode::Capacity,
-                "Antigravity messages are limited to 256 KiB",
-            ));
-        }
+        validate_text(&text)?;
         Ok(Self {
             thread_id: thread_id.to_owned(),
             text,
@@ -102,6 +93,37 @@ impl TurnRequest {
             model: string_param(params, "model"),
             effort: string_param(params, "effort"),
         })
+    }
+}
+
+pub(crate) fn validate_text(text: &str) -> Result<(), RpcError> {
+    if text.trim().is_empty() {
+        return Err(invalid("input text is required"));
+    }
+    if text.trim_start().starts_with('/') {
+        return Err(invalid(
+            "Antigravity messages can't start with /; RemoteCoder sends Gemini plain messages only",
+        ));
+    }
+    if text.len() > MAX_PROMPT_BYTES {
+        return Err(RpcError::new(
+            RpcCode::Capacity,
+            "Antigravity messages are limited to 256 KiB",
+        ));
+    }
+    Ok(())
+}
+
+enum Refusal {
+    Retry(RpcError),
+    Final(RpcError),
+}
+
+impl Refusal {
+    fn into_error(self) -> RpcError {
+        match self {
+            Self::Retry(error) | Self::Final(error) => error,
+        }
     }
 }
 
@@ -572,28 +594,39 @@ impl Antigravity {
         self: &Arc<Self>,
         request: TurnRequest,
     ) -> Result<Value, RpcError> {
-        self.refuse_when_closing()?;
+        let turn = self
+            .begin_turn(request)
+            .await
+            .map_err(Refusal::into_error)?;
+        Ok(
+            json!({"turn": {"id": turn.id, "items": [], "itemsView": "full", "status": "inProgress"}}),
+        )
+    }
+
+    async fn begin_turn(self: &Arc<Self>, request: TurnRequest) -> Result<TurnRecord, Refusal> {
+        self.refuse_when_closing().map_err(Refusal::Retry)?;
         if let Some(model) = &request.model {
-            self.validate_model(model)?;
+            self.validate_model(model).map_err(Refusal::Final)?;
         }
         let effort = request
             .effort
             .as_deref()
             .map(|effort| self.validate_effort(effort))
-            .transpose()?;
+            .transpose()
+            .map_err(Refusal::Final)?;
         {
             let mut active = self.active.lock().expect("Antigravity turns poisoned");
             if active.contains_key(&request.thread_id) {
-                return Err(RpcError::new(
+                return Err(Refusal::Retry(RpcError::new(
                     RpcCode::Conflict,
                     "Wait for this conversation's running response",
-                ));
+                )));
             }
             if active.len() >= MAX_ACTIVE_TURNS {
-                return Err(RpcError::new(
+                return Err(Refusal::Retry(RpcError::new(
                     RpcCode::Capacity,
                     format!("At most {MAX_ACTIVE_TURNS} Antigravity responses may run at once"),
-                ));
+                )));
             }
             active.insert(request.thread_id.clone(), Slot::Starting);
         }
@@ -605,7 +638,10 @@ impl Antigravity {
                     .lock()
                     .expect("Antigravity turns poisoned")
                     .remove(&request.thread_id);
-                return Err(error);
+                return Err(match error.code {
+                    RpcCode::Internal => Refusal::Retry(error),
+                    _ => Refusal::Final(error),
+                });
             }
         };
         let stop = CancellationToken::new();
@@ -658,9 +694,7 @@ impl Antigravity {
             let outcome = provider.drive(&context).await;
             provider.finish(&context, outcome).await;
         });
-        Ok(
-            json!({"turn": {"id": turn.id, "items": [], "itemsView": "full", "status": "inProgress"}}),
-        )
+        Ok(turn)
     }
 
     async fn prepare_turn(

@@ -291,7 +291,9 @@ mod tests {
                     },
                     thread_id: "0e1a0399-0e3d-5aa4-ace7-0ed28835d55f".into(),
                 },
-                Provider::Claude => gateway.job_new_claude_conversation().unwrap(),
+                Provider::Claude | Provider::Antigravity => {
+                    gateway.job_new_claude_conversation().unwrap()
+                }
             };
             let parent = gateway.job_new_claude_conversation().unwrap();
             let agent = gateway

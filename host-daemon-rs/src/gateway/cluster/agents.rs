@@ -181,10 +181,7 @@ fn job_model(job: &crate::agents::jobs::model::JobRecord) -> Option<&str> {
         crate::agents::jobs::model::SpecEvidence::Expired { settings, .. } => settings,
         _ => return None,
     };
-    Some(match settings {
-        crate::agents::jobs::model::ExecutionSettings::Codex { model, .. }
-        | crate::agents::jobs::model::ExecutionSettings::Claude { model, .. } => model,
-    })
+    Some(settings.model())
 }
 fn job_state(job: &crate::agents::jobs::model::JobRecord) -> crate::agents::State {
     match &job.execution {

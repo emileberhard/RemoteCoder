@@ -63,7 +63,10 @@ impl Gateway {
             OwnedRoute::NativeCompaction => {
                 self.codex_compact_start(client_id, object, params).await
             }
-            OwnedRoute::Agents => self.cluster_agents_rpc(method, params).await,
+            OwnedRoute::Agents => self
+                .cluster_agents_rpc(method, params)
+                .await
+                .map(|page| withhold_antigravity_conversations(page, out.antigravity)),
             OwnedRoute::Cluster => self.cluster_rpc(&out.grant, method, params).await,
             OwnedRoute::PeerLiveActivity => {
                 self.peer_live_activity_rpc(client_id, &out.grant, params)
@@ -2151,5 +2154,48 @@ for line in sys.stdin:
         let response = response.expect("header waited for lifecycle lock").unwrap();
         assert_eq!(response["thread"]["preview"], "Header fixture");
         assert_eq!(response["thread"]["model"], Value::Null);
+    }
+}
+
+fn withhold_antigravity_conversations(mut page: Value, client_opted_in: bool) -> Value {
+    if client_opted_in {
+        return page;
+    }
+    for agent in page
+        .get_mut("agents")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if agent["threadId"]
+            .as_str()
+            .is_some_and(crate::providers::antigravity::is_antigravity_thread_id)
+        {
+            agent["capabilities"]["openConversation"] = Value::Bool(false);
+        }
+    }
+    page
+}
+
+#[cfg(test)]
+mod antigravity_projection_tests {
+    use serde_json::json;
+
+    #[test]
+    fn apps_without_antigravity_cannot_open_its_job_conversations() {
+        let page = json!({"agents": [
+            {"threadId": "antigravity_7f1c3b8e-0c5e-4b7a-9d55-2f4b0c8a1e21", "capabilities": {"openConversation": true, "stop": true}},
+            {"threadId": "claude_7f1c3b8e-0c5e-4b7a-9d55-2f4b0c8a1e21", "capabilities": {"openConversation": true}},
+        ], "nextCursor": null});
+        let legacy = super::withhold_antigravity_conversations(page.clone(), false);
+        assert_eq!(
+            legacy["agents"][0]["capabilities"],
+            json!({"openConversation": false, "stop": true})
+        );
+        assert_eq!(legacy["agents"][1], page["agents"][1]);
+        assert_eq!(
+            super::withhold_antigravity_conversations(page.clone(), true),
+            page
+        );
     }
 }

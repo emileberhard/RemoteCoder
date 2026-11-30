@@ -1,0 +1,256 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use super::super::store::{MAX_CWD_BYTES, MAX_TITLE_BYTES, ThreadRecord, TurnStatus};
+use super::super::{NEON_MODEL, THREAD_PREFIX, bounded_prefix, valid_thread_id};
+use super::{Antigravity, Refusal, TurnRequest, validate_text};
+use crate::rpc::RpcError;
+use crate::rpc::error::RpcCode;
+
+pub(crate) enum JobRefusal {
+    Retry(String),
+    Final(String),
+}
+
+impl From<Refusal> for JobRefusal {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Retry(error) => Self::Retry(error.message),
+            Refusal::Final(error) => Self::Final(error.message),
+        }
+    }
+}
+
+fn classify(error: RpcError) -> JobRefusal {
+    match error.code {
+        RpcCode::Internal | RpcCode::Unavailable => JobRefusal::Retry(error.message),
+        _ => JobRefusal::Final(error.message),
+    }
+}
+
+pub(crate) enum JobTurn {
+    Absent,
+    Running {
+        turn_id: String,
+    },
+    Completed {
+        turn_id: String,
+        reply: String,
+    },
+    Failed {
+        turn_id: String,
+        reason: String,
+    },
+    Interrupted {
+        turn_id: String,
+        reason: Option<String>,
+    },
+}
+
+impl Antigravity {
+    pub(crate) fn home(&self) -> &Path {
+        &self.settings.state_dir
+    }
+
+    pub(crate) fn job_thread_id(job_id: &str) -> String {
+        format!(
+            "{THREAD_PREFIX}{}",
+            crate::ids::hash_uuid("remotecoder-antigravity-job-thread", &[job_id])
+        )
+    }
+
+    pub(crate) fn validate_job(
+        &self,
+        prompt: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<(), RpcError> {
+        self.refuse_when_closing()?;
+        self.validate_model(model)?;
+        if let Some(effort) = effort {
+            self.validate_effort(effort)?;
+        }
+        validate_text(prompt)
+    }
+
+    pub(crate) async fn open_job_thread(
+        &self,
+        thread_id: &str,
+        cwd: &Path,
+        title: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), JobRefusal> {
+        self.refuse_when_closing().map_err(classify)?;
+        if !valid_thread_id(thread_id) {
+            return Err(JobRefusal::Final(format!(
+                "{thread_id} is not an Antigravity conversation identity"
+            )));
+        }
+        if self.store.contains(thread_id) {
+            return Ok(());
+        }
+        let cwd = cwd
+            .to_str()
+            .filter(|cwd| cwd.len() <= MAX_CWD_BYTES)
+            .ok_or_else(|| {
+                JobRefusal::Final("the job's working directory is not a short UTF-8 path".into())
+            })?
+            .to_owned();
+        let effort = match effort {
+            Some(effort) => self.validate_effort(effort).map_err(classify)?,
+            None => self.default_effort(),
+        };
+        let running = self
+            .active
+            .lock()
+            .expect("Antigravity turns poisoned")
+            .len();
+        self.store
+            .admit_thread(running)
+            .map_err(|message| JobRefusal::Final(message.to_owned()))?;
+        let mut record = ThreadRecord::new(
+            thread_id.to_owned(),
+            NEON_MODEL.to_owned(),
+            effort,
+            cwd,
+            crate::time::unix_millis().div_euclid(1000),
+        );
+        if let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) {
+            record.title = Some(bounded_prefix(title, MAX_TITLE_BYTES).to_owned());
+            record.renamed = true;
+        }
+        self.persist(record).await.map_err(classify)?;
+        Ok(())
+    }
+
+    pub(crate) async fn dispatch_job(
+        self: &Arc<Self>,
+        thread_id: &str,
+        input_id: &str,
+        prompt: &str,
+        effort: Option<&str>,
+    ) -> Result<String, JobRefusal> {
+        match self
+            .inspect_job(thread_id, input_id)
+            .await
+            .map_err(classify)?
+        {
+            JobTurn::Absent => {}
+            JobTurn::Running { turn_id }
+            | JobTurn::Completed { turn_id, .. }
+            | JobTurn::Failed { turn_id, .. }
+            | JobTurn::Interrupted { turn_id, .. } => return Ok(turn_id),
+        }
+        validate_text(prompt).map_err(|error| JobRefusal::Final(error.message))?;
+        let request = TurnRequest {
+            thread_id: thread_id.to_owned(),
+            text: prompt.to_owned(),
+            client_id: Some(input_id.to_owned()),
+            model: Some(NEON_MODEL.to_owned()),
+            effort: effort.map(str::to_owned),
+        };
+        Ok(self.begin_turn(request).await?.id)
+    }
+
+    pub(crate) async fn inspect_job(
+        &self,
+        thread_id: &str,
+        input_id: &str,
+    ) -> Result<JobTurn, RpcError> {
+        let record = self.snapshot(thread_id).await?;
+        let Some(turn) = record
+            .turns
+            .iter()
+            .find(|turn| turn.client_id.as_deref() == Some(input_id))
+        else {
+            return Ok(JobTurn::Absent);
+        };
+        let turn_id = turn.id.clone();
+        Ok(match turn.status {
+            TurnStatus::InProgress => JobTurn::Running { turn_id },
+            TurnStatus::Completed => JobTurn::Completed {
+                turn_id,
+                reply: turn.reply.clone(),
+            },
+            TurnStatus::Failed => JobTurn::Failed {
+                turn_id,
+                reason: turn
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Gemini's response failed".to_owned()),
+            },
+            TurnStatus::Interrupted => JobTurn::Interrupted {
+                turn_id,
+                reason: turn.error.clone(),
+            },
+        })
+    }
+
+    pub(crate) async fn stop_job(&self, thread_id: &str, input_id: &str) -> Result<(), RpcError> {
+        let JobTurn::Running { turn_id } = self.inspect_job(thread_id, input_id).await? else {
+            return Ok(());
+        };
+        if let Err(error) = self.interrupt(thread_id, &turn_id).await
+            && matches!(
+                self.inspect_job(thread_id, input_id).await?,
+                JobTurn::Running { .. }
+            )
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::providers::antigravity::AntigravitySettings;
+    use crate::providers::antigravity::tests::fake_agent;
+
+    #[tokio::test]
+    async fn a_full_store_refuses_job_conversations_and_prompts_for_good() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (events, _receiver) = tokio::sync::mpsc::channel(1024);
+        let provider = Antigravity::start(
+            AntigravitySettings::for_test(&fake_agent(&root, "normal"), &root),
+            events,
+        )
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while provider.health()["status"] == "unknown" {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("discovery did not finish");
+        let first = Antigravity::job_thread_id("agent-antigravity-first");
+        let second = Antigravity::job_thread_id("agent-antigravity-second");
+        assert!(
+            provider
+                .open_job_thread(&first, &root, None, None)
+                .await
+                .is_ok()
+        );
+
+        provider.store.fill_for_test(0, 1 << 30);
+        assert!(matches!(
+            provider.dispatch_job(&first, "input-1", "pong", None).await,
+            Err(JobRefusal::Final(_))
+        ));
+        assert!(matches!(
+            provider.open_job_thread(&second, &root, None, None).await,
+            Err(JobRefusal::Final(_))
+        ));
+        assert!(matches!(
+            provider.inspect_job(&first, "input-1").await,
+            Ok(JobTurn::Absent)
+        ));
+        let log = std::fs::read_to_string(root.join("acp.log")).unwrap_or_default();
+        assert!(!log.contains("session/prompt"));
+        provider.shutdown().await;
+    }
+}

@@ -71,6 +71,7 @@ impl Gateway {
     }
 
     async fn ingest_antigravity_notification(&self, mut message: Value) {
+        self.jobs.notify_provider_event(&message);
         let frame = match ClientFrame::prepare(&mut message, self.tool_media.as_ref()).await {
             Ok(frame) => frame,
             Err(error) => {

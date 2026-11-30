@@ -59,10 +59,46 @@ impl Gateway {
         Ok(())
     }
 
+    pub(crate) fn job_antigravity(
+        &self,
+    ) -> Result<std::sync::Arc<crate::providers::antigravity::Antigravity>, RpcError> {
+        if let Some(provider) = self.antigravity() {
+            return Ok(std::sync::Arc::clone(provider));
+        }
+        Err(match self.antigravity_setup_failure.get() {
+            Some(error) => RpcError::new(
+                RpcCode::Unavailable,
+                format!("Antigravity is unavailable on this host: {error}"),
+            ),
+            None => RpcError::new(
+                RpcCode::InvalidRequest,
+                "this gateway has no Antigravity provider; start the job with --host on the member whose gateway runs Google's agy",
+            )
+            .with_data(crate::rpc::error::RpcData::Raw(
+                json!({"class":"unsupported","retryable":false}),
+            )),
+        })
+    }
+
+    pub(crate) fn job_validate_antigravity(
+        &self,
+        prompt: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<(), RpcError> {
+        self.job_antigravity()?
+            .validate_job(prompt, model, effort)
+            .map_err(|error| match error.code {
+                RpcCode::Unavailable => error,
+                _ => error.with_data(crate::rpc::error::RpcData::Raw(json!({"class":"usage"}))),
+            })
+    }
+
     pub(crate) async fn job_provider_ready(&self, provider: Provider) -> bool {
         match provider {
             Provider::Codex => self.codex_ready().await,
             Provider::Claude => self.claude_agent().is_some(),
+            Provider::Antigravity => self.antigravity().is_some(),
         }
     }
 
@@ -70,6 +106,7 @@ impl Gateway {
         match provider {
             Provider::Codex => Ok(!self.codex_recovery_pending().await),
             Provider::Claude => self.claude_recovery_complete().await,
+            Provider::Antigravity => Ok(true),
         }
     }
 
@@ -546,3 +583,6 @@ mod tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "agent_jobs/linux_tests.rs"]
 mod linux_tests;
+
+#[cfg(test)]
+mod antigravity_tests;
