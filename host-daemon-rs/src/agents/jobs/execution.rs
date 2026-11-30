@@ -177,7 +177,7 @@ impl JobOwner {
                     let binding = match conversation.provider {
                         Provider::Codex => super::codex::start(&gateway, &current).await,
                         Provider::Antigravity => {
-                            match super::antigravity::start(&gateway, &store, &current).await? {
+                            match super::antigravity::start(&gateway, store, &current).await? {
                                 Some(Attempt::Done(binding)) => Ok(binding),
                                 Some(Attempt::Refused(reason)) => {
                                     self.refuse(&current, reason).await?;
@@ -258,7 +258,7 @@ impl JobOwner {
                             let binding = match target.provider {
                                 Provider::Codex => super::codex::start(&gateway, &job).await?,
                                 Provider::Antigravity => {
-                                    match super::antigravity::start(&gateway, &store, &job).await? {
+                                    match super::antigravity::start(&gateway, store, &job).await? {
                                         Some(Attempt::Done(binding)) => binding,
                                         Some(Attempt::Refused(reason)) => {
                                             self.refuse(&job, reason).await?;

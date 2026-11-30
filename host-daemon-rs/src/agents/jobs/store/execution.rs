@@ -32,6 +32,16 @@ impl ExecutionGates {
     pub(super) async fn mutation(&self, id: &JobId) -> Result<OwnedRwLockWriteGuard<()>> {
         Ok(self.gate(id).await?.write_owned().await)
     }
+
+    pub(super) async fn antigravity_stop(
+        &self,
+        id: &JobId,
+    ) -> Result<Option<OwnedRwLockWriteGuard<()>>> {
+        if id.provider() != Provider::Antigravity {
+            return Ok(None);
+        }
+        self.mutation(id).await.map(Some)
+    }
 }
 
 impl JobStore {

@@ -136,7 +136,14 @@ saves the turn with the job's input id as its `client_id` before it sends the
 prompt, so that saved turn is the acceptance ledger. Inspection finds the turn
 by input id; a dispatching job without one was never sent and dispatches again,
 and every other state comes from the saved turn's status. An interrupted turn
-ends the job stopped with may-have-run effects and is never replayed. The
+ends the job stopped with may-have-run effects and is never replayed. A finished
+turn found before the job saved Running still settles with that exact turn. The
+final Stop check and the turn reservation run under the job's execution read
+grant, released before inference; local Stop and peer cancellation of an
+Antigravity job take its write grant. Stop therefore either lands first and no
+prompt is sent, or waits until the turn is saved and then interrupts it. `agent
+items` reads an Antigravity job through its owner's `agent/jobs/items`, which
+pages only the job's proven conversation in that owner's provider home. The
 provider's refusals are typed: temporary pressure retries on the driver's
 backoff, while a full store or conversation, a storage failure, invalid input
 or an unavailable model finalizes the job failed before anything was sent. Antigravity jobs
@@ -217,7 +224,8 @@ Running-job delivery holds a `JobStore` execution read grant from exact-current-
 validation through native custody admission. Execution transitions and successor
 admission take that job's write grant, so an old delivery cannot cross into a
 new invocation. Stop records and signals independently; it never waits for a model
-turn or acquires the admission write grant. The owned message admission task
+turn. Only an Antigravity job's Stop takes the write grant, which orders it against
+that job's input reservation. The owned message admission task
 retains its per-ID claim and shutdown read guard after caller cancellation until
 provider custody settles and its sender receipt is updated. Only admission is
 fenced; queued turn execution remains owned by the native receiver.
@@ -366,8 +374,8 @@ A job record with `antigravity` settings or an `agent-antigravity-` id requires
 a gateway that knows the provider; an older gateway refuses to open that store.
 A remote Antigravity job writes its spec into the originating host's store too,
 so both hosts become one-way at the first such job. Only an upgraded launcher
-can name the provider, and it forwards an Antigravity start or settings change
-only to a peer whose `cluster/hello` advertises `agent.jobs.antigravity.v1`,
+can name the provider, and it forwards an Antigravity start or Continue, judged by
+the job's own provider, only to a peer whose `cluster/hello` advertises `agent.jobs.antigravity.v1`,
 refusing it as `unsupported` otherwise. Roll forward once a host has stored an
 Antigravity job. As with retries, never restore an older store snapshot over
 later jobs.

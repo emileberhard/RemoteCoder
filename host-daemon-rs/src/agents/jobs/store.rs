@@ -518,7 +518,7 @@ impl JobStore {
         mutation_id: String,
         at_ms: i64,
     ) -> Result<JobRecord> {
-        let execution = self.executions.mutation(&id).await?;
+        let execution = self.executions.antigravity_stop(&id).await?;
         self.access(move |inner| {
             let _execution = execution;
             ensure!(

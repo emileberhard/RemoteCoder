@@ -328,7 +328,7 @@ impl JobStore {
     }
 
     pub(crate) async fn cancel_remote(&self, fence: CancelFence) -> Result<Option<JobRecord>> {
-        let execution = self.executions.mutation(&fence.job_id).await?;
+        let execution = self.executions.antigravity_stop(&fence.job_id).await?;
         self.access(move |inner| {
             let _execution = execution;
             let key = fence_key(&fence.membership, &fence.job_id);

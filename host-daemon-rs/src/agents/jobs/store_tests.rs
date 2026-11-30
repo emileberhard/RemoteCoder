@@ -1311,10 +1311,24 @@ async fn cluster_job_suffix_range_preserves_ambiguity_after_reload() {
 async fn stop_waits_for_a_dispatch_reservation_and_then_fences_dispatch() {
     let directory = tempfile::tempdir().unwrap();
     let store = std::sync::Arc::new(open_store(directory.path().into()).await.unwrap());
-    let original = job(44);
+    let gemini = ConversationIdentity {
+        provider: Provider::Antigravity,
+        ..conversation()
+    };
+    let mut original = job(44);
+    original.job_id =
+        JobId::try_from("agent-antigravity-1793127141860775000-0000002c".to_owned()).unwrap();
+    original.agent_id = original.job_id.as_str().into();
+    let SpecEvidence::Known { spec } = &mut original.spec else {
+        unreachable!()
+    };
+    spec.settings = ExecutionSettings::Antigravity {
+        model: "gemini-4-neon".into(),
+        effort: None,
+    };
     store.admit(original.clone()).await.unwrap();
     let bound = store
-        .bind(original.job_id.clone(), 0, conversation(), 101)
+        .bind(original.job_id.clone(), 0, gemini.clone(), 101)
         .await
         .unwrap();
     let dispatching = store
@@ -1322,7 +1336,7 @@ async fn stop_waits_for_a_dispatch_reservation_and_then_fences_dispatch() {
             bound.job_id.clone(),
             bound.revision,
             ExecutionState::Dispatching {
-                conversation: conversation(),
+                conversation: gemini,
                 input_id: bound.current_input_id(),
             },
             102,
@@ -1379,4 +1393,20 @@ async fn stop_waits_for_a_dispatch_reservation_and_then_fences_dispatch() {
                 .is_none()
         );
     }
+
+    let codex = job(45);
+    store.admit(codex.clone()).await.unwrap();
+    let _delivery = store
+        .dispatch_admission(codex.job_id.clone(), 0)
+        .await
+        .unwrap()
+        .unwrap();
+    let stopped = tokio::time::timeout(
+        held,
+        store.request_stop(codex.job_id, "codex-stop-stays-independent".into(), 105),
+    )
+    .await
+    .expect("a Codex Stop never waits for an execution grant")
+    .unwrap();
+    assert!(matches!(stopped.stop, StopState::Requested { .. }));
 }
