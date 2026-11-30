@@ -36,13 +36,13 @@ struct GatewayLivenessTests {
             try await client.connectIfNeeded()
             let connection = try #require(await client.connectionIdentity)
             let disconnections = await client.disconnections
-            var notifications = await client.notifications().makeAsyncIterator()
+            let notifications = await client.notifications()
             let frame = CodexAppServerV2.JSONRPC.Message.notification(.init(method: "test/large-frame",
                 params: .string(String(repeating: "x", count: 256 * 1024))))
             try await peer.send(.notification(.init(method: "connection/largeFrame",
                 params: .object(["bytes": .number(Double(try JSONEncoder().encode(frame).count))]))))
             try await peer.send(frame)
-            let received = try #require(await notifications.next())
+            let received = try #require(await notifications.first { $0.method != "daemon/ready" })
             #expect(received.method == "test/large-frame")
             #expect(received.params?.stringValue?.utf8.count == 256 * 1024)
             #expect(await client.connectionIdentity == connection)

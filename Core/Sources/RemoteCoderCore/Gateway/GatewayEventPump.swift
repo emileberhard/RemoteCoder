@@ -331,6 +331,7 @@ final class GatewayEventPump {
     ) async {
         let logger = AppLogger(category: "GatewayNotificationPump")
         var keptConnection = false
+        var adoptedReady: GatewayWireReceipt?
         while Task.isCancelled == false {
             await conversations.revokeStreamingPrefixes()
             let disconnections = await gateway.disconnections
@@ -364,6 +365,10 @@ final class GatewayEventPump {
             for await note in stream {
                 if Task.isCancelled { break }
                 if case .daemonReady(let ready) = note.server {
+                    if let receipt = note.receipt {
+                        guard receipt != adoptedReady else { continue }
+                        adoptedReady = receipt
+                    }
                     await conversations.adoptNotificationEpoch(ready.epoch)
                     cursor.adoptConnection(epoch: ready.epoch, deliveredThrough: ready.sequence)
                     await target.value?.apply(.providerHealth(ready.providerHealth), replay: false, generation: generation)

@@ -247,6 +247,28 @@ struct GatewayEventPumpTests {
         #expect(await socket.acceptedConnections == 1)
     }
 
+    @Test func aGapRestartOnTheSameConnectionDoesNotApplyItsReadyAgain() async throws {
+        try await withRecordingPump(timeouts: GatewayClient.Timeouts()) { _, socket, sink in
+            let warning = #"{"method":"gateway/warning","params":{"kind":"contextCompaction","message":"m"}}"#
+            sink.holdsWarnings = true
+            try await socket.sendFrame(warning)
+            #expect(await waitUntil { sink.isHoldingWarning })
+            for sequence in 1...600 {
+                try await socket.sendFrame(#"{"method":"item/completed","rcSequence":\#(sequence),"params":{"threadId":"t","turnId":"u"}}"#)
+            }
+            #expect(await waitUntil(timeout: .seconds(10)) { sink.gaps > 0 })
+            sink.releaseWarnings()
+            #expect(await waitUntil(timeout: .seconds(10)) {
+                await socket.recordedRequests.contains { $0.method == "daemon/replayNotifications" }
+            })
+            try await socket.sendFrame(warning)
+            #expect(await waitUntil { sink.warnings == 2 })
+            #expect(sink.healths.count == 1)
+            #expect(!sink.links.contains(.reconnecting))
+            #expect(await socket.acceptedConnections == 1)
+        }
+    }
+
     @Test func aPlannedRestartReadsAsRestartingUntilTheGatewayAdmitsTheClientAgain() async throws {
         try await withRecordingPump(timeouts: GatewayClient.Timeouts()) { _, socket, sink in
             #expect(sink.connectivity.last == .connected(.configured))
@@ -371,6 +393,11 @@ private final class LinkRecordingSink: GatewayEventSink {
     private(set) var connectivity: [GatewayConnectivity] = []
     private(set) var replayedEvents = 0
     private(set) var healths: [ProviderHealth?] = []
+    private(set) var warnings = 0
+    private(set) var gaps = 0
+    var holdsWarnings = false
+    private var heldWarning: CheckedContinuation<Void, Never>?
+    var isHoldingWarning: Bool { heldWarning != nil }
     private let changes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
     func waitForConnectionStart() async {
@@ -396,12 +423,21 @@ private final class LinkRecordingSink: GatewayEventSink {
     func apply(gatewayEvent event: RoutedGatewayEvent, replay: Bool) async {
         if replay { replayedEvents += 1 }
         if case .providerHealth(let health) = event, !replay { healths.append(health) }
+        if case .warning = event {
+            warnings += 1
+            if holdsWarnings { await withCheckedContinuation { heldWarning = $0 } }
+        }
         changes.continuation.yield(())
+    }
+    func releaseWarnings() {
+        holdsWarnings = false
+        heldWarning?.resume()
+        heldWarning = nil
     }
     func gatewayThreadClosed(_ threadID: String, receipt: GatewayWireReceipt?) {}
     func gatewayQuestionsChanged(_ change: ServerNotification.QuestionsChanged) {}
     func defersReplay(_ event: RoutedGatewayEvent) -> Bool { false }
-    func reconcile(gap: ReplayProgress.Gap) async {}
+    func reconcile(gap: ReplayProgress.Gap) async { gaps += 1 }
 }
 
 @MainActor

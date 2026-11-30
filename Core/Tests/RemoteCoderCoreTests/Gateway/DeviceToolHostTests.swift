@@ -1173,6 +1173,10 @@ actor DeviceToolSocketFixture {
         try await send(message, on: connection)
     }
 
+    func sendFrame(_ text: String) async throws {
+        try await send(Data(text.utf8), on: try #require(connections.last))
+    }
+
     func advertiseCancellation(_ supported: Bool) { cancelRequestCapability = supported }
 
     func advertiseProviders(_ providers: JSONValue?) { self.providers = providers }
@@ -1229,7 +1233,10 @@ actor DeviceToolSocketFixture {
     }
 
     private func send(_ message: CodexAppServerV2.JSONRPC.Message, on connection: NWConnection) async throws {
-        let data = try JSONEncoder().encode(message)
+        try await send(try JSONEncoder().encode(message), on: connection)
+    }
+
+    private func send(_ data: Data, on connection: NWConnection) async throws {
         let context = NWConnection.ContentContext(identifier: "jsonrpc", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { error in
