@@ -2,7 +2,7 @@ import SwiftUI
 
 struct GeminiHostStatus: Identifiable, Equatable {
     enum Reading: Equatable {
-        case reported(AntigravityStatus)
+        case reported
         case unreachable
         case unreadable
     }
@@ -22,9 +22,9 @@ struct GeminiHostStatus: Identifiable, Equatable {
                 group.addTask {
                     let reading: Reading
                     do {
-                        let status = try await client.antigravityStatus()
+                        let status = try await model.refreshAntigravityQuota()
                         guard status.enabled else { return nil }
-                        reading = .reported(status)
+                        reading = .reported
                     } catch GatewayClient.ClientError.serverError(_, let code?) where code == -32601 || code == -32600 {
                         return nil
                     } catch {
@@ -53,13 +53,14 @@ struct GeminiHostStatus: Identifiable, Equatable {
 
 struct GeminiAccountRow: View {
     let row: GeminiHostStatus
+    let status: AntigravityStatus?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(row.hostName)
                     .scaledFont(.subheadline.weight(.semibold))
-                if case .reported(let status) = row.reading, let plan = status.plan {
+                if let plan = status?.plan {
                     Text(plan).scaledFont(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -67,8 +68,17 @@ struct GeminiAccountRow: View {
                 Label(problem, systemImage: "exclamationmark.triangle")
                     .scaledFont(.caption).foregroundStyle(.secondary)
             }
-            Text("Quota not reported")
-                .scaledFont(.caption).foregroundStyle(.secondary)
+            if let status, let quota = status.quota {
+                if let error = quota.error {
+                    Text(error).scaledFont(.caption).foregroundStyle(.secondary)
+                } else if quota.windows == nil, problem == nil {
+                    Text("Not checked yet").scaledFont(.caption).foregroundStyle(.secondary)
+                }
+                GeminiUsageRows(status: status)
+            } else {
+                Text("Quota not reported")
+                    .scaledFont(.caption).foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget, alignment: .leading)
@@ -76,17 +86,42 @@ struct GeminiAccountRow: View {
     }
 
     private var problem: String? {
-        let status: AntigravityStatus
         switch row.reading {
-        case .reported(let reported): status = reported
+        case .reported: break
         case .unreachable: return "Couldn't reach this host"
         case .unreadable: return "Couldn't read this host's status"
         }
+        guard let status else { return "Couldn't reach this host" }
         switch (status.health, status.modelAvailable) {
         case (.ready, true): return nil
         case (.ready, false): return "Model unavailable on this account"
         case (.unavailable, _): return status.error ?? "Unavailable"
         case (.ready, nil), (.unknown, _): return "Not checked yet"
+        }
+    }
+}
+
+struct GeminiUsageRows: View {
+    let status: AntigravityStatus
+
+    var body: some View {
+        GeminiQuotaTimeline(status: status) { rows in
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(rows.sorted { $0.kind.rawValue < $1.kind.rawValue }) {
+                    UsageLimitRowView(row: $0)
+                }
+            }
+        }
+    }
+}
+
+struct GeminiQuotaTimeline<Content: View>: View {
+    let status: AntigravityStatus
+    @ViewBuilder let content: (_ rows: [CodexUsageLimitRow]) -> Content
+
+    var body: some View {
+        TimelineView(.explicit(status.resetDates + [.distantFuture])) { context in
+            content(status.usageRows(now: max(context.date, .now)))
         }
     }
 }

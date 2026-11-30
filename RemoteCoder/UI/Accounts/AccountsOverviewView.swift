@@ -82,7 +82,7 @@ struct AccountsOverviewView: View {
             }
             if !gemini.isEmpty {
                 Section(AgentProvider.antigravity.displayName) {
-                    ForEach(gemini) { GeminiAccountRow(row: $0) }
+                    ForEach(gemini) { GeminiAccountRow(row: $0, status: workspace.model(for: $0.hostID)?.antigravityStatus) }
                 }
             }
             OrphanedAccountResetsView(redemptions: workspace.accountDirectory.resetRedemptions,

@@ -56,6 +56,7 @@ struct UsageRingsControl: View {
         HStack(spacing: 0) {
             ClaudeUsageRingButton(workspace: workspace, diameter: 36)
             UsageRingButton(workspace: workspace, diameter: 36)
+            GeminiUsageRingButton(workspace: workspace, diameter: 36)
         }
             .appGlass(in: .capsule, interactive: true)
     }
@@ -86,6 +87,76 @@ struct UsageRingButton: View {
         ) { onShowAllAccounts in
             UsageDetailsView(workspace: workspace, onShowAllAccounts: onShowAllAccounts)
         }
+    }
+}
+
+struct GeminiUsageRingButton: View {
+    var workspace: ChatWorkspaceModel
+    let diameter: CGFloat
+
+    private var host: ChatTargetModel? {
+        workspace.models
+            .filter { $0.antigravityStatus?.enabled == true && $0.antigravityStatus?.quota != nil }
+            .max { ($0.antigravityStatus?.quota?.observedAt ?? 0) < ($1.antigravityStatus?.quota?.observedAt ?? 0) }
+    }
+
+    var body: some View {
+        if let host, let status = host.antigravityStatus {
+            GeminiQuotaTimeline(status: status) { rows in
+                UsageRingButtonShell(
+                    workspace: workspace,
+                    mark: .provider(.antigravity),
+                    rows: rows,
+                    status: status.providerStatus,
+                    diameter: diameter,
+                    tooltip: "Show Gemini usage",
+                    accessibilityLabel: "Gemini usage, \(status.plan ?? host.hostDisplayName)",
+                    accessibilityIdentifier: "usage-gemini",
+                    refreshTrigger: .showingUsage,
+                    refresh: { _ = try? await host.refreshAntigravityQuota() }
+                ) { onShowAllAccounts in
+                    GeminiUsageDetailsView(host: host, onShowAllAccounts: onShowAllAccounts)
+                }
+            }
+        }
+    }
+}
+
+struct GeminiUsageDetailsView: View {
+    var host: ChatTargetModel
+    let onShowAllAccounts: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button(action: onShowAllAccounts) {
+                Label(["Gemini", host.antigravityStatus?.plan].compactMap { $0 }.joined(separator: " · "), systemImage: "person.2")
+                    .scaledFont(.headline)
+            }
+            .buttonStyle(.plain)
+            if let reason = host.antigravityStatus?.providerStatus?.reason {
+                ProviderWarningLabel(text: reason).scaledFont(.footnote)
+            }
+            if let status = host.antigravityStatus, let quota = status.quota {
+                if let notice = quota.error ?? (quota.windows == nil ? "Not checked yet" : nil) {
+                    Text(notice)
+                        .scaledFont(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                GeminiUsageRows(status: status)
+            }
+        }
+        .padding([.horizontal, .bottom], 16)
+        .padding(.top, 6)
+        .frame(idealWidth: dynamicTypeSize.isAccessibilitySize ? nil : 280,
+               maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 280)
+    }
+}
+
+extension AntigravityStatus {
+    var providerStatus: ProviderStatus? {
+        health == .unavailable ? .unavailable(reason: error ?? "Unavailable") : nil
     }
 }
 

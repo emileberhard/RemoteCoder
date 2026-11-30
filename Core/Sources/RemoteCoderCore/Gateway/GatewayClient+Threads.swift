@@ -135,7 +135,16 @@ extension GatewayClient {
         )
     }
 
-    func antigravityStatus() async throws -> AntigravityStatus {
+    func refreshAntigravityQuota() async throws -> AntigravityStatus {
+        do {
+            return try await callDecodable(method: "antigravity/quota/refresh",
+                                           params: encodeToJSONValue(GatewayRequestParams.Empty()), timeout: timeouts.request)
+        } catch ClientError.serverError(_, let code?) where code == -32600 || code == -32601 {
+            return try await antigravityStatus()
+        }
+    }
+
+    private func antigravityStatus() async throws -> AntigravityStatus {
         try await callDecodable(method: "antigravity/status", params: encodeToJSONValue(GatewayRequestParams.Empty()),
                                timeout: timeouts.request)
     }

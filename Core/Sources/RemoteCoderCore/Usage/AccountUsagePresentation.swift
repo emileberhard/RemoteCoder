@@ -17,14 +17,7 @@ extension ProviderAccountSnapshot {
 
     var usageRows: [CodexUsageLimitRow] {
         let now = Date.now
-        return windows.map { window in
-            let kind = window.kind
-            return CodexUsageLimitRow(id: window.id, title: window.title,
-                usedPercent: 100 - window.remainingPercent, kind: kind,
-                isStale: stale || state != .ready,
-                resetText: window.resetText(now: now, calendar: .autoupdatingCurrent),
-                runOutWarning: kind == .fiveHour ? observedDate.flatMap { UsageRunOutWarning(window: window, observedAt: $0, now: now) } : nil)
-        }
+        return windows.map { $0.usageRow(id: $0.id, isStale: stale || state != .ready, warningObservedAt: observedDate, now: now) }
     }
 }
 
@@ -39,6 +32,18 @@ extension AccountUsageWindow {
     }
 
     var title: String { kind == .other ? label : kind.label }
+
+    func settled(at now: Date) -> AccountUsageWindow {
+        guard let resetsAt, resetsAt <= now.timeIntervalSince1970 else { return self }
+        return AccountUsageWindow(id: id, label: label, durationMinutes: durationMinutes, usedPercent: 0,
+                                  resetsAt: nil, model: model, observedAt: observedAt)
+    }
+
+    func usageRow(id: String, isStale: Bool, warningObservedAt: Date?, now: Date) -> CodexUsageLimitRow {
+        CodexUsageLimitRow(id: id, title: title, usedPercent: 100 - remainingPercent, kind: kind, isStale: isStale,
+            resetText: resetText(now: now, calendar: .autoupdatingCurrent),
+            runOutWarning: kind == .fiveHour ? warningObservedAt.flatMap { UsageRunOutWarning(window: self, observedAt: $0, now: now) } : nil)
+    }
 
     func resetText(now: Date, calendar: Calendar) -> String? {
         guard let resetDate else { return nil }

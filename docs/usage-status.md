@@ -50,18 +50,38 @@ Primer Octicons' `copilot-24` as packaged in Simple Icons 16.32.0 (MIT, GitHub).
 Each SVG records its source. Codex slots are classified by their reported window duration, never by
 a primary/secondary assumption.
 
-Antigravity has no ring. Accounts lists each host whose gateway reports it
-enabled through `antigravity/status`, with the Google plan tier but never the
-account. One line names an account problem: a setup failure with its reason,
-the model missing from the account, or not checked yet. A host that serves
-Antigravity, or one Accounts already showed, keeps its row until its gateway
-reports Antigravity disabled or rejects `antigravity/status` as unsupported. A
-failed read shows as unreachable when no answer arrived and as unreadable when
-the gateway answered with an error or a malformed status. Only the latest
-refresh publishes. "Quota not
-reported" stays constant because ACP reports no quota, and the app never
-estimates one. The read runs when Accounts opens or refreshes, with no poller.
-A chat's context use reaches the existing indicator from ACP `usage_update`.
+Gemini 4 Neon's weekly and 5-hour quota come from the gateway that runs
+Antigravity (`host-daemon-rs/AGENTS.md`, *Antigravity provider*, Quota). Its
+status object carries `quota: {windows, error}`: absent from a gateway that
+predates quota, `windows: null` until the first read, and the last good
+windows kept beside the error of a failed read. Each host's latest status
+lives on `ChatTargetModel.antigravityStatus`, fed by the `daemon/ready`
+snapshot, `antigravity/status/changed` pushes and refresh replies, cleared on
+disconnect, and never replaced by a reply older than the held reading. The
+Gemini ring follows Claude and Codex in the drawer header on iPhone and Mac.
+It shows the connected host with the newest reading and is hidden while no
+connected host reports a quota. A failed read dims the ring and rows, since
+for Gemini stale means the last read failed rather than that the value is
+old. `GeminiQuotaTimeline` re-renders the ring and rows at each reset date,
+ending its explicit schedule with `.distantFuture` so it always has a future
+entry, and `AccountUsageWindow.settled(at:)` then shows that window
+full. `ChatTargetModel.refreshAntigravityQuota()` has exactly three callers:
+opening or refreshing Accounts, tapping the Gemini ring and its Refresh usage
+item. Connecting, foregrounding and `AccountDirectory`'s account loop never
+request a read. Against a gateway without `antigravity/quota/refresh`, the
+call falls back to `antigravity/status` (`docs/compatibility-register.md`).
+
+Accounts lists each host whose gateway reports Antigravity enabled, with the
+Google plan tier but never the account, and that host's quota rows, the
+failed read's reason, "Not checked yet" before the first read, or "Quota not
+reported" for a gateway without quota. One line names an account problem: a
+setup failure with its reason, the model missing from the account, or not
+checked yet. A host that serves Antigravity, or one Accounts already showed,
+keeps its row until its gateway reports Antigravity disabled or rejects the
+status read as unsupported. A failed read shows as unreachable when no answer
+arrived and as unreadable when the gateway answered with an error or a
+malformed status. Only the latest refresh publishes. A chat's context use
+reaches the existing indicator from ACP `usage_update`.
 
 ## Provider health
 

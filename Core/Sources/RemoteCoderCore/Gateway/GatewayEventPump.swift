@@ -367,6 +367,9 @@ final class GatewayEventPump {
                     await conversations.adoptNotificationEpoch(ready.epoch)
                     cursor.adoptConnection(epoch: ready.epoch, deliveredThrough: ready.sequence)
                     await target.value?.apply(.providerHealth(ready.providerHealth), replay: false, generation: generation)
+                    if let status = ready.antigravityStatus {
+                        await target.value?.apply(.antigravityStatus(status), replay: false, generation: generation)
+                    }
                     continue
                 }
                 let isControl = switch note.server {

@@ -58,6 +58,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     private(set) var metadataStatus = SessionMetadataStatus()
     var gatewayWarning: GatewayWarning?
     private(set) var providerHealth: ProviderHealth?
+    private(set) var antigravityStatus: AntigravityStatus?
     private(set) var isResolvingMetadata = false
 
     @ObservationIgnored let voiceHistoryStore: RealtimeVoiceHistoryStore
@@ -1471,6 +1472,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         else {
             markActivityUnavailable()
             adoptProviderHealth(nil)
+            antigravityStatus = nil
             onLiveActivityHint?()
             if link == .disconnected {
                 recoverDispatchedTurnsAfterConnectionLoss()
@@ -1485,6 +1487,18 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         guard health != providerHealth else { return }
         providerHealth = health
         for screen in screens { screen.providerHealthChanged() }
+    }
+
+    func refreshAntigravityQuota() async throws -> AntigravityStatus {
+        let status = try await gateway.refreshAntigravityQuota()
+        adoptAntigravityStatus(status)
+        return status
+    }
+
+    private func adoptAntigravityStatus(_ status: AntigravityStatus) {
+        guard status != antigravityStatus else { return }
+        if let held = antigravityStatus?.quota?.observedAt, let incoming = status.quota?.observedAt, incoming < held { return }
+        antigravityStatus = status
     }
 
     func gatewayConnectivityChanged(_ connectivity: GatewayConnectivity) async {
@@ -1606,6 +1620,9 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         case .providerHealth(let health):
             guard !replay else { return }
             adoptProviderHealth(health)
+        case .antigravityStatus(let status):
+            guard !replay else { return }
+            adoptAntigravityStatus(status)
         case .settings(let notification, _):
             await metadataService.observeSettings(notification, observedAt: .now)
             guard !isRetired else { return }

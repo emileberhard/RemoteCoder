@@ -16,6 +16,7 @@ enum RoutedGatewayEvent: Sendable {
     case queueChanged(threadID: String)
     case warning(GatewayWarning)
     case providerHealth(ProviderHealth?)
+    case antigravityStatus(AntigravityStatus)
     case activity(CodexGatewayDaemon.ActiveTurnsResponse)
     case fleetLiveActivity
 
@@ -34,7 +35,7 @@ enum RoutedGatewayEvent: Sendable {
         case .tokenUsage(_, let sequence), .historyInvalidated(_, _, let sequence),
              .archive(_, _, let sequence), .settings(_, let sequence), .threadChanged(_, let sequence): sequence
         case .turnEvent(let event): event.sequence
-        case .threadName, .queueChanged, .marks, .favorites, .visualState, .preferences, .warning, .providerHealth, .activity, .fleetLiveActivity: nil
+        case .threadName, .queueChanged, .marks, .favorites, .visualState, .preferences, .warning, .providerHealth, .antigravityStatus, .activity, .fleetLiveActivity: nil
         }
     }
 }
@@ -110,6 +111,8 @@ enum GatewayNotificationRouting {
             return .warning(warning)
         case .providerHealthChanged(let health):
             return .providerHealth(health)
+        case .antigravityStatusChanged(let status):
+            return .antigravityStatus(status)
         case .activeTurnsChanged(let snapshot):
             return .activity(snapshot)
         case .fleetLiveActivityChanged:

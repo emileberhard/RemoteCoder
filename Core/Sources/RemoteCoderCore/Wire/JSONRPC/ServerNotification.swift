@@ -48,6 +48,7 @@ enum ServerNotification: Sendable {
         let cancelRequest: Bool
         let antigravity: Bool
         let providerHealth: ProviderHealth?
+        let antigravityStatus: AntigravityStatus?
     }
 
     struct CallChanged: Decodable, Sendable, Equatable {
@@ -90,6 +91,7 @@ enum ServerNotification: Sendable {
     case callChanged(CallChanged)
     case gatewayWarning(GatewayWarning)
     case providerHealthChanged(ProviderHealth)
+    case antigravityStatusChanged(AntigravityStatus)
     case activeTurnsChanged(CodexGatewayDaemon.ActiveTurnsResponse)
     case fleetLiveActivityChanged
     case transportError(TransportError)
@@ -108,7 +110,7 @@ extension ServerNotification {
         case .turnPlanUpdated(let text), .turnDiffUpdated(let text): text.address
         case .threadTokenUsageUpdated(let usage): TurnAddress(threadID: usage.threadId, turnID: usage.turnId)
         case .threadStarted, .threadStatusChanged, .threadSettingsUpdated, .threadNameUpdated, .threadHistoryInvalidated, .threadArchived, .threadClosed,
-             .threadQueueChanged, .conversationMarksChanged, .directoryFavoritesChanged, .visualStateChanged, .preferencesChanged, .questionsChanged, .daemonReady, .callChanged, .gatewayWarning, .providerHealthChanged, .activeTurnsChanged, .fleetLiveActivityChanged, .transportError, .unknown,
+             .threadQueueChanged, .conversationMarksChanged, .directoryFavoritesChanged, .visualStateChanged, .preferencesChanged, .questionsChanged, .daemonReady, .callChanged, .gatewayWarning, .providerHealthChanged, .antigravityStatusChanged, .activeTurnsChanged, .fleetLiveActivityChanged, .transportError, .unknown,
              .malformed: nil
         }
     }
@@ -190,6 +192,7 @@ extension ServerNotification {
         let notificationSequence: UInt64
         let capabilities: Capabilities?
         let providers: ProviderHealth?
+        let antigravity: AntigravityStatus?
         struct Capabilities: Decodable {
             let cancelRequest: Bool?
             let antigravity: Bool?
@@ -240,6 +243,8 @@ extension ServerNotification {
             return .gatewayWarning(try params(GatewayWarning.self, in: frame))
         case "gateway/providerHealth":
             return .providerHealthChanged(try params(ProviderHealthPayload.self, in: frame).providers)
+        case "antigravity/status/changed":
+            return .antigravityStatusChanged(try params(AntigravityStatus.self, in: frame))
         case "daemon/activeTurns/changed":
             return .activeTurnsChanged(try params(CodexGatewayDaemon.ActiveTurnsResponse.self, in: frame))
         case "daemon/liveActivity/fleet/changed":
@@ -282,7 +287,8 @@ extension ServerNotification {
             let payload = try params(ReadyPayload.self, in: frame)
             return .daemonReady(DaemonReady(epoch: payload.notificationEpoch, sequence: payload.notificationSequence,
                 cancelRequest: payload.capabilities?.cancelRequest == true,
-                antigravity: payload.capabilities?.antigravity == true, providerHealth: payload.providers))
+                antigravity: payload.capabilities?.antigravity == true, providerHealth: payload.providers,
+                antigravityStatus: payload.antigravity))
         case "calls/changed":
             return .callChanged(try params(CallChanged.self, in: frame))
         case "daemon/transportError":

@@ -215,14 +215,9 @@ struct ClaudeRouterAccount: Codable, Equatable, Sendable, Identifiable {
     }
 
     func usageRow(for window: AccountUsageWindow, now: Date) -> CodexUsageLimitRow {
-        let kind = window.kind
-        return CodexUsageLimitRow(id: "claude-\(id)-\(window.id)", title: window.title,
-            usedPercent: 100 - window.remainingPercent, kind: kind,
+        window.usageRow(id: "claude-\(id)-\(window.id)",
             isStale: isUsageStale(observedAt: window.observedAt ?? observedAt, now: now),
-            resetText: window.resetText(now: now, calendar: .autoupdatingCurrent),
-            runOutWarning: kind == .fiveHour ? observedAt.flatMap {
-                UsageRunOutWarning(window: window, observedAt: Date(timeIntervalSince1970: $0), now: now)
-            } : nil)
+            warningObservedAt: observedAt.map(Date.init(timeIntervalSince1970:)), now: now)
     }
 
     private func isUsageStale(observedAt: Double?, now: Date) -> Bool {

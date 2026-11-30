@@ -1332,8 +1332,8 @@ entrypoint linked above.
   actions a provider supports (`forksConversations`, `compactsOnRequest`,
   `tracksChanges`, `regeneratesTitles`, `asksAsyncQuestions`); Antigravity
   offers none of them, so its chats show no edit, fork, compact, changes,
-  regenerate or question reads. Rename works. Accounts reads each host's
-  `antigravity/status` (`docs/usage-status.md`).
+  regenerate or question reads. Rename works. `ChatTargetModel` holds each
+  host's Antigravity status and quota (`docs/usage-status.md`).
 - **Model defaults and restoration.**
   - `NewChatDefaults` owns independent new-chat model and reasoning policies:
     last manually selected (the default) or a fixed choice in Settings.
@@ -1646,9 +1646,12 @@ entrypoint linked above.
   the usage capsule and New Conversation (Done while selecting). Selection
   replaces the bottom status area with a Mark as Read and Settle bar, which
   offers Unsettle when every selected row is settled.
-- Claude and Codex usage rings in `UI/Accounts/UsageDetailsView.swift` share a
-  glass capsule. Each shows its selected subscription's logo and remaining
-  weekly allowance; the inner 5-hour arc appears only while on pace to run out.
+- Claude, Codex and Gemini usage rings in `UI/Accounts/UsageDetailsView.swift`
+  share a glass capsule and `UsageRingButtonShell`. Each shows its selected
+  subscription's logo and remaining weekly allowance; the inner 5-hour arc
+  appears only while on pace to run out. The Gemini ring is hidden while no
+  connected host reports a quota, and only it and Accounts request a Gemini
+  quota read.
   - When a router is configured, Claude subscriptions come from llm-router, deduplicated by router account ID
     across hosts. The newest successful router list is authoritative wholesale.
     Within a refresh, a gateway that reports route options takes precedence over

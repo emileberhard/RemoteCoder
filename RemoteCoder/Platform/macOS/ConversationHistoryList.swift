@@ -329,6 +329,8 @@ struct ConversationHistoryList: View {
                     .help("Show Claude usage")
                 UsageRingButton(workspace: workspace, diameter: 20)
                     .help("Show Codex usage")
+                GeminiUsageRingButton(workspace: workspace, diameter: 20)
+                    .help("Show Gemini usage")
                 Spacer(minLength: 0)
                 viewOptions
             }

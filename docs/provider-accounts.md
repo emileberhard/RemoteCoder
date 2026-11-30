@@ -337,6 +337,9 @@ and sends one mutation; the router's reported route, not the echoed preference,
 confirms a Copilot choice. A lost response triggers an immediate read;
 confirmation clears the error, while a failed read or unchanged choice leaves
 the failure visible.
+Gemini quota is per host and never passes through `AccountDirectory`: each
+`ChatTargetModel` holds its host's Antigravity status, and only Accounts and
+the Gemini ring request a read (`docs/usage-status.md`).
 Unknown windows remain unknown. Failed Codex hosts retain clearly stale data.
 When a verified account's quota read fails, the account stays ready, the router
 or app-server error is logged, and the last observation of that same identity
