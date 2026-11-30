@@ -139,10 +139,10 @@ struct AccountsOverviewView: View {
     }
 
     private func refresh() async {
-        let models = workspace.models
-        async let statuses = GeminiHostStatus.read(models)
-        await workspace.accountDirectory.refresh(interactive: true)
-        gemini = await statuses
+        let directory = workspace.accountDirectory
+        async let accounts: Void = directory.refresh(interactive: true)
+        gemini = await GeminiHostStatus.read(workspace.models, known: Set(gemini.map(\.hostID)))
+        await accounts
     }
 }
 

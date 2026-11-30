@@ -11,20 +11,24 @@ struct GeminiHostStatus: Identifiable, Equatable {
     let reading: Reading
     var id: UUID { hostID }
 
-    @MainActor static func read(_ models: [ChatTargetModel]) async -> [GeminiHostStatus] {
+    @MainActor static func read(_ models: [ChatTargetModel], known: Set<UUID>) async -> [GeminiHostStatus] {
         await withTaskGroup(of: GeminiHostStatus?.self) { group in
             for model in models {
                 let client = model.gatewayClient
                 let hostID = model.hostID
                 let hostName = model.hostDisplayName
+                let wasShown = known.contains(hostID)
                 group.addTask {
                     let reading: Reading
                     do {
                         let status = try await client.antigravityStatus()
                         guard status.enabled else { return nil }
                         reading = .reported(status)
+                    } catch GatewayClient.ClientError.serverError {
+                        return nil
                     } catch {
-                        guard await client.servesAntigravity else { return nil }
+                        let serves = await client.servesAntigravity
+                        guard wasShown || serves else { return nil }
                         reading = .unreachable
                     }
                     return GeminiHostStatus(hostID: hostID, hostName: hostName, reading: reading)
