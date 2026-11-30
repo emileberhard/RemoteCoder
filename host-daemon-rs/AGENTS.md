@@ -2134,7 +2134,9 @@ carries a pinned `agy`; other hosts leave the variable unset.
   conversation marks, so no marks delta, `marks/read` entry or
   `thread/name/updated` reaches a legacy socket. The provider saves the name
   with `renamed` set; every later save keeps a manual name, and Gemini's
-  `session_info_update` titles stop applying. `conversation/title/regenerate` stays refused: it needs a side
+  `session_info_update` titles stop applying. Manual and Gemini titles save
+  and publish under one provider title lock, so a Gemini title saved before
+  a manual name is never published after it. `conversation/title/regenerate` stays refused: it needs a side
   question in the conversation's own context, which ACP cannot ask without
   adding a turn.
 - **Direct text only.** `TurnRequest` forwards the user's typed text and

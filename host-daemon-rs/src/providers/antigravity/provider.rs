@@ -174,6 +174,7 @@ pub(crate) struct Antigravity {
     store: Arc<Store>,
     active: Mutex<HashMap<String, Slot>>,
     catalog: Mutex<Catalog>,
+    titles: tokio::sync::Mutex<()>,
     events: mpsc::Sender<AntigravityEvent>,
     closing: CancellationToken,
     tasks: TaskTracker,
@@ -200,6 +201,7 @@ impl Antigravity {
             store,
             active: Mutex::default(),
             catalog: Mutex::default(),
+            titles: tokio::sync::Mutex::default(),
             events,
             closing: CancellationToken::new(),
             tasks: TaskTracker::new(),
@@ -373,6 +375,7 @@ impl Antigravity {
         if title.is_empty() {
             return Err(invalid("thread name must not be empty"));
         }
+        let _titles = self.titles.lock().await;
         let store = Arc::clone(&self.store);
         let (id, stored) = (thread_id.to_owned(), title.clone());
         tokio::task::spawn_blocking(move || store.rename(&id, &stored))
@@ -997,6 +1000,7 @@ impl Antigravity {
                 else {
                     return;
                 };
+                let _titles = self.titles.lock().await;
                 let snapshot = {
                     let mut record = context.record.lock().expect("Antigravity record poisoned");
                     if record.renamed {

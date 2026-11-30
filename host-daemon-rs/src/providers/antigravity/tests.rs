@@ -114,6 +114,13 @@ def prompt(request):
         update("searchToolCall", toolCallId="call_running")
         cancelled.wait(10)
         result(request, frames["promptResponseCancelled"]["result"]); return
+    if text == "titles":
+        for index in range(200):
+            if cancelled.is_set():
+                result(request, frames["promptResponseCancelled"]["result"]); return
+            update("sessionInfoUpdate", title="Auto %d" % index)
+            time.sleep(0.002)
+        result(request, frames["promptResponseEndTurn"]["result"]); return
     if text == "big_thought":
         for index in range(70):
             update("agentThoughtChunk", content={"type": "text", "text": "y" * 1024})
@@ -1107,6 +1114,40 @@ async fn thoughts_and_steps_stay_within_their_caps_and_live_matches_saved() {
         .collect();
     assert!(reply.starts_with("0 1 ") && reply.ends_with("199 "));
     assert_eq!(read_items(&harness, &second).await, live);
+}
+
+#[tokio::test]
+async fn a_manual_name_overlapping_gemini_titles_is_the_last_name_published() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    harness.turn(&thread, "titles").await;
+    let mut events = Vec::new();
+    while !events
+        .iter()
+        .any(|event: &Value| event["method"] == "thread/name/updated")
+    {
+        let event = tokio::time::timeout(Duration::from_secs(20), harness.events.recv())
+            .await
+            .expect("no Gemini title arrived")
+            .expect("event channel closed");
+        if let AntigravityEvent::Notification(message) = event {
+            events.push(message);
+        }
+    }
+    harness.provider.rename(&thread, "Mine").await.unwrap();
+    events.extend(harness.until_completed().await);
+    let names: Vec<&str> = events
+        .iter()
+        .filter(|event| event["method"] == "thread/name/updated")
+        .map(|event| event["params"]["threadName"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.last(), Some(&"Mine"), "{names:?}");
+    let read = harness
+        .provider
+        .read_thread(&json!({"threadId": thread, "includeTurns": false}))
+        .await
+        .unwrap();
+    assert_eq!(read["thread"]["name"], "Mine");
 }
 
 #[tokio::test]
