@@ -100,6 +100,9 @@ enum NewChatModelResolution {
                 ?? visible.first { $0.id == NewChatDefaults.initialCodexModelID }
                 ?? visible.first(where: \.isUpstreamDefault)
                 ?? visible.first)?.option
+        case .antigravity:
+            let offered = codex?.entries.filter { $0.option.provider == .antigravity } ?? []
+            return (offered.first { $0.id == preferredID } ?? offered.first)?.option
         case nil:
             return nil
         }

@@ -98,5 +98,19 @@ struct ProviderSettingsLabel: View {
 }
 
 extension AgentProvider {
-    var settingsTitle: String { self == .claude ? "Claude Code" : "Codex" }
+    var settingsTitle: String {
+        switch self {
+        case .codex: "Codex"
+        case .claude: "Claude Code"
+        case .antigravity: "Antigravity"
+        }
+    }
+
+    var messagePrompt: String {
+        switch self {
+        case .codex: "Message Codex…"
+        case .claude: "Message Claude…"
+        case .antigravity: "Message Gemini…"
+        }
+    }
 }

@@ -4,6 +4,7 @@ struct ReasoningEffortVisibility: RawRepresentable, Equatable {
     static let codexKey = "reasoning.visibleLevels.codex"
     static let claudeKey = "reasoning.visibleLevels.claude"
     static let defaultValue = Self(rawValue: "low,medium,high,xhigh")
+    static let offered = Self(rawValue: ReasoningEffort.allCases.map(\.rawValue).joined(separator: ","))
 
     private var visible: Set<ReasoningEffort>
 
@@ -16,7 +17,7 @@ struct ReasoningEffortVisibility: RawRepresentable, Equatable {
     }
 
     static func key(for provider: AgentProvider) -> String {
-        provider == .codex ? codexKey : claudeKey
+        "reasoning.visibleLevels.\(provider.rawValue)"
     }
 
     static func load(for provider: AgentProvider, defaults: UserDefaults) -> Self {

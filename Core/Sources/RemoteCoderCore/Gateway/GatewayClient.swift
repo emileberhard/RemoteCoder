@@ -149,6 +149,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     private var wireSequence: UInt64 = 0
     private var didInitialize: Bool = false
     private var supportsRequestCancellation = false
+    private(set) var servesAntigravity = false
     private var connectionInFlight: Task<Void, Error>?
     private var reconnect = GatewayReconnectPolicy()
     private var lastConnectionFailure: (any Error)?
@@ -460,6 +461,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         let timeout = await routes?.timeout(for: route) ?? 10
         request.timeoutInterval = timeout
         request.setValue("Bearer \(config.authToken)", forHTTPHeaderField: "Authorization")
+        request.setValue(AgentProvider.antigravity.rawValue, forHTTPHeaderField: "X-RemoteCoder-Agent-Providers")
         let task: URLSessionWebSocketTask
         if route == .configured {
             task = session.webSocketTask(with: request)
@@ -536,6 +538,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
 
         didInitialize = false
         supportsRequestCancellation = false
+        servesAntigravity = false
         do {
             try await initializeConnectedIfNeeded()
             guard generation == connectionGeneration, webSocket === task else { throw ClientError.connectionClosed }
@@ -807,6 +810,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         standby = nil
         didInitialize = false
         supportsRequestCancellation = false
+        servesAntigravity = false
         initializeInFlight = nil
         contentSubscriptionSync?.task.cancel()
         contentSubscriptionSync = nil
@@ -1282,7 +1286,10 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
                         }
                     }
                 case .notification(let notification, let server, let sequence):
-                    if case .daemonReady(let ready) = server { supportsRequestCancellation = ready.cancelRequest }
+                    if case .daemonReady(let ready) = server {
+                        supportsRequestCancellation = ready.cancelRequest
+                        servesAntigravity = ready.antigravity
+                    }
                     PerfBuild.recordFrame(rawString)
                     logWebSocketFrame(
                         direction: "gateway->client",

@@ -15,11 +15,13 @@ extension CodexGatewayDaemon {
         struct Coverage: Decodable, Equatable, Sendable {
             let codex: Bool
             let claude: Bool
+            var antigravity: Bool? = nil
 
             func covers(_ provider: AgentProvider) -> Bool {
                 switch provider {
                 case .codex: codex
                 case .claude: claude
+                case .antigravity: antigravity == true
                 }
             }
         }

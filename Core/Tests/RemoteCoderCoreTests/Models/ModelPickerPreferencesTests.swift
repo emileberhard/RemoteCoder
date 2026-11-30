@@ -53,6 +53,7 @@ struct ModelPickerPreferencesTests {
             switch provider {
             case .codex: preferences.setModelVisible(false, for: sol)
             case .claude: preferences.setClaudeModelVisible(false, id: modelID)
+            case .antigravity: Issue.record("Antigravity has no model visibility setting")
             }
         }
 

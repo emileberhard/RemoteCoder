@@ -7,12 +7,16 @@ import Foundation
 enum AgentProvider: String, Codable, Sendable, CaseIterable {
     case codex
     case claude
+    case antigravity
 
     /// Thread ids the gateway assigns to this provider.
     static let claudeThreadPrefix = "claude_"
+    static let antigravityThreadPrefix = "antigravity_"
 
     static func provider(forThreadID threadID: String) -> AgentProvider {
-        threadID.hasPrefix(claudeThreadPrefix) ? .claude : .codex
+        if threadID.hasPrefix(claudeThreadPrefix) { return .claude }
+        if threadID.hasPrefix(antigravityThreadPrefix) { return .antigravity }
+        return .codex
     }
 
     var displayName: String {
@@ -21,6 +25,29 @@ enum AgentProvider: String, Codable, Sendable, CaseIterable {
             return "Codex"
         case .claude:
             return "Claude"
+        case .antigravity:
+            return "Antigravity"
+        }
+    }
+
+    var acceptsAttachments: Bool {
+        switch self {
+        case .codex, .claude: true
+        case .antigravity: false
+        }
+    }
+
+    var replaysFromGatewayHistory: Bool {
+        switch self {
+        case .codex: false
+        case .claude, .antigravity: true
+        }
+    }
+
+    var steersRunningTurns: Bool {
+        switch self {
+        case .codex, .claude: true
+        case .antigravity: false
         }
     }
 }

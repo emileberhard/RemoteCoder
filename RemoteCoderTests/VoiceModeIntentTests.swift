@@ -176,7 +176,7 @@ struct VoiceModeIntentTests {
         }
     }
 
-    @Test(arguments: AgentProvider.allCases)
+    @Test(arguments: [AgentProvider.codex, .claude])
     func catalogChangesKeepAShortcutChosenHiddenModelUntilSettingsHideIt(provider: AgentProvider) async throws {
         let fixture = await WorkspaceFixture()
         await fixture.restoreCachedModels()
@@ -188,7 +188,7 @@ struct VoiceModeIntentTests {
         func apply(_ visible: Bool) {
             switch provider {
             case .codex: fixture.workspace.modelPickerPreferences.setModelVisible(visible, for: reserve)
-            case .claude: fixture.workspace.modelPickerPreferences.setClaudeModelVisible(visible, id: option.id)
+            case .claude, .antigravity: fixture.workspace.modelPickerPreferences.setClaudeModelVisible(visible, id: option.id)
             }
         }
         apply(false)

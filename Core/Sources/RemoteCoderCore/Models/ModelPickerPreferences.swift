@@ -18,12 +18,14 @@ final class ModelPickerPreferences {
         claudeModelVisibility = .load(for: .claude, defaults: defaults)
     }
 
-    static let syncedKeys = Set(AgentProvider.allCases.flatMap {
+    private static let configurableProviders: [AgentProvider] = [.codex, .claude]
+
+    static let syncedKeys = Set(configurableProviders.flatMap {
         [ModelVisibility.key(for: $0), ReasoningEffortVisibility.key(for: $0)]
     })
 
     func reload() {
-        for provider in AgentProvider.allCases {
+        for provider in Self.configurableProviders {
             let previous = modelVisibility(for: provider)
             let efforts = ReasoningEffortVisibility.load(for: provider, defaults: defaults)
             let visibility = ModelVisibility.load(for: provider, defaults: defaults)
@@ -35,6 +37,8 @@ final class ModelPickerPreferences {
             case .claude:
                 claudeEfforts = efforts
                 claudeModelVisibility = visibility
+            case .antigravity:
+                continue
             }
             onChange?(provider, previous)
         }
@@ -59,13 +63,18 @@ final class ModelPickerPreferences {
         switch provider {
         case .codex: codexEfforts = updated
         case .claude: claudeEfforts = updated
+        case .antigravity: return
         }
         defaults.set(updated.rawValue, forKey: ReasoningEffortVisibility.key(for: provider))
         onChange?(provider, modelVisibility(for: provider))
     }
 
     func modelVisibility(for provider: AgentProvider) -> ModelVisibility {
-        provider == .codex ? codexModelVisibility : claudeModelVisibility
+        switch provider {
+        case .codex: codexModelVisibility
+        case .claude: claudeModelVisibility
+        case .antigravity: .defaultValue
+        }
     }
 
     func setModelVisible(_ isVisible: Bool, for entry: CodexModelCatalog.Entry) {
@@ -84,12 +93,17 @@ final class ModelPickerPreferences {
         switch provider {
         case .codex: codexModelVisibility = updated
         case .claude: claudeModelVisibility = updated
+        case .antigravity: return
         }
         defaults.set(updated.rawValue, forKey: ModelVisibility.key(for: provider))
         onChange?(provider, previous)
     }
 
     private func efforts(for provider: AgentProvider) -> ReasoningEffortVisibility {
-        provider == .codex ? codexEfforts : claudeEfforts
+        switch provider {
+        case .codex: codexEfforts
+        case .claude: claudeEfforts
+        case .antigravity: .offered
+        }
     }
 }

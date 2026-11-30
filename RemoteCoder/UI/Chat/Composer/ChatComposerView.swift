@@ -383,8 +383,10 @@ struct ChatComposerView: View {
 
     private var leadingActions: some View {
         HStack(spacing: LayoutMetrics.actionSpacing) {
-            attachmentMenu
-                .composerControlHitRegion()
+            if screen.currentAgentProvider.acceptsAttachments {
+                attachmentMenu
+                    .composerControlHitRegion()
+            }
 
             #if os(macOS)
             if let usage = screen.contextWindowUsage {
@@ -907,7 +909,7 @@ struct ChatComposerView: View {
 
     private var inputPrompt: String {
         if screen.canSteerCurrentConversation { return "Guide the next steps…" }
-        return screen.currentAgentProvider == .claude ? "Message Claude…" : "Message Codex…"
+        return screen.currentAgentProvider.messagePrompt
     }
 
     private var inputActions: ComposerInputActions {

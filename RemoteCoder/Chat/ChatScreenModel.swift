@@ -680,12 +680,16 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         case .incomplete, .unsupported, .unexpectedArguments: return .blocked
         case .message: break
         }
-        return ComposerSendState(
+        return blockingUnsteerableTurn(ComposerSendState(
             input: input, hasAttachments: !composerAttachments.isEmpty,
             isPreparingAttachments: isStagingFiles,
             isWorking: isCurrentConversationBusy, canSteer: canSteerCurrentConversation,
             isBlocked: isSendBlocked
-        )
+        ))
+    }
+
+    private func blockingUnsteerableTurn(_ state: ComposerSendState) -> ComposerSendState {
+        state == .send && hasManagedTurnInCurrentConversation ? .blocked : state
     }
 
     private var isSendBlocked: Bool {
@@ -696,8 +700,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     var canSendDictation: Bool {
         guard target.acceptsWork, acceptsConversationInput, compaction?.blocksSending != true,
               composerDocument?.isComposing != true, !isStagingFiles else { return false }
-        return ComposerSendState(hasContent: true, isWorking: isCurrentConversationBusy,
-                                 canSteer: canSteerCurrentConversation, isBlocked: isSendBlocked).canSend
+        return blockingUnsteerableTurn(ComposerSendState(hasContent: true, isWorking: isCurrentConversationBusy,
+                                                         canSteer: canSteerCurrentConversation, isBlocked: isSendBlocked)).canSend
     }
 
     var hasDispatchableCurrentMessage: Bool {
@@ -1021,7 +1025,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let pins: [VisualPin]
         if case .composed = resolved.content { pins = draft.attachments.compactMap(\.visualPin) }
         else { pins = [] }
-        let visualContext = captureVisualContext(pins: pins, source: visualSource, fixing: fixing)
+        let provider = sessionID.map(AgentProvider.provider(forThreadID:)) ?? settings.model.provider
+        let directInput = provider == .antigravity
+            ? try Self.directText(resolved, pins: pins, visualSource: visualSource) : nil
+        let visualContext = directInput == nil ? captureVisualContext(pins: pins, source: visualSource, fixing: fixing) : nil
         let threadTarget: TurnDispatcher.ThreadTarget = sessionID.map { .existing($0) }
             ?? draft.newChat?.forkPoint.map { .fork($0) } ?? .start
         // A send that lands in an already-running turn is a steer, not a new turn.
@@ -1059,7 +1066,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         try Task.checkCancellation()
         guard target.acceptsWork else { throw CancellationError() }
         if currentConversationID == conversationID { observe(session) }
-        do { await publish(try await session.submit(userMessage, input: prepared.text, expectedQuestionVersion: expectedQuestionVersion)) }
+        do { await publish(try await session.submit(userMessage, input: directInput ?? prepared.text, expectedQuestionVersion: expectedQuestionVersion)) }
         catch { throw MessageSaveError(underlying: error) }
         let shown = ContinuousClock.now
         try await committed(userMessage, in: session, conversationID: conversationID, feedback: feedback)
@@ -1073,7 +1080,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         if currentConversationID == conversationID { observe(session) }
 
         let submission = TurnDispatcher.Submission(
-            draft: draft, conversationID: conversationID, userMessageID: userMessage.id, input: prepared.text,
+            draft: draft, conversationID: conversationID, userMessageID: userMessage.id, input: directInput ?? prepared.text,
             interactionMode: interactionMode, settings: settings)
         if let steering {
             target.dispatcher.steer(submission, activeTurn: steering.turn, context: steering.context)
@@ -1092,6 +1099,22 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         TurnDispatcher.Settings(model: model, reasoning: reasoningSelection,
                                 serviceTier: serviceTierOverride, speedState: speedState,
                                 workingDirectory: workingDirectory, selectionRevision: settingsSelectionRevision)
+    }
+
+    private struct DirectTextOnly: LocalizedError {
+        var errorDescription: String? { "Gemini receives typed text only. Remove attachments and visual context to send." }
+    }
+
+    private static func directText(_ resolved: ResolvedDispatchMessage, pins: [VisualPin],
+                                   visualSource: (VisualID, VisualVersion)?) throws -> String {
+        guard case .composed(let content) = resolved.content, resolved.fileAttachments.isEmpty, pins.isEmpty, visualSource == nil
+        else { throw DirectTextOnly() }
+        return content.runs.map { run in
+            switch run {
+            case .text(let text): text
+            case .paste(let entry): entry.text
+            }
+        }.joined()
     }
 
     private func resolvedMessageForDispatch() -> ResolvedDispatchMessage {
@@ -1232,8 +1255,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         var failure: (any Error)?
         do {
             try await session.restore()
-            if previousOwner !== session, thread.id.hasPrefix("claude_") {
-                await target.replayOpenedClaudeThread(threadID: thread.id, owner: session)
+            if previousOwner !== session, AgentProvider.provider(forThreadID: thread.id).replaysFromGatewayHistory {
+                await target.replayOpenedGatewayTurn(threadID: thread.id, owner: session)
                 try checkResumeLoad(loadID, threadID: thread.id)
             }
             await publish(await session.snapshot())
@@ -1797,7 +1820,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     var currentConversationDispatchBlock: ConversationActivity.DispatchBlock? {
-        return target.conversationActivity.dispatchBlock(for: activeSessionID, hasManagedTurn: canSteerCurrentConversation)
+        return target.conversationActivity.dispatchBlock(for: activeSessionID, hasManagedTurn: hasManagedTurnInCurrentConversation)
     }
 
     var isTakingOverCurrentConversation: Bool {
@@ -1843,9 +1866,14 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     var acceptsAttachments: Bool {
         target.acceptsWork && currentDraft != nil && acceptsConversationInput && currentConversationDispatchBlock != .otherClient
+            && currentAgentProvider.acceptsAttachments
     }
 
     var canSteerCurrentConversation: Bool {
+        hasManagedTurnInCurrentConversation && currentAgentProvider.steersRunningTurns
+    }
+
+    private var hasManagedTurnInCurrentConversation: Bool {
         acceptsConversationInput && activeSessionID.flatMap { target.turns.turn(forThread: $0) } != nil
     }
 

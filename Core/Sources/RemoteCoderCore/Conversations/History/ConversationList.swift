@@ -584,10 +584,10 @@ final class ConversationList {
                 )
                 let refreshDate = complete ? Date() : lastSuccessfulRefreshAt
                 listReadGeneration &+= 1
-                let reopensCodex = continuation.codex == .end && result.continuation.codex.canLoad
-                let reopensClaude = continuation.claude == .end && result.continuation.claude.canLoad
-                let initializesCodex = intent == .replaceCoverage || continuation.codex == .notLoaded || reopensCodex
-                let initializesClaude = intent == .replaceCoverage || continuation.claude == .notLoaded || reopensClaude
+                let initializing = AgentProvider.allCases.filter { provider in
+                    intent == .replaceCoverage || continuation[provider] == .notLoaded
+                        || (continuation[provider] == .end && result.continuation[provider].canLoad)
+                }
                 if intent == .replaceCoverage {
                     browsedThreadIDs = []
                     olderProvider = .codex
@@ -595,13 +595,9 @@ final class ConversationList {
                 if complete, !result.continuation.canLoad { hasDiscardedHeaders = false }
                 applyRetained(committed, promoting: intent == .replaceCoverage || browsedThreadIDs.isEmpty ? Set(fetched.map(\.id)) : [])
                 let admitted = Set(threads.map(\.id)).union(locallyChangedDuringRefresh)
-                if initializesCodex {
-                    continuation.codex = fetched.filter { !$0.isDelegatedAgent && AgentProvider.provider(forThreadID: $0.id) == .codex }
-                        .allSatisfy { admitted.contains($0.id) } ? result.continuation.codex : .notLoaded
-                }
-                if initializesClaude {
-                    continuation.claude = fetched.filter { !$0.isDelegatedAgent && AgentProvider.provider(forThreadID: $0.id) == .claude }
-                        .allSatisfy { admitted.contains($0.id) } ? result.continuation.claude : .notLoaded
+                for provider in initializing {
+                    continuation[provider] = fetched.filter { !$0.isDelegatedAgent && AgentProvider.provider(forThreadID: $0.id) == provider }
+                        .allSatisfy { admitted.contains($0.id) } ? result.continuation[provider] : .notLoaded
                 }
                 lastSuccessfulRefreshAt = refreshDate
                 refreshDeferred = result.isDeferred
@@ -731,9 +727,10 @@ final class ConversationList {
         guard !headerReadsRetired, activeRefreshRequest == nil, !Task.isCancelled else { return }
         guard !isLoadingOlder, canLoadOlder else { return }
         let positions = continuation
-        let provider: AgentProvider = if olderProvider == .codex { positions.codex.canLoad ? .codex : .claude }
-            else { positions.claude.canLoad ? .claude : .codex }
-        let position = provider == .codex ? positions.codex : positions.claude
+        let providers = AgentProvider.allCases
+        let start = providers.firstIndex(of: olderProvider) ?? providers.startIndex
+        guard let provider = (providers[start...] + providers[..<start]).first(where: { positions[$0].canLoad }) else { return }
+        let position = positions[provider]
         listReadGeneration &+= 1
         let generation = listReadGeneration
         locallyChangedDuringRefresh.removeAll()
@@ -753,10 +750,9 @@ final class ConversationList {
             if !headers.isEmpty { browsedThreadIDs = Set(headers.map(\.id)) }
             applyRetained(ConversationHeaderStore.merging(current: threads, fetched: headers), promoting: [])
             var advanced = positions
-            if provider == .codex { advanced.codex = result.position } else { advanced.claude = result.position }
-            let next: AgentProvider = provider == .codex ? .claude : .codex
+            advanced[provider] = result.position
             continuation = advanced
-            olderProvider = next
+            olderProvider = providers.firstIndex(of: provider).map { providers[($0 + 1) % providers.count] } ?? .codex
             readFailure = result.unavailable.isEmpty ? nil : .partial
             await threadStore.save(snapshot: nextHeaderSnapshot())
             guard !headerReadsRetired, generation == listReadGeneration, !Task.isCancelled else { return }

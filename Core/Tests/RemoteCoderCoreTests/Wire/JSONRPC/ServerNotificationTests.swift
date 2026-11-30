@@ -47,10 +47,22 @@ struct ServerNotificationTests {
         guard case .daemonReady(let ready) = try decode(#"{"method":"daemon/ready","params":{"notificationEpoch":"e1","notificationSequence":41}}"#) else {
             Issue.record("Expected daemon/ready"); return
         }
-        #expect(ready == .init(epoch: "e1", sequence: 41, cancelRequest: false, providerHealth: nil))
+        #expect(ready == .init(epoch: "e1", sequence: 41, cancelRequest: false, antigravity: false, providerHealth: nil))
         guard case .malformed("daemon/ready", .none, _) = try decode(#"{"method":"daemon/ready","params":{"notificationEpoch":"e1"}}"#) else {
             Issue.record("Expected a ready notification without a sequence to be malformed"); return
         }
+    }
+
+    @Test func aReadyNotificationAdvertisesAntigravityOnlyWhenTheGatewayServesIt() throws {
+        guard case .daemonReady(let served) = try decode(#"""
+        {"method":"daemon/ready","params":{"notificationEpoch":"e1","notificationSequence":3,"capabilities":{"cancelRequest":true,"antigravity":true}}}
+        """#), case .daemonReady(let unserved) = try decode(#"""
+        {"method":"daemon/ready","params":{"notificationEpoch":"e1","notificationSequence":3,"capabilities":{"cancelRequest":true}}}
+        """#) else {
+            Issue.record("Expected daemon/ready"); return
+        }
+        #expect(served.antigravity)
+        #expect(!unserved.antigravity)
     }
 
     @Test func aReadyNotificationCarriesProviderHealth() throws {

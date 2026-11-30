@@ -34,7 +34,7 @@ struct ConversationClassificationTests {
         let service = GatewayHistoryService(gateway: gateway)
         let page = try await service.fetchRecentThreads(limit: 30, useStateDBOnly: true, knownHeaders: [], read: .full)
         #expect(page.threads.count == 120)
-        #expect(page.continuation == .init(codex: .next("60"), claude: .next("60")))
+        #expect(page.continuation == .init(codex: .next("60"), claude: .next("60"), antigravity: .end))
         var seen = Set(page.threads.map(\.id))
         var retained = page.threads
         var positions = page.continuation

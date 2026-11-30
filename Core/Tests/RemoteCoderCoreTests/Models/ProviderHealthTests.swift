@@ -43,6 +43,6 @@ struct ProviderHealthTests {
         #expect(decoded.warning(for: native, isNewChat: true) == "Codex sign-in needed on mac-mini")
         #expect(decoded.switchNotice(preferred: .codex, selected: .claude) == "Codex sign-in needed on mac-mini")
         #expect(decoded.switchNotice(preferred: .claude, selected: .claude) == nil)
-        #expect(decoded.workingProviders == [.claude])
+        #expect(decoded.workingProviders == [.claude, .antigravity])
     }
 }

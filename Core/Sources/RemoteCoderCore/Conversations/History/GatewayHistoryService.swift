@@ -187,8 +187,13 @@ actor GatewayHistoryService {
         -> (threads: [ConversationHeader], unavailable: Set<String>, warnings: [String], position: ConversationListPosition) {
         let generation = epoch
         let known = Dictionary(knownHeaders.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let page = try await fetchProviderThreads(provider: provider, limit: 200, pageLimit: 200, position: position,
-            useStateDBOnly: true, pageCountLimit: 1, known: known, read: .full)
+        let page: ProviderPage
+        do {
+            page = try await fetchProviderThreads(provider: provider, limit: 200, pageLimit: 200, position: position,
+                useStateDBOnly: true, pageCountLimit: 1, known: known, read: .full)
+        } catch HistoryListError.notServed {
+            return ([], [], [], .end)
+        }
         try Task.checkCancellation()
         guard generation == epoch else { throw CancellationError() }
         return (page.threads, page.unavailable, page.warnings, page.position)
@@ -198,10 +203,21 @@ actor GatewayHistoryService {
                               pageCountLimit: Int, knownHeaders: [ConversationHeader], read: RecentRead) async throws -> RecentThreads {
         let generation = epoch
         let known = Dictionary(knownHeaders.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        async let codex = fetchProviderThreads(provider: .codex, limit: limit, pageLimit: min(200, max(50, limit * 2)), position: positions.codex,
-            useStateDBOnly: useStateDBOnly, pageCountLimit: pageCountLimit, known: known, read: read)
-        async let claude = fetchProviderThreads(provider: .claude, limit: limit, pageLimit: min(200, max(50, limit * 2)), position: positions.claude,
-            useStateDBOnly: useStateDBOnly, pageCountLimit: pageCountLimit, known: known, read: read)
+        let pageLimit = min(200, max(50, limit * 2))
+        func page(_ provider: AgentProvider) async -> Result<ProviderPage, any Error> {
+            do {
+                return .success(try await fetchProviderThreads(provider: provider, limit: limit, pageLimit: pageLimit,
+                    position: positions[provider], useStateDBOnly: useStateDBOnly, pageCountLimit: pageCountLimit,
+                    known: known, read: read))
+            } catch {
+                return .failure(error)
+            }
+        }
+        async let codex = page(.codex)
+        async let claude = page(.claude)
+        async let antigravity = page(.antigravity)
+        let pages: [(AgentProvider, Result<ProviderPage, any Error>)] =
+            [(.codex, await codex), (.claude, await claude), (.antigravity, await antigravity)]
         var fetched: [ConversationHeader] = []
         var failures: [String] = []
         var providerErrors: [any Error] = []
@@ -209,40 +225,32 @@ actor GatewayHistoryService {
         var unavailable = Set<String>()
         var continuation = positions
         var unchangedProviders = 0
-        do {
-            let result = try await codex
-            if result.isUnchanged { unchangedProviders += 1 }
-            fetched += result.threads
-            unavailable = result.unavailable
-            agentWarnings += result.warnings
-            continuation.codex = result.position
-            if result.coverageIncomplete {
-                failures.append("Codex history reached its page limit")
+        var listedProviders = pages.count
+        for (provider, outcome) in pages {
+            switch outcome {
+            case .success(let result):
+                if result.isUnchanged { unchangedProviders += 1 }
+                fetched += result.threads
+                unavailable.formUnion(result.unavailable)
+                agentWarnings += result.warnings
+                continuation[provider] = result.position
+                if result.coverageIncomplete {
+                    failures.append("\(provider.displayName) history reached its page limit")
+                }
+            case .failure(let error):
+                if error is CancellationError { throw CancellationError() }
+                if case .notServed? = error as? HistoryListError {
+                    listedProviders -= 1
+                    continuation[provider] = .end
+                    continue
+                }
+                providerErrors.append(error)
+                if !Self.defersRead(error) { failures.append("\(provider.displayName) history: \(error.localizedDescription)") }
             }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            providerErrors.append(error)
-            if !Self.defersRead(error) { failures.append("Codex history: \(error.localizedDescription)") }
-        }
-        do {
-            let result = try await claude
-            if result.isUnchanged { unchangedProviders += 1 }
-            fetched += result.threads
-            agentWarnings += result.warnings
-            continuation.claude = result.position
-            if result.coverageIncomplete {
-                failures.append("Claude history reached its page limit")
-            }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            providerErrors.append(error)
-            if !Self.defersRead(error) { failures.append("Claude history: \(error.localizedDescription)") }
         }
         try Task.checkCancellation()
         guard generation == epoch else { throw CancellationError() }
-        if providerErrors.count == 2 {
+        if providerErrors.count == listedProviders {
             if let deferred = providerErrors.first, failures.isEmpty { throw deferred }
             throw HistoryListError.unavailable(failures.joined(separator: "\n"))
         }
@@ -254,7 +262,7 @@ actor GatewayHistoryService {
         if !failures.isEmpty { logger.error("history list incomplete: \(failures.joined(separator: "; "))") }
         return RecentThreads(threads: ordered, failure: failures.isEmpty ? nil : .partial, isDeferred: providerErrors.contains(where: Self.defersRead),
                              agentWarnings: Array(Set(agentWarnings)).sorted(),
-                             unavailableCompletionTimes: unavailable, continuation: continuation, isUnchanged: unchangedProviders == 2)
+                             unavailableCompletionTimes: unavailable, continuation: continuation, isUnchanged: unchangedProviders == listedProviders)
     }
 
     static func defersRead(_ error: any Error) -> Bool {
@@ -276,6 +284,10 @@ actor GatewayHistoryService {
         for index in result.indices {
             let header = result[index]
             if header.isNativeAgent || header.agentClassification.isDefinitive { continue }
+            if AgentProvider.provider(forThreadID: header.id) == .antigravity {
+                result[index].agentClassification = .root
+                continue
+            }
             if var cached = agentClassifications[header.id] {
                 if cached.ancestry.isDefinitive
                     || (cached.updatedAt == header.updatedAt && now().timeIntervalSince(cached.checkedAt) < cached.retryInterval) {
@@ -369,14 +381,22 @@ actor GatewayHistoryService {
         }
     }
 
+    private typealias ProviderPage = (threads: [ConversationHeader], unavailable: Set<String>, warnings: [String],
+                                      coverageIncomplete: Bool, position: ConversationListPosition, isUnchanged: Bool)
+
     private enum HistoryListError: LocalizedError {
         case unavailable(String)
-        var errorDescription: String? { switch self { case .unavailable(let message): message } }
+        case notServed
+        var errorDescription: String? {
+            switch self {
+            case .unavailable(let message): message
+            case .notServed: "This host does not serve this provider's history"
+            }
+        }
     }
 
     private func fetchProviderThreads(provider: AgentProvider, limit: Int, pageLimit: Int, position: ConversationListPosition,
-        useStateDBOnly: Bool, pageCountLimit: Int, known: [String: ConversationHeader], read: RecentRead) async throws
-        -> (threads: [ConversationHeader], unavailable: Set<String>, warnings: [String], coverageIncomplete: Bool, position: ConversationListPosition, isUnchanged: Bool) {
+        useStateDBOnly: Bool, pageCountLimit: Int, known: [String: ConversationHeader], read: RecentRead) async throws -> ProviderPage {
         guard position.canLoad else { return ([], [], [], false, .end, false) }
         let generation = epoch
         let recordsRecentPages = position == .notLoaded && pageCountLimit > 1
@@ -399,6 +419,11 @@ actor GatewayHistoryService {
             switch provider {
             case .codex: response = try await gateway.listThreads(limit: requestedLimit, cursor: cursor, useStateDBOnly: useStateDBOnly)
             case .claude: response = try await gateway.listClaudeThreads(limit: requestedLimit, cursor: cursor)
+            case .antigravity:
+                guard let listed = try await gateway.listAntigravityThreads(limit: requestedLimit, cursor: cursor) else {
+                    throw HistoryListError.notServed
+                }
+                response = listed
             }
             guard response.data.count <= requestedLimit else { throw GatewayClient.ClientError.invalidMessage }
             pages += 1
@@ -414,7 +439,7 @@ actor GatewayHistoryService {
             var pageHeaders: [ConversationHeader] = []
             var pageUnavailable = Set<String>()
             for var header in classified.threads {
-                if provider == .claude {
+                if provider != .codex {
                     pageHeaders.append(header)
                     continue
                 } else if let timestamp = response.completionTimes?[header.id] {

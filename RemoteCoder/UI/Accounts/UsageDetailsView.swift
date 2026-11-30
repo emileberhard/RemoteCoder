@@ -1,7 +1,13 @@
 import SwiftUI
 
 extension AgentProvider {
-    var markImage: String { self == .claude ? "ClaudeMark" : "CodexMark" }
+    var markImage: String {
+        switch self {
+        case .codex: "CodexMark"
+        case .claude: "ClaudeMark"
+        case .antigravity: "AntigravityMark"
+        }
+    }
 
     var brandColor: Color {
         switch self {
@@ -9,12 +15,14 @@ extension AgentProvider {
             Color(red: 0xD9 / 255, green: 0x77 / 255, blue: 0x57 / 255)
         case .codex:
             Color(red: 0x7A / 255, green: 0x9D / 255, blue: 0xFF / 255)
+        case .antigravity:
+            Color(red: 0x4C / 255, green: 0x8D / 255, blue: 0xF6 / 255)
         }
     }
 
     var markStyle: AnyShapeStyle {
         switch self {
-        case .claude:
+        case .claude, .antigravity:
             AnyShapeStyle(brandColor)
         case .codex:
             AnyShapeStyle(LinearGradient(

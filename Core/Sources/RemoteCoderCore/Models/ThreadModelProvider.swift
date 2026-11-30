@@ -6,8 +6,11 @@ enum ThreadModelProvider: Sendable, Equatable {
 
     init?(_ modelProvider: String?, threadID: String) {
         guard let modelProvider else { return nil }
-        let provider = AgentProvider.provider(forThreadID: threadID)
-        let isNative = provider == .codex ? modelProvider == "openai" : ["claude", "anthropic"].contains(modelProvider)
+        let isNative = switch AgentProvider.provider(forThreadID: threadID) {
+        case .codex: modelProvider == "openai"
+        case .claude: ["claude", "anthropic"].contains(modelProvider)
+        case .antigravity: modelProvider == AgentProvider.antigravity.rawValue
+        }
         self = isNative ? .native : .external(id: modelProvider)
     }
 

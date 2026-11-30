@@ -1176,6 +1176,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         switch AgentProvider.provider(forThreadID: threadID) {
         case .codex: true
         case .claude: directories.information?.claudeQueue == true
+        case .antigravity: false
         }
     }
 
@@ -1183,6 +1184,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         switch AgentProvider.provider(forThreadID: threadID) {
         case .codex: directories.information?.codexItemFork == true
         case .claude: directories.information?.claudeItemFork == true
+        case .antigravity: false
         }
     }
 
@@ -1190,6 +1192,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         switch AgentProvider.provider(forThreadID: threadID) {
         case .codex: true
         case .claude: await directories.resolveInformation().map { $0.claudeQueue == true }
+        case .antigravity: false
         }
     }
 
@@ -1370,9 +1373,9 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         for entry in snapshot.activeTurns {
             guard isShown(entry.threadId), let active = turns.turn(forThread: entry.threadId) else { continue }
             synchronizeConversationActivity()
-            if AgentProvider.provider(forThreadID: entry.threadId) == .claude {
+            if AgentProvider.provider(forThreadID: entry.threadId).replaysFromGatewayHistory {
                 if let startedAtSequence = entry.startedAtSequence {
-                    replayActiveClaudeTurnNotificationsIfNeeded(active, afterSequence: startedAtSequence - 1, epoch: snapshot.epoch)
+                    replayActiveGatewayTurnNotificationsIfNeeded(active, afterSequence: startedAtSequence - 1, epoch: snapshot.epoch)
                 }
             } else { observation.discoveredActiveThread(entry.threadId) }
         }
@@ -1399,7 +1402,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         synchronizeConversationActivity()
     }
 
-    private func replayActiveClaudeTurnNotificationsIfNeeded(_ active: TrackedTurn, afterSequence: UInt64, epoch: String) {
+    private func replayActiveGatewayTurnNotificationsIfNeeded(_ active: TrackedTurn, afterSequence: UInt64, epoch: String) {
         guard !isDispatchedTurnVisible(active.jobID) else { return }
         guard turns.claimReplay(jobID: active.jobID) else { return }
 
@@ -1409,12 +1412,12 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
                 try await self.eventPump.replayThread(afterSequence: afterSequence, epoch: epoch, threadID: active.threadID, limit: 2_000)
             } catch {
                 self.turns.releaseReplay(jobID: active.jobID)
-                self.logger.notice("Failed to replay active Claude turn: \(String(describing: error))")
+                self.logger.notice("Failed to replay active gateway turn: \(String(describing: error))")
             }
         }
     }
 
-    func replayOpenedClaudeThread(threadID: String, owner: ConversationSession) async {
+    func replayOpenedGatewayTurn(threadID: String, owner: ConversationSession) async {
         do {
             let snapshot = try await gateway.readActiveTurns()
             guard !isRetired, !Task.isCancelled,
@@ -1425,7 +1428,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
             try await eventPump.replayThread(afterSequence: sequence - 1, epoch: snapshot.epoch, threadID: threadID, limit: 2_000)
         } catch {
             if !Task.isCancelled {
-                logger.notice("Failed to replay opened Claude turn: \(String(describing: error))")
+                logger.notice("Failed to replay opened gateway turn: \(String(describing: error))")
             }
         }
     }

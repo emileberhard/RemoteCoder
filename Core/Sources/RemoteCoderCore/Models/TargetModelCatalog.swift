@@ -11,6 +11,9 @@ struct TargetModelCatalog {
     }
 
     func options(for provider: AgentProvider) -> [ModelOption] {
+        if provider == .antigravity {
+            return service.catalog?.entries.map(\.option).filter { $0.provider == .antigravity } ?? []
+        }
         let gateway = service.catalog?.visibleOptions(preferences.codexModelVisibility).filter { $0.provider == provider && (provider != .claude || $0.modelProvider != nil) } ?? []
         return provider == .claude
             ? ClaudeModelCatalog.families(in: service.catalog).filter { preferences.claudeModelVisibility.isVisible(id: $0.id) } + gateway
@@ -18,6 +21,7 @@ struct TargetModelCatalog {
     }
 
     func isVisible(_ model: ModelOption, using visibility: ModelVisibility) -> Bool {
+        if model.provider == .antigravity { return true }
         if let entry = service.catalog?.entry(for: model.id), entry.option.provider == model.provider,
            model.provider != .claude || model.modelProvider != nil {
             return visibility.isVisible(entry)
@@ -32,7 +36,11 @@ struct TargetModelCatalog {
     }
 
     func newChatUnavailableReason(for provider: AgentProvider?) -> String {
-        if (provider ?? preferredProvider) == .claude { return "No Claude Code models are shown. Choose models in Settings." }
+        switch provider ?? preferredProvider {
+        case .claude: return "No Claude Code models are shown. Choose models in Settings."
+        case .antigravity: return "This host doesn't offer an Antigravity model right now."
+        case .codex, nil: break
+        }
         if service.catalog == nil {
             if service.isRefreshing { return "Loading Codex models…" }
             return service.refreshError.map { "Codex models couldn't load: \($0)" } ?? "Codex models haven't loaded yet."

@@ -34,6 +34,7 @@ extension ChatWorkspaceModel {
         switch provider {
         case .codex: return target.codexModels.catalog?.entries.map(\.option).filter { $0.provider == .codex } ?? []
         case .claude: return ClaudeModelCatalog.families(in: target.codexModels.catalog)
+        case .antigravity: return []
         }
     }
 

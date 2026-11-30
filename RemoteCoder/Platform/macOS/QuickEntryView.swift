@@ -84,7 +84,7 @@ private struct QuickEntryComposer: View {
 
     private var prompt: String {
         if screen.canSteerCurrentConversation { return "Guide the next steps…" }
-        return screen.currentAgentProvider == .claude ? "Message Claude…" : "Message Codex…"
+        return screen.currentAgentProvider.messagePrompt
     }
 
     private var notice: String? {

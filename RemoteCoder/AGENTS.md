@@ -1315,6 +1315,16 @@ entrypoint linked above.
     by default; Settings → Models in Pickers → Claude Code edits their alias IDs.
     Host-reported external Claude models keep Codex-catalog visibility and are listed on
     that same page. Native Claude rows use alias visibility.
+- **Gemini 4 Neon (Antigravity) conversations are plain text.**
+  `GatewayClient` opts in with `X-RemoteCoder-Agent-Providers: antigravity`
+  and lists `antigravity/thread/list` only while `daemon/ready` advertises
+  `capabilities.antigravity`. `ChatScreenModel.dispatch` sends only the typed
+  text for an Antigravity thread and refuses with a readable error when
+  attachments, pins or visual context are present; the composer hides the
+  attachment menu and blocks Send while a turn runs, since Antigravity cannot
+  steer. Opened turns replay from gateway history as Claude's do. The Neon
+  row ignores Codex model and effort visibility; `ModelPickerPreferences`
+  configures Codex and Claude only.
 - **Model defaults and restoration.**
   - `NewChatDefaults` owns independent new-chat model and reasoning policies:
     last manually selected (the default) or a fixed choice in Settings.

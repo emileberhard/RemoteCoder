@@ -25,6 +25,7 @@ struct AgentProviderRoutingTests {
 
     @Test func threadIDPrefixDecidesTheProvider() {
         #expect(AgentProvider.provider(forThreadID: "claude_74625c52-f095-4eee") == .claude)
+        #expect(AgentProvider.provider(forThreadID: "antigravity_0b7d4a4e-7c52-4c35") == .antigravity)
         #expect(AgentProvider.provider(forThreadID: "0199a1b2-c3d4-7e5f-8a9b") == .codex)
         // An empty id means "no thread yet", which is the Codex default path.
         #expect(AgentProvider.provider(forThreadID: "") == .codex)

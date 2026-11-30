@@ -76,7 +76,7 @@ extension GatewayClient {
     private func threadStartPayload(provider: AgentProvider, serviceName: String, params: JSONValue) -> JSONValue {
         guard case .object(var fields) = params else { return params }
         fields["provider"] = .string(provider.rawValue)
-        if serviceName != "RemoteCoder Voice" { fields["acceptProviderFallback"] = .bool(true) }
+        if serviceName != "RemoteCoder Voice", provider != .antigravity { fields["acceptProviderFallback"] = .bool(true) }
         return .object(fields)
     }
 
@@ -116,6 +116,20 @@ extension GatewayClient {
         }
         return try await callDecodable(
             method: "claude/thread/list",
+            params: encodeToJSONValue(Params(limit: limit, cursor: cursor)),
+            timeout: timeouts.history
+        )
+    }
+
+    func listAntigravityThreads(limit: Int, cursor: String?) async throws -> CodexAppServerV2.ThreadListResponse? {
+        try await connectIfNeeded()
+        guard servesAntigravity else { return nil }
+        struct Params: Encodable {
+            let limit: Int
+            let cursor: String?
+        }
+        return try await callDecodable(
+            method: "antigravity/thread/list",
             params: encodeToJSONValue(Params(limit: limit, cursor: cursor)),
             timeout: timeouts.history
         )

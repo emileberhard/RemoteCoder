@@ -15,5 +15,23 @@ enum ConversationListPosition: Equatable, Sendable {
 struct ConversationListContinuation: Equatable, Sendable {
     var codex: ConversationListPosition = .notLoaded
     var claude: ConversationListPosition = .notLoaded
-    var canLoad: Bool { codex.canLoad || claude.canLoad }
+    var antigravity: ConversationListPosition = .notLoaded
+    var canLoad: Bool { AgentProvider.allCases.contains { self[$0].canLoad } }
+
+    subscript(provider: AgentProvider) -> ConversationListPosition {
+        get {
+            switch provider {
+            case .codex: codex
+            case .claude: claude
+            case .antigravity: antigravity
+            }
+        }
+        set {
+            switch provider {
+            case .codex: codex = newValue
+            case .claude: claude = newValue
+            case .antigravity: antigravity = newValue
+            }
+        }
+    }
 }

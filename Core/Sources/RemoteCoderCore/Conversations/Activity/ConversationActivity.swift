@@ -14,8 +14,12 @@ struct ConversationActivity: Equatable {
         }
 
         func coveredExternal(for sessionID: String) -> External? {
-            guard AgentProvider.provider(forThreadID: sessionID) == .claude ? external.claudeAvailable : external.codexAvailable
-            else { return nil }
+            let covered = switch AgentProvider.provider(forThreadID: sessionID) {
+            case .codex: external.codexAvailable
+            case .claude: external.claudeAvailable
+            case .antigravity: false
+            }
+            guard covered else { return nil }
             return external
         }
     }

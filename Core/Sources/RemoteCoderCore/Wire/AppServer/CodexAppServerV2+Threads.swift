@@ -7,7 +7,7 @@ extension CodexAppServerV2 {
         var previewContent: ThreadPreview {
             switch AgentProvider.provider(forThreadID: id) {
             case .codex: .rawPrompt(preview)
-            case .claude: .preparedDisplay(preview)
+            case .claude, .antigravity: .preparedDisplay(preview)
             }
         }
         var model: String? = nil

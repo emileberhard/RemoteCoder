@@ -224,16 +224,14 @@ actor ConversationHeaderStore {
     ) -> [ConversationHeader] {
         let ordered = merging(current: [], fetched: recent)
         let returnedIDs = Set(ordered.map(\.id))
-        let oldestCodex = ordered.last { !$0.isDelegatedAgent && AgentProvider.provider(forThreadID: $0.id) == .codex }
-        let oldestClaude = ordered.last { !$0.isDelegatedAgent && AgentProvider.provider(forThreadID: $0.id) == .claude }
+        let oldestRoots = Dictionary(grouping: ordered.filter { !$0.isDelegatedAgent }) { AgentProvider.provider(forThreadID: $0.id) }
+            .compactMapValues(\.last)
         let retained = current.filter { thread in
             if let pendingSince = thread.pendingHistorySince, now.timeIntervalSince(pendingSince) < Self.pendingHistoryGrace { return true }
             if localSessionIDs.contains(thread.id) || priorityThreadIDs.contains(thread.id) || returnedIDs.contains(thread.id) { return true }
             let provider = AgentProvider.provider(forThreadID: thread.id)
-            let position = provider == .codex ? continuation.codex : continuation.claude
-            if position == .end { return false }
-            let oldestRoot = provider == .codex ? oldestCodex : oldestClaude
-            guard let oldest = oldestRoot else { return true }
+            if continuation[provider] == .end { return false }
+            guard let oldest = oldestRoots[provider] else { return true }
             // An absent row claiming to be inside this authoritative page is
             // contradicted by the server. Retain only the older cached pages.
             return thread.updatedAt <= oldest.updatedAt

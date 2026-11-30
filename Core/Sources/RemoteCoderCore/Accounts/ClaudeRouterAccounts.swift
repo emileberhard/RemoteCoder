@@ -46,7 +46,11 @@ struct ConversationProviderChoices: Codable, Equatable, Sendable {
     }
 
     func options(for threadID: String) -> [RouterRoute] {
-        AgentProvider.provider(forThreadID: threadID) == .claude ? claude : codex
+        switch AgentProvider.provider(forThreadID: threadID) {
+        case .codex: codex
+        case .claude: claude
+        case .antigravity: []
+        }
     }
 }
 

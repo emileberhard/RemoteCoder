@@ -46,6 +46,7 @@ enum ServerNotification: Sendable {
         let epoch: String
         let sequence: UInt64
         let cancelRequest: Bool
+        let antigravity: Bool
         let providerHealth: ProviderHealth?
     }
 
@@ -189,7 +190,10 @@ extension ServerNotification {
         let notificationSequence: UInt64
         let capabilities: Capabilities?
         let providers: ProviderHealth?
-        struct Capabilities: Decodable { let cancelRequest: Bool? }
+        struct Capabilities: Decodable {
+            let cancelRequest: Bool?
+            let antigravity: Bool?
+        }
     }
 
     private struct ProviderHealthPayload: Decodable {
@@ -277,7 +281,8 @@ extension ServerNotification {
         case "daemon/ready":
             let payload = try params(ReadyPayload.self, in: frame)
             return .daemonReady(DaemonReady(epoch: payload.notificationEpoch, sequence: payload.notificationSequence,
-                cancelRequest: payload.capabilities?.cancelRequest == true, providerHealth: payload.providers))
+                cancelRequest: payload.capabilities?.cancelRequest == true,
+                antigravity: payload.capabilities?.antigravity == true, providerHealth: payload.providers))
         case "calls/changed":
             return .callChanged(try params(CallChanged.self, in: frame))
         case "daemon/transportError":
