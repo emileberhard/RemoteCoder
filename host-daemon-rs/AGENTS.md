@@ -2145,7 +2145,8 @@ carries a pinned `agy`; other hosts leave the variable unset.
   leading whitespace), because `agy` would run it as a command, and a message
   over 256 KiB. The app enforces the same boundary at
   `ChatScreenModel`'s dispatch. A second message while a turn runs is refused
-  as `conflict`; there is no steering.
+  as `conflict`; there is no steering. A delegated job's prompt is the one
+  exception (below).
 - **No code tools.** At provider start, `policy::enforce` sets
   `toolPermission: "strict"` in the profile's `antigravity-cli/settings.json`
   and reads it back. Sessions run in the empty `<state>/antigravity/scratch`
@@ -2173,7 +2174,23 @@ carries a pinned `agy`; other hosts leave the variable unset.
   cannot reattach a running prompt, and sending it again would duplicate the
   prompt to Google. The user's next message continues the same native
   session. `antigravity-acceptance.mjs` proves the ids, status and context
-  survive and that no turn starts by itself.
+  survive and that no turn starts by itself. A delegated job caught this way
+  ends stopped; Continue resumes its session.
+- **Delegated jobs.** `spawn_agent antigravity gemini-4-neon` runs on the host
+  whose gateway has the provider; any other host refuses before storing the job
+  and names `--host`. Each job owns one `antigravity_<uuid>` thread derived from
+  its job id (`Antigravity::job_thread_id`), and its prompt is the job's spec,
+  checked at admission against the same 256 KiB and leading-`/` limits. The
+  session runs in the scratch directory with no file, shell or MCP tools, so the
+  child reads no repository: the parent puts all material inline. The turn's
+  `client_id` is the job's input id and is saved before `session/prompt` is
+  sent; a dispatch retry finds that turn instead of sending the prompt again,
+  and a job whose input has no saved turn was never sent. Slot conflicts, the
+  active-turn cap, closing and I/O errors retry on the job driver's backoff; a
+  full store or conversation, invalid input or an unavailable Neon ends the job
+  failed. Stop cancels the job's turn. Steering returns `deliveryState: failed`,
+  and native adoption and `agent/messages` refuse these threads. Apps without
+  the opt-in header see the job's row with `openConversation: false`.
 - **No completion push in v1.** Antigravity turns notify connected opted-in
   clients only and send no APNs completion push.
 - **Bounded history, admitted up front.** Each thread is one JSON record in

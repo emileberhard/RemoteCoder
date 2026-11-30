@@ -130,6 +130,18 @@ process must have reached the existing EOF/reap fence, and exact session history
 must remain available. The matched Codex and Claude terminal protocols expose no
 Retry-After header, so the job owner cannot observe provider-specific header delays.
 
+Antigravity dispatch has no native accepted-input contract: ACP v1's
+`session/prompt` carries no client id and cannot be reattached. The provider
+saves the turn with the job's input id as its `client_id` before it sends the
+prompt, so that saved turn is the acceptance ledger. Inspection finds the turn
+by input id; a dispatching job without one was never sent and dispatches again,
+and every other state comes from the saved turn's status. An interrupted turn
+ends the job stopped with may-have-run effects and is never replayed. The
+provider's refusals are typed: temporary pressure retries on the driver's
+backoff, while a full store or conversation, invalid input or an unavailable
+model finalizes the job failed before anything was sent. Antigravity jobs
+schedule no provider retries.
+
 The native queue remains the sole Codex queue. Its replay uses the same stable
 input identity, so a crash between native admission and queue-row removal does
 not execute a second turn. The gateway reconciles queue attribution with native
@@ -347,6 +359,15 @@ A nonempty `providerRetries` record and the `retryWaiting` execution state requi
 a gateway that understands this format. Once retries have written these records,
 keep a matching gateway reader during rollback; older gateways reject them.
 Never restore an older store snapshot over jobs admitted or changed afterwards.
+
+## Antigravity rollout and rollback
+
+A job record with `antigravity` settings or an `agent-antigravity-` id requires
+a gateway that knows the provider; an older gateway refuses to open that store.
+A remote Antigravity job writes its spec into the originating host's store too,
+so both hosts become one-way at the first such job. Upgrade every launcher and
+target host before the first Antigravity job and roll forward afterwards. As
+with retries, never restore an older store snapshot over later jobs.
 
 ## Host identity
 
