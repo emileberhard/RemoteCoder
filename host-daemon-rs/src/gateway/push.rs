@@ -19,6 +19,16 @@ impl Gateway {
                 .is_some_and(|thread_id| self.is_conversation_in_live_voice(thread_id))
     }
 
+    pub(super) async fn enqueue_completion_alert(&self, mut alert: ApnsSend, during_voice: bool) {
+        if during_voice {
+            alert.kind = AlertKind::TurnCompletionInVoice;
+        }
+        let tx = self.apns_completion_tx.lock().await.clone();
+        if let Some(tx) = tx {
+            let _ = tx.try_send(alert);
+        }
+    }
+
     pub(super) async fn apns_completion_loop(&self, mut rx: mpsc::Receiver<ApnsSend>) {
         while let Some(apns) = rx.recv().await {
             let thread_id = apns.payload["sessionID"].as_str();

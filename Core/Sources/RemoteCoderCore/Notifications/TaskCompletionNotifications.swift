@@ -2,7 +2,7 @@ import Foundation
 
 struct TaskCompletionNotificationPayload: Codable, Sendable, Equatable {
     enum Source: String, Codable, Sendable {
-        case codex, claude, shell, unknown
+        case codex, claude, antigravity, shell, unknown
         init(from decoder: Decoder) throws {
             let value = try decoder.singleValueContainer().decode(String.self)
             self = Source(rawValue: value) ?? .unknown
@@ -33,7 +33,12 @@ struct TaskCompletionNotificationPayload: Codable, Sendable, Equatable {
     }
 
     var title: String {
-        let provider = source == .claude ? "Claude" : source == .codex ? "Codex" : "Task"
+        let provider = switch source {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        case .antigravity: "Gemini"
+        case .shell, .unknown: "Task"
+        }
         if questionItemID != nil { return "\(provider) has a question" }
         return outcome == .success ? "\(provider) finished" : "\(provider) ended"
     }

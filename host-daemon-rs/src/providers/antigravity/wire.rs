@@ -51,17 +51,26 @@ pub(super) fn thread(header: &Header, turns: Vec<Value>) -> Value {
 }
 
 pub(super) fn user_item(turn: &TurnRecord) -> Value {
+    input_item(
+        &turn.user_item_id,
+        &turn.input,
+        turn.image_count,
+        turn.client_id.as_deref(),
+    )
+}
+
+fn input_item(id: &str, text: &str, image_count: u8, client_id: Option<&str>) -> Value {
     let mut item = json!({
         "type": "userMessage",
-        "id": turn.user_item_id,
-        "content": [{"type": "text", "text": turn.input, "textElements": []}],
+        "id": id,
+        "content": [{"type": "text", "text": text, "textElements": []}],
     });
-    for _ in 0..turn.image_count {
+    for _ in 0..image_count {
         if let Some(content) = item["content"].as_array_mut() {
             content.push(json!({"type": "text", "text": "[Image attachment]", "textElements": []}));
         }
     }
-    if let Some(client_id) = &turn.client_id {
+    if let Some(client_id) = client_id {
         item["clientId"] = json!(client_id);
     }
     item
@@ -74,6 +83,11 @@ pub(super) fn agent_item(turn: &TurnRecord) -> Value {
 pub(super) fn step_item(turn: &TurnRecord, index: usize) -> Value {
     let step = &turn.steps[index];
     match &step.kind {
+        StepKind::Steer {
+            input,
+            image_count,
+            client_id,
+        } => input_item(&step.id, input, *image_count, client_id.as_deref()),
         StepKind::Thought { text } => {
             let summary: Vec<&str> = (!text.is_empty())
                 .then_some(text.as_str())

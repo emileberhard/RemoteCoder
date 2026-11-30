@@ -75,6 +75,14 @@ def current():
 
 def prompt(request):
     text = request["params"]["prompt"][0]["text"]
+    if text == "steer hold":
+        update("agentMessageChunk", content={"type": "text", "text": "first part"})
+        if cancelled.wait(10):
+            result(request, frames["promptResponseCancelled"]["result"]); return
+        return
+    if text == "steered prompt":
+        update("agentMessageChunk", content={"type": "text", "text": "steered reply"})
+        result(request, frames["promptResponseEndTurn"]["result"]); return
     if text == "slow":
         for index in range(100):
             if cancelled.is_set():
@@ -170,7 +178,10 @@ while True:
         result(request, response)
         update("availableCommandsUpdate")
     elif method == "session/resume":
-        result(request, {"configOptions": current()})
+        response = {"configOptions": current()}
+        if MODE == "different_session":
+            response["sessionId"] = "different-session"
+        result(request, response)
         update("availableCommandsUpdate")
     elif method == "session/set_config_option":
         option, value = request["params"]["configId"], request["params"]["value"]
@@ -181,6 +192,10 @@ while True:
         state["model" if option == "model" else "effort"] = value
         result(request, {"configOptions": current()})
     elif method == "session/prompt":
+        if request["params"]["prompt"][0]["text"] == "steer hold":
+            earlier_prompt = request
+        elif request["params"]["prompt"][0]["text"] == "steered prompt":
+            result(earlier_prompt, frames["promptResponseEndTurn"]["result"])
         threading.Thread(target=prompt, args=(request,), daemon=True).start()
     elif method == "session/close":
         result(request, {})
@@ -330,6 +345,138 @@ fn request(thread: &str, text: &str) -> TurnRequest {
         "clientUserMessageId": "client-1",
     }))
     .unwrap()
+}
+
+async fn wait_for_delta(harness: &mut Harness, turn_id: &str) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = harness.events.recv().await {
+            if let AntigravityEvent::Notification(message) = event
+                && message["method"] == "item/agentMessage/delta"
+                && message["params"]["turnId"] == turn_id
+            {
+                return;
+            }
+        }
+        panic!("no response delta for {turn_id}");
+    })
+    .await
+    .expect("no response delta before the deadline");
+}
+
+#[tokio::test]
+async fn a_steer_records_one_user_item_inside_the_exact_turn() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    let turn = harness.turn(&thread, "steer hold").await;
+    wait_for_delta(&mut harness, &turn).await;
+
+    let error = harness
+        .provider
+        .steer("another-turn", request(&thread, "steered prompt"))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("not running"));
+    let mut input = request(&thread, "steered prompt");
+    input.client_id = Some("steer-client".into());
+    let result = harness.provider.steer(&turn, input).await.unwrap();
+    assert_eq!(result["turnId"], turn);
+    let events = harness.until_completed().await;
+    let terminal = &events.last().unwrap()["params"]["turn"];
+    assert_eq!(terminal["id"], turn);
+    assert_eq!(terminal["status"], "completed");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|message| message["method"] == "item/completed"
+                && message["params"]["item"]["clientId"] == "steer-client")
+            .count(),
+        1
+    );
+    let record = harness.provider.snapshot(&thread).await.unwrap();
+    assert_eq!(record.turns.len(), 1);
+    let items = super::wire::turn_items(&record.turns[0]);
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["userMessage", "agentMessage", "userMessage", "agentMessage"]
+    );
+    assert_eq!(items[2]["clientId"], "steer-client");
+    assert_eq!(items[3]["text"], "steered reply");
+}
+
+#[tokio::test]
+async fn planned_restart_resumes_the_exact_native_session_without_replaying_input() {
+    for mode in ["normal", "different_session"] {
+        let mut harness = Harness::start("normal").await;
+        let thread = harness.thread().await;
+        let turn = harness.turn(&thread, "slow").await;
+        wait_for_delta(&mut harness, &turn).await;
+
+        harness.provider.suspend_for_restart().await;
+        assert_eq!(
+            harness.provider.pending_restarts(),
+            [(thread.clone(), turn.clone())]
+        );
+        let mut replacement = harness.restart(mode).await;
+        let (ready, listening) = tokio::sync::watch::channel(false);
+        replacement
+            .provider
+            .recover_turn(thread.clone(), &turn, String::new(), None, listening)
+            .await
+            .unwrap();
+        ready.send_replace(true);
+        let events = replacement.until_completed().await;
+        let terminal = &events.last().unwrap()["params"]["turn"];
+        let record = replacement.provider.snapshot(&thread).await.unwrap();
+        assert_eq!(terminal["id"], turn);
+        assert_eq!(record.session_id.as_deref(), Some("fake-session"));
+        assert_eq!(record.turns.len(), 1);
+        assert!(record.turns[0].restart.is_none());
+        let requests = replacement.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request["method"] == "session/prompt"
+                    && request["params"]["prompt"][0]["text"] == "slow")
+                .count(),
+            1
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request["method"] == "session/new")
+                .count(),
+            2,
+            "only discovery and the initial conversation may create a native session"
+        );
+        let continuations = requests
+            .iter()
+            .filter(|request| {
+                request["method"] == "session/prompt"
+                    && request["params"]["prompt"][0]["text"]
+                        .as_str()
+                        .is_some_and(|text| text.starts_with("RemoteCoder recovery notice:"))
+            })
+            .collect::<Vec<_>>();
+        if mode == "normal" {
+            assert_eq!(terminal["status"], "completed");
+            assert!(record.turns[0].reply.starts_with("word0 "));
+            assert!(record.turns[0].reply.ends_with("pong"));
+            assert_eq!(continuations.len(), 1);
+            assert_eq!(continuations[0]["params"]["sessionId"], "fake-session");
+        } else {
+            assert_eq!(terminal["status"], "interrupted");
+            assert!(
+                terminal["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("different native session")
+            );
+            assert!(continuations.is_empty());
+        }
+    }
 }
 
 fn methods_of(events: &[Value]) -> Vec<&str> {

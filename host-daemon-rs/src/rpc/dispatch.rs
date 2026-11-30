@@ -927,6 +927,7 @@ pub(crate) enum AntigravityMethod {
     TurnsPage,
     UpdateSettings,
     TurnStart,
+    TurnSteer,
     TurnInterrupt,
     Rename,
     VisualStateRead,
@@ -982,6 +983,11 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
     (
         "turn/start",
         AntigravityMethod::TurnStart,
+        RequestLifetime::Command,
+    ),
+    (
+        "turn/steer",
+        AntigravityMethod::TurnSteer,
         RequestLifetime::Command,
     ),
     (
@@ -1323,11 +1329,14 @@ mod tests {
             ),
             AntigravityMethod::Rename
         );
+        assert_eq!(
+            owned("turn/steer", json!({"threadId": thread})),
+            AntigravityMethod::TurnSteer
+        );
         for (method, params) in [
             ("conversation/title/regenerate", json!({"threadId": thread})),
             ("thread/compact/start", json!({"threadId": thread})),
             ("thread/fork", json!({"threadId": thread})),
-            ("turn/steer", json!({"threadId": thread})),
             (
                 "thread/start",
                 json!({"provider": "antigravity", "threadId": thread}),

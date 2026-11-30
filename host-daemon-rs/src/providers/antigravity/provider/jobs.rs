@@ -1,9 +1,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::super::store::{MAX_CWD_BYTES, MAX_TITLE_BYTES, ThreadRecord, TurnStatus};
+use super::super::store::{MAX_CWD_BYTES, MAX_TITLE_BYTES, StepKind, ThreadRecord, TurnStatus};
 use super::super::{NEON_MODEL, THREAD_PREFIX, bounded_prefix, valid_thread_id};
 use super::{Antigravity, Refusal, TurnRequest, validate_text};
+use crate::agents::jobs::model::DeliveryState;
 use crate::rpc::RpcError;
 use crate::rpc::error::RpcCode;
 use serde_json::json;
@@ -189,6 +190,61 @@ impl Antigravity {
             TurnStatus::Interrupted => JobTurn::Interrupted {
                 turn_id,
                 reason: turn.error.clone(),
+            },
+        })
+    }
+
+    pub(crate) async fn deliver_job_steer(
+        &self,
+        thread_id: &str,
+        expected_turn: Option<&str>,
+        delivery_id: &str,
+        text: &str,
+    ) -> Result<DeliveryState, RpcError> {
+        let saved = self.load(thread_id).await?;
+        for turn in saved.turns.iter().rev() {
+            if let Some(step) = turn.steps.iter().find(|step| {
+                matches!(&step.kind, StepKind::Steer { client_id: Some(id), .. } if id == delivery_id)
+            }) {
+                return Ok(match &step.kind {
+                    StepKind::Steer { input, .. }
+                        if input == text && expected_turn.is_none_or(|id| id == turn.id) =>
+                    {
+                        DeliveryState::Recorded {
+                            receipt: format!("antigravity:{thread_id}/{} item={}", turn.id, step.id),
+                        }
+                    }
+                    _ => DeliveryState::Blocked {
+                        reason: "the delivery identity already names a different input or turn".into(),
+                    },
+                });
+            }
+        }
+
+        let running = self.active_turn_id(thread_id);
+        let Some(turn_id) = running.filter(|turn| expected_turn.is_none_or(|id| id == turn)) else {
+            return Ok(DeliveryState::Blocked {
+                reason:
+                    "the target Antigravity response is no longer running; input was not submitted"
+                        .into(),
+            });
+        };
+        let request = TurnRequest::from_params(&json!({
+            "threadId": thread_id,
+            "clientUserMessageId": delivery_id,
+            "input": [{"type":"text", "text":text}],
+        }))?;
+        Ok(match self.steer(&turn_id, request).await {
+            Ok(_) => DeliveryState::Accepted {
+                receipt: format!("antigravity:{thread_id}/{turn_id} input={delivery_id}"),
+            },
+            Err(error) if error.kind() == Some("inputDeliveryUncertain") => {
+                DeliveryState::Uncertain {
+                    reason: error.message,
+                }
+            }
+            Err(error) => DeliveryState::Blocked {
+                reason: error.message,
             },
         })
     }

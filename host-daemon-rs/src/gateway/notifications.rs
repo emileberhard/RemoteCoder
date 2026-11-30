@@ -1,5 +1,5 @@
 use super::transport::ClientFrame;
-use super::{AlertKind, ClientTx, Gateway};
+use super::{ClientTx, Gateway};
 use crate::notifications::history::{NotificationOrigin, Recorded, ReplayRequest};
 use crate::notifications::{notification_thread_id, should_store_notification_method};
 use crate::storage::tool_media::ToolMediaStore;
@@ -91,14 +91,10 @@ impl Gateway {
         if let Some((_method, _key, apns, live_activity)) =
             self.capture_agent_message(message).await
         {
-            if let Some(mut apns) = apns
+            if let Some(apns) = apns
                 && !self.is_planned_interruption(method, message)
-                && let Some(tx) = self.apns_completion_tx.lock().await.clone()
             {
-                if during_voice {
-                    apns.kind = AlertKind::TurnCompletionInVoice;
-                }
-                let _ = tx.try_send(apns);
+                self.enqueue_completion_alert(apns, during_voice).await;
             }
             if let Some(live_activity) = live_activity {
                 self.publish_live_activity(live_activity).await;

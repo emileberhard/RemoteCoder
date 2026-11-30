@@ -301,10 +301,7 @@ impl AgentService<'_> {
                 capabilities: Capabilities {
                     inspect: execution_known,
                     open_conversation: thread.is_some(),
-                    message: execution_known
-                        && thread.is_some()
-                        && state.is_running()
-                        && view.job.job_id.provider() != Provider::Antigravity,
+                    message: execution_known && thread.is_some() && state.is_running(),
                     continue_work: thread.is_some()
                         && settings_known
                         && continuation_known

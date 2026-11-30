@@ -38,13 +38,6 @@ enum AgentProvider: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    var steersRunningTurns: Bool {
-        switch self {
-        case .codex, .claude: true
-        case .antigravity: false
-        }
-    }
-
     var forksConversations: Bool {
         switch self {
         case .codex, .claude: true

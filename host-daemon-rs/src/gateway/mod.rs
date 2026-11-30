@@ -769,6 +769,7 @@ impl Gateway {
             self.spawn_claude_restart_recovery().await;
         }
 
+        self.recover_antigravity().await?;
         self.jobs.start_driver()?;
         crate::cluster::driver::start(self)?;
         Ok(())

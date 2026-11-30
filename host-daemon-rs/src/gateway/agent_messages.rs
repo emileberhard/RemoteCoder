@@ -254,21 +254,21 @@ impl Gateway {
                 }
                 _ => None,
             };
-            let expected_turn =
-                if resolved.conversation.provider == crate::agents::jobs::model::Provider::Codex {
-                    match &resolved.target_job_id {
-                        Some(id) => store
-                            .read(id.clone())
-                            .await?
-                            .execution
-                            .binding()
-                            .map(|binding| binding.turn_id.clone()),
-                        None => None,
-                    }
-                } else {
-                    None
-                };
-            if resolved.conversation.provider == crate::agents::jobs::model::Provider::Codex
+            let requires_exact_turn = matches!(
+                resolved.conversation.provider,
+                crate::agents::jobs::model::Provider::Codex
+                    | crate::agents::jobs::model::Provider::Antigravity
+            );
+            let expected_turn = match &resolved.target_job_id {
+                Some(id) if requires_exact_turn => store
+                    .read(id.clone())
+                    .await?
+                    .execution
+                    .binding()
+                    .map(|binding| binding.turn_id.clone()),
+                _ => None,
+            };
+            if requires_exact_turn
                 && resolved.target_job_id.is_some()
                 && expected_turn.is_none()
                 && native_input.is_none()

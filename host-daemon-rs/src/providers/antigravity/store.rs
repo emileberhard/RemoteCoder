@@ -20,6 +20,7 @@ pub(super) const MAX_PROMPT_BYTES: usize = 256 << 10;
 pub(super) const MAX_REPLY_BYTES: usize = 1 << 20;
 pub(super) const MAX_TITLE_BYTES: usize = 1 << 10;
 pub(super) const MAX_CWD_BYTES: usize = 4 << 10;
+pub(super) const MAX_STEER_BYTES: usize = 64 << 10;
 pub(super) const MAX_STEPS: usize = 512;
 pub(super) const MAX_THOUGHT_BYTES: usize = 64 << 10;
 pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 256;
@@ -66,6 +67,15 @@ pub(super) struct TurnRecord {
     pub(super) completed_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) steps: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) restart: Option<RestartTurn>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RestartTurn {
+    pub(super) session_id: String,
+    pub(super) job: bool,
 }
 
 fn no_images(count: &u8) -> bool {
@@ -122,6 +132,11 @@ pub(super) enum ToolProjection {
     rename_all_fields = "camelCase"
 )]
 pub(super) enum StepKind {
+    Steer {
+        input: String,
+        image_count: u8,
+        client_id: Option<String>,
+    },
     Thought {
         text: String,
     },
@@ -161,7 +176,7 @@ impl Step {
     pub(super) fn call_id(&self) -> Option<&str> {
         match &self.kind {
             StepKind::Search { call_id, .. } | StepKind::Tool { call_id, .. } => Some(call_id),
-            StepKind::Thought { .. } | StepKind::Message { .. } => None,
+            StepKind::Thought { .. } | StepKind::Message { .. } | StepKind::Steer { .. } => None,
         }
     }
 
@@ -296,7 +311,7 @@ impl ThreadRecord {
     ) -> bool {
         let mut settled = false;
         for turn in &mut self.turns {
-            if turn.status == TurnStatus::InProgress {
+            if turn.status == TurnStatus::InProgress && turn.restart.is_none() {
                 turn.status = status;
                 turn.error = Some(reason.to_owned());
                 turn.completed_at_ms = Some(now_ms);
@@ -328,6 +343,11 @@ impl ThreadRecord {
                 .max()
                 .map(|ms| ms.div_euclid(1000)),
             has_turns: !self.turns.is_empty(),
+            restart_turn: self
+                .turns
+                .last()
+                .filter(|turn| turn.status == TurnStatus::InProgress && turn.restart.is_some())
+                .map(|turn| turn.id.clone()),
             file_bytes: 0,
         }
     }
@@ -346,6 +366,7 @@ pub(super) struct Header {
     pub(super) updated_at: i64,
     pub(super) last_completed_at: Option<i64>,
     pub(super) has_turns: bool,
+    pub(super) restart_turn: Option<String>,
     file_bytes: u64,
 }
 
@@ -393,6 +414,7 @@ pub(super) fn turn_reservation(prompt_bytes: usize) -> u64 {
     JSON_ESCAPE_FACTOR
         * (prompt_bytes + MAX_REPLY_BYTES + MAX_TITLE_BYTES + MAX_THOUGHT_BYTES) as u64
         + (MAX_STEPS * (MAX_STEP_DETAILS_BYTES + STEP_METADATA_BYTES)) as u64
+        + MAX_STEER_BYTES as u64
         + TURN_OVERHEAD_BYTES
 }
 
@@ -751,6 +773,7 @@ mod tests {
                 error: None,
                 started_at_ms: 0,
                 completed_at_ms: Some(1),
+                restart: None,
                 steps: (0..40)
                     .map(|step| Step {
                         id: format!("step-{turn}-{step}"),

@@ -66,11 +66,87 @@ impl Gateway {
         }
     }
 
+    pub(super) async fn suspend_antigravity_for_restart(&self) {
+        if let Some(provider) = self.antigravity() {
+            provider.suspend_for_restart().await;
+        }
+    }
+
+    pub(super) async fn recover_antigravity(&self) -> Result<()> {
+        let Some(provider) = self.antigravity() else {
+            return Ok(());
+        };
+        self.jobs
+            .apply_pending_stops(crate::agents::jobs::model::Provider::Antigravity)
+            .await?;
+        let pending = provider.pending_restarts();
+        let job_socket = if pending.is_empty() {
+            None
+        } else {
+            match self.jobs.coordination_socket() {
+                Ok(socket) => match self.jobs.ensure_endpoint().await {
+                    Ok(()) => Some(socket),
+                    Err(error) => {
+                        warn!(%error, "Antigravity job recovery coordinator is unavailable");
+                        None
+                    }
+                },
+                Err(_) => None,
+            }
+        };
+        for (thread, turn) in pending {
+            let context = self.antigravity_turn_context(&thread).await;
+            if let Err(error) = provider
+                .recover_turn(
+                    thread.clone(),
+                    &turn,
+                    context,
+                    job_socket.clone(),
+                    self.listening_receiver(),
+                )
+                .await
+            {
+                warn!(thread_id = %thread, turn_id = %turn, error = %error.message, "Antigravity recovery could not be admitted");
+            }
+        }
+        Ok(())
+    }
+
+    async fn antigravity_turn_context(&self, thread: &str) -> String {
+        let mut context = crate::providers::session_context::REMOTE_CODER_CONTEXT.to_owned();
+        if let Some(links) = self.antigravity_session_links(thread).await {
+            context.push_str("\n\n");
+            context.push_str(&links);
+        }
+        context
+    }
+
     async fn antigravity_event_loop(self: Arc<Self>, mut events: mpsc::Receiver<AntigravityEvent>) {
         while let Some(event) = events.recv().await {
             match event {
                 AntigravityEvent::Notification(message) => {
                     self.ingest_antigravity_notification(message).await;
+                }
+                AntigravityEvent::CompletionAlert {
+                    thread_id,
+                    turn_id,
+                    status,
+                    prompt,
+                    reply,
+                    cwd,
+                } => {
+                    let during_voice = self.is_conversation_in_live_voice(&thread_id);
+                    let send = super::turn_state::completion_alert(
+                        &thread_id,
+                        &turn_id,
+                        status,
+                        super::turn_state::word_preview(&prompt, 20),
+                        reply
+                            .map(|text| super::turn_state::word_preview(&text, 20))
+                            .filter(|text| !text.is_empty()),
+                        Some(cwd),
+                    );
+                    self.enqueue_completion_alert(send, during_voice).await;
                 }
                 AntigravityEvent::SessionContextUnavailable { thread_id } => self.journal.runtime(
                     "antigravity_session_context_unavailable",
@@ -244,18 +320,25 @@ async fn antigravity_rpc(
         }
         AntigravityMethod::TurnStart => {
             let mut request = TurnRequest::from_params(params)?;
-            request.session_context =
-                crate::providers::session_context::REMOTE_CODER_CONTEXT.to_owned();
-            if let Some(links) = gateway.antigravity_session_links(&request.thread_id).await {
-                request.session_context.push_str("\n\n");
-                request.session_context.push_str(&links);
-            }
+            request.session_context = gateway.antigravity_turn_context(&request.thread_id).await;
             provider
                 .start_turn(request, |thread, turn| {
                     gateway
                         .device_tools
                         .record_turn_driver(client_id, thread, turn);
                 })
+                .await
+        }
+        AntigravityMethod::TurnSteer => {
+            let turn = field("expectedTurnId");
+            if turn.is_empty() {
+                return Err(RpcError::new(
+                    RpcCode::InvalidParams,
+                    "expectedTurnId is required",
+                ));
+            }
+            provider
+                .steer(turn, TurnRequest::from_params(params)?)
                 .await
         }
         AntigravityMethod::Rename => provider

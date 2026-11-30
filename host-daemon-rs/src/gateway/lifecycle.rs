@@ -42,7 +42,7 @@ impl Gateway {
         self.listening.send_replace(true);
     }
 
-    fn listening_receiver(&self) -> tokio::sync::watch::Receiver<bool> {
+    pub(super) fn listening_receiver(&self) -> tokio::sync::watch::Receiver<bool> {
         self.listening.subscribe()
     }
 
@@ -74,7 +74,7 @@ impl Gateway {
         let (claude_capture, codex_capture, ()) = tokio::join!(
             self.suspend_claude_for_restart(),
             self.suspend_codex_for_restart(),
-            self.stop_antigravity()
+            self.suspend_antigravity_for_restart()
         );
         if let Some(receipt) = &self.shutdown_receipt
             && let Err(error) = receipt.finish(&codex_capture, &claude_capture).await

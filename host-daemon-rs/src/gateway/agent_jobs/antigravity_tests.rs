@@ -151,7 +151,9 @@ async fn launch(root: &Path) -> TestGateway {
     })
     .await
     .expect("Antigravity discovery did not finish");
+    gateway.recover_antigravity().await.unwrap();
     gateway.jobs.start_driver().unwrap();
+    gateway.mark_listening();
     gateway
 }
 
@@ -248,7 +250,7 @@ async fn a_job_runs_once_in_its_own_workspace_with_agent_tools() {
 }
 
 #[tokio::test]
-async fn a_restart_mid_response_ends_the_job_interrupted_without_resending_it() {
+async fn an_unplanned_stop_ends_the_job_interrupted_without_resending_it() {
     let host = Host::start().await;
     let id = host.start_job("restart", "slow").await;
     host.until(&id, |execution| {
@@ -272,6 +274,114 @@ async fn a_restart_mid_response_ends_the_job_interrupted_without_resending_it() 
     assert!(reason.contains("RemoteCoder stopped while this response was running"));
     assert!(reason.contains("never sends an accepted prompt again"));
     assert_eq!(host.acp("session/prompt").len(), 1);
+    host.gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn planned_restart_retains_the_running_antigravity_job_binding() {
+    let host = Host::start().await;
+    let id = host.start_job("planned-restart", "slow").await;
+    let job = host
+        .until(&id, |state| matches!(state, ExecutionState::Running { .. }))
+        .await;
+    let binding = job.execution.binding().unwrap().clone();
+    let provider = host.provider();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let thread = provider
+                .read_thread(&json!({
+                    "threadId": binding.conversation.thread_id, "includeTurns": true,
+                }))
+                .await
+                .unwrap();
+            if thread["thread"]["turns"][0]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["type"] == "agentMessage")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the first native response never arrived");
+
+    host.gateway.suspend_antigravity_for_restart().await;
+    let host = host.restart().await;
+    let terminal = host.terminal(&id).await;
+    assert_eq!(terminal.execution.as_ref(), Some(&binding));
+    assert_eq!(terminal.outcome, JobOutcome::Completed);
+    assert!(reply(&terminal).ends_with("pong"));
+    let prompts = host.acp("session/prompt");
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(
+        prompts[1]["params"]["sessionId"],
+        prompts[0]["params"]["sessionId"]
+    );
+    assert_eq!(
+        prompts[1]["_coordinationSocket"],
+        prompts[0]["_coordinationSocket"]
+    );
+    assert!(
+        prompts[1]["params"]["prompt"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("RemoteCoder recovery notice:")
+    );
+    host.gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn antigravity_job_message_steers_only_the_exact_turn_and_records_its_receipt() {
+    let host = Host::start().await;
+    let id = host.start_job("live-message", "steer hold").await;
+    let job = host
+        .until(&id, |state| matches!(state, ExecutionState::Running { .. }))
+        .await;
+    let binding = job.execution.binding().unwrap();
+    host.until_prompted(1).await;
+
+    let response = host
+        .gateway
+        .jobs
+        .gateway()
+        .unwrap()
+        .deliver_job_input(
+            &binding.conversation,
+            "delivery",
+            "steered prompt",
+            Some("wrong"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response["deliveryState"]["kind"], "blocked");
+    let gateway = host.gateway.jobs.gateway().unwrap();
+    let response = gateway
+        .deliver_job_input(
+            &binding.conversation,
+            "delivery",
+            "steered prompt",
+            Some(&binding.turn_id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response["deliveryState"]["kind"], "accepted");
+    let terminal = host.terminal(&id).await;
+    assert_eq!(terminal.execution.as_ref(), Some(binding));
+    assert!(reply(&terminal).ends_with("steered reply"));
+    let retried = gateway
+        .deliver_job_input(
+            &binding.conversation,
+            "delivery",
+            "steered prompt",
+            Some(&binding.turn_id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retried["deliveryState"]["kind"], "recorded");
+    assert_eq!(host.acp("session/prompt").len(), 2);
     host.gateway.stop().await.unwrap();
 }
 

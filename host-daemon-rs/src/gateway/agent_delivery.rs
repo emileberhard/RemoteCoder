@@ -28,9 +28,11 @@ impl Gateway {
                     .await;
             }
             Provider::Antigravity => {
-                return Ok(serde_json::json!({"deliveryState": DeliveryState::Failed {
-                    reason: "Antigravity cannot take input while its response runs; wait for the job's result, then message it to continue".into(),
-                }}));
+                let state = self
+                    .job_antigravity()?
+                    .deliver_job_steer(&conversation.thread_id, expected_turn, delivery_id, text)
+                    .await?;
+                return Ok(json!({"deliveryId":delivery_id,"deliveryState":state}));
             }
             Provider::Claude => {}
         }

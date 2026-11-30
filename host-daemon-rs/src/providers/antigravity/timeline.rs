@@ -540,6 +540,31 @@ fn merge_unique(existing: &mut Value, fresh: Value) {
     }
 }
 
+pub(super) fn steer(
+    thread_id: &str,
+    turn: &mut TurnRecord,
+    kind: StepKind,
+    now_ms: i64,
+) -> Vec<Value> {
+    let n = turn.steps.len();
+    let mut out: Vec<_> = close_stream(thread_id, turn, now_ms).into_iter().collect();
+    out.push(start_step(
+        thread_id,
+        turn,
+        crate::ids::new_session_uuid(),
+        kind,
+        now_ms,
+    ));
+    turn.steps[n].close(now_ms);
+    out.push(wire::item_completed(
+        thread_id,
+        &turn.id,
+        wire::step_item(turn, n),
+        now_ms,
+    ));
+    out
+}
+
 pub(super) fn close_all(thread_id: &str, turn: &mut TurnRecord, now_ms: i64) -> Vec<Value> {
     turn.close_steps(now_ms)
         .into_iter()
@@ -652,6 +677,7 @@ mod tests {
             started_at_ms: 0,
             completed_at_ms: None,
             steps: vec![],
+            restart: None,
         }
     }
 

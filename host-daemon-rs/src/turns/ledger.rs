@@ -164,6 +164,8 @@ pub(crate) fn is_durable_codex_thread(thread_id: &str) -> bool {
 pub(crate) fn agent_label(thread_id: &str) -> &'static str {
     if crate::providers::claude::is_claude_thread_id(thread_id) {
         "Claude"
+    } else if crate::providers::antigravity::is_antigravity_thread_id(thread_id) {
+        "Gemini"
     } else {
         "Codex"
     }

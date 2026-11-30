@@ -76,7 +76,7 @@ impl JobOwner {
         }
     }
 
-    pub(super) async fn ensure_endpoint(&self) -> Result<()> {
+    pub(crate) async fn ensure_endpoint(&self) -> Result<()> {
         let mut endpoint = self.endpoint.lock().await;
         if endpoint.is_some() {
             return Ok(());

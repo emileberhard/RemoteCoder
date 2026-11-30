@@ -3,19 +3,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use super::acp::{AcpError, AcpEvent, AcpProcess};
+use super::acp::{AcpError, AcpEvent, AcpProcess, PendingResponse};
 use super::quota::{self, QuotaHandle};
 use super::store::{
-    Header, INTERRUPTED_BY_STOP, MAX_CWD_BYTES, MAX_PROMPT_BYTES, MAX_REPLY_BYTES, MAX_TITLE_BYTES,
-    Store, StoreFull, ThreadRecord, ToolProjection, TurnRecord, TurnStatus, UNSAVED_ENDING,
+    Header, INTERRUPTED_BY_STOP, MAX_CWD_BYTES, MAX_PROMPT_BYTES, MAX_REPLY_BYTES, MAX_STEER_BYTES,
+    MAX_TITLE_BYTES, RestartTurn, StepKind, Store, StoreFull, ThreadRecord, ToolProjection,
+    TurnRecord, TurnStatus, UNSAVED_ENDING,
 };
 use super::{
     AntigravitySettings, NEON_MODEL, bounded_prefix, new_thread_id, timeline, valid_thread_id, wire,
@@ -37,19 +39,36 @@ const MAX_ACTIVE_TURNS: usize = 8;
 const INITIALIZE_LIMIT: Duration = Duration::from_secs(30);
 const SESSION_LIMIT: Duration = Duration::from_secs(60);
 const CONFIG_LIMIT: Duration = Duration::from_secs(30);
+const RESTART_CANCEL_LIMIT: Duration = Duration::from_secs(3);
 const CANCEL_LIMIT: Duration = Duration::from_secs(10);
 const DISCOVERY_RETRY: Duration = Duration::from_secs(300);
 const DISCOVERY_ATTEMPTS: u32 = 6;
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(10);
 const MAX_LIST_LIMIT: usize = 200;
 const DEFAULT_EFFORT: &str = "high";
+const RECOVERY_NOTICE: &str = "RemoteCoder recovery notice: a planned gateway restart interrupted the current turn. Continue its remaining work from this native session. First inspect the prior tool results and current workspace state. Commands may have produced effects before being interrupted. Check any uncertain effect before retrying and never repeat completed file edits, commands, messages or other side effects. If you cannot determine whether an action already took effect, leave it alone and explain the uncertainty. This is an automated continuation, not a new user request.";
 const REPLY_TOO_LONG: &str = "Gemini's reply passed RemoteCoder's 1 MiB limit, so RemoteCoder stopped it and kept the first part";
 
 pub(crate) enum AntigravityEvent {
     Notification(Value),
+    CompletionAlert {
+        thread_id: String,
+        turn_id: String,
+        status: &'static str,
+        prompt: String,
+        reply: Option<String>,
+        cwd: String,
+    },
     ActiveTurnsChanged,
     QuotaChanged,
-    SessionContextUnavailable { thread_id: String },
+    SessionContextUnavailable {
+        thread_id: String,
+    },
+}
+
+struct SteerRequest {
+    input: TurnRequest,
+    result: oneshot::Sender<Result<Value, RpcError>>,
 }
 
 pub(crate) struct ActiveTurnInfo {
@@ -185,6 +204,7 @@ enum Slot {
 struct ActiveTurn {
     turn_id: String,
     process: Option<crate::platform::process::ProcessInstance>,
+    steer: mpsc::Sender<SteerRequest>,
     started_at_ms: i64,
     prompt_preview: String,
     stop: CancellationToken,
@@ -205,6 +225,8 @@ struct TurnContext {
     record: Arc<Mutex<ThreadRecord>>,
     stop: CancellationToken,
     finished: watch::Sender<bool>,
+    recovery_ready: Option<watch::Receiver<bool>>,
+    recovery_requires_job_route: bool,
 }
 
 struct OpenSession {
@@ -217,10 +239,12 @@ struct OpenSession {
 #[derive(Default)]
 struct StreamState {
     overflowed: bool,
+    observed_prompt: bool,
 }
 
 enum Outcome {
     Completed,
+    Suspended { observed_prompt: bool },
     Interrupted(Option<String>),
     Failed(String),
 }
@@ -237,6 +261,8 @@ pub(crate) struct Antigravity {
     events: mpsc::Sender<AntigravityEvent>,
     quota: QuotaHandle,
     closing: CancellationToken,
+    restarting: CancellationToken,
+    admission: tokio::sync::Mutex<()>,
     tasks: TaskTracker,
 }
 
@@ -278,6 +304,8 @@ impl Antigravity {
             events,
             quota,
             closing,
+            restarting: CancellationToken::new(),
+            admission: tokio::sync::Mutex::new(()),
             tasks,
         });
         provider.spawn_discovery();
@@ -285,9 +313,71 @@ impl Antigravity {
     }
 
     pub(crate) async fn shutdown(&self) {
-        self.closing.cancel();
-        self.tasks.close();
+        {
+            let _admission = self.admission.lock().await;
+            self.closing.cancel();
+            self.tasks.close();
+        }
         let _ = tokio::time::timeout(SHUTDOWN_LIMIT, self.tasks.wait()).await;
+    }
+
+    pub(crate) async fn suspend_for_restart(&self) {
+        self.restarting.cancel();
+        self.shutdown().await;
+    }
+
+    pub(crate) fn pending_restarts(&self) -> Vec<(String, String)> {
+        self.store
+            .headers()
+            .into_iter()
+            .filter_map(|header| header.restart_turn.map(|turn| (header.thread_id, turn)))
+            .collect()
+    }
+
+    pub(crate) async fn recover_turn(
+        self: &Arc<Self>,
+        thread_id: String,
+        turn_id: &str,
+        session_context: String,
+        coordination_socket: Option<PathBuf>,
+        ready: watch::Receiver<bool>,
+    ) -> Result<(), RpcError> {
+        let _admission = self.admission.lock().await;
+        self.refuse_when_closing()?;
+        let record = self.load(&thread_id).await?;
+        let Some(turn) = record
+            .turns
+            .last()
+            .filter(|turn| turn.id == turn_id && turn.restart.is_some())
+            .cloned()
+        else {
+            return Ok(());
+        };
+        if self.active_turn_id(&thread_id).is_some() {
+            return Ok(());
+        }
+        let restart = turn.restart.as_ref().expect("pending restart");
+        let session_id = record
+            .session_id
+            .as_ref()
+            .filter(|id| **id == restart.session_id && !id.is_empty())
+            .cloned();
+        let request = TurnRequest {
+            thread_id,
+            text: String::new(),
+            image_count: 0,
+            prompt: vec![
+                json!({"type":"text","text":format!("{RECOVERY_NOTICE} RemoteCoder turn: {turn_id}.")}),
+            ],
+            session_context,
+            coordination_socket: coordination_socket.filter(|_| restart.job),
+            client_id: None,
+            model: None,
+            effort: None,
+        };
+        self.launch_turn(record, turn, request, Some((ready, session_id)), |_, _| {})
+            .await;
+        Ok(())
     }
 
     pub(crate) fn model_rows(self: &Arc<Self>) -> Vec<Value> {
@@ -700,6 +790,7 @@ impl Antigravity {
         request: TurnRequest,
         on_admitted: impl FnOnce(&str, &str) + Send,
     ) -> Result<TurnRecord, Refusal> {
+        let _admission = self.admission.lock().await;
         self.refuse_when_closing().map_err(Refusal::Retry)?;
         if let Some(model) = &request.model {
             self.validate_model(model).map_err(Refusal::Final)?;
@@ -737,8 +828,27 @@ impl Antigravity {
                 return Err(Refusal::Final(error));
             }
         };
+        self.launch_turn(record, turn.clone(), request, None, on_admitted)
+            .await;
+        Ok(turn)
+    }
+
+    async fn launch_turn(
+        self: &Arc<Self>,
+        record: ThreadRecord,
+        turn: TurnRecord,
+        request: TurnRequest,
+        recovery: Option<(watch::Receiver<bool>, Option<String>)>,
+        on_admitted: impl FnOnce(&str, &str) + Send,
+    ) {
+        let (recovery_ready, session_id) = match recovery {
+            Some((ready, session_id)) => (Some(ready), session_id),
+            None => (None, record.session_id.clone()),
+        };
+        let recovery_requires_job_route = turn.restart.as_ref().is_some_and(|restart| restart.job);
         let stop = CancellationToken::new();
         let (finished, finished_rx) = watch::channel(false);
+        let (steer, steers) = mpsc::channel(8);
         let context = TurnContext {
             thread_id: request.thread_id.clone(),
             turn_id: turn.id.clone(),
@@ -752,10 +862,12 @@ impl Antigravity {
             },
             model: record.model.clone(),
             effort: record.effort.clone(),
-            session_id: record.session_id.clone(),
+            session_id,
             record: Arc::new(Mutex::new(record)),
             stop: stop.clone(),
             finished,
+            recovery_ready,
+            recovery_requires_job_route,
         };
         self.active
             .lock()
@@ -765,6 +877,7 @@ impl Antigravity {
                 Slot::Running(ActiveTurn {
                     turn_id: turn.id.clone(),
                     process: None,
+                    steer,
                     started_at_ms: turn.started_at_ms,
                     prompt_preview: crate::prompt_summary::prompt_summary(&turn.input).to_string(),
                     stop,
@@ -775,28 +888,29 @@ impl Antigravity {
         let thread_id = context.thread_id.clone();
         on_admitted(&thread_id, &turn.id);
         self.emit(wire::turn_started(&thread_id, &turn)).await;
-        let user_item = wire::user_item(&turn);
-        self.emit(wire::item_started(
-            &thread_id,
-            &turn.id,
-            user_item.clone(),
-            turn.started_at_ms,
-        ))
-        .await;
-        self.emit(wire::item_completed(
-            &thread_id,
-            &turn.id,
-            user_item,
-            turn.started_at_ms,
-        ))
-        .await;
+        if context.recovery_ready.is_none() {
+            let user_item = wire::user_item(&turn);
+            self.emit(wire::item_started(
+                &thread_id,
+                &turn.id,
+                user_item.clone(),
+                turn.started_at_ms,
+            ))
+            .await;
+            self.emit(wire::item_completed(
+                &thread_id,
+                &turn.id,
+                user_item,
+                turn.started_at_ms,
+            ))
+            .await;
+        }
         let _ = self.events.send(AntigravityEvent::ActiveTurnsChanged).await;
         let provider = Arc::clone(self);
         self.tasks.spawn(async move {
-            let outcome = provider.drive(&context).await;
+            let outcome = provider.drive(&context, steers).await;
             provider.finish(&context, outcome).await;
         });
-        Ok(turn)
     }
 
     async fn prepare_turn(
@@ -848,6 +962,7 @@ impl Antigravity {
             started_at_ms: now_ms,
             completed_at_ms: None,
             steps: Vec::new(),
+            restart: None,
         };
         record.turns.push(turn.clone());
         record.updated_at = now_ms.div_euclid(1000);
@@ -855,23 +970,44 @@ impl Antigravity {
         Ok((record, turn))
     }
 
+    async fn stop_pending_restart(&self, thread_id: &str, turn_id: &str) -> Result<bool, RpcError> {
+        let mut record = self.load(thread_id).await?;
+        let Some(turn) = record
+            .turn_mut(turn_id)
+            .filter(|turn| turn.restart.is_some())
+        else {
+            return Ok(false);
+        };
+        turn.restart = None;
+        turn.status = TurnStatus::Interrupted;
+        turn.completed_at_ms = Some(crate::time::unix_millis());
+        self.persist(record).await?;
+        Ok(true)
+    }
+
     pub(crate) async fn interrupt(&self, thread_id: &str, turn_id: &str) -> Result<(), RpcError> {
-        let (stop, mut finished) = {
+        let admission = self.admission.lock().await;
+        let running = {
             let active = self.active.lock().expect("Antigravity turns poisoned");
             match active.get(thread_id) {
                 Some(Slot::Running(turn)) if turn.turn_id == turn_id => {
-                    (turn.stop.clone(), turn.finished.clone())
+                    Some((turn.stop.clone(), turn.finished.clone()))
                 }
-                _ => {
-                    return Err(RpcError::turn_not_running(
-                        "This Antigravity response is not running",
-                        thread_id,
-                        Some(turn_id),
-                    ));
-                }
+                _ => None,
             }
         };
+        let Some((stop, mut finished)) = running else {
+            if self.stop_pending_restart(thread_id, turn_id).await? {
+                return Ok(());
+            }
+            return Err(RpcError::turn_not_running(
+                "This Antigravity response is not running",
+                thread_id,
+                Some(turn_id),
+            ));
+        };
         stop.cancel();
+        drop(admission);
         let _ = tokio::time::timeout(
             CANCEL_LIMIT + Duration::from_secs(5),
             finished.wait_for(|done| *done),
@@ -880,11 +1016,151 @@ impl Antigravity {
         Ok(())
     }
 
-    async fn drive(&self, context: &TurnContext) -> Outcome {
+    pub(crate) async fn steer(&self, turn_id: &str, input: TurnRequest) -> Result<Value, RpcError> {
+        self.refuse_when_closing()?;
+        let not_running = || {
+            RpcError::turn_not_running(
+                "This Antigravity response is not running",
+                &input.thread_id,
+                Some(turn_id),
+            )
+        };
+        let route = {
+            let active = self.active.lock().expect("Antigravity turns poisoned");
+            match active.get(&input.thread_id) {
+                Some(Slot::Running(turn))
+                    if turn.turn_id == turn_id && !turn.stop.is_cancelled() =>
+                {
+                    turn.steer.clone()
+                }
+                _ => return Err(not_running()),
+            }
+        };
+        let (result, response) = oneshot::channel();
+        let rejection = not_running();
+        route
+            .try_send(SteerRequest { input, result })
+            .map_err(|error| {
+                if matches!(error, mpsc::error::TrySendError::Closed(_)) {
+                    rejection.clone()
+                } else {
+                    RpcError::new(
+                        RpcCode::Capacity,
+                        "Antigravity already has too many messages waiting to steer this turn",
+                    )
+                }
+            })?;
+        response.await.map_err(|_| {
+            RpcError::new(
+                RpcCode::Unavailable,
+                "Antigravity steer delivery could not be confirmed",
+            )
+            .with_data(RpcData::Kind(ErrorKind::InputDeliveryUncertain))
+        })?
+    }
+
+    fn active_turn_id(&self, thread_id: &str) -> Option<String> {
+        let active = self.active.lock().expect("Antigravity turns poisoned");
+        match active.get(thread_id) {
+            Some(Slot::Running(turn)) if !turn.stop.is_cancelled() => Some(turn.turn_id.clone()),
+            _ => None,
+        }
+    }
+
+    async fn dispatch_steer(
+        &self,
+        context: &TurnContext,
+        process: &AcpProcess,
+        session_id: &str,
+        request: TurnRequest,
+    ) -> Result<Option<PendingResponse>, RpcError> {
+        let steer = StepKind::Steer {
+            input: request.text,
+            image_count: request.image_count,
+            client_id: request.client_id,
+        };
+        {
+            let mut record = context.record.lock().expect("Antigravity record poisoned");
+            let turn = record.turn_mut(&context.turn_id).expect("active turn");
+            if let StepKind::Steer { client_id: Some(wanted), input, image_count } = &steer
+                && let Some(StepKind::Steer { input: saved_input, image_count: saved_images, .. }) =
+                    turn.steps.iter().map(|step| &step.kind).find(|kind|
+                        matches!(kind, StepKind::Steer { client_id: Some(saved), .. } if saved == wanted))
+            {
+                return if input == saved_input && image_count == saved_images {
+                    Ok(None)
+                } else {
+                    Err(RpcError::new(RpcCode::Conflict,
+                        "the steer identity already names a different input"))
+                };
+            }
+            let size =
+                |kind: &StepKind| serde_json::to_vec(kind).expect("serializable steer").len();
+            let retained = turn
+                .steps
+                .iter()
+                .filter(|step| matches!(step.kind, StepKind::Steer { .. }))
+                .map(|step| size(&step.kind))
+                .sum::<usize>();
+            if !turn.has_room_for_activity() || retained + size(&steer) > MAX_STEER_BYTES {
+                return Err(RpcError::new(
+                    RpcCode::Capacity,
+                    "The Antigravity turn has reached its steering history limit",
+                ));
+            }
+        }
+        let pending = process
+            .call(
+                "session/prompt",
+                json!({"sessionId":session_id,"prompt":request.prompt}),
+            )
+            .await
+            .map_err(|error| RpcError::new(RpcCode::Unavailable, error.describe()))?;
+        let (record, notifications) = {
+            let mut record = context.record.lock().expect("Antigravity record poisoned");
+            let turn = record.turn_mut(&context.turn_id).expect("active turn");
+            let notifications =
+                timeline::steer(&context.thread_id, turn, steer, crate::time::unix_millis());
+            (record.clone(), notifications)
+        };
+        if let Err(error) = self.persist(record).await {
+            tracing::warn!(error = %error.message, "Antigravity accepted a steer whose transcript was not persisted");
+        }
+        for notification in notifications {
+            self.emit(notification).await;
+        }
+        Ok(Some(pending))
+    }
+
+    async fn drive(
+        &self,
+        context: &TurnContext,
+        mut steers: mpsc::Receiver<SteerRequest>,
+    ) -> Outcome {
+        if let Some(mut ready) = context.recovery_ready.clone() {
+            if context.session_id.is_none() {
+                return Outcome::Interrupted(Some(
+                    "Restart recovery could not prove the native Antigravity session".into(),
+                ));
+            }
+            if context.recovery_requires_job_route && context.coordination_socket.is_none() {
+                return Outcome::Interrupted(Some(
+                    "Restart recovery could not restore the Antigravity job coordinator".into(),
+                ));
+            }
+            tokio::select! {
+                biased;
+                () = context.stop.cancelled() => return Outcome::Interrupted(None),
+                () = self.closing.cancelled() => return self.shutdown_outcome(false),
+                result = ready.wait_for(|ready| *ready) => {
+                    if result.is_err() { return Outcome::Interrupted(Some("Gateway listener closed before Antigravity recovery".into())); }
+                }
+            }
+        }
         let opened = tokio::select! {
             biased;
-            () = self.closing.cancelled() => return Outcome::Interrupted(Some(INTERRUPTED_BY_STOP.to_owned())),
             () = context.stop.cancelled() => return Outcome::Interrupted(None),
+            () = self.closing.cancelled() => return self.shutdown_outcome(false),
             opened = self.open(context) => opened,
         };
         let OpenSession {
@@ -894,15 +1170,37 @@ impl Antigravity {
             token: _token,
         } = match opened {
             Ok(session) => session,
+            Err(message) if context.recovery_ready.is_some() => {
+                return Outcome::Interrupted(Some(format!(
+                    "Restart recovery could not resume the native Antigravity session: {message}"
+                )));
+            }
             Err(message) => return Outcome::Failed(message),
         };
-        if self.closing.is_cancelled() {
-            process.shutdown().await;
-            return Outcome::Interrupted(Some(INTERRUPTED_BY_STOP.to_owned()));
-        }
         if context.stop.is_cancelled() {
             process.shutdown().await;
             return Outcome::Interrupted(None);
+        }
+        if self.closing.is_cancelled() {
+            process.shutdown().await;
+            return self.shutdown_outcome(false);
+        }
+        if context.recovery_ready.is_some() {
+            let record = {
+                let mut record = context.record.lock().expect("Antigravity record poisoned");
+                record
+                    .turn_mut(&context.turn_id)
+                    .expect("recovery owns the turn")
+                    .restart = None;
+                record.clone()
+            };
+            if let Err(error) = self.persist(record).await {
+                process.shutdown().await;
+                return Outcome::Interrupted(Some(format!(
+                    "Restart recovery could not claim the turn: {}",
+                    error.message
+                )));
+            }
         }
         let prompt = process
             .call(
@@ -917,14 +1215,51 @@ impl Antigravity {
                 return Outcome::Interrupted(Some(error.describe()));
             }
         };
-        let response = prompt.response();
-        tokio::pin!(response);
+        let mut responses = FuturesUnordered::new();
+        responses.push(prompt_result(0, prompt));
+        let mut latest = 0;
+        let mut latest_result = None;
         let mut state = StreamState::default();
         let mut cancel_deadline: Option<Instant> = None;
         let mut restarting = false;
         let result = loop {
             tokio::select! {
-                result = &mut response => break Some(result),
+                biased;
+                Some((sequence, result)) = responses.next() => {
+                    if sequence == latest { latest_result = Some(result); }
+                    if responses.is_empty() { break latest_result; }
+                }
+                () = context.stop.cancelled(), if cancel_deadline.is_none() => {
+                    let _ = process.notify("session/cancel", json!({"sessionId": session_id})).await;
+                    cancel_deadline = Some(Instant::now() + CANCEL_LIMIT);
+                }
+                () = self.closing.cancelled(), if cancel_deadline.is_none() => {
+                    restarting = true;
+                    let _ = process.notify("session/cancel", json!({"sessionId": session_id})).await;
+                    cancel_deadline = Some(Instant::now() + RESTART_CANCEL_LIMIT);
+                }
+                () = sleep_until(cancel_deadline), if cancel_deadline.is_some() => break None,
+                Some(request) = steers.recv(), if cancel_deadline.is_none() => {
+                    if responses.len() >= 8 {
+                        let _ = request.result.send(Err(RpcError::new(RpcCode::Capacity,
+                            "Antigravity already has too many messages steering this turn")));
+                        continue;
+                    }
+                    if context.stop.is_cancelled() || self.closing.is_cancelled() {
+                        let _ = request.result.send(Err(RpcError::draining()));
+                        continue;
+                    }
+                    match self.dispatch_steer(context, &process, &session_id, request.input).await {
+                        Ok(pending) => {
+                            if let Some(pending) = pending {
+                                latest += 1;
+                                responses.push(prompt_result(latest, pending));
+                            }
+                            let _ = request.result.send(Ok(json!({"turnId": context.turn_id})));
+                        }
+                        Err(error) => { let _ = request.result.send(Err(error)); }
+                    }
+                }
                 Some(event) = events.recv() => {
                     self.apply(context, &session_id, event, &mut state).await;
                     if state.overflowed && cancel_deadline.is_none() {
@@ -932,15 +1267,6 @@ impl Antigravity {
                         cancel_deadline = Some(Instant::now() + CANCEL_LIMIT);
                     }
                 }
-                () = context.stop.cancelled(), if cancel_deadline.is_none() => {
-                    let _ = process.notify("session/cancel", json!({"sessionId": session_id})).await;
-                    cancel_deadline = Some(Instant::now() + CANCEL_LIMIT);
-                }
-                () = self.closing.cancelled() => {
-                    restarting = true;
-                    break None;
-                }
-                () = sleep_until(cancel_deadline), if cancel_deadline.is_some() => break None,
             }
         };
         while let Ok(event) = events.try_recv() {
@@ -951,16 +1277,29 @@ impl Antigravity {
             return Outcome::Failed(REPLY_TOO_LONG.to_owned());
         }
         match result {
-            None if restarting => Outcome::Interrupted(Some(INTERRUPTED_BY_STOP.to_owned())),
+            None | Some(Err(AcpError::Closed(_))) if restarting && !context.stop.is_cancelled() => {
+                self.shutdown_outcome(state.observed_prompt)
+            }
             None => Outcome::Interrupted(None),
             Some(Ok(value)) => match value.get("stopReason").and_then(Value::as_str) {
                 Some("end_turn") => Outcome::Completed,
+                Some("cancelled") if restarting && !context.stop.is_cancelled() => {
+                    self.shutdown_outcome(state.observed_prompt)
+                }
                 Some("cancelled") => Outcome::Interrupted(None),
                 Some(reason) => Outcome::Failed(format!("Gemini stopped the response ({reason})")),
                 None => Outcome::Failed("Antigravity returned no stop reason".to_owned()),
             },
             Some(Err(AcpError::Rpc { message })) => Outcome::Failed(message),
             Some(Err(error)) => Outcome::Interrupted(Some(error.describe())),
+        }
+    }
+
+    fn shutdown_outcome(&self, observed_prompt: bool) -> Outcome {
+        if self.restarting.is_cancelled() {
+            Outcome::Suspended { observed_prompt }
+        } else {
+            Outcome::Interrupted(Some(INTERRUPTED_BY_STOP.into()))
         }
     }
 
@@ -1053,6 +1392,9 @@ impl Antigravity {
             Some(session_id) => {
                 params["sessionId"] = json!(session_id);
                 let result = call(&process, "session/resume", params, SESSION_LIMIT).await?;
+                if result.get("sessionId").is_some_and(|id| id != session_id) {
+                    return Err("Antigravity returned a different native session".into());
+                }
                 (session_id.clone(), result)
             }
             None => {
@@ -1160,6 +1502,10 @@ impl Antigravity {
             return;
         }
         let mut update = event.update;
+        state.observed_prompt |= matches!(
+            update["sessionUpdate"].as_str(),
+            Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update")
+        );
         self.quota.activity();
         let text = || {
             update
@@ -1300,15 +1646,37 @@ impl Antigravity {
                 .expect("Antigravity record poisoned")
                 .clone();
             record.updated_at = now_ms.div_euclid(1000);
+            let session_id = record.session_id.clone();
             let Some(turn) = record.turn_mut(&context.turn_id) else {
                 return;
             };
+            let suspended = !context.stop.is_cancelled()
+                && (matches!(
+                    outcome,
+                    Outcome::Suspended {
+                        observed_prompt: true
+                    }
+                ) || matches!(outcome, Outcome::Suspended { .. })
+                    && context.recovery_ready.is_some());
+            turn.restart = if suspended {
+                session_id.map(|session_id| RestartTurn {
+                    session_id,
+                    job: context.coordination_socket.is_some(),
+                })
+            } else {
+                None
+            };
             (turn.status, turn.error) = match outcome {
                 Outcome::Completed => (TurnStatus::Completed, None),
+                Outcome::Suspended { .. } if turn.restart.is_some() => (TurnStatus::InProgress, None),
+                Outcome::Suspended { .. } if context.stop.is_cancelled() => (TurnStatus::Interrupted, None),
+                Outcome::Suspended { .. } => (TurnStatus::Interrupted, Some("Restart recovery could not prove that the native session accepted this turn".into())),
                 Outcome::Interrupted(reason) => (TurnStatus::Interrupted, reason),
                 Outcome::Failed(message) => (TurnStatus::Failed, Some(message)),
             };
-            turn.completed_at_ms = Some(now_ms);
+            if turn.restart.is_none() {
+                turn.completed_at_ms = Some(now_ms);
+            }
             let closed = timeline::close_all(&context.thread_id, turn, now_ms);
             let turn = turn.clone();
             (record, turn, closed)
@@ -1319,6 +1687,7 @@ impl Antigravity {
                 "saving the finished Antigravity turn failed"
             );
             turn.status = TurnStatus::Failed;
+            turn.restart = None;
             turn.error = Some(format!("{UNSAVED_ENDING}: {}", error.message));
         }
         self.active
@@ -1328,8 +1697,30 @@ impl Antigravity {
         for notification in closed {
             self.emit(notification).await;
         }
-        self.emit(wire::turn_completed(&context.thread_id, &turn))
-            .await;
+        if turn.restart.is_none() {
+            self.emit(wire::turn_completed(&context.thread_id, &turn))
+                .await;
+            if !self.restarting.is_cancelled() || turn.status != TurnStatus::Interrupted {
+                let latest_message = turn
+                    .steps
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, step)| matches!(step.kind, super::store::StepKind::Message { .. }))
+                    .map(|(index, _)| turn.message_text(index).to_owned());
+                let _ = self
+                    .events
+                    .send(AntigravityEvent::CompletionAlert {
+                        thread_id: context.thread_id.clone(),
+                        turn_id: turn.id.clone(),
+                        status: turn.status.wire(),
+                        prompt: crate::prompt_summary::prompt_summary(&turn.input).into(),
+                        reply: latest_message,
+                        cwd: context.cwd.to_string_lossy().into(),
+                    })
+                    .await;
+            }
+        }
         let _ = context.finished.send(true);
         let _ = self.events.send(AntigravityEvent::ActiveTurnsChanged).await;
     }
@@ -1565,7 +1956,7 @@ impl Antigravity {
             .await;
     }
 
-    async fn snapshot(&self, thread_id: &str) -> Result<ThreadRecord, RpcError> {
+    pub(super) async fn snapshot(&self, thread_id: &str) -> Result<ThreadRecord, RpcError> {
         if !valid_thread_id(thread_id) {
             return Err(invalid("threadId must name an Antigravity conversation"));
         }
@@ -1667,6 +2058,13 @@ fn discovery_session(path: &std::path::Path) -> Option<String> {
     String::from_utf8(bytes)
         .ok()
         .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_graphic()))
+}
+
+async fn prompt_result(
+    sequence: usize,
+    pending: PendingResponse,
+) -> (usize, Result<Value, AcpError>) {
+    (sequence, pending.response().await)
 }
 
 async fn initialize(process: &AcpProcess) -> Result<Value, String> {

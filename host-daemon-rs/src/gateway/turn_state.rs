@@ -430,7 +430,7 @@ pub(super) fn client_user_message_id(params: &serde_json::Map<String, Value>) ->
         .map(str::to_owned)
 }
 
-fn word_preview(text: &str, words: usize) -> String {
+pub(super) fn word_preview(text: &str, words: usize) -> String {
     let trimmed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if trimmed.is_empty() {
         return String::new();
@@ -490,52 +490,62 @@ fn note_turn_completed(
             },
         );
     }
-    let (thread_id, turn_id) = (key.thread_id().to_owned(), key.turn_id().to_owned());
+    let send = completion_alert(
+        key.thread_id(),
+        key.turn_id(),
+        &status,
+        context.prompt_preview,
+        context.last_message_preview,
+        context.cwd,
+    );
+    Some((key, Some(send), compact))
+}
 
-    let outcome = if status == "completed" {
-        "success"
+pub(super) fn completion_alert(
+    thread_id: &str,
+    turn_id: &str,
+    status: &str,
+    subtitle: String,
+    message: Option<String>,
+    cwd: Option<String>,
+) -> ApnsSend {
+    let label = agent_label(thread_id);
+    let (title, outcome) = if status == "completed" {
+        (format!("{label} finished"), "success")
     } else {
-        "failure"
+        (format!("{label} ended"), "failure")
     };
-    let label = agent_label(&thread_id);
-    let title = if status == "completed" {
-        format!("{label} finished")
+    let subtitle = if subtitle.is_empty() {
+        format!("{label} task")
     } else {
-        format!("{label} ended")
+        subtitle
     };
-    let subtitle = context.prompt_preview.clone();
-    let body = context.last_message_preview.clone().unwrap_or_else(|| {
+    let body = message.unwrap_or_else(|| {
         if status == "completed" {
             "Task finished.".to_string()
         } else {
             format!("Turn ended: {status}")
         }
     });
-
-    let payload = serde_json::json!({
+    let payload = json!({
         "eventID": format!("{thread_id}:{turn_id}"),
-        "source": agent_source(&thread_id),
+        "source": agent_source(thread_id),
         "outcome": outcome,
         "conversationID": Value::Null,
         "sessionID": thread_id,
         "promptPreview": subtitle,
         "messagePreview": body,
-        "workingDirectory": context.cwd,
+        "workingDirectory": cwd,
         "createdAtUnixSeconds": unix_seconds(),
     });
-
-    Some((
-        key,
-        Some(ApnsSend {
-            kind: AlertKind::TurnCompletion,
-            collapse_id: thread_id.clone(),
-            title,
-            subtitle,
-            body,
-            payload,
-        }),
-        compact,
-    ))
+    ApnsSend {
+        kind: AlertKind::TurnCompletion,
+        collapse_id: thread_id.into(),
+        title,
+        subtitle,
+        body,
+        payload,
+    }
 }
 
 pub(super) fn complete_tracked_turn(
@@ -686,6 +696,8 @@ pub(super) fn active_tasks_live_activity_snapshot(
 fn agent_source(thread_id: &str) -> &'static str {
     if crate::providers::claude::is_claude_thread_id(thread_id) {
         "claude"
+    } else if crate::providers::antigravity::is_antigravity_thread_id(thread_id) {
+        "antigravity"
     } else {
         "codex"
     }
