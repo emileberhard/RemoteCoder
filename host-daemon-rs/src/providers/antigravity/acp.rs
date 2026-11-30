@@ -204,39 +204,47 @@ pub(super) fn agy_command(settings: &AntigravitySettings, account: &str) -> Comm
     command
 }
 
-pub(super) struct GroupChild(Child);
+pub(super) struct GroupChild {
+    child: Child,
+    group: Option<nix::unistd::Pid>,
+    reaped: bool,
+}
 
 impl GroupChild {
     pub(super) fn new(child: Child) -> Self {
-        Self(child)
+        let group = child.id().map(|pid| nix::unistd::Pid::from_raw(pid as i32));
+        Self {
+            child,
+            group,
+            reaped: false,
+        }
     }
 
     pub(super) fn stdin(&mut self) -> Option<ChildStdin> {
-        self.0.stdin.take()
+        self.child.stdin.take()
     }
 
     pub(super) fn stdout(&mut self) -> Option<ChildStdout> {
-        self.0.stdout.take()
+        self.child.stdout.take()
     }
 
     pub(super) async fn wait(&mut self) -> std::io::Result<ExitStatus> {
-        self.0.wait().await
+        let status = self.child.wait().await?;
+        self.reaped = true;
+        Ok(status)
     }
 
     fn kill(&mut self) {
-        if let Some(pid) = self.0.id() {
-            let _ = nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(pid as i32),
-                nix::sys::signal::Signal::SIGKILL,
-            );
+        if let Some(group) = self.group {
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
         }
-        let _ = self.0.start_kill();
+        let _ = self.child.start_kill();
     }
 }
 
 impl Drop for GroupChild {
     fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
+        if !self.reaped {
             self.kill();
         }
     }

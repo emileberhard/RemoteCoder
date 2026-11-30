@@ -343,16 +343,24 @@ fn methods_of(events: &[Value]) -> Vec<&str> {
 #[tokio::test]
 async fn the_first_discovery_reads_quota_once_and_publishes_it() {
     let mut harness = Harness::start("normal").await;
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while !matches!(
-            harness.events.recv().await,
-            Some(AntigravityEvent::QuotaChanged)
-        ) {}
+    let published = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            match harness.events.recv().await {
+                Some(AntigravityEvent::QuotaChanged) => return true,
+                Some(_) => {}
+                None => return false,
+            }
+        }
     })
     .await
     .expect("the quota was never published");
+    assert!(
+        published,
+        "the provider's events closed before the quota was published"
+    );
     let quota = &harness.provider.health()["quota"];
     assert_eq!(quota["error"], Value::Null);
+    assert_eq!(quota["revision"], 1);
     assert_eq!(
         quota["windows"]
             .as_array()

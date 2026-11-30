@@ -2232,15 +2232,22 @@ carries a pinned `agy`; other hosts leave the variable unset.
   (`agy_command`) without `--gemini-dir` or `--disable-telemetry`, which
   `-p` rejects, so it uses the real HOME's default profile and sign-in,
   sends Google's telemetry and runs an update check that leaves the pinned
-  binary unchanged. A 45 s timeout and a process-group kill bound it. The
-  guard requires `command.name == "usage"`, `num_turns == 0` and
-  `usage.total_tokens == 0` whenever stdout is JSON; otherwise reads stop
-  until restart. Only `gemini-*` buckets count, an unused window's 1970
-  reset becomes `null`, and errors are fixed short reasons, never `agy`
-  output, because the status notification is journaled. Nothing persists.
-  Each finished read updates `health().quota` (`{windows, error}`) and
-  pushes `antigravity/status/changed` with the whole status. Re-run the
-  guard and parse probe (`antigravity-quota.mjs`) on every `agy` pin bump.
+  binary unchanged. A 45 s timeout and a process-group kill bound it; the
+  group is killed unless the read itself reaped `agy`, so a helper holding
+  stdout open cannot outlive a timed-out read. The guard stops reads until
+  restart, and the actor exits, on evidence of a model turn: any JSON whose
+  `num_turns` or `usage.total_tokens` is present and nonzero, or whose
+  `command.name` is present and not `usage`. Otherwise a nonzero exit or a
+  `status` other than `SUCCESS` fails only that read, and a successful run
+  must also prove `command.name == "usage"`, `num_turns == 0` and
+  `usage.total_tokens == 0`, or reads stop. Only `gemini-*` buckets count, an
+  unused window's 1970 reset becomes `null`, and errors are fixed short
+  reasons, never `agy` output, because the status notification is journaled.
+  Nothing persists. Each finished read, failed or not, updates
+  `health().quota` (`{windows, error, revision}`, with `revision` counting
+  finished reads) and pushes `antigravity/status/changed` with the whole
+  status. Re-run the guard and parse probe (`antigravity-quota.mjs`) on
+  every `agy` pin bump.
 - **Status and failures.** `antigravity/status` reports `enabled`, `status`,
   the plan tier (never the account), whether Neon is available and the
   quota; provider errors reach the turn verbatim. A setup

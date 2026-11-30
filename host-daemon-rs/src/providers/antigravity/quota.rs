@@ -72,6 +72,7 @@ impl fmt::Display for QuotaError {
 pub(super) struct QuotaSnapshot {
     windows: Option<Vec<UsageWindow>>,
     error: Option<String>,
+    revision: u64,
 }
 
 #[derive(Debug)]
@@ -80,6 +81,7 @@ pub(super) struct QuotaState {
     windows: Option<Vec<UsageWindow>>,
     error: Option<QuotaError>,
     last_read: Option<Instant>,
+    revision: u64,
 }
 
 impl Default for QuotaState {
@@ -89,6 +91,7 @@ impl Default for QuotaState {
             windows: None,
             error: None,
             last_read: None,
+            revision: 0,
         }
     }
 }
@@ -120,6 +123,7 @@ impl QuotaState {
             (Phase::Waiting { .. }, QuotaEvent::Deadline) => self.read(),
             (Phase::Reading { again }, QuotaEvent::ReadFinished(result)) => {
                 self.last_read = Some(now);
+                self.revision += 1;
                 match result {
                     Ok(windows) => {
                         self.windows = Some(windows);
@@ -159,6 +163,7 @@ impl QuotaState {
         QuotaSnapshot {
             windows: self.windows.clone(),
             error: self.error.as_ref().map(ToString::to_string),
+            revision: self.revision,
         }
     }
 }
@@ -167,21 +172,24 @@ pub(super) fn wait_for(jitter: u32) -> Duration {
     Duration::from_secs(WAIT_MIN_SECS + u64::from(jitter % (WAIT_SPREAD_SECS + 1)))
 }
 
-pub(super) fn parse_usage(stdout: &[u8], observed_at: f64) -> Result<Vec<UsageWindow>, QuotaError> {
-    let output: Value =
-        serde_json::from_slice(stdout).map_err(|_| QuotaError::Unexpected("not JSON"))?;
-    let ran_no_model_turn = output.pointer("/command/name").and_then(Value::as_str)
-        == Some("usage")
-        && output.get("num_turns").and_then(Value::as_u64) == Some(0)
-        && output
-            .pointer("/usage/total_tokens")
-            .and_then(Value::as_u64)
-            == Some(0);
-    if !ran_no_model_turn {
+pub(super) fn parse_usage(
+    stdout: &[u8],
+    exit_code: Option<i32>,
+    observed_at: f64,
+) -> Result<Vec<UsageWindow>, QuotaError> {
+    let output = serde_json::from_slice::<Value>(stdout).ok();
+    if output.as_ref().is_some_and(shows_a_model_turn) {
         return Err(QuotaError::RanModelTurn);
     }
+    if exit_code != Some(0) {
+        return Err(QuotaError::Exit(exit_code));
+    }
+    let output = output.ok_or(QuotaError::Unexpected("not JSON"))?;
     if output.get("status").and_then(Value::as_str) != Some("SUCCESS") {
         return Err(QuotaError::Unexpected("status is not SUCCESS"));
+    }
+    if !proves_no_model_turn(&output) {
+        return Err(QuotaError::RanModelTurn);
     }
     let groups = output
         .pointer("/command/data/groups")
@@ -231,6 +239,23 @@ pub(super) fn parse_usage(stdout: &[u8], observed_at: f64) -> Result<Vec<UsageWi
     Ok(windows)
 }
 
+fn shows_a_model_turn(output: &Value) -> bool {
+    let present = |pointer| output.pointer(pointer).filter(|value| !value.is_null());
+    let nonzero = |pointer| present(pointer).is_some_and(|count| count.as_u64() != Some(0));
+    nonzero("/num_turns")
+        || nonzero("/usage/total_tokens")
+        || present("/command/name").is_some_and(|name| name.as_str() != Some("usage"))
+}
+
+fn proves_no_model_turn(output: &Value) -> bool {
+    output.pointer("/command/name").and_then(Value::as_str) == Some("usage")
+        && output.get("num_turns").and_then(Value::as_u64) == Some(0)
+        && output
+            .pointer("/usage/total_tokens")
+            .and_then(Value::as_u64)
+            == Some(0)
+}
+
 pub(super) async fn read_usage(
     settings: AntigravitySettings,
     account: String,
@@ -268,11 +293,7 @@ pub(super) async fn read_usage(
     let (status, output) = tokio::time::timeout(READ_TIMEOUT, finished)
         .await
         .map_err(|_| QuotaError::TimedOut)??;
-    match parse_usage(&output, crate::time::unix_seconds()) {
-        Err(QuotaError::RanModelTurn) => Err(QuotaError::RanModelTurn),
-        _ if !status.success() => Err(QuotaError::Exit(status.code())),
-        windows => windows,
-    }
+    parse_usage(&output, status.code(), crate::time::unix_seconds())
 }
 
 pub(super) struct QuotaHandle {
@@ -327,8 +348,8 @@ pub(super) fn spawn_actor(
                         QuotaEvent::ReadFinished(result)
                     }
                     () = request.notified() => QuotaEvent::Requested,
-                    () = activity.notified() => QuotaEvent::Activity,
                     () = sleep_until(state.deadline()) => QuotaEvent::Deadline,
+                    () = activity.notified() => QuotaEvent::Activity,
                 };
                 let finished = matches!(event, QuotaEvent::ReadFinished(_));
                 let jitter = getrandom::u32().expect("operating system entropy");
@@ -337,7 +358,14 @@ pub(super) fn spawn_actor(
                 }
                 if finished {
                     snapshot_tx.send_replace(state.snapshot());
-                    let _ = events.send(AntigravityEvent::QuotaChanged).await;
+                    tokio::select! {
+                        biased;
+                        () = closing.cancelled() => return,
+                        _ = events.send(AntigravityEvent::QuotaChanged) => {}
+                    }
+                    if state.phase == Phase::Stopped {
+                        return;
+                    }
                 }
             }
         }
@@ -392,7 +420,7 @@ mod tests {
     }
 
     fn window() -> UsageWindow {
-        parse_usage(&usage(|_| {}), 1.0).unwrap().remove(0)
+        parse_usage(&usage(|_| {}), Some(0), 1.0).unwrap().remove(0)
     }
 
     fn reading(state: &mut QuotaState, now: Instant) {
@@ -473,6 +501,7 @@ mod tests {
         let snapshot = serde_json::to_value(state.snapshot()).unwrap();
         assert_eq!(snapshot["windows"][0]["id"], "gemini-weekly");
         assert_eq!(snapshot["error"], "agy exited with status 1");
+        assert_eq!(snapshot["revision"], 2);
         assert_eq!(state.on(QuotaEvent::Requested, failed, WAIT), None);
     }
 
@@ -499,14 +528,16 @@ mod tests {
         assert_eq!(state.deadline(), None);
         assert_eq!(
             serde_json::to_value(state.snapshot()).unwrap(),
-            json!({"windows": null, "error": "agy ran a model turn for /usage; quota reads stopped"})
+            json!({"windows": null, "error": "agy ran a model turn for /usage; quota reads stopped",
+                "revision": 1})
         );
     }
 
     #[test]
     fn usage_keeps_only_gemini_windows_in_the_app_format() {
         let windows =
-            serde_json::to_value(parse_usage(&usage(|_| {}), 1_796_052_600.0).unwrap()).unwrap();
+            serde_json::to_value(parse_usage(&usage(|_| {}), Some(0), 1_796_052_600.0).unwrap())
+                .unwrap();
         assert_eq!(
             windows,
             json!([
@@ -525,6 +556,7 @@ mod tests {
             &usage(|output| {
                 output["command"]["data"]["groups"][0]["buckets"][1]["window"] = json!("daily");
             }),
+            Some(0),
             1.0,
         )
         .unwrap();
@@ -536,12 +568,33 @@ mod tests {
                 .remove(0);
         });
         assert_eq!(
-            parse_usage(&missing, 1.0).unwrap_err(),
+            parse_usage(&missing, Some(0), 1.0).unwrap_err(),
             QuotaError::Unexpected("missing gemini buckets")
         );
         assert_eq!(
-            parse_usage(b"Signed out", 1.0).unwrap_err(),
+            parse_usage(b"Signed out", Some(0), 1.0).unwrap_err(),
             QuotaError::Unexpected("not JSON")
+        );
+    }
+
+    #[test]
+    fn an_error_envelope_fails_one_read_without_stopping_reads() {
+        let envelope = br#"{"status":"ERROR","error":{"message":"quota service unavailable"}}"#;
+        assert_eq!(
+            parse_usage(envelope, Some(1), 1.0).unwrap_err(),
+            QuotaError::Exit(Some(1))
+        );
+        assert_eq!(
+            parse_usage(envelope, Some(0), 1.0).unwrap_err(),
+            QuotaError::Unexpected("status is not SUCCESS")
+        );
+        assert_eq!(
+            parse_usage(b"Signed out", Some(1), 1.0).unwrap_err(),
+            QuotaError::Exit(Some(1))
+        );
+        assert_eq!(
+            parse_usage(br#"{"status":"ERROR","num_turns":1}"#, Some(1), 1.0).unwrap_err(),
+            QuotaError::RanModelTurn
         );
     }
 
@@ -557,12 +610,17 @@ mod tests {
         ];
         for change in changes {
             assert_eq!(
-                parse_usage(&usage(change), 1.0).unwrap_err(),
+                parse_usage(&usage(change), Some(0), 1.0).unwrap_err(),
                 QuotaError::RanModelTurn
             );
         }
         assert_eq!(
-            parse_usage(&usage(|output| output["status"] = json!("ERROR")), 1.0).unwrap_err(),
+            parse_usage(
+                &usage(|output| output["status"] = json!("ERROR")),
+                Some(0),
+                1.0
+            )
+            .unwrap_err(),
             QuotaError::Unexpected("status is not SUCCESS")
         );
     }
