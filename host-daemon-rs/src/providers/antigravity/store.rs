@@ -556,6 +556,13 @@ impl Store {
     }
 
     #[cfg(test)]
+    pub(super) fn hold_publications_for_test(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.publication
+            .lock()
+            .expect("Antigravity publication poisoned")
+    }
+
+    #[cfg(test)]
     pub(super) fn fill_for_test(&self, threads: usize, bytes: u64) {
         let mut index = self.index.lock().expect("Antigravity index poisoned");
         index.unreadable_bytes = bytes;

@@ -1080,7 +1080,11 @@ impl Antigravity {
     async fn finish(&self, context: &TurnContext, outcome: Outcome) {
         let now_ms = crate::time::unix_millis();
         let (record, mut turn, closed) = {
-            let mut record = context.record.lock().expect("Antigravity record poisoned");
+            let mut record = context
+                .record
+                .lock()
+                .expect("Antigravity record poisoned")
+                .clone();
             record.updated_at = now_ms.div_euclid(1000);
             let Some(turn) = record.turn_mut(&context.turn_id) else {
                 return;
@@ -1093,7 +1097,7 @@ impl Antigravity {
             turn.completed_at_ms = Some(now_ms);
             let closed = timeline::close_all(&context.thread_id, turn, now_ms);
             let turn = turn.clone();
-            (record.clone(), turn, closed)
+            (record, turn, closed)
         };
         if let Err(error) = self.persist(record).await {
             tracing::warn!(

@@ -204,19 +204,22 @@ impl Antigravity {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::Duration;
 
     use super::*;
-    use crate::providers::antigravity::AntigravitySettings;
     use crate::providers::antigravity::tests::fake_agent;
+    use crate::providers::antigravity::{AntigravityEvent, AntigravitySettings};
 
-    #[tokio::test]
-    async fn a_full_store_refuses_job_conversations_and_prompts_for_good() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let (events, _receiver) = tokio::sync::mpsc::channel(1024);
+    async fn started(
+        root: &Path,
+    ) -> (
+        Arc<Antigravity>,
+        tokio::sync::mpsc::Receiver<AntigravityEvent>,
+    ) {
+        let (events, receiver) = tokio::sync::mpsc::channel(1024);
         let provider = Antigravity::start(
-            AntigravitySettings::for_test(&fake_agent(&root, "normal"), &root),
+            AntigravitySettings::for_test(&fake_agent(root, "normal"), root),
             events,
         )
         .unwrap();
@@ -227,6 +230,131 @@ mod tests {
         })
         .await
         .expect("discovery did not finish");
+        (provider, receiver)
+    }
+
+    async fn until(
+        events: &mut tokio::sync::mpsc::Receiver<AntigravityEvent>,
+        wanted: impl Fn(&serde_json::Value) -> bool,
+    ) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(AntigravityEvent::Notification(message)) = events.recv().await
+                    && wanted(&message)
+                {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("the expected notification did not arrive");
+    }
+
+    async fn until_prompted(root: &Path) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !std::fs::read_to_string(root.join("acp.log"))
+                .unwrap_or_default()
+                .contains("session/prompt")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("Gemini never received the prompt");
+    }
+
+    #[tokio::test]
+    async fn a_job_turn_stays_running_until_its_ending_is_saved() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (provider, mut events) = started(&root).await;
+        let thread = Antigravity::job_thread_id("agent-antigravity-held");
+        assert!(
+            provider
+                .open_job_thread(&thread, &root, None, None)
+                .await
+                .is_ok()
+        );
+        assert!(
+            provider
+                .dispatch_job(&thread, "input-1", "think", None)
+                .await
+                .is_ok()
+        );
+        until_prompted(&root).await;
+
+        let (locked, release) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let store = Arc::clone(&provider.store);
+        let holder = std::thread::spawn(move || {
+            let _held = store.hold_publications_for_test();
+            locked.0.send(()).unwrap();
+            let _ = release.1.recv();
+        });
+        locked.1.recv().unwrap();
+        until(&mut events, |message| {
+            message["method"] == "item/agentMessage/delta" && message["params"]["delta"] == "Done."
+        })
+        .await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            assert!(
+                matches!(
+                    provider.inspect_job(&thread, "input-1").await,
+                    Ok(JobTurn::Running { .. })
+                ),
+                "the job read an ending that was not saved yet"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        release.0.send(()).unwrap();
+        holder.join().unwrap();
+        until(&mut events, |message| message["method"] == "turn/completed").await;
+        assert!(matches!(
+            provider.inspect_job(&thread, "input-1").await,
+            Ok(JobTurn::Completed { reply, .. }) if reply.ends_with("Done.")
+        ));
+        provider.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_job_whose_ending_cannot_be_saved_reads_failed() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (provider, mut events) = started(&root).await;
+        let thread = Antigravity::job_thread_id("agent-antigravity-unsaved");
+        assert!(
+            provider
+                .open_job_thread(&thread, &root, None, None)
+                .await
+                .is_ok()
+        );
+        assert!(
+            provider
+                .dispatch_job(&thread, "input-1", "think", None)
+                .await
+                .is_ok()
+        );
+        until_prompted(&root).await;
+
+        let threads = root.join("threads");
+        std::fs::set_permissions(&threads, std::fs::Permissions::from_mode(0o500)).unwrap();
+        until(&mut events, |message| message["method"] == "turn/completed").await;
+        let turn = provider.inspect_job(&thread, "input-1").await;
+        std::fs::set_permissions(&threads, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(
+            turn,
+            Ok(JobTurn::Failed { reason, .. }) if reason.contains("could not save how this response ended")
+        ));
+        provider.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_full_store_refuses_job_conversations_and_prompts_for_good() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let (provider, _events) = started(&root).await;
         let first = Antigravity::job_thread_id("agent-antigravity-first");
         let second = Antigravity::job_thread_id("agent-antigravity-second");
         assert!(
