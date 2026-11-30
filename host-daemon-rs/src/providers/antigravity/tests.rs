@@ -120,7 +120,8 @@ def prompt(request):
                 result(request, frames["promptResponseCancelled"]["result"]); return
             update("sessionInfoUpdate", title="Auto %d" % index)
             time.sleep(0.002)
-        result(request, frames["promptResponseEndTurn"]["result"]); return
+        cancelled.wait(10)
+        result(request, frames["promptResponseCancelled"]["result"]); return
     if text == "big_thought":
         for index in range(70):
             update("agentThoughtChunk", content={"type": "text", "text": "y" * 1024})
@@ -507,6 +508,24 @@ async fn stop_mid_stream_cancels_the_prompt_and_keeps_the_partial_reply() {
             break;
         }
     }
+    let page = harness
+        .provider
+        .items_page(serde_json::from_value(json!({"threadId": thread, "limit": 50})).unwrap())
+        .await
+        .unwrap();
+    let running = page["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["item"]["type"] == "agentMessage")
+        .expect("a running reply is missing from history");
+    assert_eq!(running["isComplete"], false);
+    assert!(
+        running["item"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("word0 ")
+    );
     let stopped = tokio::time::Instant::now();
     harness.provider.interrupt(&thread, &turn).await.unwrap();
     assert!(stopped.elapsed() < Duration::from_secs(5));
@@ -1120,7 +1139,7 @@ async fn thoughts_and_steps_stay_within_their_caps_and_live_matches_saved() {
 async fn a_manual_name_overlapping_gemini_titles_is_the_last_name_published() {
     let mut harness = Harness::start("normal").await;
     let thread = harness.thread().await;
-    harness.turn(&thread, "titles").await;
+    let turn = harness.turn(&thread, "titles").await;
     let mut events = Vec::new();
     while !events
         .iter()
@@ -1135,6 +1154,7 @@ async fn a_manual_name_overlapping_gemini_titles_is_the_last_name_published() {
         }
     }
     harness.provider.rename(&thread, "Mine").await.unwrap();
+    harness.provider.interrupt(&thread, &turn).await.unwrap();
     events.extend(harness.until_completed().await);
     let names: Vec<&str> = events
         .iter()

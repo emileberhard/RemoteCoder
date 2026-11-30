@@ -2859,6 +2859,10 @@ Late successful subscribe responses retain owned cleanup with bounded retries.
 The checkpoint's `liveItems` includes available ephemeral items and unfinished
 text and establishes append authority for those exact items. Incomplete persisted
 history rows preserve an already owned live prefix but do not establish one.
+Where no live prefix is owned, an incomplete row replaces the shown text only
+when it extends it. A running Claude or Antigravity chat therefore opens with its
+saved partial text, a lagging row never shortens text streamed before a gap, and
+that item's later deltas wait for its completion.
 `historyUnavailable` exposes bounded ephemeral eviction through the existing
 limited-history presentation. Legacy rollouts project incrementally without
 rewriting their source or loading the entire transcript. Passive observation never
