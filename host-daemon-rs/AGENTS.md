@@ -2099,13 +2099,15 @@ carries a pinned `agy`; other hosts leave the variable unset.
   the bare native id that 4.39.0 apps may have cached; every response reports
   the client id.
 - **Thinking level.** The thread record's effort is the conversation's
-  setting, and the store owns it: `conversation/settings/update` and a
-  `turn/start` effort change it through `Store::set_effort` under the
-  publication lock, every other save keeps the stored value, and a running
-  turn's reads report it. An update answers `applied` while the thread is
-  idle and `nextTurn` while a turn starts or runs, because each prompt fixes
-  its effort when its session opens; it carries no warning or turn id. A
-  service tier is refused, and no `thread/settings/updated` is sent.
+  setting, and the store owns it under the publication lock:
+  `conversation/settings/update` changes it through `Store::set_effort`, a
+  `turn/start` effort through `Store::save_with_effort` in the same
+  publication that adds the turn, and every other save keeps the stored
+  value. A turn uses the effort its publication captured, so an update
+  answers `nextTurn` only while that published turn is in progress and its
+  slot is live, and `applied` otherwise; a running turn's reads report the
+  stored value. The answer carries no warning or turn id. A service tier is
+  refused, and no `thread/settings/updated` is sent.
 - **Direct text only.** `TurnRequest` forwards the user's typed text and
   nothing else: no gateway context, attachments, instructions or
   agent-generated prompts. It refuses a message starting with `/` (after

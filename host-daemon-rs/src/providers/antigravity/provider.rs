@@ -355,12 +355,13 @@ impl Antigravity {
             Some(effort) => self.validate_effort(&effort)?,
             None => self.default_effort(),
         };
-        self.store_effort(&settings.thread_id, effort).await?;
-        let busy = self
-            .active
-            .lock()
-            .expect("Antigravity turns poisoned")
-            .contains_key(&settings.thread_id);
+        let record = self.store_effort(&settings.thread_id, effort).await?;
+        let busy = record.turn_in_progress()
+            && self
+                .active
+                .lock()
+                .expect("Antigravity turns poisoned")
+                .contains_key(&settings.thread_id);
         Ok(json!({"status": if busy { "nextTurn" } else { "applied" }}))
     }
 
@@ -645,9 +646,6 @@ impl Antigravity {
         self.store
             .admit_turn(&request.thread_id, request.text.len(), running)
             .map_err(|message| RpcError::new(RpcCode::Capacity, message))?;
-        if let Some(effort) = effort {
-            self.store_effort(&request.thread_id, effort).await?;
-        }
         let now_ms = crate::time::unix_millis();
         let turn = TurnRecord {
             id: crate::ids::new_session_uuid(),
@@ -663,7 +661,7 @@ impl Antigravity {
         };
         record.turns.push(turn.clone());
         record.updated_at = now_ms.div_euclid(1000);
-        let record = self.persist(record).await?;
+        let record = self.persist_turn(record, effort).await?;
         Ok((record, turn))
     }
 
@@ -1298,14 +1296,32 @@ impl Antigravity {
             .map_err(save_error)
     }
 
-    async fn store_effort(&self, thread_id: &str, effort: String) -> Result<(), RpcError> {
+    async fn persist_turn(
+        &self,
+        record: ThreadRecord,
+        effort: Option<String>,
+    ) -> Result<ThreadRecord, RpcError> {
+        let Some(effort) = effort else {
+            return self.persist(record).await;
+        };
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || store.save_with_effort(record, &effort))
+            .await
+            .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
+            .map_err(save_error)
+    }
+
+    async fn store_effort(
+        &self,
+        thread_id: &str,
+        effort: String,
+    ) -> Result<ThreadRecord, RpcError> {
         let store = Arc::clone(&self.store);
         let id = thread_id.to_owned();
         tokio::task::spawn_blocking(move || store.set_effort(&id, &effort))
             .await
             .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
             .map_err(save_error)?
-            .map(|_| ())
             .ok_or_else(|| missing_thread(thread_id))
     }
 }

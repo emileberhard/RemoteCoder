@@ -97,6 +97,12 @@ impl ThreadRecord {
         }
     }
 
+    pub(super) fn turn_in_progress(&self) -> bool {
+        self.turns
+            .iter()
+            .any(|turn| turn.status == TurnStatus::InProgress)
+    }
+
     pub(super) fn turn_mut(&mut self, turn_id: &str) -> Option<&mut TurnRecord> {
         self.turns.iter_mut().find(|turn| turn.id == turn_id)
     }
@@ -336,6 +342,20 @@ impl Store {
         if let Some(effort) = self.effort(&record.thread_id) {
             record.effort = effort;
         }
+        self.publish(&record)?;
+        Ok(record)
+    }
+
+    pub(super) fn save_with_effort(
+        &self,
+        mut record: ThreadRecord,
+        effort: &str,
+    ) -> Result<ThreadRecord> {
+        let _publication = self
+            .publication
+            .lock()
+            .expect("Antigravity publication poisoned");
+        effort.clone_into(&mut record.effort);
         self.publish(&record)?;
         Ok(record)
     }
