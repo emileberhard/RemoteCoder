@@ -1324,7 +1324,10 @@ entrypoint linked above.
   attachment menu and blocks Send while a turn runs, since Antigravity cannot
   steer. Opened turns replay from gateway history as Claude's do. The Neon
   row ignores Codex model and effort visibility; `ModelPickerPreferences`
-  configures Codex and Claude only.
+  configures Codex and Claude only. Its id `antigravity/gemini-4-neon` stays
+  distinct from a routed Claude row of the same Google model, and
+  `AgentProvider.provider(forModelID:)` keeps a saved `antigravity/` id with
+  Antigravity before the catalog loads.
 - **Model defaults and restoration.**
   - `NewChatDefaults` owns independent new-chat model and reasoning policies:
     last manually selected (the default) or a fixed choice in Settings.

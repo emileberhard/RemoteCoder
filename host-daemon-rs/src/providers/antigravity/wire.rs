@@ -3,6 +3,15 @@ use serde_json::{Value, json};
 use super::store::{Header, ThreadRecord, TurnRecord, TurnStatus};
 
 pub(super) const MODEL_PROVIDER: &str = "antigravity";
+const MODEL_ID_PREFIX: &str = "antigravity/";
+
+pub(super) fn model_id(native_model: &str) -> String {
+    format!("{MODEL_ID_PREFIX}{native_model}")
+}
+
+pub(super) fn native_model(model_id: &str) -> Option<&str> {
+    model_id.strip_prefix(MODEL_ID_PREFIX)
+}
 
 pub(super) fn thread(header: &Header, turns: Vec<Value>) -> Value {
     let preview = header
@@ -20,7 +29,7 @@ pub(super) fn thread(header: &Header, turns: Vec<Value>) -> Value {
         "preview": preview.chars().take(200).collect::<String>(),
         "name": header.title,
         "modelProvider": MODEL_PROVIDER,
-        "model": header.model,
+        "model": model_id(&header.model),
         "reasoningEffort": header.effort,
         "createdAt": header.created_at,
         "updatedAt": header.updated_at,

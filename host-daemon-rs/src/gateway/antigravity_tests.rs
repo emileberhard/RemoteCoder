@@ -64,13 +64,13 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
     gateway.clients.insert(1, legacy.clone());
     gateway.clients.insert(2, opted.clone());
 
-    for _ in 0..200 {
-        if !gateway.antigravity_model_rows(&opted).is_empty() {
-            break;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while gateway.antigravity_model_rows(&opted).is_empty() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert!(!gateway.antigravity_model_rows(&opted).is_empty());
+    })
+    .await
+    .expect("the Neon row never appeared");
     assert!(gateway.antigravity_model_rows(&legacy).is_empty());
 
     gateway
@@ -84,7 +84,7 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
         .handle_antigravity_rpc(
             &opted,
             AntigravityMethod::ThreadStart,
-            &object(json!({"model": "gemini-4-neon", "cwd": "/work/repo"})),
+            &object(json!({"model": "antigravity/gemini-4-neon", "cwd": "/work/repo"})),
         )
         .await
         .unwrap();

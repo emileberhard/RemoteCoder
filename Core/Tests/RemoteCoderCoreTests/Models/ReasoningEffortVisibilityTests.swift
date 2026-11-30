@@ -46,7 +46,7 @@ struct ReasoningEffortVisibilityTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("low", forKey: ReasoningEffortVisibility.codexKey)
         let preferences = ModelPickerPreferences(defaults: defaults)
-        let neon = ModelOption(id: "gemini-4-neon", displayName: "Gemini 4 Neon", reasoningEfforts: [.low, .medium, .high],
+        let neon = ModelOption(id: "antigravity/gemini-4-neon", displayName: "Gemini 4 Neon", reasoningEfforts: [.low, .medium, .high],
                                supportsFastMode: false, supportsDaybreakBlue: false, acceptsImages: false,
                                provider: .antigravity, modelProvider: nil, isListed: true)
         #expect(preferences.reasoningEfforts(for: neon) == [.low, .medium, .high])

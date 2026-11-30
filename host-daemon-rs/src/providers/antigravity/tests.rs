@@ -204,19 +204,19 @@ impl Harness {
     }
 
     async fn wait_for_discovery(&self) {
-        for _ in 0..200 {
-            if self.provider.health()["status"] != "unknown" {
-                return;
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while self.provider.health()["status"] == "unknown" {
+                tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        panic!("discovery did not finish");
+        })
+        .await
+        .expect("discovery did not finish");
     }
 
     async fn thread(&self) -> String {
         let started = self
             .provider
-            .start_thread(&json!({"model": "gemini-4-neon", "cwd": "/work/repo"}))
+            .start_thread(&json!({"model": "antigravity/gemini-4-neon", "cwd": "/work/repo"}))
             .await
             .unwrap();
         started["thread"]["id"].as_str().unwrap().to_owned()
@@ -286,7 +286,8 @@ async fn a_turn_streams_persists_and_resumes_its_native_session_after_restart() 
     assert_eq!(harness.provider.health()["plan"], "Google AI Pro");
     let rows = harness.provider.model_rows();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["id"], "gemini-4-neon");
+    assert_eq!(rows[0]["id"], "antigravity/gemini-4-neon");
+    assert_eq!(rows[0]["model"], "antigravity/gemini-4-neon");
     assert_eq!(rows[0]["displayName"], "Gemini 4 Neon");
     assert_eq!(rows[0]["agentProvider"], "antigravity");
     assert_eq!(
@@ -299,6 +300,14 @@ async fn a_turn_streams_persists_and_resumes_its_native_session_after_restart() 
         ["low", "medium", "high", "xhigh"]
     );
 
+    assert!(
+        harness
+            .provider
+            .start_thread(&json!({"model": "gemini-4-neon"}))
+            .await
+            .is_err(),
+        "the Router's model id never starts an Antigravity conversation"
+    );
     let thread = harness.thread().await;
     let turn = harness.turn(&thread, "hello").await;
     let events = harness.until_completed().await;
@@ -356,6 +365,7 @@ async fn a_turn_streams_persists_and_resumes_its_native_session_after_restart() 
         .await
         .unwrap();
     assert_eq!(reread["thread"]["turns"], read["thread"]["turns"]);
+    assert_eq!(reread["thread"]["model"], "antigravity/gemini-4-neon");
     harness.turn(&thread, "again").await;
     harness.until_completed().await;
     let resumed: Vec<Value> = harness
@@ -364,6 +374,13 @@ async fn a_turn_streams_persists_and_resumes_its_native_session_after_restart() 
         .filter(|request| request["method"] == "session/resume")
         .collect();
     assert_eq!(resumed.len(), 2, "discovery and the turn each resume");
+    assert!(
+        !harness
+            .requests()
+            .iter()
+            .any(|request| request.to_string().contains("antigravity/")),
+        "agy only sees its native model id"
+    );
     assert!(
         resumed
             .iter()
@@ -395,18 +412,19 @@ async fn stop_while_the_session_opens_never_sends_the_prompt() {
     let mut harness = Harness::start("hang_open").await;
     let thread = harness.thread().await;
     let turn = harness.turn(&thread, "hello").await;
-    for _ in 0..200 {
-        if harness
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while harness
             .methods()
             .iter()
             .filter(|method| *method == "session/new")
             .count()
-            >= 2
+            < 2
         {
-            break;
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    })
+    .await
+    .expect("the turn's session never started opening");
     harness.provider.interrupt(&thread, &turn).await.unwrap();
     let events = harness.until_completed().await;
     assert_eq!(

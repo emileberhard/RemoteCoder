@@ -12,6 +12,7 @@ enum AgentProvider: String, Codable, Sendable, CaseIterable {
     /// Thread ids the gateway assigns to this provider.
     static let claudeThreadPrefix = "claude_"
     static let antigravityThreadPrefix = "antigravity_"
+    static let antigravityModelPrefix = "antigravity/"
 
     static func provider(forThreadID threadID: String) -> AgentProvider {
         if threadID.hasPrefix(claudeThreadPrefix) { return .claude }

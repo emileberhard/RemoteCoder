@@ -223,8 +223,9 @@ impl Antigravity {
         }
         offer
             .map(|offer| {
+                let id = wire::model_id(NEON_MODEL);
                 json!({
-                    "id": NEON_MODEL, "model": NEON_MODEL, "displayName": offer.display_name,
+                    "id": id, "model": id, "displayName": offer.display_name,
                     "description": "", "hidden": false,
                     "supportedReasoningEfforts": offer.efforts.iter()
                         .map(|effort| json!({"reasoningEffort": effort, "description": ""}))
@@ -309,7 +310,7 @@ impl Antigravity {
         let record = self.persist(record).await?;
         Ok(json!({
             "thread": wire::thread(&record.header(), Vec::new()),
-            "model": NEON_MODEL,
+            "model": wire::model_id(&record.model),
             "modelProvider": wire::MODEL_PROVIDER,
             "cwd": cwd,
             "reasoningEffort": effort,
@@ -330,7 +331,7 @@ impl Antigravity {
         let record = self.snapshot(thread_param(params)?).await?;
         Ok(json!({
             "thread": wire::thread(&record.header(), Vec::new()),
-            "model": record.model,
+            "model": wire::model_id(&record.model),
             "modelProvider": wire::MODEL_PROVIDER,
             "cwd": record.cwd,
             "reasoningEffort": record.effort,
@@ -1158,9 +1159,10 @@ impl Antigravity {
     }
 
     fn validate_model(&self, model: &str) -> Result<(), RpcError> {
-        if model != NEON_MODEL {
+        if wire::native_model(model) != Some(NEON_MODEL) {
             return Err(invalid(format!(
-                "Antigravity conversations use {NEON_MODEL}, not {model}"
+                "Antigravity conversations use {}, not {model}",
+                wire::model_id(NEON_MODEL)
             )));
         }
         let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");

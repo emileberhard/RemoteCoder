@@ -146,7 +146,8 @@ struct ModelOption: Identifiable, Hashable, Sendable {
 
 extension AgentProvider {
     static func provider(forModelID id: String) -> AgentProvider {
-        ClaudeModelCatalog.model(for: id) == nil ? .codex : .claude
+        if id.hasPrefix(antigravityModelPrefix) { return .antigravity }
+        return ClaudeModelCatalog.model(for: id) == nil ? .codex : .claude
     }
 }
 

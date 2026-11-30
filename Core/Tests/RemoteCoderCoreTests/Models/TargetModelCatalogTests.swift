@@ -16,23 +16,34 @@ struct TargetModelCatalogTests {
         #expect(!catalog.options(for: .claude).isEmpty)
     }
 
-    @Test func theNeonRowIsOfferedWhateverCodexVisibilityHides() async throws {
+    @Test func theNativeNeonRowIsOfferedBesideTheRouterRowWhateverCodexVisibilityHides() async throws {
         let defaults = try #require(UserDefaults(suiteName: "TargetModelCatalogTests.\(UUID())"))
-        var neon = CodexModelFixtures.wireModel("gemini-4-neon", name: "Gemini 4 Neon", efforts: ["low", "medium", "high"])
+        var routed = CodexModelFixtures.wireModel("gemini-4-neon", name: "Gemini 4 Neon", efforts: ["low", "medium", "high"])
+        routed["agentProvider"] = "claude"
+        routed["modelProvider"] = "router"
+        routed["modelProviderName"] = "Router"
+        var neon = CodexModelFixtures.wireModel("antigravity/gemini-4-neon", name: "Gemini 4 Neon", efforts: ["low", "medium", "high"])
         neon["agentProvider"] = "antigravity"
-        let models = try CodexModelFixtures.models(CodexModelFixtures.wireModels() + [neon])
+        let models = try CodexModelFixtures.models(CodexModelFixtures.wireModels() + [routed, neon])
         let service = CodexModelCatalogService(directory: .temporaryDirectory.appending(path: UUID().uuidString)) { _ in
             CodexAppServerV2.ModelListResponse(data: models, nextCursor: nil)
         }
         await service.refresh()
         let preferences = ModelPickerPreferences(defaults: defaults)
         let catalog = TargetModelCatalog(service: service, preferences: preferences, defaults: defaults)
-        #expect(catalog.options(for: .antigravity).map(\.id) == ["gemini-4-neon"])
+        #expect(catalog.options(for: .antigravity).map(\.pickerTitle) == ["Gemini 4 Neon"])
+        #expect(catalog.options(for: .claude).filter { $0.id == "gemini-4-neon" }.map(\.pickerTitle) == ["Gemini 4 Neon · Router"])
         #expect(catalog.options(for: .codex).allSatisfy { $0.provider == .codex })
-        let entry = try #require(service.catalog?.entry(for: "gemini-4-neon"))
+        #expect(catalog.provider(forModelID: "antigravity/gemini-4-neon") == .antigravity)
+        #expect(catalog.provider(forModelID: "gemini-4-neon") == .claude)
+        #expect(catalog.option(id: "antigravity/gemini-4-neon", threadID: "antigravity_existing", modelProvider: nil, effort: nil,
+                               reportedSpeed: nil)?.isListed == true)
+        #expect(catalog.option(id: "gemini-4-neon", threadID: "claude_existing", modelProvider: nil, effort: nil,
+                               reportedSpeed: nil)?.modelProvider?.id == "router")
+        let entry = try #require(service.catalog?.entry(for: "antigravity/gemini-4-neon"))
         preferences.setModelVisible(false, for: entry)
-        #expect(catalog.options(for: .antigravity).map(\.id) == ["gemini-4-neon"])
-        #expect(catalog.newChatDefault(for: .antigravity, health: nil).model?.id == "gemini-4-neon")
+        #expect(catalog.options(for: .antigravity).map(\.id) == ["antigravity/gemini-4-neon"])
+        #expect(catalog.newChatDefault(for: .antigravity, health: nil).model?.id == "antigravity/gemini-4-neon")
     }
 
     @Test func hostClaudeFamiliesReplaceFallbackAndKeepAliasVisibility() async throws {

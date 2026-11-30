@@ -31,6 +31,15 @@ struct AgentProviderRoutingTests {
         #expect(AgentProvider.provider(forThreadID: "") == .codex)
     }
 
+    @Test func aSavedAntigravityModelStaysWithAntigravityBeforeTheCatalogLoads() {
+        let id = "antigravity/gemini-4-neon"
+        let providers = Set(AgentProvider.allCases)
+        #expect(AgentProvider.provider(forModelID: id) == .antigravity)
+        #expect(NewChatModelResolution.provider(preferredID: id, providers: providers) == .antigravity)
+        #expect(NewChatModelResolution.model(preferredID: id, codex: nil, codexVisibility: .defaultValue,
+                                             claudeVisibility: .defaultValue, providers: providers) == nil)
+    }
+
     @Test func anyIDOutsideTheClaudeFamiliesIsACodexModel() {
         #expect(AgentProvider.provider(forModelID: "gpt-6-astra") == .codex)
         #expect(AgentProvider.provider(forModelID: "a-model-released-tomorrow") == .codex)
