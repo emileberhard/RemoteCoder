@@ -1516,3 +1516,77 @@ async fn claude_ancestry_needs_a_transcript_and_rejects_recorded_job_sessions() 
         "{error:#}"
     );
 }
+
+#[tokio::test]
+async fn an_antigravity_child_lists_without_codex_subtree_reads() {
+    use crate::agents::jobs::model::*;
+    let directory = tempfile::tempdir().unwrap();
+    let gateway = crate::test_support::TestGateway::with_codex(
+        Arc::new(CodexAppServer::new_for_test_socket(
+            directory.path().join("codex"),
+        )),
+        Some(directory.path().join("active-codex-turns.json")),
+    );
+    let agy = directory.path().join("antigravity");
+    std::fs::create_dir(&agy).unwrap();
+    gateway
+        .install_antigravity(
+            crate::providers::antigravity::AntigravitySettings::for_test(
+                &crate::providers::antigravity::tests::fake_agent(&agy, "normal"),
+                &agy,
+            ),
+        )
+        .unwrap();
+    let root = "8c43d12f-8038-5d28-be95-ef14cc47faf3";
+    let child = "antigravity_00000000-0000-4000-8000-000000000001";
+    seed_origin(
+        &directory.path().join("agent-jobs/v1"),
+        gateway.agent_conversation(child).unwrap(),
+        Origin::Parent {
+            conversation: gateway.agent_conversation(root).unwrap(),
+        },
+        1,
+    );
+    let mut control = crate::test_support::FakeControl::attach(&gateway, 32)
+        .await
+        .requests;
+    let owner = Arc::clone(&gateway);
+    let responder = tokio::spawn(async move {
+        while let Some(raw) = control.recv().await {
+            let request: Value = serde_json::from_str(&raw).unwrap();
+            let params = request["params"].to_string();
+            let result = if params.contains("antigravity_") {
+                Err("invalid thread id".to_owned())
+            } else {
+                match request["method"].as_str().unwrap() {
+                    "thread/list" => Ok(json!({"data":[],"nextCursor":null})),
+                    "thread/read" => Ok(
+                        json!({"thread":{"id":request["params"]["threadId"],"source":"cli","status":{"type":"idle"},"turns":[]}}),
+                    ),
+                    method => panic!("unexpected inventory RPC {method}"),
+                }
+            };
+            owner
+                .control_requests
+                .lock()
+                .unwrap()
+                .remove(request["id"].as_str().unwrap())
+                .unwrap()
+                .send(result)
+                .unwrap();
+        }
+    });
+    let result = gateway
+        .cluster_agents_rpc("conversation/agents/list", json!({"threadId":root}))
+        .await;
+    responder.abort();
+    let result = result.unwrap();
+    assert!(
+        result["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|agent| agent["threadId"] == child)
+    );
+    assert_eq!(result["warnings"], json!([]));
+}

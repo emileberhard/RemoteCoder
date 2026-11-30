@@ -321,7 +321,7 @@ impl AgentService<'_> {
         root: &str,
         deadline: tokio::time::Instant,
     ) -> Result<NativeInventory> {
-        if root.starts_with("claude_") {
+        if !crate::providers::codex::is_codex_thread_id(root) {
             return Ok(NativeInventory {
                 agents: Vec::new(),
                 coverage: NativeCoverage::default(),
@@ -389,7 +389,7 @@ impl AgentService<'_> {
                             .claude_history
                             .read_thread_header(uuid.to_owned())
                             .await
-                    } else {
+                    } else if crate::providers::codex::is_codex_thread_id(thread) {
                         self.gateway
                             .call_control(
                                 "thread/read",
@@ -397,6 +397,8 @@ impl AgentService<'_> {
                             )
                             .await
                             .map(|value| value["thread"].clone())
+                    } else {
+                        Err(anyhow!("Antigravity threads have no Codex thread header"))
                     }
                 })
                 .await;

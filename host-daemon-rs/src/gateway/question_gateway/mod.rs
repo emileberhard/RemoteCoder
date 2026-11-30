@@ -16,8 +16,7 @@ use tokio_util::sync::CancellationToken;
 use super::{AlertKind, ApnsSend, ClientTx, Gateway};
 use crate::notifications::notification_thread_id;
 use crate::observability::journal::Source;
-use crate::providers::antigravity::is_antigravity_thread_id;
-use crate::providers::claude::is_claude_thread_id;
+use crate::providers::codex::is_codex_thread_id;
 use crate::questions::{
     Anchor, Coverage, DismissRequest, Document, Entry, Fact, QuestionStore, Snapshot, normalize,
     relevant,
@@ -181,7 +180,8 @@ impl Runtime {
         if message.get("id").is_some() {
             return;
         }
-        let Some(thread) = notification_thread_id(message).filter(|thread| is_codex_thread(thread))
+        let Some(thread) =
+            notification_thread_id(message).filter(|thread| is_codex_thread_id(thread))
         else {
             return;
         };
@@ -309,7 +309,7 @@ impl Gateway {
     ) -> Result<watch::Receiver<Option<Snapshot>>> {
         crate::questions::validate_id(thread)?;
         ensure!(
-            is_codex_thread(thread),
+            is_codex_thread_id(thread),
             "Async question state is available for Codex conversations only"
         );
         let generation = self.questions.generation.load(Ordering::Acquire);
@@ -860,10 +860,6 @@ fn unavailable(thread: &str, coverage: Coverage, reason: &str) -> Snapshot {
         pending_item_ids: None,
         missing_item_ids: Vec::new(),
     }
-}
-
-fn is_codex_thread(thread: &str) -> bool {
-    !is_claude_thread_id(thread) && !is_antigravity_thread_id(thread)
 }
 
 #[cfg(test)]
