@@ -117,6 +117,11 @@ try {
     assert.equal(firstDone.params.turn.status, "completed");
     assert.match(firstReply.toLowerCase(), /pong/);
 
+    ok(await client.rpc("thread/name/set", { threadId: thread, name: "Parity probe" }));
+    const renamed = await client.until(frame => frame.method === "thread/name/updated"
+        && frame.params?.threadId === thread && frame.params.threadName === "Parity probe");
+    record("rename", { published: Boolean(renamed) });
+
     const long = await turn(client, thread, "Count from 1 to 300 in words, one number per line, with no other text.");
     await client.until(frame => frame.method === "item/agentMessage/delta" && frame.params?.turnId === long);
     client.close();
@@ -182,16 +187,21 @@ try {
 
     const searched = await turn(restarted, thread, "Work this out carefully before answering: a crew launches 9 days after a date that is 3 weeks before 1 May 2026. Which date is that? Then search the web for the launch date of NASA's Artemis II mission and say in one sentence whether it matches.");
     const searchedDone = await restarted.until(completion(thread, searched));
-    const liveSteps = restarted.frames.filter(frame => frame.method === "item/completed" && frame.params?.turnId === searched
-        && frame.params.item.type !== "userMessage").map(frame => frame.params.item);
+    const stepFrames = restarted.frames.filter(frame => frame.params?.turnId === searched
+        && frame.params.item && frame.params.item.type !== "userMessage");
+    const finished = new Map(stepFrames.filter(frame => frame.method === "item/completed")
+        .map(frame => [frame.params.item.id, frame.params.item]));
+    const startOrder = [...new Set(stepFrames.filter(frame => frame.method === "item/started").map(frame => frame.params.item.id))];
+    const liveSteps = startOrder.map(id => finished.get(id));
     const savedSteps = ok(await restarted.rpc("thread/read", { threadId: thread, includeTurns: true })).thread.turns
         .find(entry => entry.id === searched).items.slice(1);
     const thoughtDeltas = restarted.frames.filter(frame =>
         frame.method === "item/reasoning/summaryTextDelta" && frame.params?.turnId === searched).length;
     const usage = restarted.frames.findLast(frame => frame.method === "thread/tokenUsage/updated" && frame.params?.turnId === searched);
-    record("thinking-timeline", { status: searchedDone.params.turn.status, live: liveSteps.map(item => item.type),
+    record("thinking-timeline", { status: searchedDone.params.turn.status, live: liveSteps.map(item => item?.type),
         saved: savedSteps.map(item => item.type), thoughtDeltas,
         contextUsage: usage ? { used: usage.params.tokenUsage.last.totalTokens, window: usage.params.tokenUsage.modelContextWindow } : null });
+    assert(liveSteps.every(Boolean), "a started step never completed");
     assert(liveSteps.some(item => item.type === "webSearch"), "the search did not appear in the timeline");
     assert(thoughtDeltas > 0, "the completed turn streamed no reasoning");
     assert.deepEqual(savedSteps, liveSteps);
@@ -220,6 +230,11 @@ try {
     record("old-client", { modelRows: legacyModels.data.length, threadList: legacyThreads.data.length,
         replayMentionsAntigravity: mentionsAntigravity(replay), framesMentionAntigravity: legacyAfter.frames.some(mentionsAntigravity) });
     assert(!mentionsAntigravity(legacyThreads) && !mentionsAntigravity(replay));
+    const legacyMarks = ok(await legacyAfter.rpc("conversation/marks/read"));
+    const savedName = ok(await restarted.rpc("thread/read", { threadId: thread, includeTurns: false })).thread.name;
+    record("rename-after-restart", { savedName, legacyMarksMentionAntigravity: mentionsAntigravity(legacyMarks) });
+    assert.equal(savedName, "Parity probe");
+    assert(!mentionsAntigravity(legacyMarks), "an old client read Antigravity marks");
     const codex = ok(await legacyAfter.rpc("thread/start", { cwd: lab.root }));
     record("old-client-codex-thread", { started: Boolean(codex.thread?.id) });
     console.log(JSON.stringify({ passed: true, receipt }));
