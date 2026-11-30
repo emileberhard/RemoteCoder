@@ -46,7 +46,7 @@ const DISCOVERY_ATTEMPTS: u32 = 6;
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(10);
 const MAX_LIST_LIMIT: usize = 200;
 const DEFAULT_EFFORT: &str = "high";
-const RECOVERY_NOTICE: &str = "RemoteCoder recovery notice: a planned gateway restart interrupted the current turn. Continue its remaining work from this native session. First inspect the prior tool results and current workspace state. Commands may have produced effects before being interrupted. Check any uncertain effect before retrying and never repeat completed file edits, commands, messages or other side effects. If you cannot determine whether an action already took effect, leave it alone and explain the uncertainty. This is an automated continuation, not a new user request.";
+const RECOVERY_NOTICE: &str = "RemoteCoder recovery notice: a planned gateway restart interrupted the current turn. Check your native session history for the original request below. If it is there, continue its remaining work. If it is missing, handle it now as the user's request. First inspect prior tool results and the current workspace state. Commands may have produced effects before being interrupted. Check any uncertain effect before retrying and never repeat completed file edits, commands, messages or other side effects. If you cannot determine whether an action already took effect, leave it alone and explain the uncertainty.";
 const REPLY_TOO_LONG: &str = "Gemini's reply passed RemoteCoder's 1 MiB limit, so RemoteCoder stopped it and kept the first part";
 
 pub(crate) enum AntigravityEvent {
@@ -64,6 +64,14 @@ pub(crate) enum AntigravityEvent {
     SessionContextUnavailable {
         thread_id: String,
     },
+}
+
+fn steer_turn_not_running(thread_id: &str, turn_id: &str) -> RpcError {
+    RpcError::turn_not_running(
+        "This Antigravity response is not running",
+        thread_id,
+        Some(turn_id),
+    )
 }
 
 struct SteerRequest {
@@ -239,12 +247,11 @@ struct OpenSession {
 #[derive(Default)]
 struct StreamState {
     overflowed: bool,
-    observed_prompt: bool,
 }
 
 enum Outcome {
     Completed,
-    Suspended { observed_prompt: bool },
+    Suspended,
     Interrupted(Option<String>),
     Failed(String),
 }
@@ -362,13 +369,16 @@ impl Antigravity {
             .as_ref()
             .filter(|id| **id == restart.session_id && !id.is_empty())
             .cloned();
+        let input = bounded_prefix(&turn.input, MAX_PROMPT_BYTES);
+        let image_count = turn.image_count;
+        let notice = format!(
+            "{RECOVERY_NOTICE} RemoteCoder turn: {turn_id}.\n\nOriginal request ({image_count} attached images, omitted from this continuation):\n{input}"
+        );
         let request = TurnRequest {
             thread_id,
             text: String::new(),
             image_count: 0,
-            prompt: vec![
-                json!({"type":"text","text":format!("{RECOVERY_NOTICE} RemoteCoder turn: {turn_id}.")}),
-            ],
+            prompt: vec![json!({"type":"text","text":notice})],
             session_context,
             coordination_socket: coordination_socket.filter(|_| restart.job),
             client_id: None,
@@ -1019,13 +1029,7 @@ impl Antigravity {
 
     pub(crate) async fn steer(&self, turn_id: &str, input: TurnRequest) -> Result<Value, RpcError> {
         self.refuse_when_closing()?;
-        let not_running = || {
-            RpcError::turn_not_running(
-                "This Antigravity response is not running",
-                &input.thread_id,
-                Some(turn_id),
-            )
-        };
+        let not_running = || steer_turn_not_running(&input.thread_id, turn_id);
         let route = {
             let active = self.active.lock().expect("Antigravity turns poisoned");
             match active.get(&input.thread_id) {
@@ -1138,6 +1142,22 @@ impl Antigravity {
         context: &TurnContext,
         mut steers: mpsc::Receiver<SteerRequest>,
     ) -> Outcome {
+        let outcome = self.drive_turn(context, &mut steers).await;
+        steers.close();
+        while let Ok(request) = steers.try_recv() {
+            let _ = request.result.send(Err(steer_turn_not_running(
+                &context.thread_id,
+                &context.turn_id,
+            )));
+        }
+        outcome
+    }
+
+    async fn drive_turn(
+        &self,
+        context: &TurnContext,
+        steers: &mut mpsc::Receiver<SteerRequest>,
+    ) -> Outcome {
         if let Some(mut ready) = context.recovery_ready.clone() {
             if context.session_id.is_none() {
                 return Outcome::Interrupted(Some(
@@ -1152,7 +1172,7 @@ impl Antigravity {
             tokio::select! {
                 biased;
                 () = context.stop.cancelled() => return Outcome::Interrupted(None),
-                () = self.closing.cancelled() => return self.shutdown_outcome(false),
+                () = self.closing.cancelled() => return self.shutdown_outcome(),
                 result = ready.wait_for(|ready| *ready) => {
                     if result.is_err() { return Outcome::Interrupted(Some("Gateway listener closed before Antigravity recovery".into())); }
                 }
@@ -1161,7 +1181,7 @@ impl Antigravity {
         let opened = tokio::select! {
             biased;
             () = context.stop.cancelled() => return Outcome::Interrupted(None),
-            () = self.closing.cancelled() => return self.shutdown_outcome(false),
+            () = self.closing.cancelled() => return self.shutdown_outcome(),
             opened = self.open(context) => opened,
         };
         let OpenSession {
@@ -1184,7 +1204,7 @@ impl Antigravity {
         }
         if self.closing.is_cancelled() {
             process.shutdown().await;
-            return self.shutdown_outcome(false);
+            return self.shutdown_outcome();
         }
         if context.recovery_ready.is_some() {
             let record = {
@@ -1279,13 +1299,13 @@ impl Antigravity {
         }
         match result {
             None | Some(Err(AcpError::Closed(_))) if restarting && !context.stop.is_cancelled() => {
-                self.shutdown_outcome(state.observed_prompt)
+                self.shutdown_outcome()
             }
             None => Outcome::Interrupted(None),
             Some(Ok(value)) => match value.get("stopReason").and_then(Value::as_str) {
                 Some("end_turn") => Outcome::Completed,
                 Some("cancelled") if restarting && !context.stop.is_cancelled() => {
-                    self.shutdown_outcome(state.observed_prompt)
+                    self.shutdown_outcome()
                 }
                 Some("cancelled") => Outcome::Interrupted(None),
                 Some(reason) => Outcome::Failed(format!("Gemini stopped the response ({reason})")),
@@ -1296,9 +1316,9 @@ impl Antigravity {
         }
     }
 
-    fn shutdown_outcome(&self, observed_prompt: bool) -> Outcome {
+    fn shutdown_outcome(&self) -> Outcome {
         if self.restarting.is_cancelled() {
-            Outcome::Suspended { observed_prompt }
+            Outcome::Suspended
         } else {
             Outcome::Interrupted(Some(INTERRUPTED_BY_STOP.into()))
         }
@@ -1503,10 +1523,6 @@ impl Antigravity {
             return;
         }
         let mut update = event.update;
-        state.observed_prompt |= matches!(
-            update["sessionUpdate"].as_str(),
-            Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update")
-        );
         self.quota.activity();
         let text = || {
             update
@@ -1651,14 +1667,7 @@ impl Antigravity {
             let Some(turn) = record.turn_mut(&context.turn_id) else {
                 return;
             };
-            let suspended = !context.stop.is_cancelled()
-                && (matches!(
-                    outcome,
-                    Outcome::Suspended {
-                        observed_prompt: true
-                    }
-                ) || matches!(outcome, Outcome::Suspended { .. })
-                    && context.recovery_ready.is_some());
+            let suspended = !context.stop.is_cancelled() && matches!(outcome, Outcome::Suspended);
             turn.restart = if suspended {
                 session_id.map(|session_id| RestartTurn {
                     session_id,
@@ -1669,9 +1678,9 @@ impl Antigravity {
             };
             (turn.status, turn.error) = match outcome {
                 Outcome::Completed => (TurnStatus::Completed, None),
-                Outcome::Suspended { .. } if turn.restart.is_some() => (TurnStatus::InProgress, None),
-                Outcome::Suspended { .. } if context.stop.is_cancelled() => (TurnStatus::Interrupted, None),
-                Outcome::Suspended { .. } => (TurnStatus::Interrupted, Some("Restart recovery could not prove that the native session accepted this turn".into())),
+                Outcome::Suspended if turn.restart.is_some() => (TurnStatus::InProgress, None),
+                Outcome::Suspended if context.stop.is_cancelled() => (TurnStatus::Interrupted, None),
+                Outcome::Suspended => (TurnStatus::Interrupted, Some("Restart interrupted the turn before Antigravity returned a native session ID".into())),
                 Outcome::Interrupted(reason) => (TurnStatus::Interrupted, reason),
                 Outcome::Failed(message) => (TurnStatus::Failed, Some(message)),
             };

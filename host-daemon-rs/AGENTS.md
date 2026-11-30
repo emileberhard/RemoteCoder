@@ -2177,14 +2177,15 @@ carries a pinned `agy`; other hosts leave the variable unset.
   Other threads keep running.
 - **Planned restarts continue the exact turn.** SIGTERM closes admission,
   cancels the running native prompt and saves the same RemoteCoder thread and
-  turn with its native session. The gateway requires evidence that ACP
-  produced activity for the prompt. After ingress opens, the replacement
-  calls `session/resume` with that exact native id and sends a hidden recovery
-  notice as part of the existing RemoteCoder turn. The original prompt is never
-  resent. The notice tells Gemini to inspect native history and the current
-  workspace before acting, skip finished effects and leave uncertain effects
-  alone. If the gateway cannot prove the binding or reopen the session, the
-  turn remains interrupted with the reason. An explicit Stop takes precedence.
+  turn once its native session id is known. After ingress opens, the replacement
+  calls `session/resume` with that exact id and sends a hidden recovery notice
+  carrying the original request text and the count of omitted image attachments.
+  Gemini checks native history for the request, continues remaining work if it
+  finds the request, and handles the carried text if it does not. It checks prior
+  tool results and workspace state before acting, skips finished effects, and
+  leaves uncertain effects alone. If the gateway cannot prove the binding or
+  reopen the session, the turn remains interrupted with the reason. An explicit
+  Stop takes precedence.
 - **Steer the active turn.** `turn/steer` checks the exact turn id before
   submitting another `session/prompt` to its ACP worker. User messages keep
   their client id and appear in that turn's transcript. The gateway waits for

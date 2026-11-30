@@ -90,12 +90,19 @@ def prompt(request):
             update("agentMessageChunk", content={"type": "text", "text": "word%d " % index})
             time.sleep(0.05)
         result(request, frames["promptResponseEndTurn"]["result"]); return
-    if text == "flood":
+    if text == "quiet until cancelled":
+        cancelled.wait(10)
+        result(request, frames["promptResponseCancelled"]["result"]); return
+    if text in ("flood", "held flood"):
         for index in range(1100):
             if cancelled.is_set():
                 result(request, frames["promptResponseCancelled"]["result"]); return
             update("agentMessageChunk", content={"type": "text", "text": "x" * 1024})
         if cancelled.wait(5):
+            if text == "held flood":
+                release = os.path.join(os.path.dirname(LOG), "release")
+                while not os.path.exists(release):
+                    time.sleep(0.01)
             result(request, frames["promptResponseCancelled"]["result"]); return
         result(request, frames["promptResponseEndTurn"]["result"]); return
     if text == "tool":
@@ -407,14 +414,75 @@ async fn a_steer_records_one_user_item_inside_the_exact_turn() {
 }
 
 #[tokio::test]
-async fn planned_restart_resumes_the_exact_native_session_without_replaying_input() {
+async fn a_queued_steer_gets_turn_not_running_when_the_turn_ends() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    let turn = harness.turn(&thread, "held flood").await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !harness
+            .methods()
+            .iter()
+            .any(|method| method == "session/cancel")
+        {
+            tokio::select! {
+                event = harness.events.recv() => assert!(event.is_some()),
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+    })
+    .await
+    .expect("reply limit did not cancel the native prompt");
+
+    let provider = Arc::clone(&harness.provider);
+    let mut steer = std::pin::pin!(provider.steer(&turn, request(&thread, "queued steer")));
+    assert!(futures_util::poll!(&mut steer).is_pending());
+    std::fs::write(harness.root.join("release"), "").unwrap();
+
+    let events = harness.until_completed().await;
+    assert_eq!(events.last().unwrap()["params"]["turn"]["status"], "failed");
+    let error = steer.await.unwrap_err();
+    assert_eq!(
+        error.data,
+        crate::rpc::error::RpcData::Kind(crate::rpc::error::ErrorKind::TurnNotRunning {
+            thread_id: thread,
+            turn_id: Some(turn.clone()),
+        })
+    );
+    assert_eq!(
+        harness
+            .methods()
+            .iter()
+            .filter(|method| *method == "session/prompt")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn planned_restart_before_activity_resumes_the_exact_native_session_with_original_input() {
     for mode in ["normal", "different_session"] {
-        let mut harness = Harness::start("normal").await;
+        let harness = Harness::start("normal").await;
         let thread = harness.thread().await;
-        let turn = harness.turn(&thread, "slow").await;
-        wait_for_delta(&mut harness, &turn).await;
+        let input = "quiet until cancelled";
+        let turn = harness.turn(&thread, input).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !harness
+                .methods()
+                .iter()
+                .any(|method| method == "session/prompt")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("native prompt was never sent");
 
         harness.provider.suspend_for_restart().await;
+        assert!(
+            harness.provider.snapshot(&thread).await.unwrap().turns[0]
+                .steps
+                .is_empty()
+        );
         assert_eq!(
             harness.provider.pending_restarts(),
             [(thread.clone(), turn.clone())]
@@ -439,7 +507,7 @@ async fn planned_restart_resumes_the_exact_native_session_without_replaying_inpu
             requests
                 .iter()
                 .filter(|request| request["method"] == "session/prompt"
-                    && request["params"]["prompt"][0]["text"] == "slow")
+                    && request["params"]["prompt"][0]["text"] == input)
                 .count(),
             1
         );
@@ -462,10 +530,15 @@ async fn planned_restart_resumes_the_exact_native_session_without_replaying_inpu
             .collect::<Vec<_>>();
         if mode == "normal" {
             assert_eq!(terminal["status"], "completed");
-            assert!(record.turns[0].reply.starts_with("word0 "));
-            assert!(record.turns[0].reply.ends_with("pong"));
+            assert_eq!(record.turns[0].reply, "pong");
             assert_eq!(continuations.len(), 1);
             assert_eq!(continuations[0]["params"]["sessionId"], "fake-session");
+            let notice = continuations[0]["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap();
+            assert!(notice.ends_with(&format!(
+                "Original request (0 attached images, omitted from this continuation):\n{input}"
+            )));
         } else {
             assert_eq!(terminal["status"], "interrupted");
             assert!(
