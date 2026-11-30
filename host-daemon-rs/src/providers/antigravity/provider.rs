@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::acp::{AcpError, AcpEvent, AcpProcess};
+use super::quota::{self, QuotaHandle};
 use super::store::{
     Header, INTERRUPTED_BY_STOP, MAX_CWD_BYTES, MAX_PROMPT_BYTES, MAX_REPLY_BYTES, MAX_TITLE_BYTES,
     Store, StoreFull, ThreadRecord, TurnRecord, TurnStatus, UNSAVED_ENDING,
@@ -45,6 +46,7 @@ const DECLINED_WITHOUT_REPLY: &str =
 pub(crate) enum AntigravityEvent {
     Notification(Value),
     ActiveTurnsChanged,
+    QuotaChanged,
 }
 
 pub(crate) struct ActiveTurnInfo {
@@ -198,6 +200,7 @@ pub(crate) struct Antigravity {
     catalog: Mutex<Catalog>,
     titles: tokio::sync::Mutex<()>,
     events: mpsc::Sender<AntigravityEvent>,
+    quota: QuotaHandle,
     closing: CancellationToken,
     tasks: TaskTracker,
 }
@@ -217,6 +220,15 @@ impl Antigravity {
             settings.threads_dir(),
             crate::time::unix_millis(),
         )?);
+        let closing = CancellationToken::new();
+        let tasks = TaskTracker::new();
+        let quota = quota::spawn_actor(
+            &tasks,
+            closing.clone(),
+            settings.clone(),
+            account.clone(),
+            events.clone(),
+        );
         let provider = Arc::new(Self {
             settings,
             account,
@@ -225,8 +237,9 @@ impl Antigravity {
             catalog: Mutex::default(),
             titles: tokio::sync::Mutex::default(),
             events,
-            closing: CancellationToken::new(),
-            tasks: TaskTracker::new(),
+            quota,
+            closing,
+            tasks,
         });
         provider.spawn_discovery();
         Ok(provider)
@@ -281,7 +294,17 @@ impl Antigravity {
             "plan": catalog.plan,
             "modelAvailable": model_available,
             "error": catalog.error,
+            "quota": self.quota.snapshot(),
         })
+    }
+
+    pub(crate) fn request_quota(&self) -> Value {
+        self.quota.request();
+        self.health()
+    }
+
+    pub(crate) fn status_notification(&self) -> Value {
+        wire::status_changed(self.health())
     }
 
     pub(crate) fn active_turns(&self) -> Vec<ActiveTurnInfo> {
@@ -966,6 +989,7 @@ impl Antigravity {
             } if id == session_id => update,
             AcpEvent::Update { .. } => return,
         };
+        self.quota.activity();
         let text = || {
             update
                 .get("content")
@@ -1148,9 +1172,12 @@ impl Antigravity {
                 .expect("Antigravity catalog poisoned");
             catalog.discovering = false;
             catalog.discovered_at = Some(Instant::now());
-            if let Err(error) = result {
-                catalog.healthy = Some(false);
-                catalog.error = Some(error);
+            match result {
+                Ok(()) => provider.quota.request_once(),
+                Err(error) => {
+                    catalog.healthy = Some(false);
+                    catalog.error = Some(error);
+                }
             }
         });
     }

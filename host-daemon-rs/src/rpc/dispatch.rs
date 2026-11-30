@@ -918,6 +918,7 @@ pub(crate) enum OwnedTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AntigravityMethod {
     Status,
+    QuotaRefresh,
     ThreadList,
     ThreadStart,
     ThreadResume,
@@ -934,6 +935,11 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
     (
         "antigravity/status",
         AntigravityMethod::Status,
+        RequestLifetime::Status,
+    ),
+    (
+        "antigravity/quota/refresh",
+        AntigravityMethod::QuotaRefresh,
         RequestLifetime::Status,
     ),
     (
@@ -1015,7 +1021,9 @@ fn antigravity_route(
     let unscoped = |target: &AntigravityMethod| {
         matches!(
             target,
-            AntigravityMethod::Status | AntigravityMethod::ThreadList
+            AntigravityMethod::Status
+                | AntigravityMethod::QuotaRefresh
+                | AntigravityMethod::ThreadList
         )
     };
     if entry.is_none_or(|(_, target, _)| !unscoped(target))

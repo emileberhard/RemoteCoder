@@ -226,6 +226,10 @@ pub(super) fn notification(method: &str, params: Value) -> Value {
     json!({"method": method, "params": params})
 }
 
+pub(super) fn status_changed(status: Value) -> Value {
+    notification("antigravity/status/changed", status)
+}
+
 pub(super) fn turn_started(thread_id: &str, turn: &TurnRecord) -> Value {
     notification(
         "turn/started",

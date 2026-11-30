@@ -2079,8 +2079,9 @@ carries a pinned `agy`; other hosts leave the variable unset.
 - **Client opt-in.** Released apps decode only Codex and Claude, so a client
   sees Antigravity only when its WebSocket upgrade sends
   `X-RemoteCoder-Agent-Providers: antigravity` (`ClientTx.antigravity`).
-  `daemon/ready` carries `capabilities.antigravity: true` only to such a
-  client on a host with the provider installed. Neon model rows,
+  `daemon/ready` carries `capabilities.antigravity: true` and the
+  `antigravity` status snapshot only to such a client on a host with the
+  provider installed. Neon model rows,
   `antigravity_` threads, their notifications, replay frames and
   `daemon/activeTurns` entries reach opted-in clients only; any request from
   another client that names Antigravity is refused.
@@ -2088,8 +2089,8 @@ carries a pinned `agy`; other hosts leave the variable unset.
   `thread/start` routes here only with `params.provider = "antigravity"`;
   `thread/resume`, `thread/read`, `thread/items/list`, `thread/turns/list`,
   `conversation/settings/update`, `thread/name/set`, `turn/start` and
-  `turn/interrupt` route here only for an `antigravity_<uuid>` thread id; `antigravity/status` and
-  `antigravity/thread/list` take no thread. Any other method that names an
+  `turn/interrupt` route here only for an `antigravity_<uuid>` thread id; `antigravity/status`,
+  `antigravity/quota/refresh` and `antigravity/thread/list` take no thread. Any other method that names an
   Antigravity thread in a `*ThreadId(s)` parameter is refused, so Codex and
   Claude never receive one. `daemon/replayNotifications` stays neutral.
 - **Model identity.** Clients see the model as `antigravity/gemini-4-neon`,
@@ -2215,10 +2216,34 @@ carries a pinned `agy`; other hosts leave the variable unset.
   then waits for the next start. Each `agy` process still writes one Google
   log of about 12 KB under the profile's `antigravity-cli/log`; Google owns
   that directory and RemoteCoder does not prune it.
+- **Quota.** `quota.rs` reads the Gemini weekly and 5-hour quota with
+  `agy -p /usage --output-format json`, the only source: ACP, the status
+  line, hooks and files carry none, and Google's internal quota API and
+  stored credentials are off limits. Emil accepted this quota-only read as a
+  policy gray zone, so reads stay rare. One actor task owns a pure
+  `QuotaState` (`Idle`, `Waiting`, `Reading`, `Stopped`). Turn activity
+  (`apply()`, chat and job turns alike) starts a 10–15 minute wait, a read
+  follows, and activity during a read leaves one trailing wait; nothing
+  reads while idle. The first successful discovery requests one read, and
+  `antigravity/quota/refresh` reads at once unless the last read finished
+  under 60 s ago. Its only app callers are opening Accounts, tapping the
+  Gemini ring and its Refresh usage item; connecting and the app's account
+  loop never read. The read runs Google's binary through the ACP launcher
+  (`agy_command`) without `--gemini-dir` or `--disable-telemetry`, which
+  `-p` rejects, so it uses the real HOME's default profile and sign-in,
+  sends Google's telemetry and runs an update check that leaves the pinned
+  binary unchanged. A 45 s timeout and a process-group kill bound it. The
+  guard requires `command.name == "usage"`, `num_turns == 0` and
+  `usage.total_tokens == 0` whenever stdout is JSON; otherwise reads stop
+  until restart. Only `gemini-*` buckets count, an unused window's 1970
+  reset becomes `null`, and errors are fixed short reasons, never `agy`
+  output, because the status notification is journaled. Nothing persists.
+  Each finished read updates `health().quota` (`{windows, error}`) and
+  pushes `antigravity/status/changed` with the whole status. Re-run the
+  guard and parse probe (`antigravity-quota.mjs`) on every `agy` pin bump.
 - **Status and failures.** `antigravity/status` reports `enabled`, `status`,
-  the plan tier (never the account) and whether Neon is available; ACP
-  reports no quota, so there is no quota meter, and provider errors reach the
-  turn verbatim. A setup
+  the plan tier (never the account), whether Neon is available and the
+  quota; provider errors reach the turn verbatim. A setup
   failure keeps the gateway running: status reports `unavailable` with the
   reason, no Neon row is offered, and every other Antigravity method returns
   `unavailable`. An unexpected failure during a turn marks it interrupted and

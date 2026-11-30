@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,7 +50,7 @@ enum Calls {
 type Pending = Arc<Mutex<Calls>>;
 
 pub(super) struct AcpProcess {
-    child: Child,
+    child: GroupChild,
     outgoing: Option<mpsc::Sender<Vec<u8>>>,
     pending: Pending,
     next_id: AtomicU64,
@@ -82,34 +82,20 @@ impl AcpProcess {
         settings: &AntigravitySettings,
         account: &str,
     ) -> std::io::Result<(Self, mpsc::Receiver<AcpEvent>)> {
-        let mut command = Command::new(&settings.binary);
+        let mut command = agy_command(settings, account);
         command
             .arg("acp")
             .arg("--gemini-dir")
             .arg(&settings.profile_dir)
             .arg("--disable-telemetry")
-            .current_dir(settings.scratch_dir())
-            .env_clear()
-            .env("HOME", &settings.native_home)
-            .env("USER", account)
-            .env("LOGNAME", account)
-            .env("PATH", CHILD_PATH)
-            .env("LANG", "en_US.UTF-8")
-            .env("TMPDIR", std::env::temp_dir())
-            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .process_group(0);
-        let mut child = command.spawn()?;
+            .stdout(Stdio::piped());
+        let mut child = GroupChild::new(command.spawn()?);
         let stdin = child
-            .stdin
-            .take()
+            .stdin()
             .ok_or_else(|| std::io::Error::other("agy stdin unavailable"))?;
         let stdout = child
-            .stdout
-            .take()
+            .stdout()
             .ok_or_else(|| std::io::Error::other("agy stdout unavailable"))?;
         let pending: Pending = Arc::new(Mutex::new(Calls::Open(HashMap::new())));
         let (outgoing, outgoing_rx) = mpsc::channel(OUTGOING_QUEUE);
@@ -183,32 +169,75 @@ impl AcpProcess {
             .await
             .is_err()
         {
-            self.kill_group();
+            self.child.kill();
             let _ = self.child.wait().await;
         }
         for task in &self.tasks {
             task.abort();
         }
     }
+}
 
-    fn kill_group(&mut self) {
-        if let Some(pid) = self.child.id() {
+impl Drop for AcpProcess {
+    fn drop(&mut self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+pub(super) fn agy_command(settings: &AntigravitySettings, account: &str) -> Command {
+    let mut command = Command::new(&settings.binary);
+    command
+        .current_dir(settings.scratch_dir())
+        .env_clear()
+        .env("HOME", &settings.native_home)
+        .env("USER", account)
+        .env("LOGNAME", account)
+        .env("PATH", CHILD_PATH)
+        .env("LANG", "en_US.UTF-8")
+        .env("TMPDIR", std::env::temp_dir())
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .process_group(0);
+    command
+}
+
+pub(super) struct GroupChild(Child);
+
+impl GroupChild {
+    pub(super) fn new(child: Child) -> Self {
+        Self(child)
+    }
+
+    pub(super) fn stdin(&mut self) -> Option<ChildStdin> {
+        self.0.stdin.take()
+    }
+
+    pub(super) fn stdout(&mut self) -> Option<ChildStdout> {
+        self.0.stdout.take()
+    }
+
+    pub(super) async fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        self.0.wait().await
+    }
+
+    fn kill(&mut self) {
+        if let Some(pid) = self.0.id() {
             let _ = nix::sys::signal::killpg(
                 nix::unistd::Pid::from_raw(pid as i32),
                 nix::sys::signal::Signal::SIGKILL,
             );
         }
-        let _ = self.child.start_kill();
+        let _ = self.0.start_kill();
     }
 }
 
-impl Drop for AcpProcess {
+impl Drop for GroupChild {
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            self.kill_group();
-        }
-        for task in &self.tasks {
-            task.abort();
+        if matches!(self.0.try_wait(), Ok(None)) {
+            self.kill();
         }
     }
 }

@@ -127,8 +127,11 @@ impl Gateway {
             "notificationSequence": opened_after,
             "capabilities": {"cancelRequest": true, "claudeAccount": true}
         });
-        if out_tx.antigravity && self.antigravity().is_some() {
+        if out_tx.antigravity
+            && let Some(provider) = self.antigravity()
+        {
             ready["capabilities"]["antigravity"] = serde_json::json!(true);
+            ready["antigravity"] = provider.health();
         }
         self.admit_client(&out_tx, upstream.is_none(), ready);
         if waiting_for_codex && self.codex_ready().await {

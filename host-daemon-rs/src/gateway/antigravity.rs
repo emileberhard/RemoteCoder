@@ -66,6 +66,12 @@ impl Gateway {
                     self.ingest_antigravity_notification(message).await;
                 }
                 AntigravityEvent::ActiveTurnsChanged => self.activity.mark_changed(),
+                AntigravityEvent::QuotaChanged => {
+                    if let Some(provider) = self.antigravity() {
+                        self.ingest_antigravity_notification(provider.status_notification())
+                            .await;
+                    }
+                }
             }
         }
     }
@@ -128,14 +134,18 @@ impl Gateway {
             )),
             Some(provider) => antigravity_rpc(provider, method, &params).await,
             None => match (method, self.antigravity_setup_failure.get()) {
-                (AntigravityMethod::Status, Some(error)) => Ok(json!({
-                    "enabled": true,
-                    "status": "unavailable",
-                    "plan": Value::Null,
-                    "modelAvailable": Value::Null,
-                    "error": error,
-                })),
-                (AntigravityMethod::Status, None) => Ok(json!({"enabled": false})),
+                (AntigravityMethod::Status | AntigravityMethod::QuotaRefresh, Some(error)) => {
+                    Ok(json!({
+                        "enabled": true,
+                        "status": "unavailable",
+                        "plan": Value::Null,
+                        "modelAvailable": Value::Null,
+                        "error": error,
+                    }))
+                }
+                (AntigravityMethod::Status | AntigravityMethod::QuotaRefresh, None) => {
+                    Ok(json!({"enabled": false}))
+                }
                 (AntigravityMethod::ThreadList, None) => {
                     Ok(json!({"data": [], "nextCursor": Value::Null}))
                 }
@@ -170,6 +180,7 @@ async fn antigravity_rpc(
     let field = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
     match method {
         AntigravityMethod::Status => Ok(provider.health()),
+        AntigravityMethod::QuotaRefresh => Ok(provider.request_quota()),
         AntigravityMethod::ThreadList => provider.list_threads(params),
         AntigravityMethod::ThreadStart => provider.start_thread(params).await,
         AntigravityMethod::ThreadResume => provider.resume_thread(params).await,
