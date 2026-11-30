@@ -64,12 +64,6 @@ struct UsageRingsControl: View {
 struct UsageRingButton: View {
     var workspace: ChatWorkspaceModel
     let diameter: CGFloat
-    @State private var presentation: Presentation?
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private enum Presentation {
-        case usage, leavingUsageForAccounts, accounts
-    }
 
     var body: some View {
         let account = workspace.codexAccount
@@ -78,34 +72,75 @@ struct UsageRingButton: View {
         let copilot = route == .copilot ? router.copilot : nil
         let external = route.flatMap { ($0 == .subscription || $0 == .chatgpt) ? nil : $0 }
         let rows = external == nil ? account?.sample.usageRows ?? [] : copilot?.usageRows(now: .now) ?? []
-        let status = workspace.providerStatus(of: .codex)
+        UsageRingButtonShell(
+            workspace: workspace,
+            mark: copilot == nil ? .provider(.codex) : .copilot,
+            rows: rows,
+            status: workspace.providerStatus(of: .codex),
+            diameter: diameter,
+            tooltip: "Show Codex usage",
+            accessibilityLabel: "Codex usage, \(external?.title ?? account?.title ?? "no account selected")",
+            accessibilityIdentifier: "usage-codex",
+            refreshTrigger: .showingUsage,
+            refresh: { await workspace.accountDirectory.refreshCodex(interactive: true) }
+        ) { onShowAllAccounts in
+            UsageDetailsView(workspace: workspace, onShowAllAccounts: onShowAllAccounts)
+        }
+    }
+}
+
+struct UsageRingButtonShell<Details: View>: View {
+    enum RefreshTrigger { case showingUsage, presentingDetails }
+
+    var workspace: ChatWorkspaceModel
+    let mark: UsageMark
+    let rows: [CodexUsageLimitRow]
+    let status: ProviderStatus?
+    let diameter: CGFloat
+    let tooltip: LocalizedStringKey
+    let accessibilityLabel: LocalizedStringKey
+    let accessibilityIdentifier: String
+    let refreshTrigger: RefreshTrigger
+    let refresh: @MainActor () async -> Void
+    @ViewBuilder let details: (_ onShowAllAccounts: @escaping () -> Void) -> Details
+    @State private var presentation: Presentation?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private enum Presentation {
+        case usage, leavingUsageForAccounts, accounts
+    }
+
+    var body: some View {
         Button(action: showUsage) {
-            UsageRings(mark: copilot == nil ? .provider(.codex) : .copilot, rows: rows, status: status, diameter: diameter)
+            UsageRings(mark: mark, rows: rows, status: status, diameter: diameter)
                 .padding(4)
                 .contentShape(.circle)
         }
         .buttonStyle(ResponsiveButtonStyle(feedback: .iconPress, pressedScale: 0.96, pressedOpacity: 0.9))
-        .tooltip("Show Codex usage")
-        .accessibilityLabel("Codex usage, \(external?.title ?? account?.title ?? "no account selected")")
+        .tooltip(tooltip)
+        .accessibilityLabel(accessibilityLabel)
         .accessibilityValue(UsageRings.accessibilityValue(rows: rows, status: status))
-        .accessibilityIdentifier("usage-codex")
+        .accessibilityIdentifier(accessibilityIdentifier)
         .contextMenuPreviewShape(Circle())
         .contextMenu {
             Button("Show usage", systemImage: "chart.donut", action: showUsage)
-            Button("Refresh usage", systemImage: "arrow.clockwise", action: refresh)
+            Button("Refresh usage", systemImage: "arrow.clockwise") {
+                Task { await refresh() }
+            }
         } preview: {
-            UsageDetailsView(workspace: workspace, onShowAllAccounts: {})
+            details {}
         }
         .popover(isPresented: isPresenting(.usage), arrowEdge: .top) {
-            UsageDetailsView(workspace: workspace) {
-                presentation = .leavingUsageForAccounts
-            }
-            .onDisappear {
-                if presentation == .leavingUsageForAccounts { presentation = .accounts }
-            }
-            .presentationCompactAdaptation(horizontal: dynamicTypeSize.isAccessibilitySize ? .sheet : .popover, vertical: .sheet)
-            .presentationDetents([.large])
-            .presentationSizing(.fitted)
+            details { presentation = .leavingUsageForAccounts }
+                .task {
+                    if refreshTrigger == .presentingDetails { await refresh() }
+                }
+                .onDisappear {
+                    if presentation == .leavingUsageForAccounts { presentation = .accounts }
+                }
+                .presentationCompactAdaptation(horizontal: dynamicTypeSize.isAccessibilitySize ? .sheet : .popover, vertical: .sheet)
+                .presentationDetents([.large])
+                .presentationSizing(.fitted)
         }
         .accountsOverviewPresentation(isPresented: isPresenting(.accounts), workspace: workspace)
     }
@@ -120,12 +155,10 @@ struct UsageRingButton: View {
     }
 
     private func showUsage() {
-        refresh()
+        if refreshTrigger == .showingUsage {
+            Task { await refresh() }
+        }
         presentation = .usage
-    }
-
-    private func refresh() {
-        Task { await workspace.accountDirectory.refreshCodex(interactive: true) }
     }
 }
 

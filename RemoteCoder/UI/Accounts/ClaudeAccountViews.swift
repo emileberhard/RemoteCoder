@@ -3,54 +3,26 @@ import SwiftUI
 struct ClaudeUsageRingButton: View {
     var workspace: ChatWorkspaceModel
     let diameter: CGFloat
-    @State private var presentation: Presentation?
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    private enum Presentation { case usage, leavingUsageForAccounts, accounts }
     private var directory: RouterAccountDirectory { workspace.accountDirectory.router }
 
     var body: some View {
         let selected = directory.effectiveAccount
         let copilot = directory.state.choice == .copilot ? directory.copilot : nil
-        let rows = copilot?.usageRows(now: .now) ?? selected?.usageRows(now: .now) ?? []
         let status = workspace.providerStatus(of: .claude)
-        Button(action: showUsage) {
-            UsageRings(mark: copilot == nil ? .provider(.claude) : .copilot, rows: rows, status: status, diameter: diameter)
-                .padding(4)
-                .contentShape(.circle)
+        UsageRingButtonShell(
+            workspace: workspace,
+            mark: copilot == nil ? .provider(.claude) : .copilot,
+            rows: copilot?.usageRows(now: .now) ?? selected?.usageRows(now: .now) ?? [],
+            status: status,
+            diameter: diameter,
+            tooltip: "Show Claude usage",
+            accessibilityLabel: "Claude usage, \(copilot == nil ? selected?.label ?? "no account selected" : "GitHub Copilot")",
+            accessibilityIdentifier: "usage-claude",
+            refreshTrigger: .presentingDetails,
+            refresh: { await directory.refresh(interactive: true) }
+        ) { onShowAllAccounts in
+            ClaudeUsageDetailsView(directory: directory, providerReason: status?.reason, onShowAllAccounts: onShowAllAccounts)
         }
-        .buttonStyle(ResponsiveButtonStyle(feedback: .iconPress, pressedScale: 0.96, pressedOpacity: 0.9))
-        .tooltip("Show Claude usage")
-        .accessibilityLabel("Claude usage, \(copilot == nil ? selected?.label ?? "no account selected" : "GitHub Copilot")")
-        .accessibilityValue(UsageRings.accessibilityValue(rows: rows, status: status))
-        .accessibilityIdentifier("usage-claude")
-        .contextMenuPreviewShape(Circle())
-        .contextMenu {
-            Button("Show usage", systemImage: "chart.donut", action: showUsage)
-            Button("Refresh usage", systemImage: "arrow.clockwise") {
-                Task { await directory.refresh(interactive: true) }
-            }
-        } preview: {
-            ClaudeUsageDetailsView(directory: directory, providerReason: status?.reason, onShowAllAccounts: {})
-        }
-        .popover(isPresented: binding(.usage), arrowEdge: .top) {
-            ClaudeUsageDetailsView(directory: directory, providerReason: status?.reason) {
-                presentation = .leavingUsageForAccounts
-            }
-                .task { await directory.refresh(interactive: true) }
-                .onDisappear {
-                    if presentation == .leavingUsageForAccounts { presentation = .accounts }
-                }
-                .presentationCompactAdaptation(horizontal: dynamicTypeSize.isAccessibilitySize ? .sheet : .popover, vertical: .sheet)
-                .presentationDetents([.large])
-                .presentationSizing(.fitted)
-        }
-        .accountsOverviewPresentation(isPresented: binding(.accounts), workspace: workspace)
-    }
-
-    private func showUsage() { presentation = .usage }
-
-    private func binding(_ target: Presentation) -> Binding<Bool> {
-        Binding(get: { presentation == target }, set: { if !$0, presentation == target { presentation = nil } })
     }
 }
 
