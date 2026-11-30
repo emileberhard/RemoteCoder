@@ -122,7 +122,8 @@ impl JobOwner {
             .unwrap_or_else(|error| ResultEvidence::Unavailable {
                 reason: format!("exact native terminal result is unavailable: {error:#}"),
             });
-        self.finalize(job, outcome, result).await?;
+        self.finalize(job, job.execution.binding().cloned(), outcome, result)
+            .await?;
         self.dirty();
         Ok(())
     }
@@ -343,6 +344,7 @@ mod tests {
                 .jobs
                 .finalize(
                     &job,
+                    job.execution.binding().cloned(),
                     JobOutcome::Completed,
                     ResultEvidence::Available {
                         result: JobResult {

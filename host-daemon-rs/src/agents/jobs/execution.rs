@@ -76,6 +76,7 @@ impl JobOwner {
                 };
                 self.finalize(
                     &job,
+                    job.execution.binding().cloned(),
                     JobOutcome::Stopped { effects },
                     ResultEvidence::Unavailable {
                         reason: "work was explicitly stopped; partial effects may remain".into(),
@@ -398,8 +399,13 @@ impl JobOwner {
                                 .await?;
                             return Ok(true);
                         }
-                        Inspection::Finished { outcome, result } => {
-                            self.finalize(&job, outcome, result).await?;
+                        Inspection::Finished {
+                            binding,
+                            outcome,
+                            result,
+                        } => {
+                            let execution = binding.or_else(|| job.execution.binding().cloned());
+                            self.finalize(&job, execution, outcome, result).await?;
                         }
                     }
                 }
@@ -411,6 +417,7 @@ impl JobOwner {
     async fn refuse(&self, job: &JobRecord, reason: String) -> Result<()> {
         self.finalize(
             job,
+            job.execution.binding().cloned(),
             JobOutcome::Failed {
                 reason: reason.clone(),
             },
@@ -500,6 +507,7 @@ impl JobOwner {
                                 }
                             } else {
                                 Inspection::Finished {
+                                    binding: None,
                                     outcome: match outcome {
                                         JobOutcome::Failed { reason } if transient => {
                                             JobOutcome::Failed {
@@ -646,6 +654,7 @@ impl JobOwner {
     pub(super) async fn finalize(
         &self,
         job: &JobRecord,
+        execution: Option<ExecutionBinding>,
         outcome: JobOutcome,
         result: ResultEvidence,
     ) -> Result<()> {
@@ -690,7 +699,6 @@ impl JobOwner {
                 }
             }
         };
-        let execution = job.execution.binding().cloned();
         let cleanup = if job.source == JobSource::Runtime
             && matches!(job.spec, SpecEvidence::Known { .. })
             && job

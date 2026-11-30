@@ -32,10 +32,15 @@ impl Host {
     }
 
     async fn restart(self) -> Self {
+        self.restart_with(|_| {}).await
+    }
+
+    async fn restart_with(self, offline: impl FnOnce(&Path)) -> Self {
         self.gateway.stop().await.unwrap();
         let Self {
             _directory, root, ..
         } = self;
+        offline(&root);
         let gateway = launch(&root).await;
         Self {
             _directory,
@@ -251,6 +256,43 @@ async fn a_restart_mid_response_ends_the_job_interrupted_without_resending_it() 
     };
     assert!(reason.contains("RemoteCoder stopped while this response was running"));
     assert!(reason.contains("never sends an accepted prompt again"));
+    assert_eq!(host.acp("session/prompt").len(), 1);
+    host.gateway.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_turn_that_ended_before_running_was_saved_keeps_its_exact_turn() {
+    let host = Host::start().await;
+    let id = host.start_job("unsaved-running", "slow").await;
+    let running = host
+        .until(&id, |execution| {
+            matches!(execution, ExecutionState::Running { .. })
+        })
+        .await;
+    let binding = running.execution.binding().unwrap().clone();
+    host.until_prompted(1).await;
+
+    let host = host
+        .restart_with(|root| {
+            let path = root.join(format!("agent-jobs/v1/jobs/{}.json", id.as_str()));
+            let mut job: JobRecord =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            job.execution = ExecutionState::Dispatching {
+                conversation: binding.conversation.clone(),
+                input_id: binding.input_id.clone(),
+            };
+            std::fs::write(&path, serde_json::to_vec(&job).unwrap()).unwrap();
+        })
+        .await;
+    let terminal = host.terminal(&id).await;
+
+    assert_eq!(terminal.execution.as_ref(), Some(&binding));
+    assert_eq!(
+        terminal.outcome,
+        JobOutcome::Stopped {
+            effects: EffectEvidence::MayHaveRun
+        }
+    );
     assert_eq!(host.acp("session/prompt").len(), 1);
     host.gateway.stop().await.unwrap();
 }

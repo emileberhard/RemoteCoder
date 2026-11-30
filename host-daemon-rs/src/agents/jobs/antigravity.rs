@@ -145,43 +145,37 @@ pub(super) async fn inspect(gateway: &Gateway, job: &JobRecord) -> Result<Inspec
         JobTurn::Running { turn_id } => Inspection::Running {
             binding: checked(turn_id)?,
         },
-        JobTurn::Completed { turn_id, reply } => {
-            checked(turn_id)?;
-            Inspection::Finished {
-                outcome: JobOutcome::Completed,
-                result: ResultEvidence::Available {
-                    result: JobResult {
-                        text: reply,
-                        truncated: false,
-                    },
+        JobTurn::Completed { turn_id, reply } => Inspection::Finished {
+            binding: Some(checked(turn_id)?),
+            outcome: JobOutcome::Completed,
+            result: ResultEvidence::Available {
+                result: JobResult {
+                    text: reply,
+                    truncated: false,
                 },
-            }
-        }
-        JobTurn::Failed { turn_id, reason } => {
-            checked(turn_id)?;
-            Inspection::Finished {
-                outcome: JobOutcome::Failed {
-                    reason: reason.clone(),
+            },
+        },
+        JobTurn::Failed { turn_id, reason } => Inspection::Finished {
+            binding: Some(checked(turn_id)?),
+            outcome: JobOutcome::Failed {
+                reason: reason.clone(),
+            },
+            result: ResultEvidence::Unavailable { reason },
+        },
+        JobTurn::Interrupted { turn_id, reason } => Inspection::Finished {
+            binding: Some(checked(turn_id)?),
+            outcome: JobOutcome::Stopped {
+                effects: EffectEvidence::MayHaveRun,
+            },
+            result: ResultEvidence::Unavailable {
+                reason: match reason {
+                    Some(reason) => format!(
+                        "{reason}. RemoteCoder never sends an accepted prompt again; Continue this job to resume the same Gemini session"
+                    ),
+                    None => "This Antigravity response was stopped before it finished".into(),
                 },
-                result: ResultEvidence::Unavailable { reason },
-            }
-        }
-        JobTurn::Interrupted { turn_id, reason } => {
-            checked(turn_id)?;
-            Inspection::Finished {
-                outcome: JobOutcome::Stopped {
-                    effects: EffectEvidence::MayHaveRun,
-                },
-                result: ResultEvidence::Unavailable {
-                    reason: match reason {
-                        Some(reason) => format!(
-                            "{reason}. RemoteCoder never sends an accepted prompt again; Continue this job to resume the same Gemini session"
-                        ),
-                        None => "This Antigravity response was stopped before it finished".into(),
-                    },
-                },
-            }
-        }
+            },
+        },
     })
 }
 

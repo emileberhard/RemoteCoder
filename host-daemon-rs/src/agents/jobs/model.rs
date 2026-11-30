@@ -691,6 +691,7 @@ pub(crate) enum Inspection {
         reason: String,
     },
     Finished {
+        binding: Option<ExecutionBinding>,
         outcome: JobOutcome,
         result: ResultEvidence,
     },

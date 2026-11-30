@@ -175,6 +175,7 @@ pub(crate) async fn inspect(gateway: &Arc<Gateway>, job: &JobRecord) -> Result<I
     }
     if accepted.has(NativeInputFact::Rejected) {
         return Ok(Inspection::Finished {
+            binding: None,
             outcome: JobOutcome::Failed {
                 reason: "the native input owner rejected the accepted input".into(),
             },
@@ -185,6 +186,7 @@ pub(crate) async fn inspect(gateway: &Arc<Gateway>, job: &JobRecord) -> Result<I
     }
     if accepted.has(NativeInputFact::Stopped) {
         return Ok(Inspection::Finished {
+            binding: None,
             outcome: JobOutcome::Stopped {
                 effects: EffectEvidence::MayHaveRun,
             },
@@ -229,6 +231,7 @@ pub(crate) async fn inspect(gateway: &Arc<Gateway>, job: &JobRecord) -> Result<I
             }
         }
         return Ok(Inspection::Finished {
+            binding: None,
             outcome,
             result: final_result(gateway, &binding).await?,
         });
