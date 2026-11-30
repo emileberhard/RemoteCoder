@@ -1311,7 +1311,9 @@ impl Antigravity {
 }
 
 fn missing_thread(thread_id: &str) -> RpcError {
-    invalid(format!("Antigravity conversation {thread_id} was not found"))
+    invalid(format!(
+        "Antigravity conversation {thread_id} was not found"
+    ))
 }
 
 fn save_error(error: anyhow::Error) -> RpcError {

@@ -649,20 +649,14 @@ async fn a_thinking_level_change_reaches_the_next_prompt_and_survives_completion
 async fn a_settings_change_outside_neon_is_refused_without_saving() {
     let harness = Harness::start("normal").await;
     let thread = harness.thread().await;
-    for (update, code) in [
-        (settings(&thread, "max", Value::Null), RpcCode::InvalidParams),
-        (settings(&thread, "low", json!("fast")), RpcCode::InvalidParams),
-        (
-            settings(
-                "antigravity_0b7d4a4e-7c52-4c35-9d55-0e4f7f3a9f10",
-                "low",
-                Value::Null,
-            ),
-            RpcCode::InvalidParams,
-        ),
+    let missing = "antigravity_0b7d4a4e-7c52-4c35-9d55-0e4f7f3a9f10";
+    for update in [
+        settings(&thread, "max", Value::Null),
+        settings(&thread, "low", json!("fast")),
+        settings(missing, "low", Value::Null),
     ] {
         let error = harness.provider.update_settings(update).await.unwrap_err();
-        assert_eq!(error.code, code);
+        assert_eq!(error.code, RpcCode::InvalidParams);
     }
     assert_eq!(harness.effort(&thread).await, "high");
 }
