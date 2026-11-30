@@ -373,7 +373,7 @@ final class GatewayEventPump {
                     continue
                 }
                 let isControl = switch note.server {
-                case .threadClosed, .questionsChanged, .providerHealthChanged: true
+                case .threadClosed, .questionsChanged, .providerHealthChanged, .antigravityStatusChanged: true
                 default: false
                 }
                 if let replayed, let sequence = note.sequence, replayed.applied(sequence), !isControl { continue }

@@ -52,12 +52,16 @@ a primary/secondary assumption.
 
 Gemini 4 Neon's weekly and 5-hour quota come from the gateway that runs
 Antigravity (`host-daemon-rs/AGENTS.md`, *Antigravity provider*, Quota). Its
-status object carries `quota: {windows, error}`: absent from a gateway that
-predates quota, `windows: null` until the first read, and the last good
-windows kept beside the error of a failed read. Each host's latest status
-lives on `ChatTargetModel.antigravityStatus`, fed by the `daemon/ready`
-snapshot, `antigravity/status/changed` pushes and refresh replies, cleared on
-disconnect, and never replaced by a reply older than the held reading. The
+status object carries `quota: {windows, error, revision}`: absent from a
+gateway that predates quota, `windows: null` until the first read, and the
+last good windows kept beside the error of a failed read. `revision` counts
+the gateway's finished reads. Each host's latest status lives on
+`ChatTargetModel.antigravityStatus`, fed by the `daemon/ready` snapshot,
+`antigravity/status/changed` pushes and refresh replies, and cleared on
+disconnect. A reply and a push travel separately, so
+`AntigravityStatus.replaces(_:)` drops a status with a lower `revision` than
+the held one; a refresh reply that predates a failed read can neither clear
+its error nor wipe the first read's windows. The
 Gemini ring follows Claude and Codex in the drawer header on iPhone and Mac.
 It shows the connected host with the newest reading and is hidden while no
 connected host reports a quota. A failed read dims the ring and rows, since
@@ -74,7 +78,9 @@ call falls back to `antigravity/status` (`docs/compatibility-register.md`).
 Accounts lists each host whose gateway reports Antigravity enabled, with the
 Google plan tier but never the account, and that host's quota rows, the
 failed read's reason, "Not checked yet" before the first read, or "Quota not
-reported" for a gateway without quota. One line names an account problem: a
+reported" when the host answered with a status that has no quota. A host it
+could not reach or read shows no quota claim, and any quota rows it still
+holds are dimmed as stale. One line names an account problem: a
 setup failure with its reason, the model missing from the account, or not
 checked yet. A host that serves Antigravity, or one Accounts already showed,
 keeps its row until its gateway reports Antigravity disabled or rejects the

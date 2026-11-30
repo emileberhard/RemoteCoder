@@ -34,27 +34,45 @@ struct AntigravityStatusTests {
     {"enabled":true,"status":"ok","plan":"Google AI Pro","modelAvailable":true,"error":null,"quota":{"windows":[
      {"id":"gemini-weekly","label":"Weekly","durationMinutes":10080,"usedPercent":1.7162799835205078,"resetsAt":1796594119.0,"model":null,"observedAt":1796052600.0},
      {"id":"gemini-5h","label":"5-hour","durationMinutes":300,"usedPercent":0.0,"resetsAt":null,"model":null,"observedAt":1796052600.0}],
-     "error":null}}
+     "error":null,"revision":1}}
     """#
 
     @Test func quotaKeepsAnOldGatewayDistinctFromAnUncheckedOrFailedRead() throws {
         #expect(try decode(#"{"enabled":true,"status":"ok"}"#).quota == nil)
-        let unchecked = try decode(#"{"enabled":true,"status":"ok","quota":{"windows":null,"error":null}}"#)
-        #expect(unchecked.quota == AntigravityStatus.Quota(windows: nil, error: nil))
-        #expect(unchecked.usageRows(now: .now).isEmpty)
+        let unchecked = try decode(#"{"enabled":true,"status":"ok","quota":{"windows":null,"error":null,"revision":0}}"#)
+        #expect(unchecked.quota == AntigravityStatus.Quota(windows: nil, error: nil, revision: 0))
+        #expect(unchecked.usageRows(now: .now, isStale: false).isEmpty)
 
         let read = try decode(Self.healthWithQuota)
         let now = Date(timeIntervalSince1970: 1_796_052_700)
         #expect(read.quota?.observedAt == 1_796_052_600)
         #expect(read.resetDates == [Date(timeIntervalSince1970: 1_796_594_119)])
-        let rows = read.usageRows(now: now)
+        let rows = read.usageRows(now: now, isStale: false)
         #expect(rows.map(\.kind) == [.weekly, .fiveHour])
         #expect(rows.map(\.remainingPercent) == [98, 100])
         #expect(rows.allSatisfy { !$0.isStale })
+        #expect(read.usageRows(now: now, isStale: true).allSatisfy { $0.isStale })
 
-        let failed = try decode(Self.healthWithQuota.replacingOccurrences(of: #""error":null}}"#, with: #""error":"agy timed out"}}"#))
+        let failed = try decode(Self.healthWithQuota.failed(revision: 2))
         #expect(failed.quota?.error == "agy timed out")
-        #expect(failed.usageRows(now: now).allSatisfy { $0.isStale })
+        #expect(failed.usageRows(now: now, isStale: false).allSatisfy { $0.isStale })
+    }
+
+    @Test func aStaleReplyNeverOverwritesANewerPush() throws {
+        let firstRead = try decode(Self.healthWithQuota)
+        let failedPush = try decode(Self.healthWithQuota.failed(revision: 2))
+        let replyBeforeTheFailure = firstRead
+        #expect(failedPush.replaces(firstRead))
+        #expect(!replyBeforeTheFailure.replaces(failedPush))
+
+        let replyBeforeTheFirstRead = try decode(#"{"enabled":true,"status":"ok","quota":{"windows":null,"error":null,"revision":0}}"#)
+        #expect(firstRead.replaces(replyBeforeTheFirstRead))
+        #expect(!replyBeforeTheFirstRead.replaces(firstRead))
+
+        let unavailable = try decode(Self.healthWithQuota.replacingOccurrences(of: #""status":"ok""#, with: #""status":"unavailable""#))
+        #expect(unavailable.replaces(firstRead))
+        #expect(!firstRead.replaces(firstRead))
+        #expect(firstRead.replaces(nil))
     }
 
     @Test func aPassedResetShowsTheWindowFull() {
@@ -75,5 +93,11 @@ struct AntigravityStatusTests {
     @Test func anUnprobedOrUnrecognizedStatusStaysUnknown() throws {
         #expect(try decode(#"{"enabled":true,"status":"unknown"}"#).health == .unknown)
         #expect(try decode(#"{"enabled":true,"status":"degraded"}"#).health == .unknown)
+    }
+}
+
+private extension String {
+    func failed(revision: Int) -> String {
+        replacingOccurrences(of: #""error":null,"revision":1}}"#, with: #""error":"agy timed out","revision":\#(revision)}}"#)
     }
 }

@@ -68,16 +68,18 @@ struct GeminiAccountRow: View {
                 Label(problem, systemImage: "exclamationmark.triangle")
                     .scaledFont(.caption).foregroundStyle(.secondary)
             }
-            if let status, let quota = status.quota {
-                if let error = quota.error {
-                    Text(error).scaledFont(.caption).foregroundStyle(.secondary)
-                } else if quota.windows == nil, problem == nil {
-                    Text("Not checked yet").scaledFont(.caption).foregroundStyle(.secondary)
+            if let status {
+                if let quota = status.quota {
+                    if let error = quota.error {
+                        Text(error).scaledFont(.caption).foregroundStyle(.secondary)
+                    } else if quota.windows == nil, problem == nil {
+                        Text("Not checked yet").scaledFont(.caption).foregroundStyle(.secondary)
+                    }
+                    GeminiUsageRows(status: status, isStale: row.reading != .reported)
+                } else {
+                    Text("Quota not reported")
+                        .scaledFont(.caption).foregroundStyle(.secondary)
                 }
-                GeminiUsageRows(status: status)
-            } else {
-                Text("Quota not reported")
-                    .scaledFont(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 6)
@@ -103,12 +105,15 @@ struct GeminiAccountRow: View {
 
 struct GeminiUsageRows: View {
     let status: AntigravityStatus
+    let isStale: Bool
 
     var body: some View {
-        GeminiQuotaTimeline(status: status) { rows in
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(rows.sorted { $0.kind.rawValue < $1.kind.rawValue }) {
-                    UsageLimitRowView(row: $0)
+        if status.quota?.windows?.isEmpty == false {
+            GeminiQuotaTimeline(status: status, isStale: isStale) { rows in
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(rows.sorted { $0.kind.rawValue < $1.kind.rawValue }) {
+                        UsageLimitRowView(row: $0)
+                    }
                 }
             }
         }
@@ -117,11 +122,12 @@ struct GeminiUsageRows: View {
 
 struct GeminiQuotaTimeline<Content: View>: View {
     let status: AntigravityStatus
+    let isStale: Bool
     @ViewBuilder let content: (_ rows: [CodexUsageLimitRow]) -> Content
 
     var body: some View {
         TimelineView(.explicit(status.resetDates + [.distantFuture])) { context in
-            content(status.usageRows(now: max(context.date, .now)))
+            content(status.usageRows(now: max(context.date, .now), isStale: isStale))
         }
     }
 }

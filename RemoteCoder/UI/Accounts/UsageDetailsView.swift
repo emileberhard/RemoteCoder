@@ -102,7 +102,7 @@ struct GeminiUsageRingButton: View {
 
     var body: some View {
         if let host, let status = host.antigravityStatus {
-            GeminiQuotaTimeline(status: status) { rows in
+            GeminiQuotaTimeline(status: status, isStale: false) { rows in
                 UsageRingButtonShell(
                     workspace: workspace,
                     mark: .provider(.antigravity),
@@ -138,13 +138,13 @@ struct GeminiUsageDetailsView: View {
                 ProviderWarningLabel(text: reason).scaledFont(.footnote)
             }
             if let status = host.antigravityStatus, let quota = status.quota {
-                if let notice = quota.error ?? (quota.windows == nil ? "Not checked yet" : nil) {
+                if let notice = quota.error ?? (quota.windows == nil && status.providerStatus == nil ? "Not checked yet" : nil) {
                     Text(notice)
                         .scaledFont(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                GeminiUsageRows(status: status)
+                GeminiUsageRows(status: status, isStale: false)
             }
         }
         .padding([.horizontal, .bottom], 16)

@@ -1496,8 +1496,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     private func adoptAntigravityStatus(_ status: AntigravityStatus) {
-        guard status != antigravityStatus else { return }
-        if let held = antigravityStatus?.quota?.observedAt, let incoming = status.quota?.observedAt, incoming < held { return }
+        guard status.replaces(antigravityStatus) else { return }
         antigravityStatus = status
     }
 
