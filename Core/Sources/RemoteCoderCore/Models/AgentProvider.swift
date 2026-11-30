@@ -51,6 +51,41 @@ enum AgentProvider: String, Codable, Sendable, CaseIterable {
         case .antigravity: false
         }
     }
+
+    var forksConversations: Bool {
+        switch self {
+        case .codex, .claude: true
+        case .antigravity: false
+        }
+    }
+
+    var compactsOnRequest: Bool {
+        switch self {
+        case .codex, .claude: true
+        case .antigravity: false
+        }
+    }
+
+    var tracksChanges: Bool {
+        switch self {
+        case .codex, .claude: true
+        case .antigravity: false
+        }
+    }
+
+    var regeneratesTitles: Bool {
+        switch self {
+        case .codex, .claude: true
+        case .antigravity: false
+        }
+    }
+
+    var asksAsyncQuestions: Bool {
+        switch self {
+        case .codex: true
+        case .claude, .antigravity: false
+        }
+    }
 }
 
 enum AgentProviderError: LocalizedError {

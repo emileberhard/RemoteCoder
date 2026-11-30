@@ -23,7 +23,7 @@ final class QuestionReadCoordinator {
     }
 
     func request(threadID: String, itemIDs: [String] = []) {
-        guard !stopped, !threadID.hasPrefix("claude_") else { return }
+        guard !stopped, AgentProvider.provider(forThreadID: threadID).asksAsyncQuestions else { return }
         recency.removeAll { $0 == threadID }
         recency.append(threadID)
         while recency.count > 32 {

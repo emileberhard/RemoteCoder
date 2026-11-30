@@ -245,7 +245,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         guard changeSummary?.summarizes(conversation: activeSessionID, directory: workingDirectory) != true else { return }
         changeSummary?.stop()
         changeSummary = activeSessionID.flatMap { conversation in
-            workingDirectory.map {
+            guard AgentProvider.provider(forThreadID: conversation).tracksChanges else { return nil }
+            return workingDirectory.map {
                 ChangeSummaryModel(conversation: conversation, directory: $0, client: target.gatewayClient,
                                    views: changesViews(of: conversation),
                                    lastRead: target.recentConversations.changes(threadID: conversation),
@@ -886,7 +887,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
     }
 
-    var slashCommandSuggestions: [ComposerSlashCommand] { ComposerSlashCommand.suggestions(for: composerControlInput) }
+    var slashCommandSuggestions: [ComposerSlashCommand] {
+        currentAgentProvider.compactsOnRequest ? ComposerSlashCommand.suggestions(for: composerControlInput) : []
+    }
 
     var slashCommandError: String? {
         slashCommandError(for: ComposerSlashCommand.parse(composerControlInput))
@@ -903,6 +906,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     var compactionUnavailableReason: String? {
         guard target.acceptsWork, acceptsConversationInput else { return "This conversation cannot accept commands." }
         guard let threadID = activeSessionID, selectedConversation != nil else { return "Open an existing conversation to compact its context." }
+        guard currentAgentProvider.compactsOnRequest else { return "Compaction isn't available in \(currentAgentProvider.displayName) chats." }
         guard loadingTranscriptID == nil, areConversationSettingsReady else { return "Wait for the conversation to finish loading." }
         guard compaction?.blocksSending != true else { return "Wait for compaction to finish or refresh its status." }
         guard composerAttachments.isEmpty, !isStagingFiles else { return "Remove attachments before compacting." }

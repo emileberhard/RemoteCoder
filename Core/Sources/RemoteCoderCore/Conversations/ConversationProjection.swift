@@ -297,6 +297,7 @@ enum ConversationProjection {
                 reference: publication.reference, itemID: id)))
         }
         let turnID = turn.id
+        let forks = AgentProvider.provider(forThreadID: threadID).forksConversations
         let jobID = GatewayNotificationRouting.jobID(threadID: threadID, turnID: turnID)
         let showsTurn = state.showsTurn(turn)
         let showsLiveTail = turn.isActive && state.window?.newer == nil
@@ -364,7 +365,7 @@ enum ConversationProjection {
                     userCount += 1
                     let wasSent = !record.isLocal
                         || deliveries[message.id].map { $0.status == .accepted || $0.status == .confirmed } ?? true
-                    if userCount == 1, !message.wasSteered, wasSent, message.canonicalTurnID != nil,
+                    if forks, userCount == 1, !message.wasSteered, wasSent, message.canonicalTurnID != nil,
                        message.restorableComposerContent != nil, let base = state.editBase(ofTurn: turnID) {
                         editCandidate = Memo.EditCandidate(messageID: message.id, base: base)
                     }
@@ -392,7 +393,7 @@ enum ConversationProjection {
                 append(.message(message), from: record)
                 if message.role == .codex { hasReply = true }
                 precedingBoundary = (message.id.uuidString, boundaryDate)
-                if message.role == .codex, let canonicalTurnID = message.canonicalTurnID,
+                if forks, message.role == .codex, let canonicalTurnID = message.canonicalTurnID,
                    record.completed, record.detailed, !record.isLocal {
                     if index == ids.count - 1, turn.terminalStatus == .completed, !turn.isActive,
                        state.window.map({ $0.newer == nil || $0.turns.last?.id != turnID }) ?? true {
