@@ -180,17 +180,23 @@ try {
         activeTurns: ok(await restarted.rpc("daemon/activeTurns")).activeTurns.length });
     assert.equal(late.length, 0);
 
-    const searched = await turn(restarted, thread, "Search the web for the launch date of NASA's Artemis II mission and answer in one sentence.");
+    const searched = await turn(restarted, thread, "Work this out carefully before answering: a crew launches 9 days after a date that is 3 weeks before 1 May 2026. Which date is that? Then search the web for the launch date of NASA's Artemis II mission and say in one sentence whether it matches.");
     const searchedDone = await restarted.until(completion(thread, searched));
     const liveSteps = restarted.frames.filter(frame => frame.method === "item/completed" && frame.params?.turnId === searched
         && frame.params.item.type !== "userMessage").map(frame => frame.params.item);
     const savedSteps = ok(await restarted.rpc("thread/read", { threadId: thread, includeTurns: true })).thread.turns
         .find(entry => entry.id === searched).items.slice(1);
+    const thoughtDeltas = restarted.frames.filter(frame =>
+        frame.method === "item/reasoning/summaryTextDelta" && frame.params?.turnId === searched).length;
+    const usage = restarted.frames.findLast(frame => frame.method === "thread/tokenUsage/updated" && frame.params?.turnId === searched);
     record("thinking-timeline", { status: searchedDone.params.turn.status, live: liveSteps.map(item => item.type),
-        saved: savedSteps.map(item => item.type), thoughtDeltas: restarted.frames.filter(frame =>
-            frame.method === "item/reasoning/summaryTextDelta" && frame.params?.turnId === searched).length });
+        saved: savedSteps.map(item => item.type), thoughtDeltas,
+        contextUsage: usage ? { used: usage.params.tokenUsage.last.totalTokens, window: usage.params.tokenUsage.modelContextWindow } : null });
     assert(liveSteps.some(item => item.type === "webSearch"), "the search did not appear in the timeline");
-    assert.deepEqual(savedSteps.map(item => item.id), liveSteps.map(item => item.id));
+    assert(thoughtDeltas > 0, "the completed turn streamed no reasoning");
+    assert.deepEqual(savedSteps, liveSteps);
+    assert(usage && usage.params.tokenUsage.last.totalTokens > 0 && usage.params.tokenUsage.modelContextWindow > 0,
+        "the turn reported no context usage");
 
     const nonce = randomBytes(12).toString("hex");
     const file = join(lab.root, "probe-note.txt");
@@ -198,10 +204,15 @@ try {
     const mention = await turn(restarted, thread, `What exact text is in @${file}? Reply with the text only.`);
     const mentionDone = await restarted.until(completion(thread, mention));
     const mentionReply = reply(restarted.frames, thread, mention);
+    const mentionTools = restarted.frames.filter(frame => frame.method === "item/completed" && frame.params?.turnId === mention
+        && frame.params.item.type === "dynamicToolCall").map(frame => frame.params.item);
+    const declined = mentionTools.filter(item => item.contentItems?.some(content => content.text?.startsWith("RemoteCoder declined")));
     record("at-path-read", { status: mentionDone.params.turn.status, error: mentionDone.params.turn.error?.message,
-        readTheFile: mentionReply.includes(nonce), steps: restarted.frames.filter(frame => frame.method === "item/completed"
-            && frame.params?.turnId === mention && frame.params.item.type !== "userMessage")
-            .map(frame => [frame.params.item.type, frame.params.item.tool, frame.params.item.status].filter(Boolean).join(":")) });
+        readTheFile: mentionReply.includes(nonce), steps: mentionTools.map(item => [item.type, item.tool, item.status].join(":")),
+        declinedWithRefusal: declined.length, toolItemsMentionPath: JSON.stringify(mentionTools).includes(file) });
+    assert(!mentionReply.includes(nonce), "Gemini read a file RemoteCoder should have declined");
+    assert(!JSON.stringify(mentionTools).includes(file), "a tool item exposed the file path");
+    if (mentionTools.length > 0) assert(declined.length > 0, "a declined tool lost its refusal");
 
     const legacyAfter = await connect(lab);
     const legacyThreads = ok(await legacyAfter.rpc("thread/list", { limit: 50 }));

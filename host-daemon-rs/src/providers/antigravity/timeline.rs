@@ -6,7 +6,6 @@ use super::store::{
 };
 use super::{bounded_prefix, wire};
 
-const WEB_SEARCH_TOOL: &str = "search_web";
 const MAX_TOOL_LABEL_BYTES: usize = 64;
 
 pub(super) fn message_chunk(
@@ -198,7 +197,7 @@ fn tool_kind(update: &Value, call_id: &str) -> StepKind {
             .filter(|value| is_label(value))
     };
     let name = label("name");
-    if name == Some(WEB_SEARCH_TOOL)
+    if name == Some(wire::WEB_SEARCH_TOOL)
         && let Some(query) = update
             .get("title")
             .and_then(Value::as_str)

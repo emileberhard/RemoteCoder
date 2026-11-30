@@ -177,7 +177,9 @@ enum ConversationItemPresentation {
             details.append(detail("tool", tool, limit: 200))
             details.append(detail("status", status.rawValue, limit: 50))
             if let durationMs { details.append(detail("duration_ms", "\(durationMs)", limit: 50)) }
-            details.append(detail("arguments", prettyJSON(arguments), limit: 2400))
+            if arguments != .null, arguments != .object([:]) {
+                details.append(detail("arguments", prettyJSON(arguments), limit: 2400))
+            }
             if let contentItems, contentItems.isEmpty == false {
                 let rendered = contentItems.compactMap { item in
                     switch item {
@@ -247,7 +249,7 @@ enum ConversationItemPresentation {
             return JobTimelineEvent(
                 id: "\(jobID)-\(id)",
                 sequence: sequence,
-                kind: .toolResult,
+                kind: completed ? .toolResult : .toolCall,
                 title: "Web search",
                 subtitle: subtitle,
                 timestamp: timestamp,

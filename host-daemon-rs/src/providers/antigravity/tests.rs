@@ -108,6 +108,12 @@ def prompt(request):
         update("toolCall")
         cancelled.wait(10)
         result(request, frames["promptResponseCancelled"]["result"]); return
+    if text == "failing_searches":
+        update("searchToolCall", toolCallId="call_failed")
+        update("searchToolCallCompleted", toolCallId="call_failed", status="failed")
+        update("searchToolCall", toolCallId="call_running")
+        cancelled.wait(10)
+        result(request, frames["promptResponseCancelled"]["result"]); return
     if text == "big_thought":
         for index in range(70):
             update("agentThoughtChunk", content={"type": "text", "text": "y" * 1024})
@@ -1022,6 +1028,51 @@ async fn stop_closes_the_open_thought_and_fails_the_running_tool() {
     assert_eq!(
         seen.last().unwrap()["params"]["turn"]["status"],
         "interrupted"
+    );
+    let harness = harness.restart("normal").await;
+    assert_eq!(read_items(&harness, &thread).await, live);
+}
+
+#[tokio::test]
+async fn a_failed_or_stopped_search_never_reads_as_completed() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    let turn = harness.turn(&thread, "failing_searches").await;
+    let mut seen = Vec::new();
+    let mut started = Vec::new();
+    while started.len() < 2 {
+        let Some(AntigravityEvent::Notification(message)) = harness.events.recv().await else {
+            continue;
+        };
+        if message["method"] == "item/started" && message["params"]["item"]["type"] == "webSearch" {
+            started.push(message["params"]["item"]["id"].clone());
+        }
+        seen.push(message);
+    }
+    harness.provider.interrupt(&thread, &turn).await.unwrap();
+    seen.extend(harness.until_completed().await);
+    let live = live_items(&seen);
+    assert_eq!(
+        live.iter()
+            .map(|item| (
+                &item["type"],
+                &item["tool"],
+                &item["status"],
+                &item["success"]
+            ))
+            .collect::<Vec<_>>(),
+        [(
+            &json!("dynamicToolCall"),
+            &json!("search_web"),
+            &json!("failed"),
+            &json!(false)
+        ); 2]
+    );
+    assert_eq!(
+        live.iter()
+            .map(|item| item["id"].clone())
+            .collect::<Vec<_>>(),
+        started
     );
     let harness = harness.restart("normal").await;
     assert_eq!(read_items(&harness, &thread).await, live);

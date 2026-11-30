@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 
-use super::store::{Header, StepKind, ThreadRecord, ToolStatus, TurnRecord, TurnStatus};
+use super::store::{Header, Step, StepKind, ThreadRecord, ToolStatus, TurnRecord, TurnStatus};
 
 pub(super) const MODEL_PROVIDER: &str = "antigravity";
+pub(super) const WEB_SEARCH_TOOL: &str = "search_web";
 const DECLINED_TOOL: &str =
     "RemoteCoder declined this tool; Gemini chats here cannot run commands or change files";
 const MODEL_ID_PREFIX: &str = "antigravity/";
@@ -75,6 +76,10 @@ pub(super) fn step_item(turn: &TurnRecord, index: usize) -> Value {
         StepKind::Message { .. } => {
             json!({"type": "agentMessage", "id": step.id, "text": turn.message_text(index)})
         }
+        StepKind::Search {
+            status: ToolStatus::Failed,
+            ..
+        } => tool_item(step, WEB_SEARCH_TOOL, ToolStatus::Failed, false),
         StepKind::Search { query, .. } => json!({
             "type": "webSearch",
             "id": step.id,
@@ -86,31 +91,33 @@ pub(super) fn step_item(turn: &TurnRecord, index: usize) -> Value {
             status,
             declined,
             ..
-        } => {
-            let mut item = json!({
-                "type": "dynamicToolCall",
-                "id": step.id,
-                "namespace": Value::Null,
-                "tool": tool,
-                "status": match status {
-                    ToolStatus::InProgress => "inProgress",
-                    ToolStatus::Completed => "completed",
-                    ToolStatus::Failed => "failed",
-                },
-                "arguments": {},
-            });
-            if *status != ToolStatus::InProgress {
-                item["success"] = json!(*status == ToolStatus::Completed);
-            }
-            if *declined {
-                item["contentItems"] = json!([{"type": "inputText", "text": DECLINED_TOOL}]);
-            }
-            if let Some(completed) = step.completed_at_ms {
-                item["durationMs"] = json!((completed - step.started_at_ms).max(0));
-            }
-            item
-        }
+        } => tool_item(step, tool, *status, *declined),
     }
+}
+
+fn tool_item(step: &Step, tool: &str, status: ToolStatus, declined: bool) -> Value {
+    let mut item = json!({
+        "type": "dynamicToolCall",
+        "id": step.id,
+        "namespace": Value::Null,
+        "tool": tool,
+        "status": match status {
+            ToolStatus::InProgress => "inProgress",
+            ToolStatus::Completed => "completed",
+            ToolStatus::Failed => "failed",
+        },
+        "arguments": {},
+    });
+    if status != ToolStatus::InProgress {
+        item["success"] = json!(status == ToolStatus::Completed);
+    }
+    if declined {
+        item["contentItems"] = json!([{"type": "inputText", "text": DECLINED_TOOL}]);
+    }
+    if let Some(completed) = step.completed_at_ms {
+        item["durationMs"] = json!((completed - step.started_at_ms).max(0));
+    }
+    item
 }
 
 fn reply_items(turn: &TurnRecord) -> Vec<(String, Value, i64, Option<i64>)> {

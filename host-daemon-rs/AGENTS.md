@@ -2111,7 +2111,9 @@ carries a pinned `agy`; other hosts leave the variable unset.
 - **Thinking timeline.** A turn's `steps` record what Gemini did, in order:
   thought chunks become `reasoning` items streamed through
   `item/reasoning/summaryTextDelta`, Google's `search_web` becomes a
-  `webSearch` item whose query is Google's own search title, every other tool
+  `webSearch` item whose query is Google's own search title (a search that
+  fails or is stopped completes as a failed `search_web` `dynamicToolCall`
+  with the same id, since `webSearch` has no status), every other tool
   becomes a `dynamicToolCall` named by its tool identifier with empty
   arguments, and the reply is split into `agentMessage` segments at each
   thought or tool; the first segment keeps the turn's agent item id and
