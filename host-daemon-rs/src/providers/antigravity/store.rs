@@ -174,7 +174,30 @@ impl Index {
                 .map(|header| header.file_bytes)
                 .sum::<u64>()
     }
+
+    fn admit_publication(&self, thread_id: &str, bytes: u64) -> Result<(), StoreFull> {
+        let previous = self.headers.get(thread_id).map(|header| header.file_bytes);
+        if previous.is_none() && self.headers.len() >= MAX_THREADS {
+            return Err(StoreFull);
+        }
+        let previous = previous.unwrap_or(0);
+        if bytes > previous && self.total_bytes() - previous + bytes > MAX_STORE_BYTES {
+            return Err(StoreFull);
+        }
+        Ok(())
+    }
 }
+
+#[derive(Debug)]
+pub(super) struct StoreFull;
+
+impl std::fmt::Display for StoreFull {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(STORE_FULL)
+    }
+}
+
+impl std::error::Error for StoreFull {}
 
 pub(super) fn turn_reservation(prompt_bytes: usize) -> u64 {
     JSON_ESCAPE_FACTOR * (prompt_bytes + MAX_REPLY_BYTES + MAX_TITLE_BYTES) as u64
@@ -184,6 +207,7 @@ pub(super) fn turn_reservation(prompt_bytes: usize) -> u64 {
 pub(super) struct Store {
     dir: PathBuf,
     index: Mutex<Index>,
+    publication: Mutex<()>,
 }
 
 impl Store {
@@ -211,6 +235,7 @@ impl Store {
         let store = Self {
             dir,
             index: Mutex::default(),
+            publication: Mutex::default(),
         };
         for path in records {
             match read_record(&path) {
@@ -220,7 +245,9 @@ impl Store {
                         INTERRUPTED_BY_STOP,
                         now_ms,
                     ) {
-                        store.write(&record)?
+                        let settled = encode(&record)?;
+                        private_state::replace(&store.path(&record.thread_id), &settled)?;
+                        settled.len() as u64
                     } else {
                         bytes
                     };
@@ -293,9 +320,18 @@ impl Store {
     }
 
     pub(super) fn save(&self, record: &ThreadRecord) -> Result<()> {
-        let bytes = self.write(record)?;
+        let bytes = encode(record)?;
+        let _publication = self
+            .publication
+            .lock()
+            .expect("Antigravity publication poisoned");
+        self.index
+            .lock()
+            .expect("Antigravity index poisoned")
+            .admit_publication(&record.thread_id, bytes.len() as u64)?;
+        private_state::replace(&self.path(&record.thread_id), &bytes)?;
         let mut header = record.header();
-        header.file_bytes = bytes;
+        header.file_bytes = bytes.len() as u64;
         self.index
             .lock()
             .expect("Antigravity index poisoned")
@@ -304,14 +340,21 @@ impl Store {
         Ok(())
     }
 
-    fn write(&self, record: &ThreadRecord) -> Result<u64> {
-        let bytes = serde_json::to_vec(record)?;
-        anyhow::ensure!(
-            bytes.len() as u64 <= MAX_RECORD_BYTES,
-            "the conversation is larger than RemoteCoder's Antigravity history limit"
-        );
-        private_state::replace(&self.path(&record.thread_id), &bytes)?;
-        Ok(bytes.len() as u64)
+    #[cfg(test)]
+    pub(super) fn fill_for_test(&self, threads: usize, bytes: u64) {
+        let mut index = self.index.lock().expect("Antigravity index poisoned");
+        index.unreadable_bytes = bytes;
+        for n in 0..threads {
+            let header = ThreadRecord::new(
+                format!("antigravity_filler_{n}"),
+                String::new(),
+                String::new(),
+                String::new(),
+                0,
+            )
+            .header();
+            index.headers.insert(header.thread_id.clone(), header);
+        }
     }
 
     pub(super) fn headers(&self) -> Vec<Header> {
@@ -331,6 +374,15 @@ impl Store {
         });
         headers
     }
+}
+
+fn encode(record: &ThreadRecord) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(record)?;
+    anyhow::ensure!(
+        bytes.len() as u64 <= MAX_RECORD_BYTES,
+        "the conversation is larger than RemoteCoder's Antigravity history limit"
+    );
+    Ok(bytes)
 }
 
 fn read_record(path: &Path) -> Result<(ThreadRecord, u64)> {

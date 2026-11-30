@@ -12,7 +12,7 @@ use tokio_util::task::TaskTracker;
 use super::acp::{AcpError, AcpEvent, AcpProcess};
 use super::store::{
     Header, INTERRUPTED_BY_STOP, MAX_CWD_BYTES, MAX_PROMPT_BYTES, MAX_REPLY_BYTES, MAX_TITLE_BYTES,
-    Store, ThreadRecord, TurnRecord, TurnStatus, UNSAVED_ENDING,
+    Store, StoreFull, ThreadRecord, TurnRecord, TurnStatus, UNSAVED_ENDING,
 };
 use super::{AntigravitySettings, NEON_MODEL, new_thread_id, valid_thread_id, wire};
 use crate::providers::claude::projection::{
@@ -1265,11 +1265,12 @@ impl Antigravity {
         tokio::task::spawn_blocking(move || store.save(&record).map(|()| record))
             .await
             .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
-            .map_err(|error| {
-                RpcError::new(
+            .map_err(|error| match error.downcast_ref::<StoreFull>() {
+                Some(full) => RpcError::new(RpcCode::Capacity, full.to_string()),
+                None => RpcError::new(
                     RpcCode::Internal,
                     format!("Saving the Antigravity conversation failed: {error:#}"),
-                )
+                ),
             })
     }
 }

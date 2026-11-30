@@ -692,3 +692,31 @@ async fn shutdown_closes_input_so_the_agent_exits_without_being_killed() {
     process.shutdown().await;
     assert!(started.elapsed() < Duration::from_secs(1));
 }
+
+#[test]
+fn publication_enforces_the_store_limits_that_admission_checked_earlier() {
+    use super::store::{Store, StoreFull, ThreadRecord};
+    let directory = tempfile::tempdir().unwrap();
+    let threads = directory.path().join("threads");
+    let store = Store::open(threads.clone(), 0).unwrap();
+    let record = |id: &str| {
+        ThreadRecord::new(
+            id.to_owned(),
+            "gemini-4-neon".to_owned(),
+            "high".to_owned(),
+            String::new(),
+            0,
+        )
+    };
+    let full = |error: anyhow::Error| error.downcast_ref::<StoreFull>().is_some();
+    store.fill_for_test(9_999, 0);
+    assert!(store.admit_thread(0).is_ok() && store.admit_thread(0).is_ok());
+    store.save(&record("antigravity_first")).unwrap();
+    assert!(full(store.save(&record("antigravity_second")).unwrap_err()));
+    assert!(!threads.join("antigravity_second.json").exists());
+    store.fill_for_test(0, 1 << 30);
+    store.save(&record("antigravity_first")).unwrap();
+    let mut grown = record("antigravity_first");
+    grown.title = Some("grown".to_owned());
+    assert!(full(store.save(&grown).unwrap_err()));
+}

@@ -2135,7 +2135,10 @@ carries a pinned `agy`; other hosts leave the variable unset.
   16 MiB per record, 256 KiB per prompt, 1 MiB per reply, 1 KiB per title and
   4 KiB per working directory. A new thread or turn reserves room for its
   worst case first and is refused as `capacity` when the store or the
-  conversation is full; nothing is evicted or trimmed. A reply that reaches
+  conversation is full; nothing is evicted or trimmed. Each save rechecks the
+  thread count and total bytes under one publication lock, so a creation or
+  growth that raced past admission is refused as `capacity` before it is
+  written; a save that does not grow the store is always accepted. A reply that reaches
   1 MiB cancels the turn and keeps its first MiB as a failed turn. An ending
   that cannot be saved is reported as failed with that reason. Opening the
   store settles any unfinished turn as interrupted.
