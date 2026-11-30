@@ -80,12 +80,18 @@ pub(super) fn step_item(turn: &TurnRecord, index: usize) -> Value {
             status: ToolStatus::Failed,
             ..
         } => tool_item(step, WEB_SEARCH_TOOL, ToolStatus::Failed, false),
-        StepKind::Search { query, .. } => json!({
-            "type": "webSearch",
-            "id": step.id,
-            "query": query,
-            "action": {"type": "search", "query": query, "queries": Value::Null},
-        }),
+        StepKind::Search { query, .. } => {
+            let mut action = json!({"type": "search", "query": query, "queries": Value::Null});
+            if let Some(details) = &step.tool_details {
+                if !details.arguments.is_null() {
+                    action["arguments"] = details.arguments.clone();
+                }
+                if let Some(output) = &details.output {
+                    action["output"] = json!(output);
+                }
+            }
+            json!({"type": "webSearch", "id": step.id, "query": query, "action": action})
+        }
         StepKind::Tool {
             tool,
             status,
@@ -96,26 +102,85 @@ pub(super) fn step_item(turn: &TurnRecord, index: usize) -> Value {
 }
 
 fn tool_item(step: &Step, tool: &str, status: ToolStatus, declined: bool) -> Value {
+    let status_name = match status {
+        ToolStatus::InProgress => "inProgress",
+        ToolStatus::Completed => "completed",
+        ToolStatus::Failed => "failed",
+    };
+    let duration = step
+        .completed_at_ms
+        .map(|ended| (ended - step.started_at_ms).max(0));
+    if let Some(details) = &step.tool_details {
+        if let Some(cwd) = &details.cwd {
+            return json!({
+                "type": "commandExecution", "id": step.id,
+                "command": details.arguments["CommandLine"].as_str().or(details.title.as_deref()).unwrap_or(tool),
+                "cwd": cwd, "status": status_name, "commandActions": [],
+                "aggregatedOutput": details.output, "exitCode": details.exit_code, "durationMs": duration,
+            });
+        }
+        if details.edit
+            && let Some(path) = &details.path
+        {
+            let kind = if details.added {
+                json!({"type": "add"})
+            } else {
+                json!({"type": "update", "movePath": null})
+            };
+            return json!({
+                "type": "fileChange", "id": step.id, "status": status_name,
+                "changes": [{"path": path, "kind": kind, "diff": details.output}],
+            });
+        }
+        let remote_tool = tool
+            .strip_prefix("mcp_remotecoder_")
+            .map(|name| format!("mcp__{}__{name}", crate::agents::tools::NAMESPACE));
+        if let Some(tool) = remote_tool
+            .as_deref()
+            .or_else(|| tool.starts_with("mcp__").then_some(tool))
+        {
+            let outcome = match status {
+                ToolStatus::InProgress => {
+                    crate::providers::claude::translate::tools::ToolOutcome::InProgress
+                }
+                _ => crate::providers::claude::translate::tools::ToolOutcome::Finished {
+                    is_error: status == ToolStatus::Failed,
+                    result_text: details.output.clone(),
+                    tool_use_result: None,
+                    duration_ms: duration,
+                    images: Vec::new(),
+                },
+            };
+            return crate::providers::claude::translate::tools::tool_item(
+                &step.id,
+                tool,
+                &details.arguments,
+                "",
+                outcome,
+            );
+        }
+    }
+    let details = step.tool_details.as_deref();
     let mut item = json!({
-        "type": "dynamicToolCall",
-        "id": step.id,
-        "namespace": Value::Null,
-        "tool": tool,
-        "status": match status {
-            ToolStatus::InProgress => "inProgress",
-            ToolStatus::Completed => "completed",
-            ToolStatus::Failed => "failed",
-        },
-        "arguments": {},
+        "type": "dynamicToolCall", "id": step.id, "namespace": Value::Null,
+        "tool": details.filter(|_| tool != WEB_SEARCH_TOOL)
+            .and_then(|entry| entry.title.as_deref()).unwrap_or(tool),
+        "status": status_name,
+        "arguments": details.map(|entry| entry.arguments.clone()).unwrap_or_else(|| json!({})),
     });
     if status != ToolStatus::InProgress {
         item["success"] = json!(status == ToolStatus::Completed);
     }
-    if declined {
-        item["contentItems"] = json!([{"type": "inputText", "text": DECLINED_TOOL}]);
+    let text = if declined {
+        Some(DECLINED_TOOL)
+    } else {
+        details.and_then(|entry| entry.output.as_deref())
+    };
+    if let Some(text) = text {
+        item["contentItems"] = json!([{"type": "inputText", "text": text}]);
     }
-    if let Some(completed) = step.completed_at_ms {
-        item["durationMs"] = json!((completed - step.started_at_ms).max(0));
+    if let Some(duration) = duration {
+        item["durationMs"] = json!(duration);
     }
     item
 }

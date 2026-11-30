@@ -85,13 +85,24 @@ pub(super) async fn mcp_post(
                 crate::agents::mcp::remove_notification_permit(&mut arguments);
             }
             let thread_id = identity.map(|identity| identity.thread_id);
-            let turn_id = match thread_id.as_deref() {
-                Some(thread) => gateway.claude_active_turn_id(thread).await,
-                None => None,
+            let (provider, turn_id) = match thread_id.as_deref() {
+                Some(thread) if crate::providers::antigravity::is_antigravity_thread_id(thread) => {
+                    (
+                        crate::providers::Provider::Antigravity,
+                        gateway
+                            .antigravity()
+                            .and_then(|provider| provider.active_turn_id(thread)),
+                    )
+                }
+                Some(thread) => (
+                    crate::providers::Provider::Claude,
+                    gateway.claude_active_turn_id(thread).await,
+                ),
+                None => (crate::providers::Provider::Claude, None),
             };
             let caller = crate::agents::tools::Caller {
                 turn_id,
-                provider: crate::providers::Provider::Claude,
+                provider,
                 thread_id,
             };
             let outcome =

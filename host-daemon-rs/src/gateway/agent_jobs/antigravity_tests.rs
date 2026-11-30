@@ -162,7 +162,7 @@ fn reply(terminal: &Terminal) -> &str {
 }
 
 #[tokio::test]
-async fn a_job_runs_once_in_its_own_text_only_conversation_and_returns_the_reply() {
+async fn a_job_runs_once_in_its_own_workspace_with_agent_tools() {
     let host = Host::start().await;
     let id = host.start_job("pong", "Reply with exactly: pong").await;
     let terminal = host.terminal(&id).await;
@@ -178,13 +178,16 @@ async fn a_job_runs_once_in_its_own_text_only_conversation_and_returns_the_reply
     assert_eq!(binding.conversation.provider, Provider::Antigravity);
 
     let work = json!(host.root.join("work").to_str().unwrap());
-    for opened in host.acp("session/new") {
-        assert_eq!(opened["params"]["mcpServers"], json!([]));
-        assert_ne!(
-            opened["params"]["cwd"], work,
-            "a session must not run in the job's directory"
-        );
-    }
+    let opened = host
+        .acp("session/new")
+        .into_iter()
+        .find(|open| open["params"]["cwd"] == work)
+        .expect("the job opened its workspace");
+    assert_eq!(opened["_processCwd"], work);
+    assert_eq!(
+        opened["params"]["mcpServers"][0]["name"],
+        crate::agents::tools::NAMESPACE
+    );
     let prompts = host.acp("session/prompt");
     assert_eq!(prompts.len(), 1);
     assert_eq!(
@@ -219,7 +222,13 @@ async fn a_job_runs_once_in_its_own_text_only_conversation_and_returns_the_reply
 
     let again = host
         .provider()
-        .dispatch_job(&thread, &binding.input_id, "Reply with exactly: pong", None)
+        .dispatch_job(
+            &thread,
+            &binding.input_id,
+            "Reply with exactly: pong",
+            None,
+            String::new(),
+        )
         .await
         .unwrap_or_else(|_| panic!("a repeated dispatch must find the accepted turn"));
     assert_eq!(again, binding.turn_id);

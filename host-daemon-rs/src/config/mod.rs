@@ -280,7 +280,7 @@ impl Settings {
         let external_providers = crate::providers::external::load(sources)?;
         let claude = ClaudeSettings::load(sources, &host_paths, port, router.clone())?;
         let antigravity =
-            crate::providers::antigravity::AntigravitySettings::load(sources, &host_paths)?;
+            crate::providers::antigravity::AntigravitySettings::load(sources, &host_paths, port)?;
 
         Ok(Self {
             host_paths,

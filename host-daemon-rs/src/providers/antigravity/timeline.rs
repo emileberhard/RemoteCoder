@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::store::{
     MAX_CALL_ID_BYTES, MAX_SEARCH_QUERY_BYTES, MAX_THOUGHT_BYTES, Step, StepKind, ToolStatus,
@@ -88,6 +88,7 @@ pub(super) fn thought_chunk(
 
 pub(super) fn tool_update(
     thread_id: &str,
+    cwd: &std::path::Path,
     turn: &mut TurnRecord,
     update: &Value,
     now_ms: i64,
@@ -106,25 +107,53 @@ pub(super) fn tool_update(
         None => {
             out.extend(close_stream(thread_id, turn, now_ms));
             let kind = tool_kind(update, call_id);
-            out.push(start_step(
-                thread_id,
-                turn,
-                crate::ids::new_session_uuid(),
+            let id = crate::ids::new_session_uuid();
+            let index = turn.steps.len();
+            turn.steps.push(Step {
+                id,
                 kind,
+                started_at_ms: now_ms,
+                completed_at_ms: None,
+                tool_details: Some(Box::new(tool_details(update, cwd))),
+            });
+            out.push(wire::item_started(
+                thread_id,
+                &turn.id,
+                wire::step_item(turn, index),
                 now_ms,
             ));
-            turn.steps.len() - 1
+            index
         }
-    };
-    let status = match update.get("status").and_then(Value::as_str) {
-        Some("completed") => ToolStatus::Completed,
-        Some("failed") => ToolStatus::Failed,
-        _ => return out,
     };
     let step = &mut turn.steps[index];
     if step.completed_at_ms.is_some() {
         return out;
     }
+    let fresh = tool_details(update, cwd);
+    if let Some(details) = &mut step.tool_details {
+        if fresh.title.is_some() {
+            details.title = fresh.title;
+        }
+        if !fresh.arguments.is_null() {
+            details.arguments = fresh.arguments;
+        }
+        if fresh.output.is_some() {
+            details.output = fresh.output;
+        }
+        if fresh.exit_code.is_some() {
+            details.exit_code = fresh.exit_code;
+        }
+        if fresh.path.is_some() {
+            details.path = fresh.path;
+        }
+        details.edit |= fresh.edit;
+        details.added |= fresh.added;
+    }
+    let status = match update.get("status").and_then(Value::as_str) {
+        Some("completed") => ToolStatus::Completed,
+        Some("failed") => ToolStatus::Failed,
+        _ => return out,
+    };
     if let StepKind::Search {
         status: current, ..
     }
@@ -144,12 +173,69 @@ pub(super) fn tool_update(
     out
 }
 
-pub(super) fn decline(turn: &mut TurnRecord, call_id: &str) {
-    let Some(index) = turn.step_by_call(call_id) else {
-        return;
+fn tool_details(update: &Value, cwd: &std::path::Path) -> super::store::ToolDetails {
+    let get = |key| update.get(key).and_then(Value::as_str);
+    let limited = |value: &str, max| bounded_prefix(value, max).to_owned();
+    let raw = update.get("rawInput").or_else(|| update.get("args"));
+    let arguments = raw.map_or(Value::Null, |value| {
+        let encoded = value.to_string();
+        if encoded.len() <= 1024 {
+            value.clone()
+        } else {
+            json!({"preview": limited(&encoded, 1000)})
+        }
+    });
+    let content = update["content"].as_array();
+    let diff = content.and_then(|items| items.iter().find(|item| item["type"] == "diff"));
+    let text = update["rawOutput"]
+        .as_str()
+        .or_else(|| update["rawOutput"]["output"].as_str())
+        .or_else(|| {
+            content.and_then(|items| {
+                items
+                    .iter()
+                    .find_map(|item| item.pointer("/content/text").and_then(Value::as_str))
+            })
+        });
+    let output = if let Some(diff) = diff {
+        let new = diff["newText"].as_str().unwrap_or_default();
+        match diff["oldText"].as_str() {
+            Some(old) => Some(format!(
+                "- {}\n+ {}",
+                limited(old, 1000),
+                limited(new, 1000)
+            )),
+            None => Some(limited(new, 2048)),
+        }
+    } else {
+        text.map(|value| limited(value, 2048)).or_else(|| {
+            update
+                .get("rawOutput")
+                .filter(|output| !output.is_null() && **output != json!({}))
+                .map(|output| limited(&output.to_string(), 2048))
+        })
     };
-    if let StepKind::Tool { declined, .. } = &mut turn.steps[index].kind {
-        *declined = true;
+    let path = diff
+        .and_then(|item| item["path"].as_str())
+        .or_else(|| update.pointer("/locations/0/path").and_then(Value::as_str))
+        .or_else(|| {
+            raw.and_then(|input| {
+                input["Path"]
+                    .as_str()
+                    .or_else(|| input["TargetFile"].as_str())
+            })
+        });
+    let command = (get("kind") == Some("execute") || get("name") == Some("run_command"))
+        && raw.is_some_and(|input| input["CommandLine"].is_string());
+    super::store::ToolDetails {
+        title: get("title").map(|title| limited(title, 384)),
+        arguments,
+        output,
+        cwd: command.then(|| limited(&cwd.to_string_lossy(), 1024)),
+        path: path.map(|path| limited(path, 512)),
+        edit: diff.is_some() || get("kind") == Some("edit"),
+        added: diff.is_some_and(|diff| diff["oldText"].is_null()),
+        exit_code: update["rawOutput"]["exit_code"].as_i64(),
     }
 }
 
@@ -182,6 +268,7 @@ fn start_step(
     turn.steps.push(Step {
         id,
         kind,
+        tool_details: None,
         started_at_ms: now_ms,
         completed_at_ms: None,
     });

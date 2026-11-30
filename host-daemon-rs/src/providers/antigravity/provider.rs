@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +19,8 @@ use super::store::{
 use super::{
     AntigravitySettings, NEON_MODEL, bounded_prefix, new_thread_id, timeline, valid_thread_id, wire,
 };
+use crate::agents::mcp::{McpTokenLease, McpTokens};
+use crate::providers::claude::ClaudeUserInput;
 use crate::providers::claude::projection::{
     ItemsListParams, ItemsView, SortDirection, TurnsListParams, paginate,
 };
@@ -40,8 +43,6 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(10);
 const MAX_LIST_LIMIT: usize = 200;
 const DEFAULT_EFFORT: &str = "high";
 const REPLY_TOO_LONG: &str = "Gemini's reply passed RemoteCoder's 1 MiB limit, so RemoteCoder stopped it and kept the first part";
-const DECLINED_WITHOUT_REPLY: &str =
-    "Gemini ended the turn without a reply after RemoteCoder declined its tool request";
 
 pub(crate) enum AntigravityEvent {
     Notification(Value),
@@ -59,6 +60,8 @@ pub(crate) struct ActiveTurnInfo {
 pub(crate) struct TurnRequest {
     pub(crate) thread_id: String,
     pub(crate) text: String,
+    pub(crate) prompt: Vec<Value>,
+    pub(crate) session_context: String,
     pub(crate) client_id: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
@@ -71,26 +74,40 @@ impl TurnRequest {
             .and_then(Value::as_str)
             .filter(|thread| valid_thread_id(thread))
             .ok_or_else(|| invalid("threadId must name an Antigravity conversation"))?;
-        let items = params
-            .get("input")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("input is required"))?;
-        let mut texts = Vec::with_capacity(items.len());
-        for item in items {
-            match item.get("type").and_then(Value::as_str) {
-                Some("text") => texts.push(
-                    item.get("text")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| invalid("text input is missing text"))?,
-                ),
-                _ => return Err(invalid("Antigravity conversations accept text only")),
+        let input = ClaudeUserInput::from_input_items(params.get("input"))
+            .map_err(|message| invalid(&message))?;
+        if input.is_empty() {
+            return Err(invalid("input text or image is required"));
+        }
+        let mut text = input.text;
+        let mut prompt = Vec::new();
+        if text.trim().is_empty() {
+            text.clear();
+        } else {
+            validate_text(&text)?;
+            prompt.push(json!({"type": "text", "text": text}));
+        }
+        prompt.extend(input.images.into_iter().map(|image| {
+            json!({"type": "image", "mimeType": image.media_type, "data": image.base64_data})
+        }));
+        if let Some(context) = params.get("additionalContext").and_then(Value::as_object) {
+            let context: Vec<_> = context
+                .values()
+                .filter_map(|entry| entry["value"].as_str())
+                .collect();
+            if !context.is_empty() {
+                let context = context.join("\n\n");
+                if context.len() > MAX_PROMPT_BYTES {
+                    return Err(invalid("Antigravity application context exceeds 256 KiB"));
+                }
+                prompt.push(json!({"type":"text","text":format!("<remote_coder_context>\n{context}\n</remote_coder_context>")}));
             }
         }
-        let text = texts.join("\n");
-        validate_text(&text)?;
         Ok(Self {
             thread_id: thread_id.to_owned(),
             text,
+            prompt,
+            session_context: String::new(),
             client_id: string_param(params, "clientUserMessageId"),
             model: string_param(params, "model"),
             effort: string_param(params, "effort"),
@@ -104,7 +121,7 @@ pub(crate) fn validate_text(text: &str) -> Result<(), RpcError> {
     }
     if text.trim_start().starts_with('/') {
         return Err(invalid(
-            "Antigravity messages can't start with /; RemoteCoder sends Gemini plain messages only",
+            "Antigravity messages can't start with / because it treats them as CLI commands",
         ));
     }
     if text.len() > MAX_PROMPT_BYTES {
@@ -165,7 +182,9 @@ struct ActiveTurn {
 struct TurnContext {
     thread_id: String,
     turn_id: String,
-    text: String,
+    prompt: Vec<Value>,
+    session_context: String,
+    cwd: PathBuf,
     model: String,
     effort: String,
     session_id: Option<String>,
@@ -178,11 +197,11 @@ struct OpenSession {
     process: AcpProcess,
     events: mpsc::Receiver<AcpEvent>,
     session_id: String,
+    token: McpTokenLease,
 }
 
 #[derive(Default)]
 struct StreamState {
-    declined: usize,
     overflowed: bool,
 }
 
@@ -195,6 +214,7 @@ enum Outcome {
 pub(crate) struct Antigravity {
     settings: AntigravitySettings,
     account: String,
+    mcp_tokens: McpTokens,
     store: Arc<Store>,
     active: Mutex<HashMap<String, Slot>>,
     catalog: Mutex<Catalog>,
@@ -209,10 +229,9 @@ impl Antigravity {
     pub(crate) fn start(
         settings: AntigravitySettings,
         events: mpsc::Sender<AntigravityEvent>,
+        mcp_tokens: McpTokens,
     ) -> anyhow::Result<Arc<Self>> {
-        std::fs::create_dir_all(settings.scratch_dir())?;
-        std::fs::create_dir_all(&settings.profile_dir)?;
-        super::policy::enforce(&settings.profile_dir)?;
+        super::migration::migrate(&settings)?;
         let account = nix::unistd::User::from_uid(nix::unistd::getuid())?
             .map(|user| user.name)
             .ok_or_else(|| anyhow::anyhow!("the OS account has no passwd entry"))?;
@@ -232,6 +251,7 @@ impl Antigravity {
         let provider = Arc::new(Self {
             settings,
             account,
+            mcp_tokens,
             store,
             active: Mutex::default(),
             catalog: Mutex::default(),
@@ -307,6 +327,18 @@ impl Antigravity {
         wire::status_changed(self.health())
     }
 
+    pub(crate) fn active_turn_id(&self, thread_id: &str) -> Option<String> {
+        match self
+            .active
+            .lock()
+            .expect("Antigravity turns poisoned")
+            .get(thread_id)
+        {
+            Some(Slot::Running(turn)) => Some(turn.turn_id.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn active_turns(&self) -> Vec<ActiveTurnInfo> {
         self.active
             .lock()
@@ -336,9 +368,10 @@ impl Antigravity {
             Some(effort) => self.validate_effort(effort)?,
             None => self.default_effort(),
         };
-        let cwd = string_param(params, "cwd").unwrap_or_default();
-        if cwd.len() > MAX_CWD_BYTES {
-            return Err(invalid("cwd is too long"));
+        let cwd = string_param(params, "cwd")
+            .unwrap_or_else(|| self.settings.native_home.to_string_lossy().into_owned());
+        if cwd.len() > MAX_CWD_BYTES || !Path::new(&cwd).is_absolute() {
+            return Err(invalid("cwd must be a short absolute path"));
         }
         let running = self
             .active
@@ -669,7 +702,13 @@ impl Antigravity {
         let context = TurnContext {
             thread_id: request.thread_id.clone(),
             turn_id: turn.id.clone(),
-            text: request.text,
+            prompt: request.prompt,
+            session_context: request.session_context,
+            cwd: if record.cwd.is_empty() {
+                self.settings.native_home.clone()
+            } else {
+                PathBuf::from(&record.cwd)
+            },
             model: record.model.clone(),
             effort: record.effort.clone(),
             session_id: record.session_id.clone(),
@@ -787,6 +826,7 @@ impl Antigravity {
             process,
             mut events,
             session_id,
+            token: _token,
         } = match opened {
             Ok(session) => session,
             Err(message) => return Outcome::Failed(message),
@@ -802,7 +842,7 @@ impl Antigravity {
         let prompt = process
             .call(
                 "session/prompt",
-                json!({"sessionId": session_id, "prompt": [{"type": "text", "text": context.text}]}),
+                json!({"sessionId": session_id, "prompt": context.prompt}),
             )
             .await;
         let prompt = match prompt {
@@ -842,12 +882,6 @@ impl Antigravity {
             self.apply(context, &session_id, event, &mut state).await;
         }
         process.shutdown().await;
-        let reply_empty = context
-            .record
-            .lock()
-            .expect("Antigravity record poisoned")
-            .turn_mut(&context.turn_id)
-            .is_none_or(|turn| turn.reply.is_empty());
         if state.overflowed {
             return Outcome::Failed(REPLY_TOO_LONG.to_owned());
         }
@@ -855,9 +889,6 @@ impl Antigravity {
             None if restarting => Outcome::Interrupted(Some(INTERRUPTED_BY_STOP.to_owned())),
             None => Outcome::Interrupted(None),
             Some(Ok(value)) => match value.get("stopReason").and_then(Value::as_str) {
-                Some("end_turn") if reply_empty && state.declined > 0 => {
-                    Outcome::Failed(DECLINED_WITHOUT_REPLY.to_owned())
-                }
                 Some("end_turn") => Outcome::Completed,
                 Some("cancelled") => Outcome::Interrupted(None),
                 Some(reason) => Outcome::Failed(format!("Gemini stopped the response ({reason})")),
@@ -869,29 +900,41 @@ impl Antigravity {
     }
 
     async fn open(&self, context: &TurnContext) -> Result<OpenSession, String> {
-        let (process, events) = AcpProcess::spawn(&self.settings, &self.account)
-            .map_err(|error| format!("Antigravity could not start: {error}"))?;
-        initialize(&process).await?;
-        let cwd = self.settings.scratch_dir();
+        let cwd = &context.cwd;
+        let (process, events) =
+            AcpProcess::spawn(&self.settings, &self.account, cwd).map_err(|error| {
+                format!("Antigravity could not start in {}: {error}", cwd.display())
+            })?;
+        let initialized = initialize(&process).await?;
+        let token = self
+            .mcp_tokens
+            .lease(&context.thread_id, &context.thread_id);
+        let mut params = json!({
+            "cwd": cwd,
+            "mcpServers": [{
+                "type": "http",
+                "name": crate::agents::tools::NAMESPACE,
+                "url": self.settings.mcp_endpoint,
+                "headers": [{"name": "Authorization", "value": format!("Bearer {}", token.value())}],
+            }],
+        });
+        if initialized
+            .pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append")
+            .and_then(Value::as_bool)
+            == Some(true)
+            && !context.session_context.is_empty()
+        {
+            params["_meta"]["antigravity"]["systemPrompt"]["append"] =
+                json!(context.session_context);
+        }
         let (session_id, result) = match &context.session_id {
             Some(session_id) => {
-                let result = call(
-                    &process,
-                    "session/resume",
-                    json!({"sessionId": session_id, "cwd": cwd, "mcpServers": []}),
-                    SESSION_LIMIT,
-                )
-                .await?;
+                params["sessionId"] = json!(session_id);
+                let result = call(&process, "session/resume", params, SESSION_LIMIT).await?;
                 (session_id.clone(), result)
             }
             None => {
-                let result = call(
-                    &process,
-                    "session/new",
-                    json!({"cwd": cwd, "mcpServers": []}),
-                    SESSION_LIMIT,
-                )
-                .await?;
+                let result = call(&process, "session/new", params, SESSION_LIMIT).await?;
                 let session_id = result
                     .get("sessionId")
                     .and_then(Value::as_str)
@@ -918,6 +961,7 @@ impl Antigravity {
             process,
             events,
             session_id,
+            token,
         })
     }
 
@@ -971,24 +1015,10 @@ impl Antigravity {
         event: AcpEvent,
         state: &mut StreamState,
     ) {
-        let update = match event {
-            AcpEvent::PermissionDeclined { tool_call_id } => {
-                state.declined += 1;
-                if let Some(call_id) = tool_call_id {
-                    self.update_turn(context, |turn, _| {
-                        timeline::decline(turn, &call_id);
-                        Vec::new()
-                    })
-                    .await;
-                }
-                return;
-            }
-            AcpEvent::Update {
-                session_id: id,
-                update,
-            } if id == session_id => update,
-            AcpEvent::Update { .. } => return,
-        };
+        if event.session_id != session_id {
+            return;
+        }
+        let update = event.update;
         self.quota.activity();
         let text = || {
             update
@@ -1027,7 +1057,7 @@ impl Antigravity {
             }
             Some("tool_call" | "tool_call_update") => {
                 self.update_turn(context, |turn, now_ms| {
-                    timeline::tool_update(&context.thread_id, turn, &update, now_ms)
+                    timeline::tool_update(&context.thread_id, &context.cwd, turn, &update, now_ms)
                 })
                 .await;
             }
@@ -1183,10 +1213,10 @@ impl Antigravity {
     }
 
     async fn discover(&self) -> Result<(), String> {
-        let (process, _events) = AcpProcess::spawn(&self.settings, &self.account)
+        let cwd = &self.settings.state_dir;
+        let (process, _events) = AcpProcess::spawn(&self.settings, &self.account, cwd)
             .map_err(|error| format!("Antigravity could not start: {error}"))?;
         initialize(&process).await?;
-        let cwd = self.settings.scratch_dir();
         let path = self.settings.discovery_session_path();
         let saved = tokio::task::spawn_blocking({
             let path = path.clone();

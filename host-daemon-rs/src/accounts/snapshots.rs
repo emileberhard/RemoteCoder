@@ -214,6 +214,7 @@ impl Accounts {
                     let status = gateway.refreshed_claude_status().await;
                     usage::apply_claude(&mut sample, &status)?;
                 }
+                Provider::Antigravity => unreachable!("Antigravity owns its own quota snapshot"),
             }
             sample.active_turns = gateway.reported_active_turn_status().await.0;
             sample.incoming_call_routing_id = Some(gateway.incoming_call_routing_id().await);
@@ -309,6 +310,7 @@ fn default_snapshot(provider: Provider) -> AccountSnapshot {
     let (id, label) = match provider {
         Provider::Codex => (DEFAULT_CODEX, "Host default · ChatGPT"),
         Provider::Claude => (DEFAULT_CLAUDE, "Host default · Claude"),
+        Provider::Antigravity => unreachable!("Antigravity owns its own account snapshot"),
     };
     AccountSnapshot {
         id: id.into(),

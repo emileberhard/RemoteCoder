@@ -6,7 +6,7 @@
 //! runs inside its own process group with the same subscription billing guard
 //! and bounded TERM/KILL shutdown ladder.
 
-use crate::agents::mcp::McpTokens;
+use crate::agents::mcp::{McpTokenLease, McpTokens};
 use crate::observability::journal::Journal;
 use crate::providers::claude::settings::ClaudeSettings;
 use crate::providers::claude::supervisor::input_writer::InputWriter;
@@ -321,14 +321,12 @@ impl RuntimeTurn {
 /// release, shutdown), and a token that outlived its process would be a
 /// standing key to the tools.
 struct McpRuntimeAccess {
-    tokens: McpTokens,
-    token: String,
+    _token: McpTokenLease,
     config_path: PathBuf,
 }
 
 impl Drop for McpRuntimeAccess {
     fn drop(&mut self) {
-        self.tokens.revoke_token(&self.token);
         let _ = std::fs::remove_file(&self.config_path);
         let _ = std::fs::remove_file(runtime_settings_path(&self.config_path));
     }

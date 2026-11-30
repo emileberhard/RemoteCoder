@@ -46,8 +46,12 @@ impl Gateway {
             "method": "visual/state/changed",
             "params": {"threadId": thread_id, "title": title, "revision": state.revision}
         });
-        self.broadcast_json_awaiting_capacity(&notification, Source::Gateway)
-            .await;
+        if crate::providers::antigravity::is_antigravity_thread_id(thread_id) {
+            self.ingest_antigravity_notification(notification).await;
+        } else {
+            self.broadcast_json_awaiting_capacity(&notification, Source::Gateway)
+                .await;
+        }
         Ok(state)
     }
 

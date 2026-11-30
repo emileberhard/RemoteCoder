@@ -576,7 +576,7 @@ async fn the_mcp_token_travels_in_a_private_file_never_in_argv() {
         .expect("the config is passed by path");
     assert_eq!(args[position + 1], access.config_path.display().to_string());
     assert!(
-        !args.iter().any(|arg| arg.contains(&access.token)),
+        !args.iter().any(|arg| arg.contains(access._token.value())),
         "the token must never be visible in ps output"
     );
     assert!(
@@ -591,7 +591,7 @@ async fn the_mcp_token_travels_in_a_private_file_never_in_argv() {
     assert_eq!(server["url"], "http://127.0.0.1:8787/mcp");
     assert_eq!(
         server["headers"]["Authorization"],
-        format!("Bearer {}", access.token)
+        format!("Bearer {}", access._token.value())
     );
     let mode = fs::metadata(&access.config_path)
         .expect("metadata")
@@ -599,7 +599,9 @@ async fn the_mcp_token_travels_in_a_private_file_never_in_argv() {
         .mode();
     assert_eq!(mode & 0o777, 0o600, "the file carries a bearer token");
 
-    let identity = tokens.identify(&access.token).expect("token identifies");
+    let identity = tokens
+        .identify(access._token.value())
+        .expect("token identifies");
     assert_eq!(identity.thread_id, turn.thread_id);
     let settings_path = runtime_settings_path(&access.config_path);
     let settings_position = args.iter().position(|arg| arg == "--settings").unwrap();
@@ -660,7 +662,7 @@ async fn the_mcp_token_travels_in_a_private_file_never_in_argv() {
     // Dropping the runtime's access is what revokes it — there is no
     // separate cleanup call for a retire path to forget.
     let path = access.config_path.clone();
-    let token = access.token.clone();
+    let token = access._token.value().to_owned();
     drop(access);
     assert!(tokens.identify(&token).is_none(), "the token is revoked");
     assert!(!path.exists(), "the config file is removed");
@@ -794,8 +796,9 @@ async fn account_changes_require_a_new_claude_process() {
                 ._mcp
                 .as_ref()
                 .unwrap()
-                .token
-                .clone();
+                ._token
+                .value()
+                .to_owned();
             assert_eq!(
                 agent.mcp_tokens.identify(&old_token).unwrap().thread_id,
                 thread

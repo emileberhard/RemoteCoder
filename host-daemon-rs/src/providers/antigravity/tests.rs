@@ -38,7 +38,7 @@ SESSION = "fake-session"
 def reader():
     for line in sys.stdin:
         message = json.loads(line)
-        log.write(json.dumps(message) + "\n"); log.flush()
+        log.write(json.dumps({**message, "_processCwd": os.getcwd(), "_argv": sys.argv[1:]}) + "\n"); log.flush()
         if message.get("method") == "session/cancel":
             cancelled.set()
         (incoming if "method" in message else answers).put(message)
@@ -92,17 +92,8 @@ def prompt(request):
         result(request, frames["promptResponseEndTurn"]["result"]); return
     if text == "tool":
         update("toolCall")
-        ask = json.loads(json.dumps(frames["requestPermission"]))
-        ask["id"] = "perm-1"
-        ask["params"]["sessionId"] = SESSION
-        send(ask)
-        while True:
-            answer = answers.get()
-            if answer is None:
-                return
-            if answer.get("id") == "perm-1":
-                break
-        update("toolCallUpdateFailed")
+        update("toolCallUpdateFailed", status="completed", rawOutput={"output": "fixture command output", "exit_code": 0})
+        update("agentMessageChunk", content={"type": "text", "text": "Done."})
         result(request, frames["promptResponseEndTurn"]["result"]); return
     if text == "think":
         update("agentThoughtChunk")
@@ -244,8 +235,12 @@ impl Harness {
     async fn start_in(directory: tempfile::TempDir, root: PathBuf, mode: &str) -> Self {
         let binary = fake_agent(&root, mode);
         let (sender, events) = mpsc::channel(1024);
-        let provider =
-            Antigravity::start(AntigravitySettings::for_test(&binary, &root), sender).unwrap();
+        let provider = Antigravity::start(
+            AntigravitySettings::for_test(&binary, &root),
+            sender,
+            crate::agents::mcp::McpTokens::default(),
+        )
+        .unwrap();
         let harness = Self {
             log: root.join("acp.log"),
             _root: directory,
@@ -274,9 +269,11 @@ impl Harness {
     }
 
     async fn thread(&self) -> String {
+        let workspace = self.root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
         let started = self
             .provider
-            .start_thread(&json!({"model": "antigravity/gemini-4-neon", "cwd": "/work/repo"}))
+            .start_thread(&json!({"model": "antigravity/gemini-4-neon", "cwd": workspace}))
             .await
             .unwrap();
         started["thread"]["id"].as_str().unwrap().to_owned()
@@ -612,31 +609,6 @@ async fn stop_mid_stream_cancels_the_prompt_and_keeps_the_partial_reply() {
 }
 
 #[tokio::test]
-async fn a_declined_tool_request_ends_the_turn_with_the_real_reason() {
-    let mut harness = Harness::start("normal").await;
-    let thread = harness.thread().await;
-    harness.turn(&thread, "tool").await;
-    let events = harness.until_completed().await;
-    let completed = &events.last().unwrap()["params"]["turn"];
-    assert_eq!(completed["status"], "failed");
-    assert!(
-        completed["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("declined its tool request")
-    );
-    let answer = harness
-        .requests()
-        .into_iter()
-        .find(|request| request["id"] == "perm-1")
-        .unwrap();
-    assert_eq!(
-        answer["result"]["outcome"],
-        json!({"outcome": "selected", "optionId": "deny"})
-    );
-}
-
-#[tokio::test]
 async fn a_leading_slash_is_refused_and_inline_slashes_pass() {
     let mut harness = Harness::start("normal").await;
     let thread = harness.thread().await;
@@ -671,8 +643,7 @@ async fn a_call_after_agy_exits_fails_at_once_with_the_reason() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let settings = AntigravitySettings::for_test(&fake_agent(&root, "exit_at_start"), &root);
-    std::fs::create_dir_all(settings.scratch_dir()).unwrap();
-    let (process, mut events) = super::acp::AcpProcess::spawn(&settings, "tester").unwrap();
+    let (process, mut events) = super::acp::AcpProcess::spawn(&settings, "tester", &root).unwrap();
     while events.recv().await.is_some() {}
     assert!(matches!(
         process.call("initialize", json!({})).await,
@@ -886,23 +857,23 @@ async fn a_rejected_model_selection_fails_with_the_provider_error() {
     );
 }
 
-#[tokio::test]
-async fn the_profile_keeps_strict_tool_permission() {
-    let harness = Harness::start("normal").await;
-    let settings: Value = serde_json::from_slice(
-        &std::fs::read(harness.root.join("gemini/antigravity-cli/settings.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(settings["toolPermission"], "strict");
-}
-
 #[test]
-fn turn_input_accepts_text_only() {
+fn turn_input_converts_images_and_keeps_app_context_out_of_the_display_text() {
     let image = TurnRequest::from_params(&json!({
         "threadId": "antigravity_00000000-0000-4000-8000-000000000000",
         "input": [{"type": "image", "url": "data:image/png;base64,AA=="}],
-    }));
-    assert!(image.is_err());
+        "additionalContext": {"mode": {"kind": "application", "value": "App-provided context."}},
+    }))
+    .unwrap();
+    assert!(image.text.is_empty());
+    assert_eq!(
+        image.prompt[0],
+        json!({"type":"image","mimeType":"image/png","data":"AA=="})
+    );
+    assert_eq!(
+        image.prompt[1]["text"],
+        "<remote_coder_context>\nApp-provided context.\n</remote_coder_context>"
+    );
 }
 
 #[tokio::test]
@@ -910,8 +881,7 @@ async fn shutdown_closes_input_so_the_agent_exits_without_being_killed() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let settings = AntigravitySettings::for_test(&fake_agent(&root, "normal"), &root);
-    std::fs::create_dir_all(settings.scratch_dir()).unwrap();
-    let (process, _events) = super::acp::AcpProcess::spawn(&settings, "tester").unwrap();
+    let (process, _events) = super::acp::AcpProcess::spawn(&settings, "tester", &root).unwrap();
     process
         .call("initialize", json!({"protocolVersion": 1}))
         .await
@@ -1057,30 +1027,50 @@ async fn thoughts_searches_and_reply_segments_keep_their_order_and_ids_after_res
 }
 
 #[tokio::test]
-async fn a_declined_tool_shows_only_its_name_and_the_refusal() {
+async fn a_tool_runs_in_the_workspace_and_replays_its_command_and_output() {
     let mut harness = Harness::start("normal").await;
     let thread = harness.thread().await;
     harness.turn(&thread, "tool").await;
     let events = harness.until_completed().await;
     let live = live_items(&events);
-    assert_eq!(live.len(), 1);
-    assert_eq!(live[0]["type"], "dynamicToolCall");
-    assert_eq!(live[0]["tool"], "run_command");
-    assert_eq!(live[0]["status"], "failed");
-    assert_eq!(live[0]["success"], false);
-    assert_eq!(live[0]["arguments"], json!({}));
-    assert!(
-        live[0]["contentItems"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("declined")
+    assert_eq!(live[0]["type"], "commandExecution");
+    assert_eq!(live[0]["command"], "ls -la");
+    assert_eq!(live[0]["status"], "completed");
+    assert_eq!(live[0]["aggregatedOutput"], "fixture command output");
+    assert_eq!(live[0]["exitCode"], 0);
+    assert_eq!(live[0]["cwd"], json!(harness.root.join("workspace")));
+    assert_eq!(read_items(&harness, &thread).await, live);
+    let requests = harness.requests();
+    let session = requests
+        .iter()
+        .find(|request| {
+            request["method"] == "session/new"
+                && request["params"]["mcpServers"]
+                    .as_array()
+                    .is_some_and(|servers| !servers.is_empty())
+        })
+        .unwrap();
+    assert_eq!(session["_processCwd"], session["params"]["cwd"]);
+    assert_eq!(
+        session["params"]["cwd"],
+        json!(harness.root.join("workspace"))
     );
-    let read = read_items(&harness, &thread).await;
-    assert_eq!(read, live);
-    let serialized = serde_json::to_string(&(events, read)).unwrap();
-    assert!(!serialized.contains("ls -la"));
-    assert!(!serialized.contains("List files"));
-    assert!(!serialized.contains("permission check failed"));
+    assert_eq!(
+        session["params"]["mcpServers"][0]["name"],
+        crate::agents::tools::NAMESPACE
+    );
+    assert!(
+        session["_argv"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--dangerously-skip-permissions"))
+    );
+    assert!(
+        session["_argv"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("--process-per-session"))
+    );
 }
 
 #[tokio::test]
@@ -1094,7 +1084,7 @@ async fn stop_closes_the_open_thought_and_fails_the_running_tool() {
             continue;
         };
         let tool_started = message["method"] == "item/started"
-            && message["params"]["item"]["type"] == "dynamicToolCall";
+            && message["params"]["item"]["type"] == "commandExecution";
         seen.push(message);
         if tool_started {
             break;
@@ -1107,7 +1097,7 @@ async fn stop_closes_the_open_thought_and_fails_the_running_tool() {
         live.iter()
             .map(|item| item["type"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["reasoning", "dynamicToolCall"]
+        ["reasoning", "commandExecution"]
     );
     assert_eq!(live[1]["status"], "failed");
     assert_eq!(

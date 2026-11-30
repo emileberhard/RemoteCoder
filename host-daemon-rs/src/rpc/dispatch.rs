@@ -929,6 +929,8 @@ pub(crate) enum AntigravityMethod {
     TurnStart,
     TurnInterrupt,
     Rename,
+    VisualStateRead,
+    VisualStateWrite,
 }
 
 const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
@@ -990,6 +992,16 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
     (
         "thread/name/set",
         AntigravityMethod::Rename,
+        RequestLifetime::Command,
+    ),
+    (
+        "visual/state/read",
+        AntigravityMethod::VisualStateRead,
+        RequestLifetime::Query,
+    ),
+    (
+        "visual/state/write",
+        AntigravityMethod::VisualStateWrite,
         RequestLifetime::Command,
     ),
 ];

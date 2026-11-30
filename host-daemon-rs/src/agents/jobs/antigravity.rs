@@ -61,6 +61,11 @@ pub(super) async fn start(
     let SpecEvidence::Known { spec } = &job.spec else {
         bail!("the original Antigravity input specification is unavailable");
     };
+    if !matches!(spec.tool_scope, ToolScope::Full) {
+        return Ok(Some(Attempt::Refused(
+            "Antigravity does not support read-only job scope".into(),
+        )));
+    }
     let ExecutionSettings::Antigravity { effort, .. } = &spec.settings else {
         bail!("Antigravity job has settings for another provider");
     };
@@ -77,12 +82,17 @@ pub(super) async fn start(
     else {
         return Ok(None);
     };
+    let context = gateway
+        .antigravity_session_links(&conversation.thread_id)
+        .await
+        .unwrap_or_default();
     let dispatched = provider
         .dispatch_job(
             &conversation.thread_id,
             &input_id,
             &spec.prompt,
             effort.as_deref(),
+            context,
         )
         .await;
     Ok(Some(match attempt(dispatched)? {

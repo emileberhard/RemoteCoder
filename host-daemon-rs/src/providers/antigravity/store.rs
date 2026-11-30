@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::storage::private_state;
 
@@ -23,7 +24,7 @@ pub(super) const MAX_STEPS: usize = 128;
 pub(super) const MAX_THOUGHT_BYTES: usize = 64 << 10;
 pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 256;
 pub(super) const MAX_CALL_ID_BYTES: usize = 256;
-const STEP_BYTES: usize = 1 << 10;
+const STEP_BYTES: usize = 5 << 10;
 pub(super) const INTERRUPTED_BY_STOP: &str = "RemoteCoder stopped while this response was running";
 pub(super) const UNSAVED_ENDING: &str = "RemoteCoder could not save how this response ended";
 const CONVERSATION_FULL: &str =
@@ -69,8 +70,23 @@ pub(super) struct TurnRecord {
 pub(super) struct Step {
     pub(super) id: String,
     pub(super) kind: StepKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tool_details: Option<Box<ToolDetails>>,
     pub(super) started_at_ms: i64,
     pub(super) completed_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ToolDetails {
+    pub(super) title: Option<String>,
+    pub(super) arguments: Value,
+    pub(super) output: Option<String>,
+    pub(super) cwd: Option<String>,
+    pub(super) path: Option<String>,
+    pub(super) edit: bool,
+    pub(super) added: bool,
+    pub(super) exit_code: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

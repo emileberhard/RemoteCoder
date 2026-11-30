@@ -55,6 +55,23 @@ pub(crate) struct McpIdentity {
     pub session_uuid: String,
 }
 
+pub(crate) struct McpTokenLease {
+    tokens: McpTokens,
+    value: String,
+}
+
+impl McpTokenLease {
+    pub(crate) fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+impl Drop for McpTokenLease {
+    fn drop(&mut self) {
+        self.tokens.revoke_token(&self.value);
+    }
+}
+
 impl McpTokens {
     pub fn new() -> McpTokens {
         McpTokens::default()
@@ -77,6 +94,13 @@ impl McpTokens {
             },
         );
         token
+    }
+
+    pub(crate) fn lease(&self, thread_id: &str, session_uuid: &str) -> McpTokenLease {
+        McpTokenLease {
+            tokens: self.clone(),
+            value: self.mint(thread_id, session_uuid),
+        }
     }
 
     pub(crate) fn identify(&self, token: &str) -> Option<McpIdentity> {

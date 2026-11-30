@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-const REMOTE_CODER_CONTEXT: &str = concat!(
+pub(crate) const REMOTE_CODER_CONTEXT: &str = concat!(
     "\
 You are working in RemoteCoder. The user can switch between text chat and live \
 voice at any time while the same task continues. Your assistant text reaches \

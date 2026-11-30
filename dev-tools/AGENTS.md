@@ -149,18 +149,23 @@ timings only. Success removes the lab root; failure retains it as evidence.
 
 ## Antigravity acceptance probe
 
-`bun dev-tools/probes/antigravity-acceptance.mjs <gateway-binary> <absolute-agy>`
+`bun dev-tools/probes/antigravity-acceptance.mjs <gateway-binary> <absolute-agy> [copied-migration-fixture]`
 starts an isolated gateway with Claude off and `RC_ANTIGRAVITY_BIN` set, using
 the OS account's own `agy` sign-in; it never copies or switches a Google
 account. It runs real Gemini 4 Neon turns: the offered row and status, a
 streamed reply, a reconnect during a turn followed by Stop, a second client
 reading the same ids, a planned restart that catches a busy turn (same turn
 ids, the busy turn interrupted, no turn starting by itself) and native context
-after it, the leading-slash refusal, an `@path` mention ending in a declined
-tool request, and an old client that sees no Antigravity rows, threads or
+after it, the leading-slash refusal, workspace file reads and edits, shell
+output and a RemoteCoder MCP call, and an old client that sees no Antigravity rows, threads or
 replay and still starts a Codex thread. Each step prints identities and
 statuses only. Run it only where `agy` is installed and signed in; a host
 without Neon access fails the first step instead of testing another model.
+The optional fixture is a private copy of the old Antigravity state, with
+one `threads/*.json` entry whose earlier response was `pong` and the matching
+native artifacts under `gemini/antigravity-cli/`. Point the copied thread's
+cwd at an existing disposable folder. The probe copies the fixture under
+the lab root and verifies migration and recall there.
 On macOS, run it from a shell in the logged-in GUI session: a tmux server
 started outside it runs in launchd's Background session, where `agy` reports
 `Authentication required`.

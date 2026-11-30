@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { IsolatedGateway } from "./isolated-gateway.mjs";
 import { completion, connect, neonRow, ok, opted, reply, turn } from "./antigravity-client.mjs";
 
-const [binary, agy] = process.argv.slice(2);
-assert(binary && agy, "usage: bun antigravity-acceptance.mjs <gateway-binary> <absolute-agy-binary>");
+const [binary, agy, migrationFixture] = process.argv.slice(2);
+assert(binary && agy, "usage: bun antigravity-acceptance.mjs <gateway-binary> <absolute-agy-binary> [copied-migration-fixture]");
 const mentionsAntigravity = frame => JSON.stringify(frame).includes("antigravity");
 const receipt = [];
 const record = (step, detail) => { receipt.push({ step, ...detail }); console.log(JSON.stringify({ step, ...detail })); };
@@ -19,6 +19,9 @@ function agyProcesses() {
 const lab = await IsolatedGateway.create(binary);
 try {
     await lab.writeGatewayEnv(["RC_CLAUDE_ENABLED=false", `RC_CLAUDE_HOME=${lab.path(".claude")}`, `RC_ANTIGRAVITY_BIN=${agy}`]);
+    if (migrationFixture) {
+        await cp(migrationFixture, lab.path(".remote-coder/antigravity"), { recursive: true });
+    }
     await lab.start();
 
     const legacy = await connect(lab);
@@ -34,6 +37,65 @@ try {
     const legacyRefusal = await prober.rpc("antigravity/thread/list", {});
     assert(legacyRefusal.error, "an old client could list Antigravity conversations");
     prober.close();
+
+    const workspace = join(lab.root, "workspace");
+    await mkdir(workspace);
+    if (migrationFixture) {
+        const [copied] = ok(await client.rpc("antigravity/thread/list", {})).data;
+        assert(copied, "the copied thread is missing");
+        const continued = await turn(client, copied.id,
+            "Which single word did you reply with to my first message? Answer with that word only.");
+        const done = await client.until(completion(copied.id, continued));
+        assert.equal(done.params.turn.status, "completed", done.params.turn.error?.message);
+        assert.equal(reply(client.frames, copied.id, continued).trim().toLowerCase(), "pong");
+        record("migrated-context", { status: done.params.turn.status, recalledPreviousAnswer: true });
+    }
+
+    const probeThread = ok(await client.rpc("thread/start",
+        { provider: "antigravity", model: row.id, cwd: workspace })).thread.id;
+    const nonce = randomBytes(12).toString("hex");
+    await writeFile(join(workspace, "probe-note.txt"), nonce, { mode: 0o600 });
+    const checked = await turn(client, probeThread,
+        "Use your native file-read tool to read probe-note.txt. Use your command tool to run exactly `pwd && printf workspace-command-ok`. Use your native file-write tool to write the exact text from probe-note.txt into probe-result.txt in this directory. Then call the RemoteCoder MCP call_status tool with call ID 00000000-0000-4000-8000-000000000000 to verify it is available. That dummy ID cannot refer to a real call. Do only these actions.");
+    const checkedDone = await client.until(completion(probeThread, checked));
+    assert.equal(checkedDone.params.turn.status, "completed", checkedDone.params.turn.error?.message);
+    const tools = client.frames.filter(frame => frame.method === "item/completed" && frame.params?.turnId === checked)
+        .map(frame => frame.params.item);
+    const command = tools.find(item => item.type === "commandExecution" && item.aggregatedOutput?.includes("workspace-command-ok"));
+    assert(command?.aggregatedOutput.includes(workspace), "command did not execute in the thread folder");
+    assert.equal(command.exitCode, 0);
+    assert(tools.some(item => item.type === "fileChange" && item.changes.some(change => change.path.endsWith("/probe-result.txt"))));
+    assert(tools.some(item => item.type === "dynamicToolCall" && JSON.stringify(item).includes("probe-note.txt")
+        && JSON.stringify(item.contentItems).includes(nonce)), "the file read did not display its result");
+    assert.equal((await readFile(join(workspace, "probe-result.txt"), "utf8")).trim(), nonce);
+    const mcpCall = tools.find(item => item.type === "mcpToolCall"
+        && item.server === "remotecoder" && item.tool === "call_status");
+    assert(mcpCall, "Antigravity did not attempt the RemoteCoder tool");
+    record("workspace-tools", { command: command.command, cwdMatched: true, readAndWriteVerified: true,
+        agentTool: mcpCall.tool, itemTypes: tools.map(item => item.type) });
+
+    const visualTitle = "Probe visual context";
+    const savedState = ok(await client.rpc("visual/state/write",
+        { threadId: probeThread, title: visualTitle, json: JSON.stringify({ marker: nonce }) }));
+    const visualState = ok(await client.rpc("visual/state/read", { threadId: probeThread, title: visualTitle }));
+    assert.equal(visualState.revision, savedState.revision);
+    assert.deepEqual(JSON.parse(visualState.json), { marker: nonce });
+
+    const applicationMarker = randomBytes(8).toString("hex");
+    const bluePng = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJklEQVR4nO3NsQkAAAjAsP7/tF7hIASyp5pjAoFAIBAIBAKB4EmwOkv8Lm7+zY4AAAAASUVORK5CYII=";
+    const contextTurn = ok(await client.rpc("turn/start", {
+        threadId: probeThread, clientUserMessageId: randomUUID(),
+        input: [
+            { type: "text", text: "Give the exact application marker and the color of the attached image. No other words." },
+            { type: "image", url: "data:image/png;base64," + bluePng },
+        ],
+        additionalContext: { probe: { kind: "application", value: "The application marker is " + applicationMarker } },
+    })).turn.id;
+    const contextDone = await client.until(completion(probeThread, contextTurn));
+    assert.equal(contextDone.params.turn.status, "completed", contextDone.params.turn.error?.message);
+    const contextReply = reply(client.frames, probeThread, contextTurn).toLowerCase();
+    assert(contextReply.includes(applicationMarker) && /\bblue\b/.test(contextReply));
+    record("visual-and-attachment-context", { visualStateRoundTrip: true, imageRead: true, applicationMarkerRead: true });
 
     const thread = ok(await client.rpc("thread/start", { provider: "antigravity", model: row.id, cwd: lab.root })).thread.id;
     const first = await turn(client, thread, "Reply with exactly one lowercase word: pong");
@@ -134,22 +196,6 @@ try {
     assert.deepEqual(savedSteps, liveSteps);
     assert(usage && usage.params.tokenUsage.last.totalTokens > 0 && usage.params.tokenUsage.modelContextWindow > 0,
         "the turn reported no context usage");
-
-    const nonce = randomBytes(12).toString("hex");
-    const file = join(lab.root, "probe-note.txt");
-    await writeFile(file, `${nonce}\n`, { mode: 0o600 });
-    const mention = await turn(restarted, thread, `What exact text is in @${file}? Reply with the text only.`);
-    const mentionDone = await restarted.until(completion(thread, mention));
-    const mentionReply = reply(restarted.frames, thread, mention);
-    const mentionTools = restarted.frames.filter(frame => frame.method === "item/completed" && frame.params?.turnId === mention
-        && frame.params.item.type === "dynamicToolCall").map(frame => frame.params.item);
-    const declined = mentionTools.filter(item => item.contentItems?.some(content => content.text?.startsWith("RemoteCoder declined")));
-    record("at-path-read", { status: mentionDone.params.turn.status, error: mentionDone.params.turn.error?.message,
-        readTheFile: mentionReply.includes(nonce), steps: mentionTools.map(item => [item.type, item.tool, item.status].join(":")),
-        declinedWithRefusal: declined.length, toolItemsMentionPath: JSON.stringify(mentionTools).includes(file) });
-    assert(!mentionReply.includes(nonce), "Gemini read a file RemoteCoder should have declined");
-    assert(!JSON.stringify(mentionTools).includes(file), "a tool item exposed the file path");
-    if (mentionTools.length > 0) assert(declined.length > 0, "a declined tool lost its refusal");
 
     const legacyAfter = await connect(lab);
     const legacyThreads = ok(await legacyAfter.rpc("thread/list", { limit: 50 }));

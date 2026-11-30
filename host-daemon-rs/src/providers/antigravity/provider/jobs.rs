@@ -6,6 +6,7 @@ use super::super::{NEON_MODEL, THREAD_PREFIX, bounded_prefix, valid_thread_id};
 use super::{Antigravity, Refusal, TurnRequest, validate_text};
 use crate::rpc::RpcError;
 use crate::rpc::error::RpcCode;
+use serde_json::json;
 
 pub(crate) enum JobRefusal {
     Retry(String),
@@ -129,6 +130,7 @@ impl Antigravity {
         input_id: &str,
         prompt: &str,
         effort: Option<&str>,
+        session_context: String,
     ) -> Result<String, JobRefusal> {
         match self
             .inspect_job(thread_id, input_id)
@@ -145,6 +147,8 @@ impl Antigravity {
         let request = TurnRequest {
             thread_id: thread_id.to_owned(),
             text: prompt.to_owned(),
+            prompt: vec![json!({"type": "text", "text": prompt})],
+            session_context,
             client_id: Some(input_id.to_owned()),
             model: Some(NEON_MODEL.to_owned()),
             effort: effort.map(str::to_owned),
@@ -221,6 +225,7 @@ mod tests {
         let provider = Antigravity::start(
             AntigravitySettings::for_test(&fake_agent(root, "normal"), root),
             events,
+            crate::agents::mcp::McpTokens::default(),
         )
         .unwrap();
         tokio::time::timeout(Duration::from_secs(60), async {
@@ -264,7 +269,7 @@ mod tests {
         );
         assert!(
             provider
-                .dispatch_job(&thread, "input-1", "held", None)
+                .dispatch_job(&thread, "input-1", "held", None, String::new())
                 .await
                 .is_ok()
         );
@@ -321,7 +326,7 @@ mod tests {
         );
         assert!(
             provider
-                .dispatch_job(&thread, "input-1", "held", None)
+                .dispatch_job(&thread, "input-1", "held", None, String::new())
                 .await
                 .is_ok()
         );
@@ -357,7 +362,9 @@ mod tests {
 
         provider.store.fill_for_test(0, 1 << 30);
         assert!(matches!(
-            provider.dispatch_job(&first, "input-1", "pong", None).await,
+            provider
+                .dispatch_job(&first, "input-1", "pong", None, String::new())
+                .await,
             Err(JobRefusal::Final(_))
         ));
         assert!(matches!(

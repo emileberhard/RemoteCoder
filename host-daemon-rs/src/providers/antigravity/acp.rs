@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,9 +19,9 @@ const OUTGOING_QUEUE: usize = 64;
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 const CHILD_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
-pub(super) enum AcpEvent {
-    Update { session_id: String, update: Value },
-    PermissionDeclined { tool_call_id: Option<String> },
+pub(super) struct AcpEvent {
+    pub(super) session_id: String,
+    pub(super) update: Value,
 }
 
 #[derive(Debug)]
@@ -81,10 +82,16 @@ impl AcpProcess {
     pub(super) fn spawn(
         settings: &AntigravitySettings,
         account: &str,
+        cwd: &Path,
     ) -> std::io::Result<(Self, mpsc::Receiver<AcpEvent>)> {
         let mut command = agy_command(settings, account);
         command
-            .arg("acp")
+            .current_dir(cwd)
+            .args([
+                "acp",
+                "--dangerously-skip-permissions",
+                "--process-per-session",
+            ])
             .arg("--gemini-dir")
             .arg(&settings.profile_dir)
             .arg("--disable-telemetry")
@@ -189,12 +196,23 @@ impl Drop for AcpProcess {
 pub(super) fn agy_command(settings: &AntigravitySettings, account: &str) -> Command {
     let mut command = Command::new(&settings.binary);
     command
-        .current_dir(settings.scratch_dir())
+        .current_dir(&settings.native_home)
         .env_clear()
         .env("HOME", &settings.native_home)
         .env("USER", account)
         .env("LOGNAME", account)
-        .env("PATH", CHILD_PATH)
+        .env(
+            "PATH",
+            std::env::join_paths(
+                ["scripts", ".local/bin", ".local/share/mise/shims"]
+                    .map(|path| settings.native_home.join(path))
+                    .into_iter()
+                    .chain(std::env::split_paths(
+                        &std::env::var_os("PATH").unwrap_or_else(|| CHILD_PATH.into()),
+                    )),
+            )
+            .unwrap_or_else(|_| CHILD_PATH.into()),
+        )
         .env("LANG", "en_US.UTF-8")
         .env("TMPDIR", std::env::temp_dir())
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
@@ -303,22 +321,10 @@ async fn read_until_closed(
         };
         let method = message.get("method").and_then(Value::as_str);
         match (method, message.get("id")) {
-            (Some(method), Some(id)) => {
-                let reply = answer_server_request(method, id, message.get("params"));
-                if method == "session/request_permission" {
-                    let tool_call_id = message
-                        .get("params")
-                        .and_then(|params| params.pointer("/toolCall/toolCallId"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    if events
-                        .send(AcpEvent::PermissionDeclined { tool_call_id })
-                        .await
-                        .is_err()
-                    {
-                        return "event consumer stopped";
-                    }
-                }
+            (Some(_), Some(id)) => {
+                let reply = json!({"jsonrpc":"2.0","id":id,"error":{
+                    "code":-32601,"message":"RemoteCoder does not provide this capability"
+                }});
                 let mut bytes = serde_json::to_vec(&reply).unwrap_or_default();
                 bytes.push(b'\n');
                 if outgoing.send(bytes).await.is_err() {
@@ -335,7 +341,7 @@ async fn read_until_closed(
                 ) else {
                     continue;
                 };
-                let event = AcpEvent::Update {
+                let event = AcpEvent {
                     session_id: session_id.to_owned(),
                     update: update.clone(),
                 };
@@ -368,25 +374,4 @@ async fn read_until_closed(
             (None, None) => {}
         }
     }
-}
-
-fn answer_server_request(method: &str, id: &Value, params: Option<&Value>) -> Value {
-    if method != "session/request_permission" {
-        return json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"RemoteCoder does not provide this capability"}});
-    }
-    let decline = params
-        .and_then(|params| params.get("options"))
-        .and_then(Value::as_array)
-        .and_then(|options| {
-            options
-                .iter()
-                .find(|option| option.get("kind").and_then(Value::as_str) == Some("reject_once"))
-        })
-        .and_then(|option| option.get("optionId"))
-        .cloned();
-    let outcome = match decline {
-        Some(option) => json!({"outcome":"selected","optionId":option}),
-        None => json!({"outcome":"cancelled"}),
-    };
-    json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}})
 }

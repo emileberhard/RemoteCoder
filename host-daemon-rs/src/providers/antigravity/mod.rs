@@ -1,5 +1,5 @@
 mod acp;
-mod policy;
+mod migration;
 mod provider;
 mod quota;
 mod settings;

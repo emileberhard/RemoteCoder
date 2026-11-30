@@ -23,7 +23,7 @@ impl Gateway {
         settings: AntigravitySettings,
     ) -> Result<()> {
         let (events, receiver) = mpsc::channel(1024);
-        let provider = match Antigravity::start(settings, events) {
+        let provider = match Antigravity::start(settings, events, self.mcp_tokens().clone()) {
             Ok(provider) => provider,
             Err(error) => {
                 let message = format!("{error:#}");
@@ -76,7 +76,7 @@ impl Gateway {
         }
     }
 
-    async fn ingest_antigravity_notification(&self, mut message: Value) {
+    pub(super) async fn ingest_antigravity_notification(&self, mut message: Value) {
         self.jobs.notify_provider_event(&message);
         let frame = match ClientFrame::prepare(&mut message, self.tool_media.as_ref()).await {
             Ok(frame) => frame,
@@ -132,7 +132,7 @@ impl Gateway {
                 RpcCode::Unavailable,
                 "Update RemoteCoder to open Antigravity conversations",
             )),
-            Some(provider) => antigravity_rpc(provider, method, &params).await,
+            Some(provider) => antigravity_rpc(self, provider, method, &params).await,
             None => match (method, self.antigravity_setup_failure.get()) {
                 (AntigravityMethod::Status | AntigravityMethod::QuotaRefresh, Some(error)) => {
                     Ok(json!({
@@ -164,6 +164,19 @@ impl Gateway {
             .map(|_| ())
     }
 
+    pub(crate) async fn antigravity_session_links(&self, thread_id: &str) -> Option<String> {
+        match self.conversation_links(thread_id).await {
+            Ok(links) => Some(links),
+            Err(error) => {
+                self.journal.runtime(
+                    "conversation_links_unavailable",
+                    json!({"threadId": thread_id, "error": format!("{error:#}")}),
+                );
+                None
+            }
+        }
+    }
+
     pub(super) fn antigravity_model_rows(&self, client: &ClientTx) -> Vec<Value> {
         match self.antigravity() {
             Some(provider) if client.antigravity => provider.model_rows(),
@@ -173,12 +186,23 @@ impl Gateway {
 }
 
 async fn antigravity_rpc(
+    gateway: &Gateway,
     provider: &Arc<Antigravity>,
     method: AntigravityMethod,
     params: &Value,
 ) -> RpcResult {
     let field = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
     match method {
+        AntigravityMethod::VisualStateRead => {
+            gateway
+                .visual_state_rpc("visual/state/read", params.clone())
+                .await
+        }
+        AntigravityMethod::VisualStateWrite => {
+            gateway
+                .visual_state_rpc("visual/state/write", params.clone())
+                .await
+        }
         AntigravityMethod::Status => Ok(provider.health()),
         AntigravityMethod::QuotaRefresh => Ok(provider.request_quota()),
         AntigravityMethod::ThreadList => provider.list_threads(params),
@@ -199,7 +223,14 @@ async fn antigravity_rpc(
             provider.update_settings(settings).await
         }
         AntigravityMethod::TurnStart => {
-            provider.start_turn(TurnRequest::from_params(params)?).await
+            let mut request = TurnRequest::from_params(params)?;
+            request.session_context =
+                crate::providers::claude::session_context::REMOTE_CODER_CONTEXT.to_owned();
+            if let Some(links) = gateway.antigravity_session_links(&request.thread_id).await {
+                request.session_context.push_str("\n\n");
+                request.session_context.push_str(&links);
+            }
+            provider.start_turn(request).await
         }
         AntigravityMethod::Rename => provider
             .rename(field("threadId"), field("name"))

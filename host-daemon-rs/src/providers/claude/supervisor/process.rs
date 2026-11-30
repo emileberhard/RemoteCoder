@@ -440,7 +440,7 @@ impl ClaudeSupervisor {
     ) -> Option<McpRuntimeAccess> {
         let token = self
             .mcp_tokens
-            .mint(&request.thread_id, &request.session_uuid);
+            .lease(&request.thread_id, &request.session_uuid);
         // The file name is unrelated to both the session and the token: a
         // retiring runtime deletes its own file by path, and two runtimes for
         // one session must never collide on it.
@@ -454,7 +454,7 @@ impl ClaudeSupervisor {
                     "type": "http",
                     "url": self.settings.mcp_endpoint,
                     // In the file, not in argv: the token must not show up in ps.
-                    "headers": { "Authorization": format!("Bearer {token}") },
+                    "headers": { "Authorization": format!("Bearer {}", token.value()) },
                 }
             }
         });
@@ -497,15 +497,13 @@ impl ClaudeSupervisor {
                 %error,
                 "could not write the Claude MCP config; this turn runs without RemoteCoder tools or session context"
             );
-            self.mcp_tokens.revoke_token(&token);
             let _ = fs::remove_file(&config_path);
             let _ = fs::remove_file(runtime_settings_path(&config_path));
             return None;
         }
 
         Some(McpRuntimeAccess {
-            tokens: self.mcp_tokens.clone(),
-            token,
+            _token: token,
             config_path,
         })
     }

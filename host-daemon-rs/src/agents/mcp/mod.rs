@@ -21,5 +21,6 @@ mod tokens;
 pub(crate) use protocol::PROTOCOL_VERSION;
 pub(crate) use protocol::{Action, Incoming, method_not_allowed, route, tool_response};
 pub(crate) use tokens::{
-    McpIdentity, McpTokens, NOTIFICATION_PERMIT_FIELD, config_file_id, remove_notification_permit,
+    McpIdentity, McpTokenLease, McpTokens, NOTIFICATION_PERMIT_FIELD, config_file_id,
+    remove_notification_permit,
 };

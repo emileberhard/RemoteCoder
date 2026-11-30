@@ -84,7 +84,7 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
         .handle_antigravity_rpc(
             &opted,
             AntigravityMethod::ThreadStart,
-            &object(json!({"model": "antigravity/gemini-4-neon", "cwd": "/work/repo"})),
+            &object(json!({"model": "antigravity/gemini-4-neon", "cwd": root})),
         )
         .await
         .unwrap();
@@ -208,9 +208,11 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
 async fn a_failed_antigravity_setup_keeps_the_gateway_and_reports_why() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
-    let settings = root.join("gemini/antigravity-cli/settings.json");
-    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    std::fs::write(&settings, "not json").unwrap();
+    let legacy = root.join("gemini/antigravity-cli/conversations");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let destination = root.join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(&destination).unwrap();
+    std::fs::write(destination.join("conversations"), "blocks migration").unwrap();
     let gateway = crate::test_support::TestGateway::new();
     gateway
         .install_antigravity(AntigravitySettings::for_test(
@@ -232,7 +234,12 @@ async fn a_failed_antigravity_setup_keeps_the_gateway_and_reports_why() {
     assert_eq!(status["enabled"], true);
     assert_eq!(status["status"], "unavailable");
     assert!(status["modelAvailable"].is_null());
-    assert!(status["error"].as_str().unwrap().contains("not JSON"));
+    assert!(
+        status["error"]
+            .as_str()
+            .unwrap()
+            .contains("migrating Antigravity")
+    );
 
     gateway
         .handle_antigravity_rpc(&client, AntigravityMethod::ThreadList, &object(json!({})))

@@ -13,12 +13,14 @@ pub(crate) mod router;
 pub(crate) enum Provider {
     Codex,
     Claude,
+    Antigravity,
 }
 
 impl Provider {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
+            Provider::Antigravity => "antigravity",
             Provider::Codex => "codex",
         }
     }

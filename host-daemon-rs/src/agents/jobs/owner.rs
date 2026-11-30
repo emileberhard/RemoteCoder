@@ -367,6 +367,10 @@ impl JobOwner {
         }
         if let ToolScope::ReadOnly { root } = &request.spec.tool_scope {
             ensure!(
+                request.spec.settings.provider() != Provider::Antigravity,
+                "Antigravity does not support read-only job scope"
+            );
+            ensure!(
                 root.is_dir()
                     && request
                         .spec

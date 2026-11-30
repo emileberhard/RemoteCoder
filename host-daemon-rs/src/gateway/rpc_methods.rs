@@ -1537,6 +1537,11 @@ impl Gateway {
         if self.is_draining() {
             return ToolOutcome::error("The gateway is restarting. Ask again after it reconnects.");
         }
+        if caller.provider == Provider::Antigravity {
+            return ToolOutcome::error(
+                "RemoteCoder cannot request context compaction for Antigravity conversations.",
+            );
+        }
         if caller.provider == Provider::Claude {
             let Some(agent) = self.claude_agent() else {
                 return ToolOutcome::error("Claude is unavailable.");

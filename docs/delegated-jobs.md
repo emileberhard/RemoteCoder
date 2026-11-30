@@ -370,6 +370,11 @@ Never restore an older store snapshot over jobs admitted or changed afterwards.
 
 ## Antigravity rollout and rollback
 
+Gemini jobs run `agy acp` in the job's recorded working directory using
+the host's normal Antigravity profile and the gateway's per-turn MCP access.
+Continue reopens the same native session. Antigravity jobs require full tool
+scope. Read-only jobs need a provider that enforces that scope.
+
 A job record with `antigravity` settings or an `agent-antigravity-` id requires
 a gateway that knows the provider; an older gateway refuses to open that store.
 A remote Antigravity job writes its spec into the originating host's store too,

@@ -2068,7 +2068,7 @@ Claude. The `RC_CLAUDE_*` settings are in
 
 ## Antigravity provider
 
-The gateway runs Gemini 4 Neon plain-text chats through Google's unmodified
+The gateway runs Gemini 4 Neon conversations through Google's unmodified
 Antigravity CLI (`agy`) over ACP v1 on stdio. `RC_ANTIGRAVITY_BIN` names the
 absolute path to the pinned `agy`; unset, the provider is absent. Google owns
 sign-in (the OS account's native `agy` login), model access, the plan tier and
@@ -2091,8 +2091,9 @@ carries a pinned `agy`; other hosts leave the variable unset.
   `conversation/settings/update`, `thread/name/set`, `turn/start` and
   `turn/interrupt` route here only for an `antigravity_<uuid>` thread id; `antigravity/status`,
   `antigravity/quota/refresh` and `antigravity/thread/list` take no thread. Any other method that names an
-  Antigravity thread in a `*ThreadId(s)` parameter is refused, so Codex and
-  Claude never receive one. `daemon/replayNotifications` stays neutral.
+  Antigravity thread in a `*ThreadId(s)` parameter is refused. Visual state
+  reads and writes use the gateway's shared visual state owner with the same
+  opt-in gate. Codex and Claude never receive an Antigravity thread id. `daemon/replayNotifications` stays neutral.
 - **Model identity.** Clients see the model as `antigravity/gemini-4-neon`,
   so it never collides with a routed Claude row for the same Google model.
   Thread records and ACP keep `agy`'s native `gemini-4-neon`; `wire.rs`
@@ -2109,24 +2110,15 @@ carries a pinned `agy`; other hosts leave the variable unset.
   slot is live, and `applied` otherwise; a running turn's reads report the
   stored value. The answer carries no warning or turn id. A service tier is
   refused, and no `thread/settings/updated` is sent.
-- **Thinking timeline.** A turn's `steps` record what Gemini did, in order:
-  thought chunks become `reasoning` items streamed through
-  `item/reasoning/summaryTextDelta`, Google's `search_web` becomes a
-  `webSearch` item whose query is Google's own search title (a search that
-  fails or is stopped completes as a failed `search_web` `dynamicToolCall`
-  with the same id, since `webSearch` has no status), every other tool
-  becomes a `dynamicToolCall` named by its tool identifier with empty
-  arguments, and the reply is split into `agentMessage` segments at each
-  thought or tool; the first segment keeps the turn's agent item id and
-  `reply` stays the whole text. Tool titles, arguments and outputs never reach
-  a client or the record, because they carry command lines, paths and
-  results. A declined tool fails with RemoteCoder's fixed reason. A turn keeps
-  at most 128 steps and 64 KiB of thought text, live and saved alike; past
-  either cap the extra thought or tool is dropped and the reply continues in
-  its current segment. Ending a turn, by any outcome or by the store's
-  settlement, closes open steps, and a tool still running is saved as
-  failed. Reads rebuild the same item ids and order from the record, and a
-  record without steps reads as one agent message.
+- **Thinking timeline.** Thoughts stream as `reasoning`. ACP tool steps
+  retain bounded titles, arguments and results. The wire projects shell
+  commands as `commandExecution`, edits as `fileChange`, web searches as
+  `webSearch`, MCP calls as `mcpToolCall` when the ACP name identifies the
+  server, and reads, fetches and other tools as detailed `dynamicToolCall`
+  items. Failed searches retain their id as failed dynamic items. Replies
+  split into `agentMessage` segments around thought and tool steps. Ending
+  or settling a turn closes open steps and fails tools still running.
+  Reopening a thread replays the same ids, order and bounded details.
 - **Context usage.** Each ACP `usage_update` becomes
   `thread/tokenUsage/updated` with `used` as the context size and `size` as
   the window; ACP reports nothing else, so no breakdown is sent.
@@ -2140,30 +2132,26 @@ carries a pinned `agy`; other hosts leave the variable unset.
   a manual name is never published after it. `conversation/title/regenerate` stays refused: it needs a side
   question in the conversation's own context, which ACP cannot ask without
   adding a turn.
-- **Direct text only.** `TurnRequest` forwards the user's typed text and
-  nothing else: no gateway context, attachments, instructions or
-  agent-generated prompts. It refuses a message starting with `/` (after
-  leading whitespace), because `agy` would run it as a command, and a message
-  over 256 KiB. The app enforces the same boundary at
-  `ChatScreenModel`'s dispatch. A second message while a turn runs is refused
-  as `conflict`; there is no steering. A delegated job's prompt is the one
-  exception (below).
-- **No code tools.** At provider start, `policy::enforce` sets
-  `toolPermission: "strict"` in the profile's `antigravity-cli/settings.json`
-  and reads it back. Sessions run in the empty `<state>/antigravity/scratch`
-  directory with no MCP servers, and every `session/request_permission` is
-  declined. An
-  `@path` mention makes Gemini ask for a read tool; the decline ends the turn
-  as failed with the real reason instead of a silent empty reply.
-- **One process per turn.** Each turn spawns
-  `agy acp --gemini-dir <profile> --disable-telemetry` with a cleared
-  environment and fixed `PATH`, in its own process group, killed on drop.
-  The first turn of a thread calls `session/new`; later turns and turns after
-  a restart call `session/resume` on the same native session, so Google keeps
-  the context and the gateway never re-sends history. Each prompt first sets
-  and reads back the Neon model and effort, so a turn never runs on another
-  model. Raw ACP frames and
-  `agy` stderr are never journaled.
+- **Workspace and input.** The stored conversation directory is the process
+  cwd and the ACP session cwd. Inputs include composed application text,
+  attachment and visual-context text, inline images and application context.
+  A leading slash is refused so typed text cannot execute a CLI slash command.
+  A second message while a turn runs is refused as `conflict`.
+- **One process per turn.** The gateway spawns
+  `agy acp --gemini-dir ~/.gemini --dangerously-skip-permissions --process-per-session --disable-telemetry`
+  in its own process group. ACP new and resume requests carry the same
+  loopback MCP registry Claude uses and a scoped token revoked with the turn.
+  The gateway supplies shared RemoteCoder instructions and conversation links
+  through Antigravity's session system prompt append capability. The operator
+  owns the normal Antigravity profile, rules, skills and configured MCP servers.
+  The first turn calls `session/new` and later turns use the exact native
+  `session/resume` id. On upgrade, the gateway copies dedicated-profile
+  conversation stores and their native artifacts into the normal profile
+  before starting discovery and leaves the source for cutover verification.
+  It never replaces an existing native entry. The migration receipt prevents
+  repeat copying. The operator can retire the old profile after checking
+  resume and removing any rollback requirement. Model and effort are confirmed
+  before each prompt. Raw ACP frames and `agy` stderr stay out of the journal.
 - **Stop is per thread.** `turn/interrupt` sends `session/cancel` for that
   thread's session; a process that has not ended 10 s later is shut down.
   Other threads keep running.
@@ -2182,8 +2170,9 @@ carries a pinned `agy`; other hosts leave the variable unset.
   and names `--host`. Each job owns one `antigravity_<uuid>` thread derived from
   its job id (`Antigravity::job_thread_id`), and its prompt is the job's spec,
   checked at admission against the same 256 KiB and leading-`/` limits. The
-  session runs in the scratch directory with no file, shell or MCP tools, so the
-  child reads no repository: the parent puts all material inline. The turn's
+  session runs in the recorded job directory with the same profile and MCP
+  access as interactive turns. Antigravity accepts full-scope jobs and refuses
+  read-only job scope. The turn's
   `client_id` is the job's input id and is saved before `session/prompt` is
   sent; a dispatch retry finds that turn instead of sending the prompt again,
   and a job whose input has no saved turn was never sent. Slot conflicts, the
