@@ -9,7 +9,7 @@ const roundConstants = new Uint32Array([
   0xc67178f2,
 ]);
 
-const sliceBytes = 4 * 1024 * 1024;
+const sliceBytes = 1024 * 1024;
 
 export class Sha256 {
   private readonly state = new Uint32Array([
