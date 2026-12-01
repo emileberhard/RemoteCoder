@@ -76,7 +76,7 @@ export const MessageRow = memo(function MessageRow({
     return visual.earlier ? (
       <p className="agent-label">{visual.title} · earlier version</p>
     ) : (
-      <PublishedVisual visual={visual} hostId={hostId} />
+      <PublishedVisual visual={visual} address={address} />
     );
   if (item.type === "hookPrompt") return null;
   if (item.type === "userMessage") {

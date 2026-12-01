@@ -73,8 +73,11 @@ older pins. A new publication leaves the existing pins on the draft. A row's
 error control can send a fix request with script error context. Share exports
 standalone HTML with the app's base style and current theme.
 
-The web client folds publications and displays context chips. Its visual iframe
-has no native page bridge.
+The web client folds publications and displays context chips. Its sandboxed
+visual iframe gets the same page API through a `MessageChannel` port that the
+prelude receives once per frame from its parent; the parent accepts the ready
+message only from that frame's window with an opaque origin, and sends only
+while the browser reports transient user activation.
 
 ### Visuals list
 

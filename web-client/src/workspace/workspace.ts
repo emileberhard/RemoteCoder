@@ -87,6 +87,7 @@ import { failure } from "./load-state";
 import type { RouterRoute, RouterSelection } from "./router-routes";
 import { SyncedPreferenceExchange } from "./synced-preference-exchange";
 import { TurnDispatcher } from "./turn-dispatcher";
+import { type VisualIdentity, VisualPages } from "./visual-pages";
 export type Snapshot = {
   hosts: HostState[];
   selectedHostId?: string;
@@ -162,6 +163,7 @@ export class Workspace {
   private readonly resets: ResetRedemptions;
   private readonly cluster: ClusterModel;
   private readonly shortcuts: KeyboardShortcuts;
+  private readonly visualPages: VisualPages;
   private readonly lifecycle = new AbortController();
   private readonly directoryOwners = new Map<string, { host: HostState; directories: HostDirectories }>();
   private picker?: DirectoryPickerModel;
@@ -179,10 +181,14 @@ export class Workspace {
       disconnected: (host) => {
         if (host.status !== "connecting") this.preferences.invalidate(host);
         this.directoryOwners.get(host.host.id)?.directories.connectionChanged();
+        this.visualPages.disconnected(host.host.id);
         this.sessions.disconnected(host);
         this.sidebar.disconnected(host);
       },
-      restore: (target) => this.restoreContext(target),
+      restore: (target) => {
+        this.visualPages.reconnected(target);
+        return this.restoreContext(target);
+      },
       retiring: (host) => {
         this.sessions.retireHost(host);
         const navigation = this.state.agentNavigation;
@@ -222,6 +228,20 @@ export class Workspace {
       () => this.publish(),
       (provider) => void this.accountUsageStore.refresh(provider).catch(() => undefined),
     );
+    this.visualPages = new VisualPages({
+      host: (address) => this.hosts.get(address),
+      supportsState: (hostId) => this.hostDirectories(hostId).resolveVisualState(),
+      cwd: (address) => this.sessions.get(address)?.snapshot?.header.cwd || undefined,
+      acceptsSend: (address) => {
+        const conversation = this.selectedConversation;
+        return Boolean(
+          conversation &&
+            addressKey(conversation.address) === addressKey(address) &&
+            acceptsDirectInput(conversation.header),
+        );
+      },
+      send: (text) => this.send("send", text),
+    });
     this.drafts = new ComposerDraftStore(
       storage,
       () => ({ key: this.draftKey, host: this.selectedHost?.host }),
@@ -865,6 +885,9 @@ export class Workspace {
   }
   send(mode: "send" | "queue" = "send", override?: string) {
     return this.dispatcher.send(mode, override);
+  }
+  openVisualPage(visual: VisualIdentity, deliver: (json: string | null) => void) {
+    return this.visualPages.open(visual, deliver);
   }
   interrupt() {
     return this.dispatcher.interrupt();
@@ -1546,6 +1569,10 @@ export class Workspace {
         void this.alertCompletion(host, params).catch((error) => this.report(error));
       if (notification.method === "conversation/marks/changed") {
         this.sidebar.marks(target).receive(params);
+        return;
+      }
+      if (notification.method === "visual/state/changed") {
+        this.visualPages.changed(target, params);
         return;
       }
       if (notification.method === "directory/favorites/changed") {

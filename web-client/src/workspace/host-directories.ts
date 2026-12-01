@@ -33,6 +33,7 @@ export class HostDirectories {
   private homeTask?: Promise<string>;
   private homeState: Load<string> = { status: "unread" };
   private queuesClaude?: boolean;
+  private storesVisualState?: boolean;
   private syncState: Load<DirectoryFavorites> = { status: "unread" };
   private persistenceError?: string;
   private readonly storageKey: string;
@@ -216,8 +217,14 @@ export class HostDirectories {
     return this.queuesClaude;
   }
 
+  async resolveVisualState(): Promise<boolean | undefined> {
+    if (this.storesVisualState === undefined) await this.readHostInfo().catch(() => undefined);
+    return this.storesVisualState;
+  }
+
   connectionChanged() {
     this.queuesClaude = undefined;
+    this.storesVisualState = undefined;
   }
 
   private readHostInfo(): Promise<string> {
@@ -231,6 +238,7 @@ export class HostDirectories {
         this.controller.signal.throwIfAborted();
         const path = absolutePath(result.homeDirectory);
         this.queuesClaude = result.claudeQueue === true;
+        this.storesVisualState = result.visualState === true;
         this.homeState = { status: "ready", value: path };
         this.publish();
         return path;

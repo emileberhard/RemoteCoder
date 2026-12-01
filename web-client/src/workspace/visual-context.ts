@@ -10,6 +10,12 @@ export type VisualContext = {
   state?: { revision: number; path: string };
 };
 
+export function encodeVisualContext(context: VisualContext): string | undefined {
+  if (!validVisualContext(context)) return;
+  const json = JSON.stringify(context);
+  return `<remotecoder_visual_v1 bytes="${encoder.encode(json).length}">\n${json}\n</remotecoder_visual_v1>`;
+}
+
 export function decodeVisualContext(text: string): VisualContext | undefined {
   if (text.includes("\n")) return;
   let value: VisualContext;
@@ -18,6 +24,10 @@ export function decodeVisualContext(text: string): VisualContext | undefined {
   } catch {
     return;
   }
+  return validVisualContext(value) ? value : undefined;
+}
+
+function validVisualContext(value: VisualContext): boolean {
   if (
     !value ||
     typeof value.title !== "string" ||
@@ -42,7 +52,7 @@ export function decodeVisualContext(text: string): VisualContext | undefined {
     value.errors.length > 5 ||
     !value.errors.every((error) => typeof error === "string" && encoder.encode(error).length <= 500)
   )
-    return;
+    return false;
   if (
     value.state !== undefined &&
     (value.state === null ||
@@ -53,6 +63,6 @@ export function decodeVisualContext(text: string): VisualContext | undefined {
       typeof value.state.path !== "string" ||
       !value.state.path.startsWith("/"))
   )
-    return;
-  return value;
+    return false;
+  return true;
 }
