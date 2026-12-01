@@ -14,7 +14,7 @@ const agent = (turnId: string, id: string) => ({
   isComplete: true,
   item: { type: "agentMessage", id, text: id },
 });
-const outcomes = (workspace: Awaited<ReturnType<typeof setup>>["workspace"]) => {
+const outcomes = (workspace: Awaited<ReturnType<typeof setup>>["workspace"]): Record<string, unknown> => {
   const conversation = workspace.selectedConversation;
   return conversation ? Object.fromEntries(turnOutcomes(conversation)) : {};
 };
@@ -51,18 +51,18 @@ test("history reports failed turns while reply-less history and interruptions st
 
 test("live completions report failures and missing replies, and survive a reload", async () => {
   const { workspace, harness } = await setup();
-  const items: unknown[] = [];
+  const items: (ReturnType<typeof user> | ReturnType<typeof agent>)[] = [];
   harness.handler = (method) =>
     method === "thread/items/list" ? { data: [...items].reverse(), nextCursor: null } : undefined;
   await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
   harness.emit("turn/started", { threadId: "shared", turn: { id: "quiet" } });
   items.push(user("quiet", "u1"));
-  harness.emit("item/completed", { threadId: "shared", ...items[0] });
+  harness.emit("item/completed", { threadId: "shared", ...items.at(0) });
   harness.emit("turn/completed", { threadId: "shared", turn: { id: "quiet", status: "completed" } });
   harness.emit("turn/started", { threadId: "shared", turn: { id: "broke" } });
   items.push(user("broke", "u2"), agent("broke", "a2"));
-  harness.emit("item/completed", { threadId: "shared", ...items[1] });
-  harness.emit("item/completed", { threadId: "shared", ...items[2] });
+  harness.emit("item/completed", { threadId: "shared", ...items.at(1) });
+  harness.emit("item/completed", { threadId: "shared", ...items.at(2) });
   harness.emit("turn/completed", {
     threadId: "shared",
     turn: { id: "broke", status: "failed", error: null },
