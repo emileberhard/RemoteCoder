@@ -17,6 +17,7 @@ import {
   object,
   string,
 } from "../protocol/boundary";
+import type { QueuedSubmission } from "../protocol/generated/v2/QueuedSubmission";
 import type { UserInput } from "../protocol/generated/v2/UserInput";
 import { appendAttachedFiles } from "./attached-files";
 import {
@@ -37,6 +38,7 @@ import { encodeInlinePrompt } from "./inline-pasted-text";
 import { failure } from "./load-state";
 import type { VisualPin } from "./visual-context";
 import { type StopState, stopTurnNotRunning, TurnStops } from "./turn-stops";
+import { userMessageCopyText, userMessageText } from "./user-message-text";
 export type SubmissionReceipt = {
   address: Address;
   draftKey: string;
@@ -44,6 +46,16 @@ export type SubmissionReceipt = {
   destinationRevision: number;
   steer?: { entry: Entry; input: Pick<Draft, "text" | "attachments" | "visualPins">; acknowledged: boolean };
 };
+
+export function queuedComposerText(entry: QueuedSubmission): string | undefined {
+  if (entry.input.some((input) => input.type !== "text")) return undefined;
+  const message = userMessageText(
+    entry.input.map((input) => (input.type === "text" ? input.text : "")).join("\n\n"),
+  );
+  if (message.filePaths.length || message.visualContexts.length) return undefined;
+  const text = userMessageCopyText(message);
+  return text.trim() ? text : undefined;
+}
 
 export class TurnDispatcher {
   private readonly admissions = new Set<string>();
@@ -612,6 +624,67 @@ export class TurnDispatcher {
       session.setSubmitting(false);
       this.publish();
     }
+  }
+  async startQueued(queuedSubmissionId: string) {
+    const { host, conversation } = this.current();
+    if (!host || !conversation) throw new Error("Open the conversation before starting a queued message");
+    if (conversation.activeTurnId !== null)
+      throw new Error(
+        "Wait for the running turn to finish, or refresh its status, before starting a queued message.",
+      );
+    const key = addressKey(conversation.address);
+    const session = this.sessions.get(conversation.address);
+    if (!session) throw new Error("The conversation owner is unavailable");
+    if (this.admissions.has(key) || conversation.submitting)
+      throw new Error("A submission is still waiting for acknowledgment");
+    this.admissions.add(key);
+    session.setSubmitting(true);
+    this.publish();
+    try {
+      await this.validateExecution(host);
+      if (conversation.resumeRequired) {
+        await host.rpc.call(
+          "thread/resume",
+          { threadId: conversation.address.threadId, excludeTurns: true },
+          { timeout: 150000 },
+        );
+        session.markResumed();
+      }
+      const result = object(
+        await host.rpc.call("thread/queue/start", {
+          threadId: conversation.address.threadId,
+          queuedSubmissionId,
+        }),
+      );
+      session.admitTurn(identifier(object(result.turn).id));
+    } finally {
+      session.setSubmitting(false);
+      this.admissions.delete(key);
+      this.publish();
+      await session.refreshQueue();
+    }
+  }
+  async editQueued(entry: QueuedSubmission) {
+    const conversation = this.current().conversation;
+    if (!conversation) throw new Error("Open the conversation before editing a queued message");
+    const restored = queuedComposerText(entry);
+    if (restored === undefined)
+      throw new Error("This queued message has attachments the composer cannot keep");
+    const key = addressKey(conversation.address);
+    const session = this.sessions.get(conversation.address);
+    if (!session) throw new Error("The conversation owner is unavailable");
+    const merged = (draft: Draft | undefined) =>
+      [draft?.text ?? "", restored].filter((text) => text.length).join("\n");
+    if (merged(this.drafts.snapshot.get(key)).length > maximumDraftTextLength)
+      throw new Error("Editing this queued message would exceed the draft text capacity");
+    if (!(await session.deleteQueued(entry.id))) return;
+    const text = merged(this.drafts.snapshot.get(key));
+    if (text.length > maximumDraftTextLength)
+      throw new Error(
+        "Removed from the queue, but the draft could not keep it: it exceeds the draft text capacity",
+      );
+    this.drafts.update({ text }, key);
+    this.drafts.persist();
   }
   stopState(conversation: Conversation): StopState {
     return this.stops.state(conversation.address, conversation.activeTurnId);

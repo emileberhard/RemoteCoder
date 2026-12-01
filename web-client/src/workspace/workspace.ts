@@ -29,6 +29,7 @@ import {
   questionEnvelope,
   string,
 } from "../protocol/boundary";
+import type { QueuedSubmission } from "../protocol/generated/v2/QueuedSubmission";
 import type { MarkdownBlocks } from "../rendering";
 import { type ResetOffer, type ResetRedemption, ResetRedemptions } from "./account-resets";
 import {
@@ -926,6 +927,12 @@ export class Workspace {
   }
   async deleteQueued(id: string) {
     if (this.state.selected) await this.sessions.get(this.state.selected)?.deleteQueued(id);
+  }
+  startQueued(id: string) {
+    return this.dispatcher.startQueued(id);
+  }
+  editQueued(entry: QueuedSubmission) {
+    return this.dispatcher.editQueued(entry);
   }
   async refreshQuestions(conversation = this.selectedConversation) {
     if (conversation) await this.sessions.get(conversation.address)?.refreshQuestions();

@@ -638,11 +638,14 @@ export class ConversationSession {
   }
   async deleteQueued(id: string) {
     const conversation = this.state;
-    await this.host.rpc.call("thread/queue/delete", {
-      threadId: conversation.address.threadId,
-      queuedSubmissionId: id,
-    });
+    const result = object(
+      await this.host.rpc.call("thread/queue/delete", {
+        threadId: conversation.address.threadId,
+        queuedSubmissionId: id,
+      }),
+    );
     await this.refreshQueue();
+    return result.deleted === true;
   }
   async refreshQuestions() {
     const conversation = this.state;

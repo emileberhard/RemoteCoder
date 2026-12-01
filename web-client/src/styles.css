@@ -5228,3 +5228,7 @@ details.automation-group {
   background: color-mix(in srgb, var(--foreground) 8%, transparent);
   color: var(--muted);
 }
+.icon-button.send-button,
+.icon-button.send-button:hover:not(:disabled) {
+  color: var(--on-accent);
+}

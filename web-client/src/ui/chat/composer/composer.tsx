@@ -4,8 +4,11 @@ import {
   AudioLines,
   ChevronDown,
   Clock,
+  CornerDownRight,
   Ellipsis,
   File,
+  ListPlus,
+  Pencil,
   Plus,
   Square,
   X,
@@ -16,7 +19,9 @@ import { providerNames } from "../../../protocol/agent-provider";
 import { type Provider, string } from "../../../protocol/boundary";
 import { type Attachment, draftHasContent } from "../../../workspace/composer-draft-store";
 import type { Conversation } from "../../../workspace/conversation-session";
+import { queuedComposerText } from "../../../workspace/turn-dispatcher";
 import { IconButton } from "../../design-system/icon-button";
+import { Menu, MenuItem } from "../../design-system/menu";
 import { effortLabel, inputText } from "../../formatting";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { DictationControl } from "../media";
@@ -127,6 +132,12 @@ export function Composer({
       : working
         ? "Send steering message"
         : "Send message";
+  const canQueue =
+    working &&
+    hasContent &&
+    !sendDisabledReason &&
+    (conversation?.header.provider === "codex" ||
+      (conversation?.header.provider === "claude" && workspace.claudeQueue(conversation.address.hostId)));
   const editText = (text: string) => {
     if (workspace.draft.text !== text) workspace.updateDraft({ text });
   };
@@ -142,8 +153,22 @@ export function Composer({
               <div key={entry.id}>
                 <Clock size={13} />
                 <span>{inputText(entry.input as { type: string; text?: string }[])}</span>
+                {conversation.activeTurnId === null && (
+                  <IconButton
+                    label="Send Now"
+                    disabled={workspace.isSubmitting}
+                    onClick={() => run(() => workspace.startQueued(entry.id))}
+                  >
+                    <ArrowUp size={14} />
+                  </IconButton>
+                )}
+                {queuedComposerText(entry) !== undefined && (
+                  <IconButton label="Edit" onClick={() => run(() => workspace.editQueued(entry))}>
+                    <Pencil size={13} />
+                  </IconButton>
+                )}
                 <IconButton
-                  label="Remove queued message"
+                  label="Remove from Queue"
                   onClick={() => run(() => workspace.deleteQueued(entry.id))}
                 >
                   <X size={14} />
@@ -345,28 +370,32 @@ export function Composer({
               <AudioLines size={20} />
             </IconButton>
             <DictationControl />
-            {conversation?.activeTurnId &&
-              (conversation.header.provider === "codex" ||
-                (conversation.header.provider === "claude" &&
-                  workspace.claudeQueue(conversation.address.hostId))) && (
-                <IconButton
-                  label="Queue message"
-                  disabled={uploading || workspace.isSubmitting || !draftHasContent(draft)}
-                  onClick={() => send("queue")}
-                >
-                  <Clock size={18} />
-                </IconButton>
-              )}
-            <button
-              type="button"
-              className="send-button"
-              aria-label={sendLabel}
-              title={sendDisabledReason ?? sendLabel}
-              disabled={Boolean(sendDisabledReason)}
-              onClick={() => send("send")}
-            >
-              {working && !hasContent ? <Ellipsis size={19} /> : <ArrowUp size={19} />}
-            </button>
+            {canQueue ? (
+              <Menu
+                label={sendLabel}
+                className="send-button"
+                icon={<ArrowUp size={19} />}
+                primaryAction={() => send("send")}
+              >
+                <MenuItem icon={<CornerDownRight size={15} />} onSelect={() => send("send")}>
+                  Steer
+                </MenuItem>
+                <MenuItem icon={<ListPlus size={15} />} onSelect={() => send("queue")}>
+                  Queue
+                </MenuItem>
+              </Menu>
+            ) : (
+              <button
+                type="button"
+                className="send-button"
+                aria-label={sendLabel}
+                title={sendDisabledReason ?? sendLabel}
+                disabled={Boolean(sendDisabledReason)}
+                onClick={() => send("send")}
+              >
+                {working && !hasContent ? <Ellipsis size={19} /> : <ArrowUp size={19} />}
+              </button>
+            )}
           </div>
         </div>
         {uploading && (
