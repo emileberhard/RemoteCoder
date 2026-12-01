@@ -22,6 +22,16 @@ export function automationOwner<T extends { info: ReturnType<typeof automationHo
     throw new Error("The configured gateways disagree about the automations owner");
   return owners[0];
 }
+export async function discoverAutomationOwner<H, T extends { info: ReturnType<typeof automationHostInfo> }>(
+  hosts: readonly H[],
+  read: (host: H) => Promise<T>,
+) {
+  const results = await Promise.allSettled(hosts.map(read));
+  const reports = results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+  const rejected = results.find((result) => result.status === "rejected");
+  if (!reports.length && rejected) throw rejected.reason;
+  return { owner: automationOwner(reports), reports };
+}
 export function automationExecutionHost<T extends { url: string; hostname: string }>(
   name: string,
   hosts: T[],
@@ -46,16 +56,11 @@ export function AutomationsSettings({ close }: { close(): void }) {
     `automations-owner:${hosts.map((state) => `${state.host.id}:${state.status}`).join(",")}`,
     async (signal) => {
       if (hosts.length > 32) throw new Error("Too many gateways for automations discovery");
-      const reports = await Promise.all(
-        hosts.map(async (host) => {
-          const transport = workspace.featureTransport(host.target);
-          const info = automationHostInfo(
-            await transport.request("host/info", {}, { signal, timeout: 15000 }),
-          );
-          return { transport, info, hostId: host.host.id };
-        }),
-      );
-      return { owner: automationOwner(reports), reports };
+      return discoverAutomationOwner(hosts, async (host) => {
+        const transport = workspace.featureTransport(host.target);
+        const info = automationHostInfo(await transport.request("host/info", {}, { signal, timeout: 15000 }));
+        return { transport, info, hostId: host.host.id };
+      });
     },
   );
   if (owner.loading || owner.error) return <ReadStatus {...owner} />;

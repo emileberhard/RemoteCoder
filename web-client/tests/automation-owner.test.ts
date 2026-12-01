@@ -5,6 +5,7 @@ import {
   automationExecutionHost,
   automationHostInfo,
   automationOwner,
+  discoverAutomationOwner,
 } from "../src/ui/settings/automations-settings";
 
 test("new automation uses the discovered authority's physical hostname and home", () => {
@@ -120,4 +121,30 @@ test("structured editor operations keep only the fields valid for the chosen tri
     agent: { provider: "codex", gateway_host: "mini" },
   });
   expect(triggerList({ when: { every: "1h" } })).toEqual([{ every: "1h" }]);
+});
+
+test("an offline gateway doesn't hide the owner the answering gateways report", async () => {
+  const reports: Record<string, unknown> = {
+    primary: {
+      hostname: "gateway-primary",
+      automationsAuthority: "gateway-primary",
+      homeDirectory: "/home/op",
+    },
+    secondary: {
+      hostname: "gateway-secondary",
+      automationsAuthority: "gateway-other",
+      homeDirectory: "/home/s",
+    },
+  };
+  const read = async (name: string) => {
+    if (!(name in reports)) throw new Error(`${name} is offline`);
+    return { name, info: automationHostInfo(reports[name]) };
+  };
+  const found = await discoverAutomationOwner(["offline", "primary"], read);
+  expect(found.owner?.name).toBe("primary");
+  expect(found.reports.map((report) => report.name)).toEqual(["primary"]);
+  await expect(discoverAutomationOwner(["offline", "primary", "secondary"], read)).rejects.toThrow(
+    "The configured gateways disagree about the automations owner",
+  );
+  await expect(discoverAutomationOwner(["offline"], read)).rejects.toThrow("offline is offline");
 });
