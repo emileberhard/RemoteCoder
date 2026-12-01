@@ -122,9 +122,9 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 <details><summary>Detail</summary><p>Merges audit A11, B2 and C10's subagent half. <code>canAcceptDirectInput</code> is decoded but never read.</p></details>
 </article>
 <h2 class="tier" id="later">Later</h2>
-<article id="WP-015" data-status="in-progress" data-area="composer" data-size="small" data-gateway="ready">
-<header><span class="id"><a href="#WP-015">WP-015</a></span><h3>Composer keys: Esc stops, ↑ recalls last prompt, Option+Enter newline</h3><span class="badge in-progress">in-progress</span></header>
-<p class="meta"><span>claimed: lane A, tracker #1393</span><span>composer</span><span>small</span><span class="gw ready">Gateway ready</span></p>
+<article id="WP-015" data-status="shipped" data-area="composer" data-size="small" data-gateway="ready">
+<header><span class="id"><a href="#WP-015">WP-015</a></span><h3>Composer keys: Esc stops, ↑ recalls last prompt, Option+Enter newline</h3><span class="badge shipped">shipped</span></header>
+<p class="meta"><span>composer</span><span>small</span><span class="gw ready">Gateway ready</span></p>
 <p class="impact">Option+Enter sends instead of inserting a newline; no recall of the previous message; Esc does nothing while a turn runs.</p>
 <dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/Core/Sources/RemoteCoderCore/Conversations/SentPromptRecall.swift#L3-L40">Core/Sources/RemoteCoderCore/Conversations/SentPromptRecall.swift:3-40</a> <a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/Platform/macOS/ComposerTextInput.swift#L114-L137">RemoteCoder/Platform/macOS/ComposerTextInput.swift:114-137</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/chat/composer/composer.tsx#L318-L323">web-client/src/ui/chat/composer/composer.tsx:318-323</a> <a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/chat-root.tsx#L99-L105">web-client/src/ui/chat-root.tsx:99-105</a></dd><dt>Gateway</dt><dd>Client-side plus <code>turn/interrupt</code>.</dd><dt>Done when</dt><dd>In an empty composer ↑/↓ walk sent prompts (skipping attachment-only), Esc stops the running turn, Option+Enter inserts a newline.</dd></dl>
 

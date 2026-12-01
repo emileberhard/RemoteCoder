@@ -19,7 +19,7 @@ import { providerNames } from "../../../protocol/agent-provider";
 import { type Provider, string } from "../../../protocol/boundary";
 import { type Attachment, draftHasContent } from "../../../workspace/composer-draft-store";
 import type { Conversation } from "../../../workspace/conversation-session";
-import { queuedComposerText } from "../../../workspace/turn-dispatcher";
+import { restorableComposerText, sentPrompts } from "../../../workspace/sent-prompt-recall";
 import { IconButton } from "../../design-system/icon-button";
 import { Menu, MenuItem } from "../../design-system/menu";
 import { effortLabel, inputText } from "../../formatting";
@@ -141,6 +141,26 @@ export function Composer({
   const editText = (text: string) => {
     if (workspace.draft.text !== text) workspace.updateDraft({ text });
   };
+  const recall = useRef<{ key: string; index: number; text: string }>(undefined);
+  const recallSentPrompt = (field: HTMLTextAreaElement, older: boolean, consume: () => void) => {
+    if (!conversation || field.selectionStart !== field.selectionEnd) return;
+    const value = field.value;
+    const recalled =
+      recall.current?.key === workspace.draftKey && recall.current.text === value
+        ? recall.current
+        : undefined;
+    if (value && !recalled) return;
+    if (!recalled && !older) return;
+    if (recalled && older && value.lastIndexOf("\n", field.selectionStart - 1) >= 0) return;
+    if (recalled && !older && value.indexOf("\n", field.selectionEnd) >= 0) return;
+    const prompts = sentPrompts(conversation.rows);
+    const index = (recalled?.index ?? -1) + (older ? 1 : -1);
+    const text = index < 0 ? "" : prompts[index];
+    if (text === undefined) return;
+    consume();
+    recall.current = index < 0 ? undefined : { key: workspace.draftKey, index, text };
+    editText(text);
+  };
   return (
     <div className="composer-dock">
       <div className="composer-width">
@@ -162,7 +182,7 @@ export function Composer({
                     <ArrowUp size={14} />
                   </IconButton>
                 )}
-                {queuedComposerText(entry) !== undefined && (
+                {restorableComposerText(entry.input) !== undefined && (
                   <IconButton label="Edit" onClick={() => run(() => workspace.editQueued(entry))}>
                     <Pencil size={13} />
                   </IconButton>
@@ -332,10 +352,28 @@ export function Composer({
               onInput={(event) => editText(event.currentTarget.value)}
               onChange={(event) => editText(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
                   event.preventDefault();
                   send("send");
-                }
+                } else if (
+                  event.key === "Escape" &&
+                  stopState === "ready" &&
+                  !document.querySelector("dialog[open], :popover-open")
+                ) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  run(() => workspace.interrupt());
+                } else if (
+                  (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+                  !event.shiftKey &&
+                  !event.altKey &&
+                  !event.metaKey &&
+                  !event.ctrlKey
+                )
+                  recallSentPrompt(event.currentTarget, event.key === "ArrowUp", () =>
+                    event.preventDefault(),
+                  );
               }}
               onPaste={(event) => {
                 if (event.clipboardData.files.length) {

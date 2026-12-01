@@ -36,9 +36,9 @@ import type { ConversationSessions } from "./conversation-sessions";
 import type { HostServices, HostState, ModelChoice } from "./host-services";
 import { encodeInlinePrompt } from "./inline-pasted-text";
 import { failure } from "./load-state";
-import type { VisualPin } from "./visual-context";
+import { restorableComposerText } from "./sent-prompt-recall";
 import { type StopState, stopTurnNotRunning, TurnStops } from "./turn-stops";
-import { userMessageCopyText, userMessageText } from "./user-message-text";
+import type { VisualPin } from "./visual-context";
 export type SubmissionReceipt = {
   address: Address;
   draftKey: string;
@@ -46,16 +46,6 @@ export type SubmissionReceipt = {
   destinationRevision: number;
   steer?: { entry: Entry; input: Pick<Draft, "text" | "attachments" | "visualPins">; acknowledged: boolean };
 };
-
-export function queuedComposerText(entry: QueuedSubmission): string | undefined {
-  if (entry.input.some((input) => input.type !== "text")) return undefined;
-  const message = userMessageText(
-    entry.input.map((input) => (input.type === "text" ? input.text : "")).join("\n\n"),
-  );
-  if (message.filePaths.length || message.visualContexts.length) return undefined;
-  const text = userMessageCopyText(message);
-  return text.trim() ? text : undefined;
-}
 
 export class TurnDispatcher {
   private readonly admissions = new Set<string>();
@@ -667,7 +657,7 @@ export class TurnDispatcher {
   async editQueued(entry: QueuedSubmission) {
     const conversation = this.current().conversation;
     if (!conversation) throw new Error("Open the conversation before editing a queued message");
-    const restored = queuedComposerText(entry);
+    const restored = restorableComposerText(entry.input);
     if (restored === undefined)
       throw new Error("This queued message has attachments the composer cannot keep");
     const key = addressKey(conversation.address);
