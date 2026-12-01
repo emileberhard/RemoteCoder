@@ -2701,6 +2701,7 @@ details.automation-group {
   color: var(--accent);
 }
 .shortcut-recorder {
+  flex-shrink: 0;
   min-width: 124px;
   padding: 4px 10px;
   border: 1px solid var(--line);
@@ -3102,11 +3103,17 @@ details.automation-group {
 @media (max-width: 560px) {
   .settings-tabs {
     gap: 0;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
   .settings-tabs [role="tab"] {
-    min-width: 0;
-    flex: 1;
-    padding: 7px 4px;
+    min-width: 66px;
+    flex: 0 0 auto;
+    padding: 7px 6px;
+  }
+  .shortcut-recorder {
+    min-width: 96px;
   }
 }
 

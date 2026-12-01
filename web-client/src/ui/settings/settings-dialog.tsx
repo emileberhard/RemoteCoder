@@ -8,7 +8,7 @@ import {
   MessageSquareText,
   Server,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Dialog } from "../design-system/dialog";
 import { AboutSettings } from "./about-settings";
 import { AccountsSettings } from "./accounts-settings";
@@ -31,6 +31,9 @@ const tabs: readonly { id: SettingsTab; title: string; Icon: LucideIcon }[] = [
 
 export function SettingsDialog({ initialTab, close }: { initialTab: SettingsTab; close(): void }) {
   const [tab, setTab] = useState(initialTab);
+  useEffect(() => {
+    document.getElementById(`settings-tab-${tab}`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tab]);
   const focus = (index: number) => {
     const next = tabs[(index + tabs.length) % tabs.length];
     if (!next) return;
