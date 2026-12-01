@@ -48,7 +48,7 @@ function xhrPut(url: string, init: RequestInit, sent: (loaded: number) => void):
       arm();
       sent(event.loaded);
     };
-    request.upload.onload = () => clearTimeout(watchdog);
+    request.upload.onload = arm;
     request.onload = () => {
       settle();
       const length = request.getResponseHeader("content-length");

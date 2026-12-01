@@ -129,8 +129,14 @@ export class AttachmentUploads {
   remove(id: string) {
     const entry = this.entries.find((candidate) => candidate.id === id);
     if (!entry) return;
-    this.discard(entry);
-    if (entry.started) void this.transport.discard(entry.hostId, entry.id).catch(() => undefined);
+    this.abandon(entry);
+    this.pump();
+    this.publish();
+  }
+  removeDraft(draftKey: string) {
+    const entries = this.entries.filter((entry) => entry.draftKey === draftKey);
+    if (!entries.length) return;
+    for (const entry of entries) this.abandon(entry);
     this.pump();
     this.publish();
   }
@@ -141,6 +147,10 @@ export class AttachmentUploads {
     document.removeEventListener("visibilitychange", this.wakeAll);
   }
 
+  private abandon(entry: Entry) {
+    this.discard(entry);
+    if (entry.started) void this.transport.discard(entry.hostId, entry.id).catch(() => undefined);
+  }
   private discard(entry: Entry) {
     entry.controller?.abort();
     clearTimeout(entry.timer);
