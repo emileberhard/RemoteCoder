@@ -50,6 +50,7 @@ export type ConversationSidebarRow = Readonly<{
   workingDirectory: string;
   isPinned: boolean | null;
   isAutomation: boolean;
+  forkSource?: Address;
   isUnread: boolean | null;
   isSelected: boolean;
   isLoading: boolean;
@@ -323,6 +324,9 @@ export function projectConversationSidebar(
         hostName: host.hostName,
         showsHostLabel,
         ...(host.isUnavailable ? { availabilityLabel: "offline" as const } : {}),
+        ...(thread.forkedFromThreadId
+          ? { forkSource: conversationAddress(host.target, thread.forkedFromThreadId) }
+          : {}),
         title: conversationTitle(
           thread,
           marks && marks.schemaVersion < 5 ? marks.threads[thread.id]?.pinName : undefined,

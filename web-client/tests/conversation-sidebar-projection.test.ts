@@ -483,3 +483,15 @@ test("rows on an unavailable host carry the native offline label", () => {
   expect(rows(true)[0]?.availabilityLabel).toBe("offline");
   expect(rows(false)[0]?.availabilityLabel).toBeUndefined();
 });
+
+test("forked rows point at their parent on the same execution context", () => {
+  const fork = { ...thread("fork"), forkedFromThreadId: "source" };
+  const rows = project([host([fork, thread("source")], { target: { hostId: "mini" } })]).sections.flatMap(
+    (section) => section.rows,
+  );
+  expect(rows.find((row) => row.address.threadId === "fork")?.forkSource).toEqual({
+    hostId: "mini",
+    threadId: "source",
+  });
+  expect(rows.filter((row) => row.forkSource)).toHaveLength(1);
+});

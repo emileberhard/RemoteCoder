@@ -27,6 +27,7 @@ export type ConversationHeader = Pick<
   lastTurnCompletedAt: number | null;
   recencyAt: number | null;
   nativeParentThreadId: string | null;
+  forkedFromThreadId: string | null;
   spawnedAsSubAgent: boolean;
   agentClassification: ConversationAgentClassification;
 };
@@ -69,6 +70,7 @@ export function conversationHeader(value: unknown, provider: Provider): Conversa
     extra: record.extra == null ? null : (object(record.extra) as ConversationHeader["extra"]),
     provider,
     nativeParentThreadId: optionalString(record.parentThreadId ?? spawn?.parent_thread_id),
+    forkedFromThreadId: optionalString(record.forkedFromId),
     spawnedAsSubAgent: spawn !== undefined,
     agentClassification: relation ? { kind: "child", relation } : { kind: "unresolved" },
   };

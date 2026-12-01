@@ -33,3 +33,10 @@ for (const [previous, incoming, expected] of [
     expect(retainHeaderKnowledge(refreshed, original).agentClassification).toEqual(expected);
   });
 }
+
+test("the fork source decodes from Thread.forkedFromId and stays absent otherwise", () => {
+  expect(conversationHeader({ ...header("fork"), forkedFromId: "source" }, "codex").forkedFromThreadId).toBe(
+    "source",
+  );
+  expect(conversationHeader(header("root"), "codex").forkedFromThreadId).toBeNull();
+});

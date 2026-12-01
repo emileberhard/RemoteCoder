@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { targetKey } from "../../execution-context";
+import type { Address } from "../../protocol/boundary";
 import type {
   ConversationSidebarRow,
   ConversationSidebarSection,
@@ -83,9 +84,9 @@ export function HistorySidebar({
     if (menuSubject && !menuRow) rowMenu.surface.current?.hidePopover();
   }, [menuSubject, menuRow, rowMenu.surface]);
   const chosen = rows.filter((row) => selection?.has(row.id));
-  const open = (row: ConversationSidebarRow) => {
+  const open = (address: Address) => {
     onNavigate();
-    run(() => workspace.selectConversation(row.address));
+    run(() => workspace.selectConversation(address));
   };
   const settle = (targets: readonly ConversationSidebarRow[]) =>
     run(() => {
@@ -95,7 +96,7 @@ export function HistorySidebar({
     });
   const activate = (row: ConversationSidebarRow) => {
     if (rowMenu.consumeHold()) return;
-    if (!selection) return open(row);
+    if (!selection) return open(row.address);
     const next = new Set(selection);
     if (next.has(row.id)) next.delete(row.id);
     else next.add(row.id);
@@ -282,7 +283,7 @@ export function HistorySidebar({
         {menuRow && (
           <ConversationRowMenu
             row={menuRow}
-            open={() => open(menuRow)}
+            open={open}
             renameChat={renameChat}
             settle={(row) => settle([row])}
           />

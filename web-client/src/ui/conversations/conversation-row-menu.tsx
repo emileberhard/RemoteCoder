@@ -3,6 +3,7 @@ import {
   BellOff,
   CircleCheck,
   Copy,
+  CornerLeftUp,
   Link,
   Mail,
   MailOpen,
@@ -14,7 +15,7 @@ import {
   WandSparkles,
 } from "lucide-react";
 import { providerForThread, providerTraits } from "../../protocol/agent-provider";
-import { codexDesktopLink } from "../../protocol/boundary";
+import { type Address, codexDesktopLink } from "../../protocol/boundary";
 import type { ConversationSidebarRow } from "../../workspace/conversation-sidebar-projection";
 import { chatCommands } from "../chat/chat-commands";
 import { MenuItem } from "../design-system/menu";
@@ -28,7 +29,7 @@ export function ConversationRowMenu({
   settle,
 }: {
   row: ConversationSidebarRow;
-  open(): void;
+  open(address: Address): void;
   renameChat(rename: ChatRename): void;
   settle(row: ConversationSidebarRow): void;
 }) {
@@ -39,7 +40,7 @@ export function ConversationRowMenu({
   const ForkIcon = chatCommands.fork.Icon;
   return (
     <>
-      <MenuItem icon={<MessageSquareText size={16} />} onSelect={open}>
+      <MenuItem icon={<MessageSquareText size={16} />} onSelect={() => open(address)}>
         Open conversation
       </MenuItem>
       {row.canRename && (
@@ -104,6 +105,11 @@ export function ConversationRowMenu({
       {providerTraits(providerForThread(address.threadId)).forksConversations && (
         <MenuItem icon={<ForkIcon size={16} />} onSelect={() => run(() => workspace.fork(address))}>
           Fork
+        </MenuItem>
+      )}
+      {row.forkSource && (
+        <MenuItem icon={<CornerLeftUp size={16} />} onSelect={() => row.forkSource && open(row.forkSource)}>
+          Open Parent Chat
         </MenuItem>
       )}
       {row.settlement === "settled" ? (
