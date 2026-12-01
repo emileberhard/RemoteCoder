@@ -63,6 +63,8 @@ Fixed HTTP routes mirror `/health`, `/version`, `/accounts`, the generation-boun
 
 Host history uses `thread/list`, `claude/thread/list` and, when the host reports Gemini enabled, `antigravity/thread/list`; stored transcripts use `thread/items/list`. Passive `thread/subscribe` provides an observation checkpoint and cursor when loaded. A `notLoaded` response remains a stored-history read until an explicit send resumes its exact thread. The subscribe receipt is a local connection/sequence fence, not a guessed wire revision.
 
+The drawer keeps verified Gemini jobs with their parent and opens them through the parent's roster with a return-to-parent action. Gemini ancestry uses its own `conversation/agents/classify` batches. If a gateway refuses a batch, those rows remain visible as unresolved with the classification warning, and other batches can still resolve.
+
 An exact host and thread opens through `thread/read` with `includeTurns:false` when its summary is absent from the loaded history, including during reload restoration and before older pages load. Reads verify the returned thread identity and never resume or replace the conversation. Accepted local messages survive transcript refreshes until a canonical user item with the same client identity reconciles them; conversations with unconfirmed messages remain protected from eviction.
 
 ## Shared native code assessment
