@@ -1449,7 +1449,8 @@ button.primary:hover:not(:disabled) {
 .reasoning-control {
   color: var(--foreground);
   justify-content: center;
-  width: 34px;
+  flex: none;
+  min-width: 34px;
   height: 34px;
 }
 .reasoning-gauge path {
