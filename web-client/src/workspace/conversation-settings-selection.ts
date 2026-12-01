@@ -1,4 +1,4 @@
-import { type ExecutionTarget, sameBinding } from "../execution-context";
+import { type ExecutionTarget, persistentTargetKey, sameBinding, targetKey } from "../execution-context";
 import { canonicalModelID, clampedEffort, reasoningEffort, reasoningLevels } from "../preferences";
 import { type Address, addressKey, object, type Provider } from "../protocol/boundary";
 import nativeModelDefaults from "../protocol/native-model-defaults.json";
@@ -11,6 +11,7 @@ import {
   reportedServiceTier,
   supportedServiceTier,
 } from "./composer-draft-store";
+import { ConversationMetadata, rememberedSpeed } from "./conversation-metadata";
 import type { Conversation } from "./conversation-session";
 import type { HostServices, HostState, ModelChoice } from "./host-services";
 import {
@@ -49,7 +50,94 @@ export class ConversationSettingsSelection {
     private readonly isRetired: () => boolean,
     private readonly report: (error: unknown) => void,
     private readonly claudeFamilies: () => readonly string[] | undefined,
+    private readonly storage: Storage | undefined,
+    private readonly publish: () => void,
   ) {}
+  private readonly metadataOwners = new Map<string, ConversationMetadata>();
+  private metadataFor(target: ExecutionTarget) {
+    const exact: ExecutionTarget = {
+      hostId: target.hostId,
+      ...(target.enrollment ? { enrollment: target.enrollment } : {}),
+    };
+    const key = targetKey(exact);
+    let owner = this.metadataOwners.get(key);
+    if (owner) {
+      this.metadataOwners.delete(key);
+      this.metadataOwners.set(key, owner);
+      return owner;
+    }
+    owner = new ConversationMetadata(persistentTargetKey(exact), () => this.hosts.get(exact).rpc, this.storage, this.publish);
+    this.metadataOwners.set(key, owner);
+    for (const oldest of this.metadataOwners.keys()) {
+      if (this.metadataOwners.size <= 24) break;
+      this.metadataOwners.delete(oldest);
+    }
+    return owner;
+  }
+  metadataStatus(address: Address | undefined) {
+    if (!address) return undefined;
+    const status = this.metadataOwners.get(targetKey(address))?.status;
+    if (!status) return undefined;
+    return { conflict: status.conflicts.has(address.threadId), error: status.error };
+  }
+  async retryMetadataSync(address: Address) {
+    await this.metadataFor(address).sync(true);
+  }
+  async resolveMetadataConflict(address: Address, keepLocal: boolean) {
+    await this.metadataFor(address).resolveConflict(address.threadId, keepLocal);
+    if (!keepLocal) this.applySaved(address);
+  }
+  async restoreSavedSettings(address: Address) {
+    const owner = this.metadataFor(address);
+    await owner.sync(true);
+    this.applySaved(address);
+  }
+  private applySaved(address: Address) {
+    const current = this.current();
+    const conversation = current.conversation;
+    const owner = this.metadataOwners.get(targetKey(address));
+    if (
+      !owner?.read ||
+      !conversation ||
+      !current.selected ||
+      addressKey(current.selected) !== addressKey(address) ||
+      addressKey(conversation.address) !== addressKey(address) ||
+      this.pickerSyncs.get(conversation)?.running
+    )
+      return;
+    const header = conversation.header;
+    const saved = owner.saved(address.threadId);
+    const useSaved =
+      !header.model ||
+      (header.provider === "claude" &&
+        header.status?.type === "notLoaded" &&
+        saved !== undefined &&
+        saved.updatedAt > (header.updatedAt ?? 0));
+    const modelID = useSaved ? saved?.modelID : header.model;
+    if (!modelID) return;
+    const sameModel = saved !== undefined && canonicalModelID(saved.modelID) === canonicalModelID(modelID);
+    const savedEffort = saved && reasoningEffort(saved.reasoningSelectionID);
+    const effort = useSaved
+      ? (savedEffort ?? "")
+      : sameModel && savedEffort !== undefined && (savedEffort === "" || header.reasoningEffort == null)
+        ? savedEffort
+        : (header.reasoningEffort ?? "");
+    const speed = header.provider === "codex" ? undefined : rememberedSpeed(saved);
+    const choice = this.modelVisibilityChoices().find(
+      (entry) => entry.provider === header.provider && entry.id === modelID,
+    );
+    const tier =
+      speed === undefined ? undefined : speed === "fast" && choice?.fast ? "fast" : speed === "ultrafast" && choice?.ultrafast ? "ultrafast" : null;
+    this.drafts.update(
+      {
+        model: modelID,
+        provider: header.provider,
+        effort,
+        ...(tier !== undefined ? { serviceTier: tier, fast: fastServiceTier(tier) } : {}),
+      },
+      addressKey(address),
+    );
+  }
   private get newChatDefaults() {
     const model = this.preferences.get("codex.newChatModel");
     const reasoning = this.preferences.get("codex.newChatReasoning");
@@ -427,6 +515,19 @@ export class ConversationSettingsSelection {
         if (result.status === "targetUnavailable")
           throw new Error("Conversation settings could not be applied");
         sync.confirmed = update.settings;
+        const tier = update.serviceTier;
+        this.metadataFor(conversation.address).upsert(
+          conversation.address.threadId,
+          update.settings.model,
+          update.settings.effort ? `effort-${update.settings.effort}` : "automatic",
+          tier === undefined
+            ? undefined
+            : tier === "ultrafast"
+              ? "ultrafast"
+              : tier === null
+                ? "standard"
+                : "fast",
+        );
         if (!sync.pending) {
           if (result.warning) this.report(result.warning);
           if (result.status === "nextTurn") this.report("The selected settings will apply to the next turn.");

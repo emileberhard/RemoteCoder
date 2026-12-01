@@ -158,6 +158,7 @@ export class Harness implements Rpc {
     if (method === "thread/list") return { data: [header()], nextCursor: null };
     if (method === "claude/thread/list") return { data: [], nextCursor: null };
     if (method === "model/list") return { data: [model], nextCursor: null };
+    if (method === "conversation/metadata/read") return { entries: [], revision: "empty" };
     if (method === "conversation/agents/classify")
       return { relations: {}, knownRoots: params.threadIds, warnings: [] };
     if (method === "thread/subscribe")

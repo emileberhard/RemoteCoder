@@ -295,6 +295,8 @@ export class Workspace {
       () => this.disposed,
       (error) => this.report(error),
       () => this.accountUsageStore.selectedClaudeFamilies(),
+      storage,
+      () => this.publish(),
     );
     this.dispatcher = new TurnDispatcher(
       this.hosts,
@@ -737,6 +739,7 @@ export class Workspace {
       });
     if (conversation?.header.provider === "codex")
       this.settings.observe(conversation, conversation.header.extra ?? {}, true);
+    if (conversation) void this.settings.restoreSavedSettings(address);
   }
   private async loadNavigationConversation(address: Address, fence: number) {
     try {
@@ -922,6 +925,15 @@ export class Workspace {
 
   storesVisualState(hostId: string) {
     return this.hostDirectories(hostId).resolveVisualState();
+  }
+  get metadataStatus() {
+    return this.settings.metadataStatus(this.state.selected);
+  }
+  async retryMetadataSync() {
+    if (this.state.selected) await this.settings.retryMetadataSync(this.state.selected);
+  }
+  async resolveMetadataConflict(keepLocal: boolean) {
+    if (this.state.selected) await this.settings.resolveMetadataConflict(this.state.selected, keepLocal);
   }
   providerNotice(choice: ModelChoice | undefined) {
     return this.settings.providerNotice(choice);

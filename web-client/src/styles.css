@@ -5488,3 +5488,9 @@ details.automation-group {
   color: var(--accent);
   font-size: 13px;
 }
+.composer-notice.wraps {
+  flex-wrap: wrap;
+}
+.composer-notice.wraps > span {
+  flex-basis: 100%;
+}

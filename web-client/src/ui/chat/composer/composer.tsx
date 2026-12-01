@@ -71,6 +71,7 @@ export function Composer({
   );
   const choice = available.find((choice) => choice.id === draft.model && choice.provider === draft.provider);
   const providerNotice = workspace.providerNotice(choice);
+  const metadata = conversation ? workspace.metadataStatus : undefined;
   const contextUsage = workspace.contextWindowUsage;
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -403,6 +404,26 @@ export function Composer({
               </div>
               <SpeedControl choice={choice} />
             </div>
+            {metadata?.conflict ? (
+              <div className="composer-notice neutral wraps">
+                <span>Saved preferences changed on another device. Your local choice has been preserved.</span>
+                <button type="button" onClick={() => run(() => workspace.resolveMetadataConflict(true))}>
+                  Keep local preference
+                </button>
+                <button type="button" onClick={() => run(() => workspace.resolveMetadataConflict(false))}>
+                  Use saved preference
+                </button>
+              </div>
+            ) : (
+              metadata?.error && (
+                <div className="composer-notice wraps">
+                  <span>{metadata.error}</span>
+                  <button type="button" onClick={() => run(() => workspace.retryMetadataSync())}>
+                    Retry settings sync
+                  </button>
+                </div>
+              )
+            )}
             {providerNotice && (
               <p className="provider-notice">
                 <AlertTriangle size={13} aria-hidden="true" />
