@@ -829,7 +829,12 @@ async fn stored_original(store: &UploadStore, digest: &str) -> crate::files::upl
     let body = futures_util::stream::iter([Ok::<_, std::convert::Infallible>(
         axum::body::Bytes::from_static(JPEG),
     )]);
-    store.append(&id, declaration, append, body).await.unwrap()
+    let crate::files::upload::Appended::Stored(stored) =
+        store.append(&id, declaration, append, body).await.unwrap()
+    else {
+        panic!("the whole body stores the original");
+    };
+    stored
 }
 
 #[tokio::test]
