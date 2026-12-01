@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Row } from "../../../workspace/conversation-session";
+import { timelineEvent } from "./timeline-event";
 
 export function timelineLabel(rows: Row[]) {
   const started = Math.min(...rows.map((row) => row.entry.startedAtMs ?? Number.POSITIVE_INFINITY));
@@ -50,7 +51,7 @@ export function Timeline({
           {rows.map((row) => (
             <li
               key={row.entry.item.id}
-              className={`timeline-event ${row.entry.item.type === "commandExecution" && row.entry.item.status === "failed" ? "failed" : ""}`}
+              className={`timeline-event ${timelineEvent(row.entry.item)?.failed ? "failed" : ""}`}
             >
               {renderRow(row)}
             </li>

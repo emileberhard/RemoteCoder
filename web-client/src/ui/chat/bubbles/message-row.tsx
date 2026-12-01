@@ -1,5 +1,4 @@
 import {
-  Check,
   ChevronDown,
   Circle,
   Code2,
@@ -18,7 +17,6 @@ import type { Row } from "../../../workspace/conversation-session";
 import { userMessageCopyText, userMessageText } from "../../../workspace/user-message-text";
 import { useContextMenu } from "../../design-system/context-menu";
 import { downloadFile } from "../../files/download";
-import { basename } from "../../formatting";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { SpeakButton } from "../media";
 import { QuestionCard } from "../questions/question-card";
@@ -26,6 +24,8 @@ import type { CompactionPhase } from "../transcript/compaction";
 import { CompactionDivider } from "../transcript/compaction-divider";
 import { MarkdownBlock } from "../transcript/markdown-block";
 import { PublishedVisual } from "../transcript/published-visual";
+import { timelineEvent } from "../transcript/timeline-event";
+import { TimelineEventRow } from "../transcript/timeline-event-row";
 import { CopyButton } from "./copy-button";
 import { Diff } from "./diff";
 import { ForkReply } from "./fork-reply";
@@ -78,7 +78,6 @@ export const MessageRow = memo(function MessageRow({
     ) : (
       <PublishedVisual visual={visual} address={address} />
     );
-  if (item.type === "hookPrompt") return null;
   if (item.type === "userMessage") {
     const copyText = item.content
       .flatMap((input) => (input.type === "text" ? [userMessageCopyText(userMessageText(input.text))] : []))
@@ -233,105 +232,70 @@ export const MessageRow = memo(function MessageRow({
       </details>
     );
   }
-  if (item.type === "commandExecution")
+  const openAgent = (threadId: string) =>
+    run(() => workspace.openAgentConversation({ ...address, threadId }, address));
+  const event = timelineEvent(item);
+  if (item.type === "hookPrompt" && !event) return null;
+  if (item.type === "commandExecution" && event)
     return (
-      <details className={`tool-row ${item.status === "failed" ? "failed" : ""}`}>
-        <summary>
-          <Terminal size={15} />
-          <code>{item.command}</code>
-          {item.status === "inProgress" ? <span className="working-dot" /> : <Check size={14} />}
-          <ChevronDown size={13} />
-        </summary>
-        <div className="tool-content">
-          <div className="tool-meta">
-            <Folder size={12} />
-            {item.cwd}
-            {item.exitCode != null && <span>Exit {item.exitCode}</span>}
+      <TimelineEventRow row={row} event={event} icon={<Terminal size={15} />} durationMs={item.durationMs}>
+        <div className="tool-meta">
+          <Folder size={12} />
+          {item.cwd}
+          {item.exitCode != null && <span>Exit {item.exitCode}</span>}
+        </div>
+        <pre>{item.aggregatedOutput ?? "Output unavailable"}</pre>
+      </TimelineEventRow>
+    );
+  if (item.type === "fileChange" && event)
+    return (
+      <TimelineEventRow row={row} event={event} icon={<GitBranch size={15} />}>
+        {item.changes.map((change) => (
+          <div key={change.path}>
+            <button
+              type="button"
+              className="file-path"
+              onClick={() => run(() => downloadFile(hostId, change.path, cwd))}
+            >
+              <File size={13} />
+              {change.path}
+            </button>
+            <Diff text={change.diff ?? ""} />
           </div>
-          <pre>{item.aggregatedOutput ?? "Output unavailable"}</pre>
-        </div>
-      </details>
+        ))}
+      </TimelineEventRow>
     );
-  if (item.type === "fileChange")
+  if ((item.type === "mcpToolCall" || item.type === "dynamicToolCall") && event)
     return (
-      <details className="tool-row file-change">
-        <summary>
-          <GitBranch size={15} />
-          <span>
-            {item.changes.length} {item.changes.length === 1 ? "file changed" : "files changed"}
-          </span>
-          <span className="tool-path">{item.changes[0] ? basename(item.changes[0].path) : ""}</span>
-          <ChevronDown size={13} />
-        </summary>
-        <div className="tool-content">
-          {item.changes.map((change) => (
-            <div key={change.path}>
-              <button
-                type="button"
-                className="file-path"
-                onClick={() => run(() => downloadFile(hostId, change.path, cwd))}
-              >
-                <File size={13} />
-                {change.path}
-              </button>
-              <Diff text={change.diff ?? ""} />
-            </div>
-          ))}
-        </div>
-      </details>
-    );
-  if (item.type === "mcpToolCall" || item.type === "dynamicToolCall")
-    return (
-      <details className="tool-row">
-        <summary>
-          <Globe size={15} />
-          <span>
-            {item.type === "mcpToolCall" ? `${item.server} / ` : item.namespace ? `${item.namespace} / ` : ""}
-            {item.tool}
-          </span>
-          <span className="tool-path">{item.status}</span>
-          <ChevronDown size={13} />
-        </summary>
-        <div className="tool-content">
-          <pre>{JSON.stringify(item.arguments, null, 2)}</pre>
-          {item.type === "mcpToolCall" ? (
-            <pre>{item.error?.message ?? JSON.stringify(item.result, null, 2) ?? "Result unavailable"}</pre>
-          ) : (
-            item.contentItems?.map((content, index) =>
-              content.type === "inputText" ? (
-                <pre key={`part:${index}`}>{content.text}</pre>
-              ) : content.type === "inputImage" && content.imageUrl ? (
-                <img
-                  key={`part:${index}`}
-                  className="message-image"
-                  src={content.imageUrl}
-                  alt="Tool result"
-                  loading="lazy"
-                />
-              ) : null,
-            )
-          )}
-        </div>
-      </details>
+      <TimelineEventRow row={row} event={event} icon={<Globe size={15} />} durationMs={item.durationMs}>
+        <pre>{JSON.stringify(item.arguments, null, 2)}</pre>
+        {item.type === "mcpToolCall" ? (
+          <pre>{item.error?.message ?? JSON.stringify(item.result, null, 2) ?? "Result unavailable"}</pre>
+        ) : (
+          item.contentItems?.map((content, index) =>
+            content.type === "inputText" ? (
+              <pre key={`part:${index}`}>{content.text}</pre>
+            ) : content.type === "inputImage" && content.imageUrl ? (
+              <img
+                key={`part:${index}`}
+                className="message-image"
+                src={content.imageUrl}
+                alt="Tool result"
+                loading="lazy"
+              />
+            ) : null,
+          )
+        )}
+      </TimelineEventRow>
     );
   if (item.type === "contextCompaction")
     return <CompactionDivider phase={compaction ?? { kind: "completed" }} address={address} />;
-  if (item.type === "webSearch")
-    return (
-      <details className="tool-row">
-        <summary>
-          <Search size={15} />
-          <span>Search the web</span>
-          <code>{item.query}</code>
-          <ChevronDown size={13} />
-        </summary>
-        <pre>{JSON.stringify(item.action, null, 2)}</pre>
-      </details>
-    );
   if (item.type === "imageGeneration")
     return (
       <div className="agent-row">
-        <p>Image generation · {item.status}</p>
+        <p className={item.status === "failed" ? "failed" : undefined}>
+          {item.status === "failed" ? "Image generation failed" : "Generated image"}
+        </p>
         {item.result.startsWith("data:image/") ? (
           <InlineImage src={item.result} name="Generated image" />
         ) : item.savedPath ? (
@@ -341,30 +305,38 @@ export const MessageRow = memo(function MessageRow({
         )}
       </div>
     );
-  if (item.type === "collabAgentToolCall" || item.type === "subAgentActivity")
+  if (item.type === "collabAgentToolCall" && event && !event.agentThreadId && item.receiverThreadIds.length)
     return (
-      <details className="tool-row">
-        <summary>
-          <GitBranch size={15} />
-          <span>{item.type === "collabAgentToolCall" ? item.tool : item.kind}</span>
-          <ChevronDown size={13} />
-        </summary>
-        <div className="tool-content">
-          {(item.type === "collabAgentToolCall" ? item.receiverThreadIds : [item.agentThreadId]).map(
-            (threadId) => (
-              <button
-                type="button"
-                className="attachment-link"
-                key={threadId}
-                onClick={() => run(() => workspace.openAgentConversation({ ...address, threadId }, address))}
-              >
-                <GitBranch size={15} />
-                {item.type === "subAgentActivity" ? item.agentPath : threadId}
-              </button>
-            ),
-          )}
-        </div>
-      </details>
+      <TimelineEventRow row={row} event={event} icon={<GitBranch size={15} />}>
+        {item.receiverThreadIds.map((threadId) => (
+          <button
+            type="button"
+            className="attachment-link"
+            key={threadId}
+            onClick={() => openAgent(threadId)}
+          >
+            <GitBranch size={15} />
+            {threadId}
+          </button>
+        ))}
+      </TimelineEventRow>
+    );
+  if (event)
+    return (
+      <TimelineEventRow
+        row={row}
+        event={event}
+        icon={
+          item.type === "webSearch" ? (
+            <Search size={15} />
+          ) : item.type === "hookPrompt" || item.type.endsWith("ReviewMode") ? (
+            <MessageCircle size={15} />
+          ) : (
+            <GitBranch size={15} />
+          )
+        }
+        openAgent={openAgent}
+      />
     );
   return (
     <details className="tool-row">

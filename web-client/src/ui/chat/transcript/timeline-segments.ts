@@ -7,7 +7,6 @@ const narrativeTypes = new Set([
   "plan",
   "contextCompaction",
   "imageGeneration",
-  "hookPrompt",
 ]);
 export type Segment =
   | { kind: "row"; row: Row; reply: boolean; visual?: VisualPublication & { earlier: boolean } }
@@ -17,6 +16,7 @@ export function isTimelineEvent(row: Row) {
   const item = row.entry.item;
   if (narrativeTypes.has(item.type)) return false;
   if (item.type === "reasoning") return [...item.summary, ...item.content].some((text) => text.trim());
+  if (item.type === "hookPrompt") return item.fragments.some((fragment) => fragment.text.trim());
   return true;
 }
 export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {

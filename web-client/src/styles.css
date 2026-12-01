@@ -4571,3 +4571,90 @@ details.automation-group {
     min-width: 0;
   }
 }
+.tool-title {
+  flex: none;
+}
+.tool-row summary > .tool-subtitle,
+.tool-row > .tool-subtitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--muted);
+}
+.failure-mark {
+  flex: none;
+  color: var(--danger);
+}
+.tool-row.static,
+.tool-row.agent-link {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  width: 100%;
+  padding: 1px 0;
+  line-height: 1.5;
+  text-align: left;
+}
+.tool-row.static > .tool-title,
+.tool-row.agent-link > .tool-title {
+  color: var(--foreground);
+  white-space: nowrap;
+}
+.tool-row.agent-link {
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--muted);
+  cursor: pointer;
+}
+.tool-row.agent-link > svg:last-child {
+  margin-left: auto;
+  flex: none;
+}
+.timeline-details {
+  margin: 8px 0 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  font-size: 11px;
+}
+.timeline-details > div + div {
+  margin-top: 10px;
+}
+.timeline-details dt {
+  display: none;
+  color: var(--muted);
+}
+.timeline-details.labeled dt {
+  display: block;
+}
+.timeline-details dd {
+  margin: 0;
+  color: var(--foreground);
+  font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 350px;
+  overflow: auto;
+}
+.timeline-subtitle {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+.timeline-meta {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin: 6px 0 0;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.agent-row > p.failed {
+  color: var(--danger);
+}
