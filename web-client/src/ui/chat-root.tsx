@@ -13,6 +13,8 @@ import { browserDiagrams } from "../platform/diagrams";
 import { browserVisuals } from "../platform/visuals";
 import { addressKey } from "../protocol/boundary";
 import { isHostUnavailable } from "../workspace/host-presentation";
+import { acceptsDirectInput } from "../workspace/conversation-header";
+import { SubagentControls } from "./agents/subagent-controls";
 import { ChangesReview } from "./chat/changes/changes-review";
 import { useCommandShortcuts } from "./chat/chat-commands";
 import { ChatHeader } from "./chat/chat-header";
@@ -248,16 +250,20 @@ export function ChatRoot() {
               onScrollToVisual={(itemId) => transcript.current?.scrollToVisual(itemId)}
             />
           )}
-          <Composer
-            ref={composer}
-            conversation={conversation}
-            openVoice={() =>
-              run(async () => {
-                const prepared = await workspace.prepareVoiceConversation();
-                if (workspace.selectedConversation === prepared) setModal({ kind: "voice" });
-              })
-            }
-          />
+          {conversation && !acceptsDirectInput(conversation.header) ? (
+            <SubagentControls conversation={conversation} />
+          ) : (
+            <Composer
+              ref={composer}
+              conversation={conversation}
+              openVoice={() =>
+                run(async () => {
+                  const prepared = await workspace.prepareVoiceConversation();
+                  if (workspace.selectedConversation === prepared) setModal({ kind: "voice" });
+                })
+              }
+            />
+          )}
         </main>
         {inspector && <Inspector conversation={conversation} close={() => setInspector(false)} />}
         {modal?.kind === "settings" && <SettingsDialog initialTab={modal.tab} close={close} />}

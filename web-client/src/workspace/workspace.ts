@@ -53,7 +53,13 @@ import {
   type ConversationDrawerMode,
   ConversationDrawerPreferences,
 } from "./conversation-drawer-preferences";
-import { conversationHeader, isDelegatedAgent } from "./conversation-header";
+import {
+  acceptsDirectInput,
+  agentParentThreadId,
+  type ConversationHeader,
+  conversationHeader,
+  isDelegatedAgent,
+} from "./conversation-header";
 import type { ChangesView } from "./conversation-marks";
 import { isPinned } from "./conversation-marks";
 import {
@@ -716,13 +722,16 @@ export class Workspace {
     this.seedConversationDraft(child);
   }
   async returnToAgentParent() {
-    const navigation = this.state.agentNavigation;
-    if (
-      !navigation ||
-      !this.state.selected ||
-      addressKey(this.state.selected) !== addressKey(navigation.child)
-    )
-      return;
+    const recorded = this.state.agentNavigation;
+    const selected = this.state.selected;
+    const derived = selected && this.agentParent(selected);
+    const navigation =
+      recorded && selected && addressKey(selected) === addressKey(recorded.child)
+        ? recorded
+        : selected && derived
+          ? { parent: derived, child: selected }
+          : undefined;
+    if (!navigation) return;
     const fence = this.supersedePendingNavigation();
     if (
       !(await this.loadNavigationConversation(navigation.parent, fence)) ||
@@ -731,13 +740,68 @@ export class Workspace {
     )
       return;
     if (
-      this.state.agentNavigation !== navigation ||
+      this.state.agentNavigation !== recorded ||
       !this.state.selected ||
       addressKey(this.state.selected) !== addressKey(navigation.child)
     )
       return;
     this.presentConversation(navigation.parent, undefined);
     this.seedConversationDraft(navigation.parent);
+  }
+  agentParent(address: Address): Address | undefined {
+    const header = this.knownHeader(address);
+    const parent = header && agentParentThreadId(header);
+    return parent ? conversationAddress(address, parent) : undefined;
+  }
+  get subagentContext() {
+    const child = this.state.selected;
+    const header = child && this.knownHeader(child);
+    const parent = child && this.agentParent(child);
+    if (!child || !header || !parent) return undefined;
+    const parentHeader = this.knownHeader(parent);
+    return {
+      threadId: child.threadId,
+      title: this.headerTitle(child, header),
+      parent,
+      parentTitle: parentHeader && this.headerTitle(parent, parentHeader),
+      askTarget: this.agentRequestTarget(parent),
+    };
+  }
+  async askAgentParent() {
+    const context = this.subagentContext;
+    if (!context?.askTarget) throw new Error("The parent conversation is unavailable.");
+    const target = context.askTarget;
+    await this.selectConversation(target);
+    if (!this.state.selected || addressKey(this.state.selected) !== addressKey(target)) return;
+    const header = this.knownHeader(target);
+    if (!header || !acceptsDirectInput(header)) return;
+    const key = addressKey(target);
+    const draft = this.drafts.get(key);
+    const request = `Regarding your agent "${context.title}" (conversation ${context.threadId}): `;
+    this.drafts.update({ text: `${draft?.text ? `${draft.text}\n\n` : ""}${request}` }, key);
+  }
+  private agentRequestTarget(parent: Address) {
+    const visited = new Set<string>();
+    for (let next: Address | undefined = parent; next && !visited.has(addressKey(next)); ) {
+      visited.add(addressKey(next));
+      const header = this.knownHeader(next);
+      if (!header) return undefined;
+      if (acceptsDirectInput(header)) return next;
+      next = this.agentParent(next);
+    }
+    return undefined;
+  }
+  private knownHeader(address: Address): ConversationHeader | undefined {
+    return (
+      this.sessions.get(address)?.snapshot.header ??
+      this.hosts.get(address).threads.find((header) => header.id === address.threadId)
+    );
+  }
+  private headerTitle(address: Address, header: ConversationHeader) {
+    return conversationTitle(
+      header,
+      this.conversationMarks(address)?.marks?.threads[address.threadId]?.pinName,
+    );
   }
 
   loadConversation(address: Address) {

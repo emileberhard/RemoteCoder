@@ -477,6 +477,47 @@ button.primary:hover:not(:disabled) {
 .directory-button:hover:not(:disabled) {
   background: var(--glass-selected);
 }
+.agent-identity-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.subagent-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--glass);
+  border: 1px solid var(--glass-stroke);
+  backdrop-filter: blur(20px) saturate(1.6);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  font-size: 13px;
+  font-weight: 500;
+}
+.subagent-model {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-right: auto;
+  color: var(--muted);
+}
+.subagent-model span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.subagent-controls button {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.subagent-controls button.danger {
+  color: var(--danger);
+}
 .directory-path {
   display: flex;
   align-items: center;

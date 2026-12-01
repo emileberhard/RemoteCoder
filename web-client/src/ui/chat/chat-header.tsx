@@ -24,6 +24,7 @@ export function ChatHeader({
 }) {
   const workspace = useWorkspace();
   const cwd = workspace.draft.cwd;
+  const subagent = workspace.subagentContext;
   return (
     <header className="chat-header">
       <div className="header-leading">
@@ -56,20 +57,30 @@ export function ChatHeader({
           )
         )}
       </div>
-      <button
-        type="button"
-        className="directory-button"
-        onClick={() => actions.run("chooseFolder")}
-        disabled={!actions.isEnabled("chooseFolder")}
-      >
-        <span className="directory-path">
-          <strong>
-            {cwd ? directoryTitle(cwd, host && workspace.homePath(host.host.id)) : "Choose Folder"}
-          </strong>
-          <ChevronDown size={14} strokeWidth={2.4} />
-        </span>
-        <small>{host?.host.name ?? "No host configured"}</small>
-      </button>
+      {subagent ? (
+        <div className="directory-button subagent-header">
+          <span className="directory-path">
+            <span className="agent-identity-dot" aria-hidden="true" />
+            <strong>{subagent.title}</strong>
+          </span>
+          <small>{subagent.parentTitle ? `Subagent of ${subagent.parentTitle}` : "Subagent"}</small>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="directory-button"
+          onClick={() => actions.run("chooseFolder")}
+          disabled={!actions.isEnabled("chooseFolder")}
+        >
+          <span className="directory-path">
+            <strong>
+              {cwd ? directoryTitle(cwd, host && workspace.homePath(host.host.id)) : "Choose Folder"}
+            </strong>
+            <ChevronDown size={14} strokeWidth={2.4} />
+          </span>
+          <small>{host?.host.name ?? "No host configured"}</small>
+        </button>
+      )}
       <div className="header-actions">
         <IconButton
           label="Changes"

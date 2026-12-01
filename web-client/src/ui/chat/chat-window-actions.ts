@@ -94,9 +94,9 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
             return chatWindow.statusPills.current?.hasAgents() === true;
           case "returnToParent":
             return (
-              agentNavigation !== undefined &&
               address !== undefined &&
-              addressKey(address) === addressKey(agentNavigation.child)
+              ((agentNavigation !== undefined && addressKey(address) === addressKey(agentNavigation.child)) ||
+                workspace.agentParent(address) !== undefined)
             );
           default: {
             const position = conversationPosition(command);

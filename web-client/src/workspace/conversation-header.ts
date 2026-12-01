@@ -92,6 +92,15 @@ export function isNativeAgent(header: ConversationHeader) {
 export function isDelegatedAgent(header: ConversationHeader) {
   return isNativeAgent(header) || header.agentClassification.kind === "child";
 }
+export function agentParentThreadId(header: ConversationHeader) {
+  if (!isDelegatedAgent(header) || header.agentClassification.kind === "root") return undefined;
+  return header.agentClassification.kind === "child"
+    ? header.agentClassification.relation.parentThreadId
+    : (header.nativeParentThreadId ?? undefined);
+}
+export function acceptsDirectInput(header: ConversationHeader) {
+  return header.canAcceptDirectInput ?? !header.spawnedAsSubAgent;
+}
 export function retainHeaderKnowledge(
   header: ConversationHeader,
   previous: ConversationHeader | undefined,

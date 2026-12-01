@@ -6,7 +6,7 @@ import { Dialog } from "../../design-system/dialog";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { QuestionCard } from "./question-card";
 
-export function PendingQuestionBar({ conversation }: { conversation?: Conversation }) {
+export function usePendingQuestions(conversation?: Conversation) {
   const [sheet, setSheet] = useState<{ key: string; itemId: string }>();
   const questions = conversation?.questions;
   const pending =
@@ -21,6 +21,19 @@ export function PendingQuestionBar({ conversation }: { conversation?: Conversati
     if (card) card.scrollIntoView({ block: "center", behavior: "smooth" });
     else setSheet({ key, itemId: first.itemId });
   };
+  const presented =
+    sheet && conversation && sheet.key === key ? (
+      <PendingQuestionSheet
+        conversation={conversation}
+        itemId={sheet.itemId}
+        close={() => setSheet(undefined)}
+      />
+    ) : null;
+  return { pending, reveal, presented };
+}
+
+export function PendingQuestionBar({ conversation }: { conversation?: Conversation }) {
+  const { pending, reveal, presented } = usePendingQuestions(conversation);
   return (
     <>
       {pending.length > 0 && (
@@ -30,13 +43,7 @@ export function PendingQuestionBar({ conversation }: { conversation?: Conversati
           <ChevronRight size={15} />
         </button>
       )}
-      {sheet && conversation && sheet.key === key && (
-        <PendingQuestionSheet
-          conversation={conversation}
-          itemId={sheet.itemId}
-          close={() => setSheet(undefined)}
-        />
-      )}
+      {presented}
     </>
   );
 }

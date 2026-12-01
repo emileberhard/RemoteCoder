@@ -167,3 +167,38 @@ test("a newer nested open supersedes a parent return at the load-to-commit hando
   expect(workspace.getSnapshot().selected).toEqual(nested);
   expect(workspace.getSnapshot().agentNavigation).toEqual({ parent: child, child: nested });
 });
+
+test("a reopened subagent keeps Back and asks its nearest writable ancestor", async () => {
+  const { workspace, harness } = await setup();
+  const nested = { hostId: "mini", threadId: "nested" };
+  const agent = (id: string, parentThreadId: string) => ({
+    ...header(id),
+    name: `Agent ${id}`,
+    parentThreadId,
+    canAcceptDirectInput: false,
+  });
+  const thread = (id: unknown) => (id === "nested" ? agent("nested", "child") : agent("child", "shared"));
+  harness.handler = (method, params) =>
+    method === "thread/read"
+      ? { thread: thread(params.threadId) }
+      : method === "thread/subscribe" && params.threadId !== "shared"
+        ? {
+            status: "subscribed",
+            subscriptionId: "s",
+            thread: thread(params.threadId),
+            checkpoint: { itemsBackwardsCursor: "tail", liveItems: [] },
+          }
+        : undefined;
+  await workspace.selectConversation(child);
+  expect(workspace.getSnapshot().agentNavigation).toBeUndefined();
+  expect(workspace.subagentContext).toMatchObject({ title: "Agent child", parentTitle: "Conversation" });
+  await workspace.returnToAgentParent();
+  expect(workspace.getSnapshot().selected).toEqual(parent);
+
+  await workspace.selectConversation(nested);
+  expect(workspace.subagentContext).toMatchObject({ title: "Agent nested", parentTitle: "Agent child" });
+  expect(workspace.subagentContext?.askTarget).toEqual(parent);
+  await workspace.askAgentParent();
+  expect(workspace.getSnapshot().selected).toEqual(parent);
+  expect(workspace.draft.text).toBe('Regarding your agent "Agent nested" (conversation nested): ');
+});
