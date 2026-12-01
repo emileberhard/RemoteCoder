@@ -1,4 +1,4 @@
-import { AlertCircle, ArrowDown } from "lucide-react";
+import { AlertCircle, ArrowDown, MessageSquareDashed, TriangleAlert } from "lucide-react";
 import {
   type Ref,
   useCallback,
@@ -17,7 +17,8 @@ import { useRun, useWorkspace } from "../../workspace-context";
 import { MessageRow } from "../bubbles/message-row";
 import { ApprovalCard } from "../questions/approval-card";
 import { Timeline } from "./timeline";
-import { timelineSegments } from "./timeline-segments";
+import { type Segment, timelineSegments } from "./timeline-segments";
+import { type TurnOutcome, turnOutcomes } from "./turn-outcomes";
 import { ViewedMedia } from "./viewed-media";
 
 export type TranscriptHandle = { scrollToVisual(itemId: string): void; revealItem(itemId: string): boolean };
@@ -233,6 +234,13 @@ export function Transcript({
   const hostId = conversation.address.hostId;
   const segments = timelineSegments(conversation.rows, typeof conversation.activeTurnId === "string");
   segmentsRef.current = segments;
+  const outcomes = turnOutcomes(conversation);
+  const lastSegment = new Map(
+    segments.flatMap((segment, index) => {
+      const turnId = segmentTurn(segment);
+      return turnId ? [[turnId, index] as const] : [];
+    }),
+  );
   const questions = conversation.questions;
   const marks = workspace.conversationMarks(conversation.address)?.marks;
   const changeView = marks?.threads[conversation.address.threadId]?.changesView;
@@ -381,27 +389,37 @@ export function Transcript({
               </button>
             </div>
           )}
-          {segments.map((segment) =>
-            segment.kind === "timeline" ? (
-              <div
-                key={segment.rows[0]?.entry.item.id ?? "live"}
-                data-transcript-anchor={segment.rows[0]?.entry.item.id}
-              >
-                <Timeline rows={segment.rows} live={segment.live} renderRow={renderRow} />
-              </div>
-            ) : segment.kind === "media" ? (
-              <div
-                key={`media-${segment.row.entry.item.id}`}
-                data-transcript-anchor={`media-${segment.row.entry.item.id}`}
-              >
-                {segment.media.map((media) => (
-                  <ViewedMedia key={media.path} media={media} hostId={hostId} cwd={conversation.header.cwd} />
-                ))}
-              </div>
-            ) : (
-              renderRow(segment.row, segment.reply, segment.visual)
-            ),
-          )}
+          {segments.flatMap((segment, index) => {
+            const turnId = segmentTurn(segment);
+            const outcome = turnId && lastSegment.get(turnId) === index ? outcomes.get(turnId) : undefined;
+            return [
+              segment.kind === "timeline" ? (
+                <div
+                  key={segment.rows[0]?.entry.item.id ?? "live"}
+                  data-transcript-anchor={segment.rows[0]?.entry.item.id}
+                >
+                  <Timeline rows={segment.rows} live={segment.live} renderRow={renderRow} />
+                </div>
+              ) : segment.kind === "media" ? (
+                <div
+                  key={`media-${segment.row.entry.item.id}`}
+                  data-transcript-anchor={`media-${segment.row.entry.item.id}`}
+                >
+                  {segment.media.map((media) => (
+                    <ViewedMedia
+                      key={media.path}
+                      media={media}
+                      hostId={hostId}
+                      cwd={conversation.header.cwd}
+                    />
+                  ))}
+                </div>
+              ) : (
+                renderRow(segment.row, segment.reply, segment.visual)
+              ),
+              ...(outcome && turnId ? [<TurnOutcomeRow key={`outcome-${turnId}`} outcome={outcome} />] : []),
+            ];
+          })}
           {conversation.requests.map((request) => (
             <ApprovalCard key={request.id} request={request} />
           ))}
@@ -455,5 +473,17 @@ export function Transcript({
         </button>
       )}
     </div>
+  );
+}
+
+const segmentTurn = (segment: Segment) =>
+  segment.kind === "timeline" ? segment.rows.at(-1)?.entry.turnId : segment.row.entry.turnId;
+
+function TurnOutcomeRow({ outcome }: { outcome: TurnOutcome }) {
+  return (
+    <p className={`turn-outcome ${outcome.kind}`}>
+      {outcome.kind === "failed" ? <TriangleAlert size={14} /> : <MessageSquareDashed size={14} />}
+      <span>{outcome.text}</span>
+    </p>
   );
 }

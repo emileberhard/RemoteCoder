@@ -1058,6 +1058,20 @@ button.primary:hover:not(:disabled) {
 .diff .hunk {
   color: var(--muted);
 }
+.turn-outcome {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 10px 4px 18px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.turn-outcome svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
 .compaction {
   display: flex;
   align-items: center;

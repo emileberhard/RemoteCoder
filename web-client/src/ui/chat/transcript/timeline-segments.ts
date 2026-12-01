@@ -13,7 +13,7 @@ export type Segment =
   | { kind: "row"; row: Row; reply: boolean; visual?: VisualPublication & { earlier: boolean } }
   | { kind: "media"; row: Row; media: ToolMedia[] }
   | { kind: "timeline"; rows: Row[]; live: boolean };
-function isTimelineEvent(row: Row) {
+export function isTimelineEvent(row: Row) {
   const item = row.entry.item;
   if (narrativeTypes.has(item.type)) return false;
   if (item.type === "reasoning") return [...item.summary, ...item.content].some((text) => text.trim());

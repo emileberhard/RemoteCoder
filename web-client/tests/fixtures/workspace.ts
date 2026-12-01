@@ -164,6 +164,7 @@ export class Harness implements Rpc {
         checkpoint: { itemsBackwardsCursor: "tail", liveItems: [] },
       };
     if (method === "thread/items/list") return { data: [], nextCursor: null };
+    if (method === "thread/turns/list") return { data: [], nextCursor: null };
     if (method === "daemon/activeTurns") return activity();
     if (method === "conversation/questions/read")
       return {

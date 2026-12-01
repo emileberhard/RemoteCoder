@@ -35,6 +35,13 @@ export type Row = {
   delivery?: "sending" | "admitted" | "uncertain" | "failed";
   error?: string;
 };
+export type TurnStatus = Readonly<{
+  status: "completed" | "failed" | "interrupted";
+  error?: string;
+  observedLive: boolean;
+}>;
+const turnStatusLimit = 512;
+const turnMetadataPages = 20;
 export type RequestCard = { id: string | number; method: string; params: Record<string, unknown> };
 type ConversationState = {
   resumeRequired: boolean;
@@ -47,6 +54,7 @@ type ConversationState = {
   address: Address;
   header: ConversationHeader;
   rows: Row[];
+  turns: ReadonlyMap<string, TurnStatus>;
   status: "loading" | "ready" | "failed";
   error?: string;
   older: string | null;
@@ -82,6 +90,7 @@ export class ConversationSession {
   private pages: HistoryPage[] = [];
   private rebuilding = false;
   private historyRead?: Promise<void>;
+  private turnsOlder: string | null = null;
   private readonly state: ConversationState;
   private nameRevision = 0;
   constructor(
@@ -112,6 +121,7 @@ export class ConversationSession {
       address,
       header,
       rows: [],
+      turns: new Map(),
       status: started ? "ready" : "loading",
       older: null,
       newer: null,
@@ -258,6 +268,7 @@ export class ConversationSession {
         current.historyError = "Stored history is unavailable. The live window is still shown.";
       const checkpointItems = checkpoint ? array(checkpoint.liveItems, 200).map(entry) : [];
       const activityRead = this.hosts.beginActivityRead(host);
+      const tailTurns = this.readTurns(null, controller).catch(() => undefined);
       let [pageCapture, activityValue] = await Promise.all([
         checkpoint && captured && checkpoint.itemsBackwardsCursor == null
           ? Promise.resolve({
@@ -273,6 +284,8 @@ export class ConversationSession {
             ),
         host.rpc.call("daemon/activeTurns", {}, { signal: controller.signal }),
       ]);
+      checked();
+      const turnPage = await tailTurns;
       checked();
       let claudeSnapshot: Record<string, unknown> | undefined;
       if (claude) {
@@ -389,6 +402,11 @@ export class ConversationSession {
       }
       this.rebuilding = false;
       this.trimRows();
+      this.turnsOlder = null;
+      if (turnPage) {
+        this.turnsOlder = turnPage.older;
+        this.mergeTurns(turnPage.turns);
+      }
       const activityCurrent = host.activityRead === activityRead;
       if (activityCurrent) this.actions.applyActivity(host, activityValue);
       if (claudeSnapshot && current.claudeCheckpoint && activityCurrent) {
@@ -468,7 +486,8 @@ export class ConversationSession {
       controller,
       [],
     );
-    if (conversation[direction] !== cursor) return;
+    if (direction === "older") await this.coverTurns(values, controller);
+    if (conversation[direction] !== cursor || conversation.controller !== controller) return;
     const next = optionalString(response.nextCursor);
     if (next === cursor) throw new Error("History cursor did not advance");
     if (!values.length) {
@@ -726,6 +745,67 @@ export class ConversationSession {
       (row.steer && this.actions.receipts().has(row.entry.item.id))
     );
   }
+  private async readTurns(cursor: string | null, controller: AbortController) {
+    const response = object(
+      await this.host.rpc.call(
+        "thread/turns/list",
+        {
+          threadId: this.state.address.threadId,
+          sortDirection: "desc",
+          itemsView: "notLoaded",
+          limit: 100,
+          ...(cursor ? { cursor } : {}),
+        },
+        { signal: controller.signal },
+      ),
+    );
+    controller.signal.throwIfAborted();
+    const older = optionalString(response.nextCursor);
+    if (cursor && older === cursor) throw new Error("Turn history cursor did not advance");
+    const turns = array(response.data, 100).flatMap((value) => {
+      const turn = object(value);
+      const status = terminalTurn(turn);
+      return status ? [[identifier(turn.id), status] as const] : [];
+    });
+    return { turns, older };
+  }
+  private async coverTurns(values: Entry[], controller: AbortController) {
+    const missing = new Set(
+      values.map((value) => value.turnId).filter((turnId) => !this.state.turns.has(turnId)),
+    );
+    for (let page = 0; page < turnMetadataPages && missing.size && this.turnsOlder; page++) {
+      let read: Awaited<ReturnType<typeof this.readTurns>>;
+      try {
+        read = await this.readTurns(this.turnsOlder, controller);
+      } catch {
+        return;
+      }
+      if (this.state.controller !== controller) return;
+      this.turnsOlder = read.older;
+      this.mergeTurns(read.turns);
+      for (const [turnId] of read.turns) missing.delete(turnId);
+    }
+  }
+  private mergeTurns(
+    updates: readonly (readonly [string, Omit<TurnStatus, "observedLive"> & { observedLive?: boolean }])[],
+  ) {
+    if (!updates.length) return;
+    const turns = new Map(this.state.turns);
+    for (const [turnId, update] of updates) {
+      const observedLive = update.observedLive === true || turns.get(turnId)?.observedLive === true;
+      turns.delete(turnId);
+      turns.set(turnId, {
+        status: update.status,
+        ...(update.error === undefined ? {} : { error: update.error }),
+        observedLive,
+      });
+    }
+    for (const turnId of turns.keys()) {
+      if (turns.size <= turnStatusLimit) break;
+      turns.delete(turnId);
+    }
+    this.state.turns = turns;
+  }
   private trimRows(direction: "older" | "newer" = "newer") {
     if (this.rebuilding) return;
     const conversation = this.state;
@@ -953,6 +1033,11 @@ export class ConversationSession {
     } else if (notification.method === "turn/started") {
       this.hosts.beginActivityRead(host);
       conversation.activeTurnId = identifier(object(params.turn).id);
+      if (conversation.turns.get(conversation.activeTurnId)?.status === "interrupted") {
+        const turns = new Map(conversation.turns);
+        turns.delete(conversation.activeTurnId);
+        conversation.turns = turns;
+      }
       this.publish();
     } else if (notification.method === "turn/completed") {
       this.hosts.beginActivityRead(host);
@@ -965,7 +1050,8 @@ export class ConversationSession {
           conversation.header = { ...conversation.header, lastTurnCompletedAt: turn.completedAt };
       }
       this.finishSteers(identifier(turn.id));
-      if (turn.error) conversation.error = string(object(turn.error).message);
+      const status = terminalTurn(turn);
+      if (status) this.mergeTurns([[identifier(turn.id), { ...status, observedLive: true }]]);
       conversation.requests = [];
       void this.refreshQueue();
       void this.refreshQuestions();
@@ -1003,4 +1089,11 @@ export class ConversationSession {
         .call("thread/subscription/close", { subscriptionId: this.state.observation })
         .catch(() => undefined);
   }
+}
+
+function terminalTurn(turn: Record<string, unknown>): Omit<TurnStatus, "observedLive"> | undefined {
+  const status = turn.status;
+  if (status !== "completed" && status !== "failed" && status !== "interrupted") return undefined;
+  const error = turn.error == null ? undefined : optionalString(object(turn.error).message);
+  return error ? { status, error } : { status };
 }

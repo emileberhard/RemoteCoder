@@ -1,0 +1,101 @@
+import { afterEach, expect, test } from "bun:test";
+import { turnOutcomes } from "../src/ui/chat/transcript/turn-outcomes";
+import { cleanupWorkspaces, deferred, setup } from "./fixtures/workspace";
+
+afterEach(cleanupWorkspaces);
+
+const user = (turnId: string, id: string) => ({
+  turnId,
+  isComplete: true,
+  item: { type: "userMessage", id, content: [{ type: "text", text: id, text_elements: [] }] },
+});
+const agent = (turnId: string, id: string) => ({
+  turnId,
+  isComplete: true,
+  item: { type: "agentMessage", id, text: id },
+});
+const outcomes = (workspace: Awaited<ReturnType<typeof setup>>["workspace"]) => {
+  const conversation = workspace.selectedConversation;
+  return conversation ? Object.fromEntries(turnOutcomes(conversation)) : {};
+};
+
+test("history reports failed turns while reply-less history and interruptions stay quiet", async () => {
+  const { workspace, harness } = await setup();
+  harness.handler = (method) =>
+    method === "thread/items/list"
+      ? {
+          data: [
+            user("stopped", "u4"),
+            user("quiet", "u3"),
+            agent("bad", "a2"),
+            user("bad", "u2"),
+            agent("ok", "a1"),
+            user("ok", "u1"),
+          ],
+          nextCursor: null,
+        }
+      : method === "thread/turns/list"
+        ? {
+            data: [
+              { id: "stopped", status: "interrupted", items: [] },
+              { id: "quiet", status: "completed", items: [] },
+              { id: "bad", status: "failed", error: { message: "Context window exceeded" }, items: [] },
+              { id: "ok", status: "completed", items: [] },
+            ],
+            nextCursor: null,
+          }
+        : undefined;
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  expect(outcomes(workspace)).toEqual({ bad: { kind: "failed", text: "Context window exceeded" } });
+});
+
+test("live completions report failures and missing replies, and survive a reload", async () => {
+  const { workspace, harness } = await setup();
+  const items: unknown[] = [];
+  harness.handler = (method) =>
+    method === "thread/items/list" ? { data: [...items].reverse(), nextCursor: null } : undefined;
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  harness.emit("turn/started", { threadId: "shared", turn: { id: "quiet" } });
+  items.push(user("quiet", "u1"));
+  harness.emit("item/completed", { threadId: "shared", ...items[0] });
+  harness.emit("turn/completed", { threadId: "shared", turn: { id: "quiet", status: "completed" } });
+  harness.emit("turn/started", { threadId: "shared", turn: { id: "broke" } });
+  items.push(user("broke", "u2"), agent("broke", "a2"));
+  harness.emit("item/completed", { threadId: "shared", ...items[1] });
+  harness.emit("item/completed", { threadId: "shared", ...items[2] });
+  harness.emit("turn/completed", {
+    threadId: "shared",
+    turn: { id: "broke", status: "failed", error: null },
+  });
+  const expected = {
+    quiet: { kind: "noReply", text: "The agent finished without a reply." },
+    broke: { kind: "failed", text: "The agent stopped with an error." },
+  };
+  expect(outcomes(workspace)).toEqual(expected);
+  expect(workspace.selectedConversation?.error).toBeUndefined();
+  await workspace.loadConversation({ hostId: "mini", threadId: "shared" });
+  expect(outcomes(workspace)).toEqual(expected);
+});
+
+test("a superseded metadata read cannot report an outcome", async () => {
+  const { workspace, harness } = await setup();
+  const late = deferred<unknown>();
+  let reads = 0;
+  harness.handler = (method) =>
+    method === "thread/items/list"
+      ? { data: [user("t", "u1")], nextCursor: null }
+      : method === "thread/turns/list" && ++reads === 1
+        ? late.promise
+        : undefined;
+  const first = workspace.selectConversation({ hostId: "mini", threadId: "shared" }).catch(() => undefined);
+  while (reads === 0) await Bun.sleep(1);
+  const second = workspace.loadConversation({ hostId: "mini", threadId: "shared" });
+  await Bun.sleep(1);
+  late.resolve({
+    data: [{ id: "t", status: "failed", error: { message: "stale" }, items: [] }],
+    nextCursor: null,
+  });
+  await Promise.all([first, second]);
+  expect(workspace.selectedConversation?.turns.size).toBe(0);
+  expect(outcomes(workspace)).toEqual({});
+});
