@@ -10,6 +10,7 @@ import {
 } from "react";
 import { api } from "../gateway";
 import { browserDiagrams } from "../platform/diagrams";
+import { hasDroppedFiles } from "../platform/dropped-files";
 import { browserVisuals } from "../platform/visuals";
 import { addressKey } from "../protocol/boundary";
 import { acceptsDirectInput } from "../workspace/conversation-header";
@@ -207,7 +208,23 @@ export function ChatRoot() {
           openSettings={(tab) => setModal({ kind: "settings", tab })}
           renameChat={chatWindow.renameChat}
         />
-        <main className="main">
+        <main
+          className="main"
+          onDragOver={(event) => {
+            if (!hasDroppedFiles(event.dataTransfer)) return;
+            event.preventDefault();
+            composer.current?.dropTarget(true);
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+              composer.current?.dropTarget(false);
+          }}
+          onDrop={(event) => {
+            if (!hasDroppedFiles(event.dataTransfer)) return;
+            event.preventDefault();
+            composer.current?.drop(event.dataTransfer);
+          }}
+        >
           <ChatHeader host={host} compact={compact} actions={actions} />
           <DeploymentUpdate />
           {snapshot.alert && (

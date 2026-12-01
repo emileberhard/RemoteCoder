@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { type Ref, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { droppedFiles } from "../../../platform/dropped-files";
 import { providerNames, providerTraits } from "../../../protocol/agent-provider";
 import type { Provider } from "../../../protocol/boundary";
 import { draftHasContent } from "../../../workspace/composer-draft-store";
@@ -49,7 +50,12 @@ import { ReasoningGauge } from "./reasoning-gauge";
 import { SpeedControl } from "./speed-control";
 import { TakeOverPanel } from "./take-over-panel";
 
-export type ComposerHandle = Readonly<{ focus(): void; attachFile(): void }>;
+export type ComposerHandle = Readonly<{
+  focus(): void;
+  attachFile(): void;
+  dropTarget(active: boolean): void;
+  drop(transfer: DataTransfer): void;
+}>;
 
 export function Composer({
   ref,
@@ -76,12 +82,21 @@ export function Composer({
   const contextUsage = workspace.contextWindowUsage;
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const [dragging, setDragging] = useState(false);
   useImperativeHandle(
     ref,
-    () => ({ focus: () => textarea.current?.focus(), attachFile: () => fileInput.current?.click() }),
-    [],
+    () => ({
+      focus: () => textarea.current?.focus(),
+      attachFile: () => fileInput.current?.click(),
+      dropTarget: setDragging,
+      drop: (transfer) => {
+        setDragging(false);
+        const files = droppedFiles(transfer);
+        run(async () => attach(await files));
+      },
+    }),
+    [run],
   );
-  const [dragging, setDragging] = useState(false);
   const pendingUploads = workspace.pendingUploads;
   const uploading = pendingUploads.length > 0;
   const attach = (files: FileList | File[]) => {
@@ -294,16 +309,6 @@ export function Composer({
           <div
             role="presentation"
             className={`composer ${dragging ? "dragging" : ""}`}
-            onDragOver={(event) => {
-              event.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(event) => {
-              event.preventDefault();
-              setDragging(false);
-              run(() => attach(event.dataTransfer.files));
-            }}
           >
             {suggestions.length > 0 && (
               <div className="command-suggestions" role="listbox" aria-label="Commands">
