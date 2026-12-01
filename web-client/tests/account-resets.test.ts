@@ -10,12 +10,10 @@ import { MemoryStorage } from "./fixtures/workspace";
 
 const offer = { id: "offer-1", title: "Weekly reset", remaining: 1, expiresAt: null };
 
-function owner(storage: Storage, send: ResetSend, connected: readonly string[] = ["mini", "linux"]) {
+function owner(storage: Storage, send: ResetSend) {
   const settled: string[] = [];
   const redemptions = new ResetRedemptions(
     storage,
-    () => ["mini", "linux"],
-    (hostId) => connected.includes(hostId),
     send,
     () => {},
     (provider) => settled.push(provider),
@@ -23,16 +21,14 @@ function owner(storage: Storage, send: ResetSend, connected: readonly string[] =
   return { redemptions, settled };
 }
 
-test("an unconfirmed redemption fails over with the same key and a later refusal never downgrades it", async () => {
+test("a redemption stays on its gateway: a refusal fails it and an unknown outcome keeps its key", async () => {
   const calls: { hostId: string; body: unknown }[] = [];
   const storage = new MemoryStorage();
   const { redemptions, settled } = owner(storage, async (hostId, _path, body) => {
     calls.push({ hostId, body });
-    if (hostId === "linux") throw new TypeError("Failed to fetch");
     return { status: 409, body: { error: { code: "reset_account_changed" } } };
   });
   await redemptions.use("claude", "acct", "Work", offer, "mini");
-  expect(calls.map((call) => call.hostId)).toEqual(["mini"]);
   expect(redemptions.snapshot.get(redemptionKey("claude", "acct"))).toEqual({
     phase: "failed",
     message: "Account changed. Refresh it before using a reset.",
@@ -40,17 +36,15 @@ test("an unconfirmed redemption fails over with the same key and a later refusal
 
   const second = owner(storage, async (hostId, _path, body) => {
     calls.push({ hostId, body });
-    if (hostId === "mini") return { status: 500, body: {} };
-    return { status: 409, body: { error: { code: "reset_account_changed" } } };
+    throw new TypeError("Failed to fetch");
   });
-  await second.redemptions.use("claude", "acct", "Work", offer, "mini");
-  const keys = calls.slice(1).map((call) => (call.body as { idempotencyKey: string }).idempotencyKey);
-  expect(calls.slice(1).map((call) => call.hostId)).toEqual(["mini", "linux"]);
-  expect(new Set(keys).size).toBe(1);
-  expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
+  await second.redemptions.use("claude", "acct", "Work", offer, "linux");
+  expect(calls.map((call) => call.hostId)).toEqual(["mini", "linux"]);
+  expect(calls[1]?.body).toMatchObject({ idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/) });
   expect(second.redemptions.snapshot.get(redemptionKey("claude", "acct"))).toMatchObject({
     phase: "unconfirmed",
     message: unconfirmedMessage,
+    attempt: { hostId: "linux" },
   });
   expect(second.settled).toEqual(["claude"]);
   expect(settled).toEqual([]);

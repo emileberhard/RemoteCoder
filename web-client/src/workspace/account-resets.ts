@@ -180,8 +180,6 @@ export class ResetRedemptions {
   private value: ReadonlyMap<string, ResetRedemption> = new Map();
   constructor(
     private readonly storage: Storage | undefined,
-    private readonly gateways: (provider: Provider, accountId: string) => readonly string[],
-    private readonly isConnected: (hostId: string) => boolean,
     private readonly send: ResetSend,
     private readonly publish: () => void,
     private readonly settled: (provider: Provider) => void,
@@ -252,69 +250,40 @@ export class ResetRedemptions {
       attempt.provider === "codex"
         ? { resetId: attempt.resetId, idempotencyKey: attempt.key, generation: 1 }
         : { accountId: attempt.accountId, resetId: attempt.resetId, idempotencyKey: attempt.key };
-    const rank = (hostId: string) => (this.isConnected(hostId) ? 2 : 0) + (hostId === attempt.hostId ? 1 : 0);
-    const gateways = [...new Set([...this.gateways(attempt.provider, attempt.accountId), attempt.hostId])]
-      .map((hostId, index) => ({ hostId, index }))
-      .sort((left, right) => rank(right.hostId) - rank(left.hostId) || left.index - right.index)
-      .map(({ hostId }) => hostId);
-    let possiblySubmitted = false;
-    let unavailable: string | undefined;
-    let refusal: string | undefined;
-    let outcome: { outcome: string; reason?: string } | undefined;
-    for (const hostId of gateways) {
-      let result: ResetSendResult;
-      try {
-        result = await this.send(hostId, path, body);
-      } catch {
-        possiblySubmitted = true;
-        continue;
-      }
-      if (result.status >= 200 && result.status < 300) {
-        const value = object(result.body);
-        const reply = { outcome: String(value.outcome), reason: text(value.reason) };
-        if (possiblySubmitted && reply.outcome === "refused") break;
-        outcome = reply;
-        break;
-      }
-      const error =
-        typeof result.body === "object" && result.body
-          ? (result.body as { error?: unknown }).error
-          : undefined;
-      const code = typeof error === "object" && error ? text((error as { code?: unknown }).code) : undefined;
-      const certainty = submissionCertainty(result.status, code);
-      if (certainty === "refused") {
-        if (!possiblySubmitted) refusal = resetRefusalMessage(code);
-        break;
-      }
-      if (certainty === "unconfirmed") possiblySubmitted = true;
-      else unavailable = resetRefusalMessage(code);
+    let result: ResetSendResult;
+    try {
+      result = await this.send(attempt.hostId, path, body);
+    } catch {
+      this.set(id, { phase: "unconfirmed", attempt, message: unconfirmedMessage });
+      this.settled(attempt.provider);
+      return;
     }
-    if (outcome) {
-      const message = outcomeMessages[outcome.outcome] ?? resetRefusalMessage(outcome.reason);
-      if (outcome.outcome === "refused" && retrying)
+    if (result.status >= 200 && result.status < 300) {
+      const value = object(result.body);
+      const outcome = String(value.outcome);
+      const message = outcomeMessages[outcome] ?? resetRefusalMessage(text(value.reason));
+      if (outcome === "refused" && retrying)
         this.set(id, { phase: "retryRefused", attempt, message: message + unknownOutcome });
-      else this.set(id, { phase: outcome.outcome === "refused" ? "failed" : "completed", message });
-      if (outcome.outcome !== "refused") this.settled(attempt.provider);
+      else this.set(id, { phase: outcome === "refused" ? "failed" : "completed", message });
+      if (outcome !== "refused") this.settled(attempt.provider);
       return;
     }
-    if (refusal)
-      return this.set(
-        id,
-        retrying
-          ? { phase: "retryRefused", attempt, message: refusal + unknownOutcome }
-          : { phase: "failed", message: refusal },
-      );
-    if (possiblySubmitted || retrying) {
-      this.set(id, {
-        phase: "unconfirmed",
-        attempt,
-        message: possiblySubmitted
-          ? unconfirmedMessage
-          : (unavailable ?? "No gateway is available. Try again shortly."),
-      });
-      if (possiblySubmitted) this.settled(attempt.provider);
+    const error =
+      typeof result.body === "object" && result.body ? (result.body as { error?: unknown }).error : undefined;
+    const code = typeof error === "object" && error ? text((error as { code?: unknown }).code) : undefined;
+    const certainty = submissionCertainty(result.status, code);
+    if (certainty === "unconfirmed") {
+      this.set(id, { phase: "unconfirmed", attempt, message: unconfirmedMessage });
+      this.settled(attempt.provider);
       return;
     }
-    this.set(id, { phase: "failed", message: unavailable ?? "No gateway is available. Try again shortly." });
+    const message = resetRefusalMessage(code);
+    if (!retrying) return this.set(id, { phase: "failed", message });
+    this.set(
+      id,
+      certainty === "refused"
+        ? { phase: "retryRefused", attempt, message: message + unknownOutcome }
+        : { phase: "unconfirmed", attempt, message },
+    );
   }
 }

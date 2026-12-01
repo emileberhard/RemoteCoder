@@ -212,8 +212,6 @@ export class Workspace {
     this.accountUsageStore = this.hosts.accountUsage;
     this.resets = new ResetRedemptions(
       storage,
-      (provider, accountId) => this.resetGateways(provider, accountId),
-      (hostId) => this.hosts.snapshot.some((host) => host.host.id === hostId && host.status === "connected"),
       sendReset,
       () => this.publish(),
       (provider) => void this.accountUsageStore.refresh(provider).catch(() => undefined),
@@ -1424,7 +1422,7 @@ export class Workspace {
   }
   private alertQuestions(host: HostState, threadId: string, records: readonly QuestionRecord[]) {
     const address = conversationAddress(host.target, threadId);
-    if (this.isOpenConversation(address)) return;
+    if (this.silencesAlert(host, address)) return;
     for (const record of records)
       this.alerts.present(`question:${record.itemId}`, {
         address,
