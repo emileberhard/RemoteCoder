@@ -6,19 +6,17 @@ import { formatDuration, type TimelineEvent } from "./timeline-event";
 export function TimelineEventRow({
   row,
   event,
-  icon,
   durationMs,
   openAgent,
   children,
 }: {
   row: Row;
   event: TimelineEvent;
-  icon: ReactNode;
   durationMs?: number | null;
   openAgent?: (threadId: string) => void;
   children?: ReactNode;
 }) {
-  const mark = event.failed ? <CircleX size={15} className="failure-mark" aria-label="Failed" /> : icon;
+  const mark = event.failed && <CircleX size={13} className="failure-mark" aria-label="Failed" />;
   const heading = (
     <>
       {mark}

@@ -985,7 +985,12 @@ button.primary:hover:not(:disabled) {
   display: none;
 }
 .timeline-event.failed::before {
-  background: var(--danger);
+  display: none;
+}
+.timeline-event .failure-mark {
+  position: absolute;
+  left: -1px;
+  top: 4px;
 }
 .timeline-event > .agent-row {
   margin: 0;
@@ -1023,9 +1028,6 @@ button.primary:hover:not(:disabled) {
   text-overflow: ellipsis;
 }
 .reasoning-row[open] .reasoning-preview {
-  display: none;
-}
-.reasoning-row summary > svg:first-child {
   display: none;
 }
 .reasoning-row > div,

@@ -1,17 +1,4 @@
-import {
-  ChevronDown,
-  Circle,
-  Code2,
-  File,
-  Flag,
-  Folder,
-  GitBranch,
-  Globe,
-  MessageCircle,
-  MessageCircleQuestion,
-  Search,
-  Terminal,
-} from "lucide-react";
+import { ChevronDown, File, Flag, Folder, MessageCircleQuestion, Users } from "lucide-react";
 import { memo, useRef } from "react";
 import type { Address, QuestionRecord, VisualPublication } from "../../../protocol/boundary";
 import type { Row } from "../../../workspace/conversation-session";
@@ -241,7 +228,6 @@ export const MessageRow = memo(function MessageRow({
     return (
       <details className="reasoning-row">
         <summary>
-          <Circle size={13} />
           <span>Thinking</span>
           <span className="reasoning-preview">
             {thoughts[0]?.split("\n")[0]?.replace(/^\*\*(.+?)\*\*$/, "$1")}
@@ -262,7 +248,7 @@ export const MessageRow = memo(function MessageRow({
   if (item.type === "hookPrompt" && !event) return null;
   if (item.type === "commandExecution" && event)
     return (
-      <TimelineEventRow row={row} event={event} icon={<Terminal size={15} />} durationMs={item.durationMs}>
+      <TimelineEventRow row={row} event={event} durationMs={item.durationMs}>
         <div className="tool-meta">
           <Folder size={12} />
           {item.cwd}
@@ -273,7 +259,7 @@ export const MessageRow = memo(function MessageRow({
     );
   if (item.type === "fileChange" && event)
     return (
-      <TimelineEventRow row={row} event={event} icon={<GitBranch size={15} />}>
+      <TimelineEventRow row={row} event={event}>
         {item.changes.map((change) => (
           <div key={change.path}>
             <button
@@ -291,7 +277,7 @@ export const MessageRow = memo(function MessageRow({
     );
   if ((item.type === "mcpToolCall" || item.type === "dynamicToolCall") && event)
     return (
-      <TimelineEventRow row={row} event={event} icon={<Globe size={15} />} durationMs={item.durationMs}>
+      <TimelineEventRow row={row} event={event} durationMs={item.durationMs}>
         <pre>{JSON.stringify(item.arguments, null, 2)}</pre>
         {item.type === "mcpToolCall" ? (
           <pre>{item.error?.message ?? JSON.stringify(item.result, null, 2) ?? "Result unavailable"}</pre>
@@ -331,7 +317,7 @@ export const MessageRow = memo(function MessageRow({
     );
   if (item.type === "collabAgentToolCall" && event && !event.agentThreadId && item.receiverThreadIds.length)
     return (
-      <TimelineEventRow row={row} event={event} icon={<GitBranch size={15} />}>
+      <TimelineEventRow row={row} event={event}>
         {item.receiverThreadIds.map((threadId) => (
           <button
             type="button"
@@ -339,33 +325,16 @@ export const MessageRow = memo(function MessageRow({
             key={threadId}
             onClick={() => openAgent(threadId)}
           >
-            <GitBranch size={15} />
+            <Users size={15} />
             {threadId}
           </button>
         ))}
       </TimelineEventRow>
     );
-  if (event)
-    return (
-      <TimelineEventRow
-        row={row}
-        event={event}
-        icon={
-          item.type === "webSearch" ? (
-            <Search size={15} />
-          ) : item.type === "hookPrompt" || item.type.endsWith("ReviewMode") ? (
-            <MessageCircle size={15} />
-          ) : (
-            <GitBranch size={15} />
-          )
-        }
-        openAgent={openAgent}
-      />
-    );
+  if (event) return <TimelineEventRow row={row} event={event} openAgent={openAgent} />;
   return (
     <details className="tool-row">
       <summary>
-        <Code2 size={15} />
         <span>{item.type === "unknown" ? item.wireType : item.type}</span>
         <ChevronDown size={13} />
       </summary>
