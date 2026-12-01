@@ -124,6 +124,10 @@ export class BrowserDictation {
     }
   }
 
+  get liveStream(): MediaStream | undefined {
+    return this.capture?.stream;
+  }
+
   finish(): Promise<void> {
     const capture = this.capture;
     const current = this.finishing;

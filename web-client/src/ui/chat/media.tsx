@@ -12,6 +12,7 @@ import {
   type VoiceState,
 } from "../../platform";
 import { effectiveVoice, voiceTitle } from "../../platform/voice";
+import { LevelMeter } from "../../platform/level-meter";
 import { addressKey } from "../../protocol/boundary";
 import { defaultTranscriptionModel } from "../../transcription-settings";
 import type { Conversation } from "../../workspace/conversation-session";
@@ -129,11 +130,108 @@ export function DictationControl() {
     workspace.updateDraft({}, owner.current.key);
   };
   const busy = state.status === "starting" || state.status === "transcribing";
+  const [quick, setQuick] = useState<QuickPhase>();
+  const press = useRef<{ timer: ReturnType<typeof setTimeout>; held: boolean; zone: DOMRect } | undefined>(
+    undefined,
+  );
+  const suppressClick = useRef(false);
+  const linger = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(
+    () => () => {
+      clearTimeout(press.current?.timer);
+      clearTimeout(linger.current);
+    },
+    [],
+  );
+  const settle = (phase: "sending" | "unsent" | undefined) => {
+    clearTimeout(linger.current);
+    setQuick(phase);
+    if (phase) linger.current = setTimeout(() => setQuick(undefined), phase === "sending" ? 1500 : 1200);
+  };
+  const releaseQuick = (release: "sends" | "edits") => {
+    const dictation = service.current;
+    const key = owner.current.key;
+    if (!dictation) return settle(undefined);
+    if (!dictation.liveStream) {
+      dictation.cancel();
+      return settle(release === "sends" ? "unsent" : undefined);
+    }
+    if (release === "edits") {
+      settle(undefined);
+      execute((current) => current.finish());
+      return;
+    }
+    setQuick("sending");
+    void dictation
+      .finish()
+      .then(async () => {
+        if (workspace.draftKey !== key) throw new Error("Not sent");
+        await workspace.send();
+        settle("sending");
+      })
+      .catch(() => settle("unsent"))
+      .finally(() => void refresh(dictation).catch((error) => workspace.report(error)));
+  };
+  const stream = state.status === "recording" ? service.current?.liveStream : undefined;
+  const held = quick === "held-sends" || quick === "held-edits";
   return (
     <div className="dictation-control">
+      {quick && (
+        <div className={`quick-dictation-bar ${quick}`} aria-live="polite">
+          <span>{quickHints[quick]}</span>
+          {held && stream && <DictationWaveform stream={stream} />}
+        </div>
+      )}
+      {!quick && stream && <DictationWaveform stream={stream} />}
       <button
         type="button"
-        className={`icon-button ${state.status === "recording" ? "recording" : ""}`}
+        className={`icon-button ${state.status === "recording" ? "recording" : ""} ${held ? "held" : ""}`}
+        onPointerDown={(event) => {
+          if (!hostId || busy || state.status === "recording" || event.button !== 0) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          const rect = event.currentTarget.getBoundingClientRect();
+          const reach = 48;
+          const zone = new DOMRect(rect.x - reach, rect.y - reach, rect.width + reach * 2, rect.height + reach * 2);
+          clearTimeout(press.current?.timer);
+          const current = {
+            held: false,
+            zone,
+            timer: setTimeout(() => {
+              current.held = true;
+              clearTimeout(linger.current);
+              setQuick("held-sends");
+              captureOwner();
+              execute((dictation) => dictation.start());
+            }, 350),
+          };
+          press.current = current;
+        }}
+        onPointerMove={(event) => {
+          const current = press.current;
+          if (!current?.held) return;
+          const inside =
+            event.clientX >= current.zone.left &&
+            event.clientX <= current.zone.right &&
+            event.clientY >= current.zone.top &&
+            event.clientY <= current.zone.bottom;
+          setQuick(inside ? "held-sends" : "held-edits");
+        }}
+        onPointerUp={() => {
+          const current = press.current;
+          press.current = undefined;
+          if (!current) return;
+          clearTimeout(current.timer);
+          if (!current.held) return;
+          suppressClick.current = true;
+          releaseQuick(quick === "held-edits" ? "edits" : "sends");
+        }}
+        onPointerCancel={() => {
+          const current = press.current;
+          press.current = undefined;
+          if (!current) return;
+          clearTimeout(current.timer);
+          if (current.held) releaseQuick("edits");
+        }}
         aria-label={
           state.status === "recording"
             ? "Finish dictation"
@@ -141,9 +239,16 @@ export function DictationControl() {
               ? "Transcribing dictation"
               : "Dictate message"
         }
-        title={state.error ?? (state.status === "recording" ? "Finish dictation" : "Dictate message")}
-        disabled={!hostId || busy}
+        title={
+          state.error ??
+          (state.status === "recording" ? "Finish dictation" : "Dictate message, or hold to dictate and send")
+        }
+        disabled={!hostId || (busy && !quick)}
         onClick={() => {
+          if (suppressClick.current) {
+            suppressClick.current = false;
+            return;
+          }
           if (state.status === "recording") execute((dictation) => dictation.finish());
           else {
             captureOwner();
@@ -215,6 +320,48 @@ export function DictationControl() {
       )}
     </div>
   );
+}
+
+type QuickPhase = "held-sends" | "held-edits" | "sending" | "unsent";
+const quickHints: Record<QuickPhase, string> = {
+  "held-sends": "Release to send",
+  "held-edits": "Release to edit",
+  sending: "Sending…",
+  unsent: "Not sent",
+};
+
+function DictationWaveform({ stream }: { stream: MediaStream }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const element = canvas.current;
+    const context = element?.getContext("2d");
+    if (!element || !context || typeof AudioContext === "undefined") return;
+    const meter = new LevelMeter(stream);
+    const levels = new Array<number>(28).fill(0);
+    let frame = 0;
+    let last = 0;
+    const draw = (time: number) => {
+      frame = requestAnimationFrame(draw);
+      if (time - last < 33) return;
+      last = time;
+      levels.shift();
+      levels.push(meter.level());
+      const { width, height } = element;
+      context.clearRect(0, 0, width, height);
+      context.fillStyle = getComputedStyle(element).color;
+      const step = width / levels.length;
+      levels.forEach((level, index) => {
+        const bar = Math.max(2, level * height);
+        context.fillRect(index * step + 1, (height - bar) / 2, Math.max(1, step - 2), bar);
+      });
+    };
+    frame = requestAnimationFrame(draw);
+    return () => {
+      cancelAnimationFrame(frame);
+      meter.dispose();
+    };
+  }, [stream]);
+  return <canvas ref={canvas} className="dictation-waveform" width={84} height={24} aria-hidden="true" />;
 }
 
 export function VoiceDialog({ conversation, close }: { conversation: Conversation; close(): void }) {
