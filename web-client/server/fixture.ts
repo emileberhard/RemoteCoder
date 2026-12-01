@@ -28,6 +28,7 @@ const emitters = new Map<string, Set<(frame: unknown) => void>>();
 const databases = new Map<string, Map<string, Record<string, unknown>>>();
 const preferences = new Map<string, Map<string, PreferenceEntry>>();
 const marksByHost = new Map<string, ConversationMarks>();
+const metadataByHost = new Map<string, { revision: number; entries: Map<string, Record<string, unknown>> }>();
 const fixturePatch =
   "diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1,2 +1,2 @@\n-const identity = threadId;\n+const identity = { hostId, threadId };\n export { identity };\n";
 const epoch = "fixture-epoch-20261013";
@@ -339,6 +340,19 @@ export class FixtureConnection {
       }
       marksByHost.set(this.hostId, marks);
       return method === "conversation/marks/update" ? { delta: marks } : marks;
+    }
+    if (method === "conversation/metadata/read" || method === "conversation/metadata/update") {
+      const metadata = metadataByHost.get(this.hostId) ?? { revision: 0, entries: new Map() };
+      metadataByHost.set(this.hostId, metadata);
+      if (method === "conversation/metadata/read")
+        return params.knownRevision === String(metadata.revision)
+          ? { unchanged: true, revision: String(metadata.revision) }
+          : { entries: [...metadata.entries.values()], revision: String(metadata.revision) };
+      const selection = params.selection as Record<string, unknown>;
+      metadata.revision += 1;
+      const record = { ...selection, updatedAt: Date.now() / 1000, serverRevision: metadata.revision };
+      metadata.entries.set(String(selection.sessionID), record);
+      return record;
     }
     if (["changes/read", "changes/summary", "changes/turn"].includes(method)) {
       const root = String(params.directory ?? requireThread().cwd);
