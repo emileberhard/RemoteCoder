@@ -1,4 +1,4 @@
-import { Download, Maximize2, MousePointerClick, Wrench, X } from "lucide-react";
+import { Crosshair, Download, Maximize2, Wrench, X } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { webBuild } from "../../../gateway";
 import { browserVisuals, type VisualPointState } from "../../../platform/visuals";
@@ -209,7 +209,7 @@ export function VisualViewer({
               className={point ? "selected" : ""}
               onClick={() => setPoint((value) => !value)}
             >
-              <MousePointerClick size={15} aria-hidden="true" />
+              <Crosshair size={15} aria-hidden="true" />
               Point
             </button>
           )}

@@ -3,9 +3,9 @@ import {
   BellOff,
   CircleCheck,
   Copy,
-  CornerLeftUp,
+  CornerUpLeft,
   Link,
-  Mail,
+  MailDot,
   MailOpen,
   MessageSquareText,
   Pencil,
@@ -95,7 +95,7 @@ export function ConversationRowMenu({
         </MenuItem>
       ) : (
         <MenuItem
-          icon={<Mail size={16} />}
+          icon={<MailDot size={16} />}
           disabled={row.isUnread === null}
           onSelect={() => run(() => workspace.markConversationUnread(address))}
         >
@@ -122,7 +122,7 @@ export function ConversationRowMenu({
         </MenuItem>
       )}
       {row.forkSource && (
-        <MenuItem icon={<CornerLeftUp size={16} />} onSelect={() => row.forkSource && open(row.forkSource)}>
+        <MenuItem icon={<CornerUpLeft size={16} />} onSelect={() => row.forkSource && open(row.forkSource)}>
           Open Parent Chat
         </MenuItem>
       )}

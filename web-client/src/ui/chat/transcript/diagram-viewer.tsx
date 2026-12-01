@@ -1,4 +1,4 @@
-import { Code, Copy, Download, Image, Shrink } from "lucide-react";
+import { CodeXml, Copy, Download, Image, Minimize2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DiagramResult } from "../../../platform/diagrams";
 import { Dialog } from "../../design-system/dialog";
@@ -123,7 +123,7 @@ export function DiagramViewer({
         </div>
         <div className="panel-actions">
           <button type="button" onClick={() => setShowsSource((value) => !value)}>
-            <Code size={15} />
+            <CodeXml size={15} />
             {showsSource ? "Show diagram" : "Show source"}
           </button>
           <button type="button" onClick={() => run(() => navigator.clipboard.writeText(source))}>
@@ -132,7 +132,7 @@ export function DiagramViewer({
           </button>
           {!showsSource && (
             <button type="button" onClick={fit}>
-              <Shrink size={15} />
+              <Minimize2 size={15} />
               Fit diagram
             </button>
           )}

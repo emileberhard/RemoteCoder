@@ -1,4 +1,4 @@
-import { AudioLines, Check, Mic, MicOff, Play, Square, Volume2, X } from "lucide-react";
+import { AudioLines, Check, Mic, MicOff, PhoneOff, Play, Square, Volume2, X } from "lucide-react";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   BrowserDictation,
@@ -662,7 +662,7 @@ export function VoiceCallBar() {
         {voice.state.muted ? <MicOff size={16} /> : <Mic size={16} />}
       </IconButton>
       <IconButton label="End voice" className="voice-end" onClick={() => voice.end()}>
-        <Square size={14} />
+        <PhoneOff size={14} />
       </IconButton>
     </div>
   );
@@ -798,7 +798,7 @@ export function VoicePanel() {
               Play audio
             </button>
             <button type="button" className="primary" onClick={() => voice.end()}>
-              <Square size={16} />
+              <PhoneOff size={16} />
               End voice
             </button>
           </>

@@ -1,4 +1,4 @@
-import { CircleCheck, Clock, RefreshCw, Unplug } from "lucide-react";
+import { CircleCheck, Clock, GlobeOff, RotateCw } from "lucide-react";
 import { useEffect } from "react";
 import type { ClusterMember, ClusterReachability } from "../../workspace/cluster-model";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
@@ -29,7 +29,7 @@ function MemberRow({ member, busy }: { member: ClusterMember; busy: boolean }) {
       <span>
         <strong>{member.name}</strong>
         <small>
-          {member.reachability === "reachable" ? <CircleCheck size={12} /> : <Unplug size={12} />}
+          {member.reachability === "reachable" ? <CircleCheck size={12} /> : <GlobeOff size={12} />}
           {reachability[member.reachability]}
           {member.version && ` · ${member.version}`}
         </small>
@@ -108,7 +108,7 @@ export function ClusterSettings() {
           disabled={cluster.refreshing}
           onClick={() => run(() => workspace.refreshCluster())}
         >
-          <RefreshCw size={15} />
+          <RotateCw size={15} />
           Refresh cluster
         </button>
       </section>
@@ -160,7 +160,7 @@ export function ClusterSettings() {
               disabled={cluster.running.has(pair.membership) || busy}
               onClick={() => run(() => workspace.retryCluster(pair.membership))}
             >
-              <RefreshCw size={15} />
+              <RotateCw size={15} />
               Retry
             </button>
           </section>

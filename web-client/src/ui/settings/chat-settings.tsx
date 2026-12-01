@@ -1,4 +1,4 @@
-import { Check, RefreshCw } from "lucide-react";
+import { Check, RotateCw } from "lucide-react";
 import {
   canonicalModelID,
   clampedEffort,
@@ -50,7 +50,7 @@ function CatalogSource() {
         disabled={host.catalogRefreshing}
         onClick={() => run(() => workspace.refreshModelCatalog())}
       >
-        <RefreshCw size={13} className={host.catalogRefreshing ? "spinning" : undefined} aria-hidden="true" />
+        <RotateCw size={13} className={host.catalogRefreshing ? "spinning" : undefined} aria-hidden="true" />
         Refresh
       </button>
       {(host.catalogError ?? (host.choices.status === "failed" ? host.choices.error : undefined)) && (

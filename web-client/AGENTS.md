@@ -185,6 +185,10 @@ reason; native has no shell-command dialog, files browser or starter cards.
   (popover API), `useAnchoredPopover`, `useContextMenu`/`ContextMenu` (right
   click and touch hold), `IconButton`, `HostPicker` and `ProviderMark`.
 - Check layout at 1440, 402 and 360 CSS px with no horizontal overflow.
+- Icons come from `lucide-react`; SF Symbols are licensed only for Apple platforms.
+  For a surface the native app has, use the Lucide glyph closest to the SF Symbol
+  its native view uses, including its fill: `arrow.clockwise` is `RotateCw`,
+  `arrow.triangle.branch` is `Split`, `plus.forwardslash.minus` is `Diff`.
 
 ## Browser parity
 

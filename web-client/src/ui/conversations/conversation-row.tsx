@@ -4,11 +4,11 @@ import {
   CircleCheck,
   CircleHelp,
   Ellipsis,
-  GitBranch,
   Hand,
   History,
   MessageCircleQuestion,
   Pin,
+  Split,
   Waypoints,
 } from "lucide-react";
 import { providerForThread } from "../../protocol/agent-provider";
@@ -97,7 +97,7 @@ export function ConversationRow({
             <span className="history-path">{row.workingDirectory}</span>
             <span className="history-status">
               {row.isAutomation && <History size={11} aria-label="Automation" />}
-              {row.forkSource && <GitBranch size={11} aria-label="Forked conversation" />}
+              {row.forkSource && <Split size={11} aria-label="Forked conversation" />}
               {row.isPinned && <Pin size={11} className="pin-mark" aria-label="Pinned" />}
               {row.notifications === "muted" && <BellOff size={11} aria-label="Muted" />}
               {row.inferenceProvider && (

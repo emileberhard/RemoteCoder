@@ -1,4 +1,4 @@
-import { Check, Copy, Laptop, Monitor, MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { Check, Copy, Laptop, Monitor, MoreHorizontal, Pencil, RotateCw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../gateway";
 import type { Host } from "../../protocol/boundary";
@@ -61,7 +61,7 @@ export function HostsSettings() {
                       </MenuItem>
                     )}
                     <MenuItem
-                      icon={<RefreshCw size={15} />}
+                      icon={<RotateCw size={15} />}
                       onSelect={() => run(() => workspace.refreshHost(state.host.id))}
                     >
                       Reconnect
@@ -96,7 +96,7 @@ export function HostsSettings() {
           --token-file /absolute/path/to/gateway-token \<br /> --cwd /Users/you/Projects
         </pre>
         <button type="button" className="secondary" onClick={() => run(() => workspace.refreshHosts())}>
-          <RefreshCw size={15} />
+          <RotateCw size={15} />
           Refresh hosts
         </button>
       </section>

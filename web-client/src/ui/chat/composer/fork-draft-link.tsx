@@ -1,4 +1,4 @@
-import { GitBranch } from "lucide-react";
+import { Split } from "lucide-react";
 import type { ExecutionTarget } from "../../../execution-context";
 import type { Draft } from "../../../workspace/composer-draft-store";
 import { useRun, useWorkspace } from "../../workspace-context";
@@ -15,7 +15,7 @@ export function ForkDraftLink({ draft, target }: { draft: Draft; target?: Execut
       title="Open the original conversation"
       onClick={() => run(() => workspace.selectConversation({ ...target, threadId: fork.threadId }))}
     >
-      <GitBranch size={14} />
+      <Split size={14} />
       Fork draft
     </button>
   );

@@ -1,11 +1,11 @@
-import { CircleAlert, CircleCheck, CircleHelp, CircleMinus, Clock, Unplug } from "lucide-react";
+import { CircleAlert, CircleCheck, CircleHelp, CircleMinus, ClockAlert, GlobeOff } from "lucide-react";
 import { type ClusterCoverage, type CoverageState, coverageStatus } from "../../workspace/cluster-coverage";
 
 const icons: Record<CoverageState, typeof CircleCheck> = {
   ok: CircleCheck,
-  unreachable: Unplug,
-  unsupported: Clock,
-  stale: Clock,
+  unreachable: GlobeOff,
+  unsupported: ClockAlert,
+  stale: ClockAlert,
   unknown: CircleHelp,
   refused: CircleMinus,
   unavailable: CircleAlert,

@@ -1,4 +1,4 @@
-import { Ellipsis, RefreshCw } from "lucide-react";
+import { Ellipsis, RotateCw } from "lucide-react";
 import type { Address } from "../../../protocol/boundary";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { type CompactionPhase, compactionTitle } from "./compaction";
@@ -21,7 +21,7 @@ export function CompactionDivider({ phase, address }: { phase: CompactionPhase; 
         {phase.kind === "running" ? (
           <span className="working-dot" />
         ) : phase.kind === "completed" ? (
-          <RefreshCw size={12} />
+          <RotateCw size={12} />
         ) : (
           <Ellipsis size={12} />
         )}
@@ -35,7 +35,7 @@ export function CompactionDivider({ phase, address }: { phase: CompactionPhase; 
           className="text-button"
           onClick={() => run(() => workspace.loadConversation(address))}
         >
-          <RefreshCw size={12} />
+          <RotateCw size={12} />
           Refresh status
         </button>
       )}

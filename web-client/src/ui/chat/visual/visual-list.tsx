@@ -1,4 +1,4 @@
-import { ArrowUpRight, SquareStack } from "lucide-react";
+import { Maximize2, SquareStack } from "lucide-react";
 import type { RefObject } from "react";
 import { publishedVisual } from "../../../protocol/boundary";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
@@ -103,7 +103,7 @@ export function VisualList({ catalog, onSelect }: { catalog: VisualCatalog; onSe
               </span>
             )}
           </span>
-          <ArrowUpRight size={14} className="roster-row-chevron" aria-hidden="true" />
+          <Maximize2 size={14} className="roster-row-chevron" aria-hidden="true" />
         </button>
       ))}
     </>

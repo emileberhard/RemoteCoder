@@ -1,4 +1,4 @@
-import { GitBranch } from "lucide-react";
+import { Split } from "lucide-react";
 import { useState } from "react";
 import type { Address } from "../../../protocol/boundary";
 import { IconButton } from "../../design-system/icon-button";
@@ -32,7 +32,7 @@ export function ForkReply({
         });
       }}
     >
-      <GitBranch size={15} />
+      <Split size={15} />
     </IconButton>
   );
 }

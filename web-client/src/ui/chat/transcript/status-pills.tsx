@@ -1,4 +1,4 @@
-import { Clock, FileText } from "lucide-react";
+import { File, Flag } from "lucide-react";
 import {
   type Ref,
   type RefObject,
@@ -350,7 +350,7 @@ function ChangesPillControl({
             </span>
           ) : (
             <span className="status-pill-files">
-              <FileText size={14} aria-hidden="true" />
+              <File size={14} aria-hidden="true" />
               <span>{content.count.totals.files}</span>
             </span>
           ))}
@@ -362,7 +362,7 @@ function ChangesPillControl({
         <ContextMenu surface={menu.surface}>
           {menu.subject && (
             <>
-              <MenuItem icon={<Clock size={16} />} onSelect={startFromNow}>
+              <MenuItem icon={<Flag size={16} />} onSelect={startFromNow}>
                 Start From Now
               </MenuItem>
               <hr />

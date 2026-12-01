@@ -1,11 +1,4 @@
-import {
-  ChevronDown,
-  ChevronLeft,
-  GitCompareArrows,
-  Menu as MenuLines,
-  PanelLeft,
-  PanelRight,
-} from "lucide-react";
+import { ChevronDown, ChevronLeft, Diff, PanelLeft, PanelRight, TextAlignJustifyStart } from "lucide-react";
 import type { HostState } from "../../workspace/host-services";
 import { NewChatButton } from "../conversations/new-chat-button";
 import { IconButton } from "../design-system/icon-button";
@@ -52,7 +45,7 @@ export function ChatHeader({
               className="glass-button"
               onClick={() => actions.run("toggleSidebar")}
             >
-              <MenuLines size={20} />
+              <TextAlignJustifyStart size={20} />
             </IconButton>
           )
         )}
@@ -87,7 +80,7 @@ export function ChatHeader({
           onClick={() => actions.run("changes")}
           disabled={!actions.isEnabled("changes")}
         >
-          <GitCompareArrows size={19} />
+          <Diff size={19} />
         </IconButton>
         <NewChatButton onStart={() => undefined} />
         {!compact && (

@@ -3,11 +3,12 @@ import {
   Circle,
   Code2,
   File,
+  Flag,
   Folder,
   GitBranch,
-  GitCompareArrows,
   Globe,
   MessageCircle,
+  MessageCircleQuestion,
   Search,
   Terminal,
 } from "lucide-react";
@@ -169,7 +170,7 @@ export const MessageRow = memo(function MessageRow({
         <QuestionCard record={question} ready={questionReady} deliveries={questionDeliveries} />
       ) : (
         <article className="question-unavailable">
-          <MessageCircle size={17} />
+          <MessageCircleQuestion size={17} />
           <span>{item.text || "Agent question"}</span>
           <button type="button" onClick={() => run(() => workspace.refreshQuestions())}>
             Refresh question status
@@ -215,7 +216,7 @@ export const MessageRow = memo(function MessageRow({
                   title="Count changes from here"
                   onClick={() => run(countChangesFromHere)}
                 >
-                  <GitCompareArrows size={15} />
+                  <Flag size={15} />
                 </button>
               )}
             </div>

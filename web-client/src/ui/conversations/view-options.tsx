@@ -5,8 +5,8 @@ import {
   ListFilter,
   ListOrdered,
   type LucideIcon,
+  MailDot,
   MailOpen,
-  MailWarning,
   UnfoldVertical,
 } from "lucide-react";
 import type { ConversationDrawerMode } from "../../workspace/conversation-drawer-preferences";
@@ -62,7 +62,7 @@ export function ViewOptionsButton({ select }: { select(): void }) {
           ))}
         </div>
         <label className="switch-row">
-          <MailWarning size={17} />
+          <MailDot size={17} />
           <span>Unread Only</span>
           <input
             type="checkbox"

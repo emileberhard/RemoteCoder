@@ -26,7 +26,7 @@ export function SpeedControl({ choice }: { choice?: ModelChoice }) {
   };
   const icon = (
     <span className="speed-bolt" aria-hidden="true">
-      <Zap size={17} fill={speed === "standard" ? "none" : "currentColor"} />
+      <Zap size={17} fill="currentColor" />
     </span>
   );
   const className = `speed-control ${speed} ${available ? "" : "unavailable"}`;

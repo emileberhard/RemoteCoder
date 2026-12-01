@@ -1,4 +1,4 @@
-import { ChevronRight, MessageCircle } from "lucide-react";
+import { ChevronRight, MessageCircleQuestion } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { addressKey } from "../../../protocol/boundary";
 import type { Conversation } from "../../../workspace/conversation-session";
@@ -39,7 +39,7 @@ export function PendingQuestionBar({ conversation }: { conversation?: Conversati
     <>
       {pending.length > 0 && (
         <button type="button" className="pending-question-bar" onClick={reveal}>
-          <MessageCircle size={15} />
+          <MessageCircleQuestion size={15} />
           {pending.length === 1 ? "The agent has a question for you" : `${pending.length} questions for you`}
           <ChevronRight size={15} />
         </button>
@@ -93,7 +93,7 @@ function PendingQuestionSheet({
         />
       ) : (
         <div className="question-sheet-unavailable">
-          <MessageCircle size={28} />
+          <MessageCircleQuestion size={28} />
           <h3>Question unavailable</h3>
           <p>Refresh this conversation to check its current status.</p>
         </div>

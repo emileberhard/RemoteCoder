@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
+import { ChevronDown, ChevronUp, CircleX, Search } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { IconButton } from "../../design-system/icon-button";
 
@@ -50,7 +50,7 @@ export function FindBar({
         <ChevronDown size={15} />
       </IconButton>
       <IconButton label="Close Find" onClick={close}>
-        <X size={15} />
+        <CircleX size={15} />
       </IconButton>
     </search>
   );

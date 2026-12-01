@@ -4,7 +4,7 @@ import {
   CircleCheck,
   MoreHorizontal,
   Pencil,
-  RefreshCw,
+  RotateCw,
   ShieldCheck,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -291,7 +291,7 @@ export function AccountsOverview() {
           <AlertTriangle size={16} />
           <span>Some accounts couldn't be updated. {failed.join(" ")}</span>
           <IconButton label="Refresh" onClick={refresh}>
-            <RefreshCw size={14} />
+            <RotateCw size={14} />
           </IconButton>
         </div>
       )}

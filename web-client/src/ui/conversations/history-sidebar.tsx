@@ -3,7 +3,7 @@ import {
   ChevronDown,
   CircleCheck,
   History,
-  MessageSquareText,
+  MessagesSquare,
   Pin,
   Search,
   Settings,
@@ -239,7 +239,7 @@ export function HistorySidebar({
                   </>
                 ) : (
                   <>
-                    <MessageSquareText size={22} />
+                    <MessagesSquare size={22} />
                     <strong>No conversations yet</strong>
                   </>
                 )}
@@ -275,7 +275,7 @@ export function HistorySidebar({
                         key={pin.address.threadId}
                         onClick={() => open(pin.address)}
                       >
-                        <Pin size={13} aria-hidden="true" />
+                        <Pin size={13} fill="currentColor" aria-hidden="true" />
                         {pin.title ?? "Unknown title"}
                       </button>
                     ))}
@@ -390,7 +390,7 @@ function SectionHeader({ section, labelled }: { section: ConversationSidebarSect
   };
   const title = (
     <span className="section-title">
-      {section.kind === "pinned" && <Pin size={14} />}
+      {section.kind === "pinned" && <Pin size={14} fill="currentColor" />}
       {section.kind === "automations" && <History size={14} />}
       {section.kind === "settled" && <CircleCheck size={14} />}
       <span>{section.title}</span>

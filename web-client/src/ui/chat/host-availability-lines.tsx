@@ -1,4 +1,4 @@
-import { Unplug } from "lucide-react";
+import { GlobeOff } from "lucide-react";
 import { hostProblem } from "../../workspace/host-presentation";
 import type { HostState } from "../../workspace/host-services";
 import { useAnchoredPopover } from "../design-system/anchored-popover";
@@ -10,7 +10,7 @@ function HostProblemLine({ host, text, detail }: { host: HostState; text: string
   return (
     <>
       <button ref={trigger} type="button" className="host-problem" popoverTarget={id}>
-        <Unplug size={14} aria-hidden="true" />
+        <GlobeOff size={14} aria-hidden="true" />
         <span>{text}</span>
       </button>
       <div ref={surface} id={id} popover="auto" className="popover-surface host-problem-detail">

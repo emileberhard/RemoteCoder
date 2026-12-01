@@ -2,16 +2,15 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowUp,
-  AudioLines,
   ChevronDown,
-  Clock,
   CornerDownRight,
   Ellipsis,
   ListPlus,
+  Minimize2,
   Pencil,
+  PhoneCall,
   Plus,
   Shield,
-  Shrink,
   Square,
   UsersRound,
   X,
@@ -208,7 +207,7 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
               )}
               {conversation.queue.value.entries.map((entry) => (
                 <div key={entry.id}>
-                  <Clock size={13} />
+                  <ListPlus size={13} />
                   <span>{inputText(entry.input as { type: string; text?: string }[])}</span>
                   {conversation.activeTurnId === null && (
                     <IconButton
@@ -325,7 +324,7 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
                         textarea.current?.focus();
                       }}
                     >
-                      <Shrink size={16} />
+                      <Minimize2 size={16} />
                       <span>
                         <code>{entry.invocation}</code>
                         <small>{entry.summary}</small>
@@ -592,7 +591,7 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
                     (conversation !== undefined && conversation.status !== "ready")
                   }
                 >
-                  <AudioLines size={20} />
+                  <PhoneCall size={20} />
                 </IconButton>
                 <DictationControl />
                 {canQueue ? (

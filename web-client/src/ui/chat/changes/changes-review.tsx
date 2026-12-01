@@ -1,4 +1,4 @@
-import { ChevronRight, Copy, FileText, Link, MessageSquare, MoreHorizontal, Trash2 } from "lucide-react";
+import { ChevronRight, Copy, FileText, Link, MessageSquareText, MoreHorizontal, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { addressKey, object } from "../../../protocol/boundary";
 import {
@@ -331,7 +331,7 @@ export const ChangesReview = memo(function ChangesReview({
                 <>
                   {commentable(lineMenu.subject.file, lineMenu.subject.line) && (
                     <MenuItem
-                      icon={<MessageSquare size={16} />}
+                      icon={<MessageSquareText size={16} />}
                       onSelect={() =>
                         lineMenu.subject && comment(lineMenu.subject.file, lineMenu.subject.line)
                       }
@@ -400,7 +400,7 @@ export const ChangesReview = memo(function ChangesReview({
               })
             }
           >
-            <MessageSquare size={16} />
+            <MessageSquareText size={16} />
             {written.length === 1 ? "Add Comment to Message" : `Add ${written.length} Comments to Message`}
           </button>
         </div>
@@ -557,7 +557,7 @@ const ChangeFileSection = memo(function ChangeFileSection({
               className="change-note-count"
               title={noteCount === 1 ? "1 comment" : `${noteCount} comments`}
             >
-              <MessageSquare size={13} />
+              <MessageSquareText size={13} />
               {noteCount}
             </span>
           )}

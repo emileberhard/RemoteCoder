@@ -1,4 +1,4 @@
-import { Check, ChevronLeft, ChevronRight, Circle, CircleCheck, MessageCircle } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Circle, CircleCheck, MessageCircleQuestion } from "lucide-react";
 import { useState } from "react";
 import { providerNames } from "../../../protocol/agent-provider";
 import type { QuestionRecord } from "../../../protocol/boundary";
@@ -89,7 +89,7 @@ export function QuestionCard({
   return (
     <article className="question-card" data-question-item={record.itemId} aria-busy={busy}>
       <div className="question-card-header">
-        <MessageCircle size={17} />
+        <MessageCircleQuestion size={17} />
         <span>
           {provider ? providerNames[provider] : "The agent"} {ready && pending.length ? "is asking" : "asked"}
         </span>

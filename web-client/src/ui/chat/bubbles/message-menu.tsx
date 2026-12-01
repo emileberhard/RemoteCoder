@@ -1,4 +1,4 @@
-import { Copy, FileText, GitBranch, GitCompareArrows, Share, SquarePen, Trash2 } from "lucide-react";
+import { Copy, FileText, Flag, Share, Split, SquarePen, Trash2 } from "lucide-react";
 import type { RefObject } from "react";
 import { ContextMenu } from "../../design-system/context-menu";
 import { MenuItem } from "../../design-system/menu";
@@ -73,7 +73,7 @@ export function MessageMenu({
           )}
           {actions.forkFromHere && (
             <MenuItem
-              icon={<GitBranch size={16} />}
+              icon={<Split size={16} />}
               onSelect={() => run(actions.forkFromHere ?? (() => undefined))}
             >
               Fork from Here
@@ -81,7 +81,7 @@ export function MessageMenu({
           )}
           {actions.countChanges && (
             <MenuItem
-              icon={<GitCompareArrows size={16} />}
+              icon={<Flag size={16} />}
               onSelect={() => run(actions.countChanges ?? (() => undefined))}
             >
               Count Changes from Here
