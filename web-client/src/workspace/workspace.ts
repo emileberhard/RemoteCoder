@@ -43,7 +43,6 @@ import { geminiUsage } from "./antigravity-status";
 import { AttachmentUploads, bridgeUploads, type UploadTransport } from "./attachment-uploads";
 import { hostCoverage } from "./cluster-coverage";
 import { type ClusterHost, ClusterModel, type ClusterSnapshot } from "./cluster-model";
-import { modelImpaired } from "./provider-health";
 import {
   blank,
   ComposerDraftStore,
