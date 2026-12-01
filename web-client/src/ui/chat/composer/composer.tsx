@@ -9,11 +9,12 @@ import {
   ListPlus,
   Pencil,
   Plus,
+  Shrink,
   Square,
   X,
 } from "lucide-react";
 import { type Ref, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { providerNames } from "../../../protocol/agent-provider";
+import { providerNames, providerTraits } from "../../../protocol/agent-provider";
 import type { Provider } from "../../../protocol/boundary";
 import { draftHasContent } from "../../../workspace/composer-draft-store";
 import {
@@ -25,6 +26,11 @@ import {
   retainedPastes,
 } from "../../../workspace/composer-pastes";
 import { dispatchBlockLabel } from "../../../workspace/conversation-activity";
+import {
+  compactionBlocksSending,
+  parseSlashCommand,
+  slashCommandSuggestions,
+} from "../../../workspace/conversation-compaction";
 import type { Conversation } from "../../../workspace/conversation-session";
 import { restorableComposerRuns, sentPrompts } from "../../../workspace/sent-prompt-recall";
 import { ActivityIndicator } from "../../conversations/conversation-row";
@@ -85,23 +91,32 @@ export function Composer({
   const block = workspace.dispatchBlock;
   const externalActivity = workspace.selectedExternalActivity;
   const takeOverFailure = workspace.takeOverState?.failure;
+  const compaction = workspace.compaction;
+  const compacting = compactionBlocksSending(compaction);
+  const command = parseSlashCommand(draft.text);
+  const commandProvider = provider ?? draft.provider;
+  const suggestions = providerTraits(commandProvider).compactsOnRequest
+    ? slashCommandSuggestions(draft.text)
+    : [];
   const sendDisabledReason = uploading
     ? "Wait for files to finish uploading"
-    : block
-      ? dispatchBlockLabel[block]
-      : workspace.isSubmitting
-        ? "Waiting for the current submission"
-        : !choice
-          ? "Choose an available model"
-          : !draftHasContent(draft)
-            ? "Write a message or attach a file"
-            : draft.uncertain
-              ? "Resolve uncertain delivery before sending again"
-              : conversation?.activeTurnId &&
-                  conversation.header.provider === "antigravity" &&
-                  !workspace.selectedHost?.antigravity?.steersRunningTurns
-                ? "This host's Gemini cannot take a message while it works"
-                : undefined;
+    : compacting
+      ? "Wait for compaction to finish or refresh its status"
+      : block
+        ? dispatchBlockLabel[block]
+        : workspace.isSubmitting
+          ? "Waiting for the current submission"
+          : !choice
+            ? "Choose an available model"
+            : !draftHasContent(draft)
+              ? "Write a message or attach a file"
+              : draft.uncertain
+                ? "Resolve uncertain delivery before sending again"
+                : conversation?.activeTurnId &&
+                    conversation.header.provider === "antigravity" &&
+                    !workspace.selectedHost?.antigravity?.steersRunningTurns
+                  ? "This host's Gemini cannot take a message while it works"
+                  : undefined;
   const hasContent = draftHasContent(draft);
   const working = typeof conversation?.activeTurnId === "string";
   const stopState = conversation ? workspace.stopState(conversation) : "hidden";
@@ -229,6 +244,29 @@ export function Composer({
             </button>
           </div>
         )}
+        {compaction && compaction.phase.kind !== "completed" && (
+          <div className={`composer-notice ${compacting ? "neutral" : ""}`}>
+            <span>
+              {compaction.phase.kind === "requesting" || compaction.phase.kind === "running"
+                ? "Compacting context…"
+                : compaction.phase.kind === "unconfirmed"
+                  ? "Compaction status is unconfirmed. Refresh it before sending."
+                  : compaction.phase.kind === "interrupted"
+                    ? "Compaction was stopped."
+                    : compaction.phase.message}
+            </span>
+            {compaction.phase.kind === "unconfirmed" && (
+              <button type="button" onClick={() => run(() => workspace.refreshCompactionStatus())}>
+                Refresh
+              </button>
+            )}
+            {!compacting && (
+              <IconButton label="Dismiss" onClick={() => workspace.dismissCompaction()}>
+                <X size={14} />
+              </IconButton>
+            )}
+          </div>
+        )}
         {takeOverFailure && (
           <div className="composer-notice">
             <span>{takeOverFailure}</span>
@@ -263,6 +301,31 @@ export function Composer({
               run(() => attach(event.dataTransfer.files));
             }}
           >
+            {suggestions.length > 0 && (
+              <div className="command-suggestions" role="listbox" aria-label="Commands">
+                {suggestions.map((entry) => (
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={draft.text.trim().toLowerCase() === entry.invocation}
+                    key={entry.command}
+                    onClick={() => {
+                      editText(entry.invocation);
+                      textarea.current?.focus();
+                    }}
+                  >
+                    <Shrink size={16} />
+                    <span>
+                      <code>{entry.invocation}</code>
+                      <small>{entry.summary}</small>
+                    </span>
+                  </button>
+                ))}
+                {command.kind !== "message" && workspace.compactionUnavailableReason && (
+                  <p>{workspace.compactionUnavailableReason}</p>
+                )}
+              </div>
+            )}
             {block && (
               <div className="dispatch-block-strip">
                 {externalActivity && <ActivityIndicator state={externalActivity} labeled />}

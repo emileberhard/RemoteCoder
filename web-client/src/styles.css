@@ -5416,3 +5416,45 @@ details.automation-group {
 .primary.destructive {
   background: var(--danger);
 }
+.composer-notice.neutral {
+  color: var(--muted);
+}
+.composer-notice > button {
+  font-size: 11px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 4px 7px;
+  white-space: nowrap;
+}
+.command-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 3px 8px;
+  padding: 8px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.command-suggestions > button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  text-align: left;
+  color: var(--muted);
+}
+.command-suggestions code {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.command-suggestions small {
+  display: block;
+  font-size: 10px;
+}
+.command-suggestions > p {
+  margin: 2px 0 0;
+  font-size: 10px;
+  color: var(--muted);
+}

@@ -38,6 +38,13 @@ import {
   restorablePastes,
 } from "./composer-pastes";
 import { dispatchBlock, dispatchBlockMessage } from "./conversation-activity";
+import {
+  ConversationCompactions,
+  compactionBlocksSending,
+  parseSlashCommand,
+  type SlashCommandInput,
+  slashCommandError,
+} from "./conversation-compaction";
 import { conversationHeader } from "./conversation-header";
 import type { Conversation, Row } from "./conversation-session";
 import type { ConversationSessions } from "./conversation-sessions";
@@ -64,6 +71,7 @@ export class TurnDispatcher {
   private readonly preparations = new Map<string, Promise<Conversation>>();
   private readonly receipts = new Map<string, SubmissionReceipt>();
   private readonly stops = new TurnStops();
+  private readonly compactions = new ConversationCompactions();
   private readonly takeOvers = new Map<string, { pending: boolean; failure?: string }>();
   private readonly stopped = new Map<
     string,
@@ -395,9 +403,11 @@ export class TurnDispatcher {
   async send(mode: "send" | "queue" = "send", override?: string) {
     const key = this.current().draftKey;
     if (this.admissions.has(key)) throw new Error("This draft is already being submitted");
+    const command = override ? { kind: "message" as const } : parseSlashCommand(this.current().draft.text);
     this.admissions.add(key);
     this.publish();
     try {
+      if (command.kind !== "message") return await this.compact(command);
       return await this.dispatchSend(mode, override);
     } finally {
       this.admissions.delete(key);
@@ -458,6 +468,8 @@ export class TurnDispatcher {
     if (conversation && (conversation.status !== "ready" || conversation.controller !== readyController))
       throw new Error("The conversation refreshed while sending. Wait for it to finish and try again.");
     if (conversation?.submitting) throw new Error("A submission is still waiting for acknowledgment");
+    if (conversation && compactionBlocksSending(this.compactions.get(addressKey(conversation.address))))
+      throw new Error("Wait for compaction to finish or refresh its status");
     const clientId = crypto.randomUUID();
     let destinationRevision = draft.revision;
     if (!conversation) {
@@ -650,6 +662,97 @@ export class TurnDispatcher {
       this.publish();
       if (steerFallback) await this.fallBackToTurn(host, current, steerFallback, mode, override);
     }
+  }
+  compaction(address: Address | undefined) {
+    return address ? this.compactions.get(addressKey(address)) : undefined;
+  }
+  observe(address: Address, method: string, params: Record<string, unknown>) {
+    this.compactions.observe(addressKey(address), method, params);
+  }
+  dismissCompaction(address: Address) {
+    this.compactions.dismiss(addressKey(address));
+    this.publish();
+  }
+  compactionUnavailableReason(): string | undefined {
+    const { conversation, draft } = this.current();
+    if (!conversation) return "Open an existing conversation to compact its context.";
+    if (!providerTraits(conversation.header.provider).compactsOnRequest)
+      return `Compaction isn't available in ${providerNames[conversation.header.provider]} chats.`;
+    if (conversation.status !== "ready") return "Wait for the conversation to finish loading.";
+    if (compactionBlocksSending(this.compactions.get(addressKey(conversation.address))))
+      return "Wait for compaction to finish or refresh its status.";
+    if (draft.attachments.length || draft.pastes?.length) return "Remove attachments before compacting.";
+    if (conversation.activeTurnId !== null || conversation.submitting)
+      return "Compaction is available when this conversation is confirmed idle.";
+    return undefined;
+  }
+  private async compact(command: SlashCommandInput) {
+    const error = slashCommandError(command);
+    if (error) throw new Error(error);
+    const reason = this.compactionUnavailableReason();
+    if (reason) throw new Error(reason);
+    const { host, conversation, draft, draftKey } = this.current();
+    if (!host || !conversation) throw new Error("Open an existing conversation to compact its context.");
+    const key = addressKey(conversation.address);
+    const session = this.sessions.get(conversation.address);
+    if (!session) throw new Error("The conversation owner is unavailable");
+    await this.validateExecution(host);
+    await this.verifyDispatchAllowed(host, conversation.address);
+    if (conversation.activeTurnId !== null)
+      throw new Error("Compaction is available when this conversation is confirmed idle.");
+    const requestId = this.compactions.begin(key);
+    if (!requestId) throw new Error("Wait for compaction to finish or refresh its status.");
+    this.publish();
+    let prepared = false;
+    try {
+      if (conversation.resumeRequired) {
+        await host.rpc.call(
+          "thread/resume",
+          { threadId: conversation.address.threadId, excludeTurns: true },
+          { timeout: 150000 },
+        );
+        session.markResumed();
+      }
+      prepared = true;
+      await host.rpc.call(
+        "thread/compact/start",
+        { threadId: conversation.address.threadId },
+        { timeout: 150000 },
+      );
+      if (this.drafts.snapshot.get(draftKey)?.revision === draft.revision) {
+        this.drafts.update({ text: "" }, draftKey);
+        this.drafts.persist();
+      }
+    } catch (error) {
+      const kind =
+        error instanceof RpcError && typeof error.data === "object" && error.data !== null
+          ? (error.data as Record<string, unknown>).kind
+          : undefined;
+      const uncertain = prepared && (kind === "compactionDeliveryUncertain" || !(error instanceof RpcError));
+      this.compactions.requestFailed(key, requestId, failure(error), uncertain);
+      throw error;
+    } finally {
+      this.publish();
+    }
+  }
+  async refreshCompactionStatus() {
+    const { host, conversation } = this.current();
+    if (!host || !conversation) return;
+    const key = addressKey(conversation.address);
+    const current = this.compactions.get(key);
+    if (!current?.requestId || !compactionBlocksSending(current)) return;
+    const session = this.sessions.get(conversation.address);
+    if (!session || !(await session.load())) return;
+    const activity = await this.readActivity(host);
+    const latest = this.sessions.get(conversation.address)?.snapshot;
+    if (
+      this.compactions.get(key)?.requestId !== current.requestId ||
+      latest?.activeTurnId !== null ||
+      dispatchBlock(activity, conversation.address.threadId, false)
+    )
+      return;
+    this.compactions.idleConfirmed(key, current.requestId);
+    this.publish();
   }
   private async readActivity(host: HostState) {
     const read = this.hosts.beginActivityRead(host);

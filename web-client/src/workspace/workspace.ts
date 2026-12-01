@@ -958,6 +958,18 @@ export class Workspace {
       ? externalActivityState(this.sidebar.activityValue(host), conversation.address.threadId)
       : undefined;
   }
+  get compaction() {
+    return this.dispatcher.compaction(this.state.selected);
+  }
+  get compactionUnavailableReason() {
+    return this.dispatcher.compactionUnavailableReason();
+  }
+  refreshCompactionStatus() {
+    return this.dispatcher.refreshCompactionStatus();
+  }
+  dismissCompaction() {
+    if (this.state.selected) this.dispatcher.dismissCompaction(this.state.selected);
+  }
   get takeOverState() {
     return this.dispatcher.takeOverState(this.state.selected);
   }
@@ -1718,6 +1730,8 @@ export class Workspace {
         this.preferences.receive(preferenceDocument(params));
         return;
       }
+      if (typeof params.threadId === "string")
+        this.dispatcher.observe(conversationAddress(target, params.threadId), notification.method, params);
       this.sessions.ingest(target, notification);
     } catch (error) {
       this.report(error);
