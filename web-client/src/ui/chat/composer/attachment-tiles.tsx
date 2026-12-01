@@ -1,5 +1,5 @@
 import { AlignLeft, File, RotateCw, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { PendingUpload } from "../../../workspace/attachment-uploads";
 import type { Attachment } from "../../../workspace/composer-draft-store";
 import { type DraftPaste, pasteToken } from "../../../workspace/composer-pastes";
@@ -23,7 +23,9 @@ export function AttachmentTiles({
   pending,
   hostId,
   cwd,
+  recordings,
 }: {
+  recordings: ReactNode;
   pastes: readonly DraftPaste[];
   attachments: readonly Attachment[];
   pending: readonly PendingUpload[];
@@ -32,9 +34,9 @@ export function AttachmentTiles({
 }) {
   const workspace = useWorkspace();
   const [editing, setEditing] = useState<DraftPaste>();
-  if (!attachments.length && !pending.length && !pastes.length) return null;
   return (
     <div className="attachments">
+      {recordings}
       {pastes.map((paste) => (
         <div className="attachment-tile paste-tile" key={paste.id}>
           <button

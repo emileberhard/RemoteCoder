@@ -26,6 +26,8 @@ type Capture = {
   result: Promise<Blob>;
   settings: TranscriptionSettings;
   limit: ReturnType<typeof setTimeout>;
+  startedAt: number;
+  interrupted: boolean;
 };
 
 export class BrowserDictation {
@@ -108,7 +110,12 @@ export class BrowserDictation {
       });
       void result.catch(() => undefined);
       const limit = setTimeout(stopAtLimit, maximumRecordingMilliseconds);
-      this.capture = { recorder, stream, result, settings, limit };
+      const capture: Capture = { recorder, stream, result, settings, limit, startedAt: Date.now(), interrupted: false };
+      this.capture = capture;
+      for (const track of stream.getAudioTracks())
+        track.addEventListener("ended", () => {
+          if (this.capture === capture) void this.interrupt().catch(() => undefined);
+        });
       recorder.start(1000);
       this.publish({ status: "recording" });
     } catch (error) {
@@ -126,6 +133,11 @@ export class BrowserDictation {
 
   get liveStream(): MediaStream | undefined {
     return this.capture?.stream;
+  }
+
+  interrupt(): Promise<void> {
+    if (this.capture) this.capture.interrupted = true;
+    return this.finish();
   }
 
   finish(): Promise<void> {
@@ -156,6 +168,8 @@ export class BrowserDictation {
         id: crypto.randomUUID(),
         hostId: this.hostId,
         createdAt: Date.now(),
+        durationMs: Date.now() - capture.startedAt,
+        ...(capture.interrupted ? { interrupted: true } : {}),
         blob,
       };
       this.unsaved = recording;

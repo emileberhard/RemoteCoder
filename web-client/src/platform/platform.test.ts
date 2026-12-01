@@ -24,14 +24,18 @@ async function settle() {
 
 function mediaStream() {
   let stops = 0;
+  const ended: (() => void)[] = [];
   const track = {
     enabled: true,
     stop: () => {
       stops += 1;
     },
+    addEventListener: (type: string, listener: () => void) => {
+      if (type === "ended") ended.push(listener);
+    },
   };
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] } as unknown as MediaStream;
-  return { stream, stops: () => stops };
+  return { stream, stops: () => stops, end: () => ended.forEach((listener) => listener()) };
 }
 
 function voiceHarness(capture: () => Promise<MediaStream>, request: FeatureTransport["request"]) {
@@ -247,6 +251,25 @@ describe("browser speech service ownership", () => {
     expect(texts).toEqual(["Recovered dictation"]);
     expect(await service.recoveries()).toEqual([]);
     expect(media.stops()).toBe(1);
+    service.dispose();
+  });
+
+  test("a recording whose microphone ends is saved as interrupted with its length", async () => {
+    const store = new MemoryRecordings();
+    const media = mediaStream();
+    const service = new BrowserDictation("host-1", () => undefined, () => undefined, scribe, {
+      store,
+      capture: async () => media.stream,
+      recorder,
+      fetch: async () => new Response(JSON.stringify({ error: { message: "Provider unavailable" } }), { status: 502 }),
+    });
+    await service.start();
+    media.end();
+    await settle();
+    await service.finish().catch(() => undefined);
+    const [saved] = await service.recoveries();
+    expect(saved?.interrupted).toBe(true);
+    expect(saved?.durationMs).toBeGreaterThanOrEqual(0);
     service.dispose();
   });
 

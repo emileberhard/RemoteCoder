@@ -41,15 +41,15 @@ import { IconButton } from "../../design-system/icon-button";
 import { Menu, MenuItem } from "../../design-system/menu";
 import { effortLabel, inputText } from "../../formatting";
 import { useRun, useWorkspace } from "../../workspace-context";
-import { DictationControl } from "../media";
+import { DictationControl, DictationProvider, RecordingTiles } from "../media";
 import { PendingQuestionBar } from "../questions/pending-question-bar";
 import { VisualPinChips } from "../visual/visual-viewer";
 import { AttachmentTiles } from "./attachment-tiles";
 import { ContextWindowGauge } from "./context-window-gauge";
 import { ForkDraftLink } from "./fork-draft-link";
+import { ObservationErrorControl } from "./observation-error";
 import { ReasoningGauge } from "./reasoning-gauge";
 import { SpeedControl } from "./speed-control";
-import { ObservationErrorControl } from "./observation-error";
 import { TakeOverPanel } from "./take-over-panel";
 
 export type ComposerHandle = Readonly<{
@@ -100,7 +100,7 @@ export function Composer({
         run(async () => attach(await files));
       },
     }),
-    [run],
+    [run, attach],
   );
   const pendingUploads = workspace.pendingUploads;
   const uploading = pendingUploads.length > 0;
@@ -201,418 +201,424 @@ export function Composer({
     restoreContent(content);
   };
   return (
-    <div className="composer-dock">
-      <div className="composer-width">
-        {conversation?.queue.status === "ready" && conversation.queue.value.entries.length > 0 && (
-          <div className="queued-messages">
-            {conversation.queue.value.hold && (
-              <p className="queue-hold">Paused: {conversation.queue.value.hold}</p>
-            )}
-            {conversation.queue.value.entries.map((entry) => (
-              <div key={entry.id}>
-                <Clock size={13} />
-                <span>{inputText(entry.input as { type: string; text?: string }[])}</span>
-                {conversation.activeTurnId === null && (
+    <DictationProvider>
+      <div className="composer-dock">
+        <div className="composer-width">
+          {conversation?.queue.status === "ready" && conversation.queue.value.entries.length > 0 && (
+            <div className="queued-messages">
+              {conversation.queue.value.hold && (
+                <p className="queue-hold">Paused: {conversation.queue.value.hold}</p>
+              )}
+              {conversation.queue.value.entries.map((entry) => (
+                <div key={entry.id}>
+                  <Clock size={13} />
+                  <span>{inputText(entry.input as { type: string; text?: string }[])}</span>
+                  {conversation.activeTurnId === null && (
+                    <IconButton
+                      label="Send Now"
+                      disabled={workspace.isSubmitting}
+                      onClick={() => run(() => workspace.startQueued(entry.id))}
+                    >
+                      <ArrowUp size={14} />
+                    </IconButton>
+                  )}
+                  {restorableComposerRuns(entry.input) !== undefined && (
+                    <IconButton label="Edit" onClick={() => run(() => workspace.editQueued(entry))}>
+                      <Pencil size={13} />
+                    </IconButton>
+                  )}
                   <IconButton
-                    label="Send Now"
-                    disabled={workspace.isSubmitting}
-                    onClick={() => run(() => workspace.startQueued(entry.id))}
+                    label="Remove from Queue"
+                    onClick={() => run(() => workspace.deleteQueued(entry.id))}
                   >
-                    <ArrowUp size={14} />
+                    <X size={14} />
                   </IconButton>
-                )}
-                {restorableComposerRuns(entry.input) !== undefined && (
-                  <IconButton label="Edit" onClick={() => run(() => workspace.editQueued(entry))}>
-                    <Pencil size={13} />
-                  </IconButton>
-                )}
-                <IconButton
-                  label="Remove from Queue"
-                  onClick={() => run(() => workspace.deleteQueued(entry.id))}
-                >
-                  <X size={14} />
-                </IconButton>
-              </div>
-            ))}
-          </div>
-        )}
-        <PendingQuestionBar conversation={conversation} />
-        <ForkDraftLink draft={draft} target={workspace.selectedHost?.target} />
-        <VisualPinChips />
-        {stopFailure && (
-          <div className="composer-notice">
-            <span>{stopFailure}</span>
-            <IconButton label="Dismiss" onClick={() => workspace.dismissStopFailure()}>
-              <X size={14} />
-            </IconButton>
-          </div>
-        )}
-        {draft.uncertain && (
-          <div className="uncertain-draft">
-            <AlertCircle size={16} />
-            <span>Delivery uncertain. Check the transcript before sending again.</span>
-            <button
-              type="button"
-              onClick={() => conversation && run(() => workspace.loadConversation(conversation.address))}
-            >
-              Refresh
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (window.confirm("The gateway may have accepted this message. Keep it as a draft anyway?"))
-                  workspace.updateDraft({ uncertain: undefined });
-              }}
-            >
-              Keep draft
-            </button>
-          </div>
-        )}
-        {compaction && compaction.phase.kind !== "completed" && (
-          <div className={`composer-notice ${compacting ? "neutral" : ""}`}>
-            <span>
-              {compaction.phase.kind === "requesting" || compaction.phase.kind === "running"
-                ? "Compacting context…"
-                : compaction.phase.kind === "unconfirmed"
-                  ? "Compaction status is unconfirmed. Refresh it before sending."
-                  : compaction.phase.kind === "interrupted"
-                    ? "Compaction was stopped."
-                    : compaction.phase.message}
-            </span>
-            {compaction.phase.kind === "unconfirmed" && (
-              <button type="button" onClick={() => run(() => workspace.refreshCompactionStatus())}>
-                Refresh
-              </button>
-            )}
-            {!compacting && (
-              <IconButton label="Dismiss" onClick={() => workspace.dismissCompaction()}>
+                </div>
+              ))}
+            </div>
+          )}
+          <PendingQuestionBar conversation={conversation} />
+          <ForkDraftLink draft={draft} target={workspace.selectedHost?.target} />
+          <VisualPinChips />
+          {stopFailure && (
+            <div className="composer-notice">
+              <span>{stopFailure}</span>
+              <IconButton label="Dismiss" onClick={() => workspace.dismissStopFailure()}>
                 <X size={14} />
               </IconButton>
-            )}
-          </div>
-        )}
-        {takeOverFailure && (
-          <div className="composer-notice">
-            <span>{takeOverFailure}</span>
-            <IconButton label="Dismiss" onClick={() => workspace.dismissTakeOverFailure()}>
-              <X size={14} />
-            </IconButton>
-          </div>
-        )}
-        {block === "otherClient" ? (
-          <TakeOverPanel
-            activity={workspace.selectedExternalActivity}
-            takingOver={workspace.takeOverState?.pending === true}
-            takeOver={() =>
-              run(async () => {
-                await workspace.takeOver();
-                if (workspace.dispatchBlock !== "otherClient") textarea.current?.focus();
-              })
-            }
-          />
-        ) : (
-          <div
-            role="presentation"
-            className={`composer ${dragging ? "dragging" : ""}`}
-          >
-            {suggestions.length > 0 && (
-              <div className="command-suggestions" role="listbox" aria-label="Commands">
-                {suggestions.map((entry) => (
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={draft.text.trim().toLowerCase() === entry.invocation}
-                    key={entry.command}
-                    onClick={() => {
-                      editText(entry.invocation);
-                      textarea.current?.focus();
-                    }}
-                  >
-                    <Shrink size={16} />
-                    <span>
-                      <code>{entry.invocation}</code>
-                      <small>{entry.summary}</small>
-                    </span>
-                  </button>
-                ))}
-                {command.kind !== "message" && workspace.compactionUnavailableReason && (
-                  <p>{workspace.compactionUnavailableReason}</p>
-                )}
-              </div>
-            )}
-            {block && (
-              <div className="dispatch-block-strip">
-                {externalActivity && <ActivityIndicator state={externalActivity} labeled />}
-                <span>{dispatchBlockLabel[block]}</span>
-              </div>
-            )}
-            <AttachmentTiles
-              pastes={draft.pastes ?? []}
-              attachments={draft.attachments}
-              pending={pendingUploads}
-              hostId={workspace.selectedHost?.host.id}
-              cwd={draft.cwd}
-            />
-            <div className="composer-options">
-              <div className="model-control">
-                <span aria-hidden="true">
-                  {choice?.daybreakBlue && <Shield size={13} className="daybreak-blue" />}
-                  {choice?.name ??
-                    (workspace.selectedHost?.choices.status === "loading"
-                      ? "Loading models…"
-                      : "Choose model")}
-                </span>
-                <select
-                  aria-label="Model"
-                  value={choice ? `${choice.provider}:${choice.id}` : ""}
-                  onChange={(event) => {
-                    const next = available.find(
-                      (choice) => `${choice.provider}:${choice.id}` === event.target.value,
-                    );
-                    run(() => workspace.chooseModel(next));
-                  }}
-                  disabled={!available.length}
-                >
-                  <option value="" disabled>
-                    {workspace.selectedHost?.choices.status === "loading"
-                      ? "Loading models…"
-                      : "Choose model"}
-                  </option>
-                  {(["codex", "claude", "antigravity"] as const satisfies Provider[]).map((group) => {
-                    const options = available.filter((choice) => choice.provider === group);
-                    return (
-                      options.length > 0 && (
-                        <optgroup key={group} label={providerNames[group]}>
-                          {options.map((choice) => (
-                            <option key={choice.id} value={`${choice.provider}:${choice.id}`}>
-                              {[
-                                workspace.modelImpaired(choice) ? "⚠︎" : "",
-                                choice.name,
-                                choice.daybreakBlue ? "· Daybreak Blue" : "",
-                              ]
-                                .filter(Boolean)
-                                .join(" ")}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )
-                    );
-                  })}
-                </select>
-                <ChevronDown size={14} strokeWidth={2.4} />
-              </div>
-              <span className="composer-spacer" />
-              {conversation?.observationError && (
-                <ObservationErrorControl
-                  message={conversation.observationError}
-                  retry={() => run(() => workspace.loadConversation(conversation.address))}
-                />
-              )}
-              {contextUsage && <ContextWindowGauge usage={contextUsage} />}
-              <div className="reasoning-control" title={`Reasoning: ${effortLabel(draft.effort)}`}>
-                <ReasoningGauge efforts={choice?.efforts ?? []} effort={draft.effort} />
-                <span className="reasoning-label">{effortLabel(draft.effort)}</span>
-                <select
-                  aria-label="Reasoning effort"
-                  value={draft.effort}
-                  disabled={!choice}
-                  onChange={(event) => run(() => workspace.chooseReasoning(event.target.value))}
-                >
-                  <option value="">Auto</option>
-                  {choice?.efforts.map((effort) => (
-                    <option value={effort} key={effort}>
-                      {effortLabel(effort)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <SpeedControl choice={choice} />
             </div>
-            {settingsFeedback && (
-              <div className={`composer-notice ${settingsFeedback.kind === "failure" ? "" : "neutral"}`}>
-                <span>{settingsFeedback.message}</span>
-                {settingsFeedback.kind === "failure" && (
-                  <button type="button" onClick={() => run(() => workspace.retrySettings())}>
-                    Retry
-                  </button>
-                )}
-                <IconButton label="Dismiss" onClick={() => workspace.dismissSettingsFeedback()}>
+          )}
+          {draft.uncertain && (
+            <div className="uncertain-draft">
+              <AlertCircle size={16} />
+              <span>Delivery uncertain. Check the transcript before sending again.</span>
+              <button
+                type="button"
+                onClick={() => conversation && run(() => workspace.loadConversation(conversation.address))}
+              >
+                Refresh
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (
+                    window.confirm("The gateway may have accepted this message. Keep it as a draft anyway?")
+                  )
+                    workspace.updateDraft({ uncertain: undefined });
+                }}
+              >
+                Keep draft
+              </button>
+            </div>
+          )}
+          {compaction && compaction.phase.kind !== "completed" && (
+            <div className={`composer-notice ${compacting ? "neutral" : ""}`}>
+              <span>
+                {compaction.phase.kind === "requesting" || compaction.phase.kind === "running"
+                  ? "Compacting context…"
+                  : compaction.phase.kind === "unconfirmed"
+                    ? "Compaction status is unconfirmed. Refresh it before sending."
+                    : compaction.phase.kind === "interrupted"
+                      ? "Compaction was stopped."
+                      : compaction.phase.message}
+              </span>
+              {compaction.phase.kind === "unconfirmed" && (
+                <button type="button" onClick={() => run(() => workspace.refreshCompactionStatus())}>
+                  Refresh
+                </button>
+              )}
+              {!compacting && (
+                <IconButton label="Dismiss" onClick={() => workspace.dismissCompaction()}>
                   <X size={14} />
                 </IconButton>
-              </div>
-            )}
-            {gatewayWarning && (
-              <div className="composer-notice neutral">
-                <span>{gatewayWarning}</span>
-                <IconButton label="Dismiss" onClick={() => workspace.dismissGatewayWarning()}>
-                  <X size={14} />
-                </IconButton>
-              </div>
-            )}
-            {draftSaveError && (
-              <div className="composer-notice wraps">
-                <span>{draftSaveError}</span>
-                <button type="button" onClick={() => workspace.retryDraftSave()}>
-                  Retry saving draft
-                </button>
-              </div>
-            )}
-            {unavailable && (
-              <div className="composer-notice neutral">
-                <span>{unavailable.reason}</span>
-                {unavailable.retry && (
-                  <button type="button" onClick={() => run(() => workspace.retryModelSettings())}>
-                    Retry
-                  </button>
+              )}
+            </div>
+          )}
+          {takeOverFailure && (
+            <div className="composer-notice">
+              <span>{takeOverFailure}</span>
+              <IconButton label="Dismiss" onClick={() => workspace.dismissTakeOverFailure()}>
+                <X size={14} />
+              </IconButton>
+            </div>
+          )}
+          {block === "otherClient" ? (
+            <TakeOverPanel
+              activity={workspace.selectedExternalActivity}
+              takingOver={workspace.takeOverState?.pending === true}
+              takeOver={() =>
+                run(async () => {
+                  await workspace.takeOver();
+                  if (workspace.dispatchBlock !== "otherClient") textarea.current?.focus();
+                })
+              }
+            />
+          ) : (
+            <div role="presentation" className={`composer ${dragging ? "dragging" : ""}`}>
+              {suggestions.length > 0 && (
+                <div className="command-suggestions" role="listbox" aria-label="Commands">
+                  {suggestions.map((entry) => (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={draft.text.trim().toLowerCase() === entry.invocation}
+                      key={entry.command}
+                      onClick={() => {
+                        editText(entry.invocation);
+                        textarea.current?.focus();
+                      }}
+                    >
+                      <Shrink size={16} />
+                      <span>
+                        <code>{entry.invocation}</code>
+                        <small>{entry.summary}</small>
+                      </span>
+                    </button>
+                  ))}
+                  {command.kind !== "message" && workspace.compactionUnavailableReason && (
+                    <p>{workspace.compactionUnavailableReason}</p>
+                  )}
+                </div>
+              )}
+              {block && (
+                <div className="dispatch-block-strip">
+                  {externalActivity && <ActivityIndicator state={externalActivity} labeled />}
+                  <span>{dispatchBlockLabel[block]}</span>
+                </div>
+              )}
+              <AttachmentTiles
+                recordings={<RecordingTiles />}
+                pastes={draft.pastes ?? []}
+                attachments={draft.attachments}
+                pending={pendingUploads}
+                hostId={workspace.selectedHost?.host.id}
+                cwd={draft.cwd}
+              />
+              <div className="composer-options">
+                <div className="model-control">
+                  <span aria-hidden="true">
+                    {choice?.daybreakBlue && <Shield size={13} className="daybreak-blue" />}
+                    {choice?.name ??
+                      (workspace.selectedHost?.choices.status === "loading"
+                        ? "Loading models…"
+                        : "Choose model")}
+                  </span>
+                  <select
+                    aria-label="Model"
+                    value={choice ? `${choice.provider}:${choice.id}` : ""}
+                    onChange={(event) => {
+                      const next = available.find(
+                        (choice) => `${choice.provider}:${choice.id}` === event.target.value,
+                      );
+                      run(() => workspace.chooseModel(next));
+                    }}
+                    disabled={!available.length}
+                  >
+                    <option value="" disabled>
+                      {workspace.selectedHost?.choices.status === "loading"
+                        ? "Loading models…"
+                        : "Choose model"}
+                    </option>
+                    {(["codex", "claude", "antigravity"] as const satisfies Provider[]).map((group) => {
+                      const options = available.filter((choice) => choice.provider === group);
+                      return (
+                        options.length > 0 && (
+                          <optgroup key={group} label={providerNames[group]}>
+                            {options.map((choice) => (
+                              <option key={choice.id} value={`${choice.provider}:${choice.id}`}>
+                                {[
+                                  workspace.modelImpaired(choice) ? "⚠︎" : "",
+                                  choice.name,
+                                  choice.daybreakBlue ? "· Daybreak Blue" : "",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" ")}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )
+                      );
+                    })}
+                  </select>
+                  <ChevronDown size={14} strokeWidth={2.4} />
+                </div>
+                <span className="composer-spacer" />
+                {conversation?.observationError && (
+                  <ObservationErrorControl
+                    message={conversation.observationError}
+                    retry={() => run(() => workspace.loadConversation(conversation.address))}
+                  />
                 )}
+                {contextUsage && <ContextWindowGauge usage={contextUsage} />}
+                <div className="reasoning-control" title={`Reasoning: ${effortLabel(draft.effort)}`}>
+                  <ReasoningGauge efforts={choice?.efforts ?? []} effort={draft.effort} />
+                  <span className="reasoning-label">{effortLabel(draft.effort)}</span>
+                  <select
+                    aria-label="Reasoning effort"
+                    value={draft.effort}
+                    disabled={!choice}
+                    onChange={(event) => run(() => workspace.chooseReasoning(event.target.value))}
+                  >
+                    <option value="">Auto</option>
+                    {choice?.efforts.map((effort) => (
+                      <option value={effort} key={effort}>
+                        {effortLabel(effort)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <SpeedControl choice={choice} />
               </div>
-            )}
-            {metadata?.conflict ? (
-              <div className="composer-notice neutral wraps">
-                <span>Saved preferences changed on another device. Your local choice has been preserved.</span>
-                <button type="button" onClick={() => run(() => workspace.resolveMetadataConflict(true))}>
-                  Keep local preference
-                </button>
-                <button type="button" onClick={() => run(() => workspace.resolveMetadataConflict(false))}>
-                  Use saved preference
-                </button>
-              </div>
-            ) : (
-              metadata?.error && (
+              {settingsFeedback && (
+                <div className={`composer-notice ${settingsFeedback.kind === "failure" ? "" : "neutral"}`}>
+                  <span>{settingsFeedback.message}</span>
+                  {settingsFeedback.kind === "failure" && (
+                    <button type="button" onClick={() => run(() => workspace.retrySettings())}>
+                      Retry
+                    </button>
+                  )}
+                  <IconButton label="Dismiss" onClick={() => workspace.dismissSettingsFeedback()}>
+                    <X size={14} />
+                  </IconButton>
+                </div>
+              )}
+              {gatewayWarning && (
+                <div className="composer-notice neutral">
+                  <span>{gatewayWarning}</span>
+                  <IconButton label="Dismiss" onClick={() => workspace.dismissGatewayWarning()}>
+                    <X size={14} />
+                  </IconButton>
+                </div>
+              )}
+              {draftSaveError && (
                 <div className="composer-notice wraps">
-                  <span>{metadata.error}</span>
-                  <button type="button" onClick={() => run(() => workspace.retryMetadataSync())}>
-                    Retry settings sync
+                  <span>{draftSaveError}</span>
+                  <button type="button" onClick={() => workspace.retryDraftSave()}>
+                    Retry saving draft
                   </button>
                 </div>
-              )
-            )}
-            {providerNotice && (
-              <p className="provider-notice">
-                <AlertTriangle size={13} aria-hidden="true" />
-                {providerNotice}
-              </p>
-            )}
-            <div className="composer-input">
-              <IconButton
-                label="Attach files"
-                onClick={() => fileInput.current?.click()}
-                disabled={!workspace.selectedHost}
-              >
-                <Plus size={22} />
-              </IconButton>
-              <input
-                ref={fileInput}
-                hidden
-                type="file"
-                multiple
-                onChange={(event) => event.target.files && run(() => attach(event.target.files as FileList))}
-              />
-              <textarea
-                ref={textarea}
-                aria-label="Message"
-                placeholder={
-                  conversation?.activeTurnId
-                    ? "Guide the next steps…"
-                    : `Message ${providerNames[draft.provider]}…`
-                }
-                value={draft.text}
-                maxLength={256000}
-                onInput={(event) => editText(event.currentTarget.value)}
-                onChange={(event) => editText(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return;
-                  if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
-                    event.preventDefault();
-                    send("send");
-                  } else if (
-                    event.key === "Escape" &&
-                    stopState === "ready" &&
-                    !document.querySelector("dialog[open], :popover-open")
-                  ) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    run(() => workspace.interrupt());
-                  } else if (
-                    (event.key === "ArrowUp" || event.key === "ArrowDown") &&
-                    !event.shiftKey &&
-                    !event.altKey &&
-                    !event.metaKey &&
-                    !event.ctrlKey
-                  )
-                    recallSentPrompt(event.currentTarget, event.key === "ArrowUp", () =>
-                      event.preventDefault(),
-                    );
-                }}
-                onPaste={(event) => {
-                  if (event.clipboardData.files.length) {
-                    event.preventDefault();
-                    run(() => attach(event.clipboardData.files));
-                    return;
-                  }
-                  const pasted = event.clipboardData.getData("text/plain");
-                  if (isChipPaste(pasted)) {
-                    event.preventDefault();
-                    pasteChip(event.currentTarget, pasted);
-                  }
-                }}
-                disabled={!workspace.selectedHost}
-                rows={1}
-              />
-              {stopState !== "hidden" && (
-                <button
-                  type="button"
-                  className="send-button stop-button"
-                  aria-label={stopState === "stopping" ? "Stopping" : "Stop"}
-                  title={stopState === "stopping" ? "Stopping" : "Stop"}
-                  disabled={stopState === "stopping"}
-                  onClick={() => run(() => workspace.interrupt())}
-                >
-                  <Square size={14} fill="currentColor" />
-                </button>
               )}
-              <IconButton
-                label="Open Voice Mode"
-                onClick={openVoice}
-                disabled={
-                  !workspace.selectedHost ||
-                  workspace.isSubmitting ||
-                  (conversation !== undefined && conversation.status !== "ready")
-                }
-              >
-                <AudioLines size={20} />
-              </IconButton>
-              <DictationControl />
-              {canQueue ? (
-                <Menu
-                  label={sendLabel}
-                  className="send-button"
-                  icon={<ArrowUp size={19} />}
-                  primaryAction={() => send("send")}
-                >
-                  <MenuItem icon={<CornerDownRight size={15} />} onSelect={() => send("send")}>
-                    Steer
-                  </MenuItem>
-                  <MenuItem icon={<ListPlus size={15} />} onSelect={() => send("queue")}>
-                    Queue
-                  </MenuItem>
-                </Menu>
+              {unavailable && (
+                <div className="composer-notice neutral">
+                  <span>{unavailable.reason}</span>
+                  {unavailable.retry && (
+                    <button type="button" onClick={() => run(() => workspace.retryModelSettings())}>
+                      Retry
+                    </button>
+                  )}
+                </div>
+              )}
+              {metadata?.conflict ? (
+                <div className="composer-notice neutral wraps">
+                  <span>
+                    Saved preferences changed on another device. Your local choice has been preserved.
+                  </span>
+                  <button type="button" onClick={() => run(() => workspace.resolveMetadataConflict(true))}>
+                    Keep local preference
+                  </button>
+                  <button type="button" onClick={() => run(() => workspace.resolveMetadataConflict(false))}>
+                    Use saved preference
+                  </button>
+                </div>
               ) : (
-                <button
-                  type="button"
-                  className="send-button"
-                  aria-label={sendLabel}
-                  title={sendDisabledReason ?? sendLabel}
-                  disabled={Boolean(sendDisabledReason)}
-                  onClick={() => send("send")}
-                >
-                  {working && !hasContent ? <Ellipsis size={19} /> : <ArrowUp size={19} />}
-                </button>
+                metadata?.error && (
+                  <div className="composer-notice wraps">
+                    <span>{metadata.error}</span>
+                    <button type="button" onClick={() => run(() => workspace.retryMetadataSync())}>
+                      Retry settings sync
+                    </button>
+                  </div>
+                )
               )}
+              {providerNotice && (
+                <p className="provider-notice">
+                  <AlertTriangle size={13} aria-hidden="true" />
+                  {providerNotice}
+                </p>
+              )}
+              <div className="composer-input">
+                <IconButton
+                  label="Attach files"
+                  onClick={() => fileInput.current?.click()}
+                  disabled={!workspace.selectedHost}
+                >
+                  <Plus size={22} />
+                </IconButton>
+                <input
+                  ref={fileInput}
+                  hidden
+                  type="file"
+                  multiple
+                  onChange={(event) =>
+                    event.target.files && run(() => attach(event.target.files as FileList))
+                  }
+                />
+                <textarea
+                  ref={textarea}
+                  aria-label="Message"
+                  placeholder={
+                    conversation?.activeTurnId
+                      ? "Guide the next steps…"
+                      : `Message ${providerNames[draft.provider]}…`
+                  }
+                  value={draft.text}
+                  maxLength={256000}
+                  onInput={(event) => editText(event.currentTarget.value)}
+                  onChange={(event) => editText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+                      event.preventDefault();
+                      send("send");
+                    } else if (
+                      event.key === "Escape" &&
+                      stopState === "ready" &&
+                      !document.querySelector("dialog[open], :popover-open")
+                    ) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      run(() => workspace.interrupt());
+                    } else if (
+                      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
+                      !event.shiftKey &&
+                      !event.altKey &&
+                      !event.metaKey &&
+                      !event.ctrlKey
+                    )
+                      recallSentPrompt(event.currentTarget, event.key === "ArrowUp", () =>
+                        event.preventDefault(),
+                      );
+                  }}
+                  onPaste={(event) => {
+                    if (event.clipboardData.files.length) {
+                      event.preventDefault();
+                      run(() => attach(event.clipboardData.files));
+                      return;
+                    }
+                    const pasted = event.clipboardData.getData("text/plain");
+                    if (isChipPaste(pasted)) {
+                      event.preventDefault();
+                      pasteChip(event.currentTarget, pasted);
+                    }
+                  }}
+                  disabled={!workspace.selectedHost}
+                  rows={1}
+                />
+                {stopState !== "hidden" && (
+                  <button
+                    type="button"
+                    className="send-button stop-button"
+                    aria-label={stopState === "stopping" ? "Stopping" : "Stop"}
+                    title={stopState === "stopping" ? "Stopping" : "Stop"}
+                    disabled={stopState === "stopping"}
+                    onClick={() => run(() => workspace.interrupt())}
+                  >
+                    <Square size={14} fill="currentColor" />
+                  </button>
+                )}
+                <IconButton
+                  label="Open Voice Mode"
+                  onClick={openVoice}
+                  disabled={
+                    !workspace.selectedHost ||
+                    workspace.isSubmitting ||
+                    (conversation !== undefined && conversation.status !== "ready")
+                  }
+                >
+                  <AudioLines size={20} />
+                </IconButton>
+                <DictationControl />
+                {canQueue ? (
+                  <Menu
+                    label={sendLabel}
+                    className="send-button"
+                    icon={<ArrowUp size={19} />}
+                    primaryAction={() => send("send")}
+                  >
+                    <MenuItem icon={<CornerDownRight size={15} />} onSelect={() => send("send")}>
+                      Steer
+                    </MenuItem>
+                    <MenuItem icon={<ListPlus size={15} />} onSelect={() => send("queue")}>
+                      Queue
+                    </MenuItem>
+                  </Menu>
+                ) : (
+                  <button
+                    type="button"
+                    className="send-button"
+                    aria-label={sendLabel}
+                    title={sendDisabledReason ?? sendLabel}
+                    disabled={Boolean(sendDisabledReason)}
+                    onClick={() => send("send")}
+                  >
+                    {working && !hasContent ? <Ellipsis size={19} /> : <ArrowUp size={19} />}
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
-    </div>
+    </DictationProvider>
   );
 }

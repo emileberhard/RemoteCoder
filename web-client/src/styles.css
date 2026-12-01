@@ -5546,3 +5546,25 @@ details.automation-group {
 .quick-dictation-bar .dictation-waveform {
   color: #fff;
 }
+.attachments:empty {
+  display: none;
+}
+.recording-tile .recording-open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+.recording-tile .recording-open > span {
+  display: flex;
+  flex-direction: column;
+  font-variant-numeric: tabular-nums;
+}
+.recording-tile.failed small {
+  color: var(--danger);
+}

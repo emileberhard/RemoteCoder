@@ -16,6 +16,8 @@ import { LevelMeter } from "../../platform/level-meter";
 import { addressKey } from "../../protocol/boundary";
 import { defaultTranscriptionModel } from "../../transcription-settings";
 import type { Conversation } from "../../workspace/conversation-session";
+import { Dialog } from "../design-system/dialog";
+import { IconButton } from "../design-system/icon-button";
 import { useWorkspace } from "../workspace-context";
 
 const SpeechContext = createContext<{
@@ -68,7 +70,7 @@ export function SpeakButton({ id, text }: { id: string; text: string }) {
   );
 }
 
-export function DictationControl() {
+export function DictationProvider({ children }: { children: ReactNode }) {
   const workspace = useWorkspace();
   const hostId = workspace.selectedHost?.host.id;
   const selectedTarget = workspace.selectedHost?.target;
@@ -76,7 +78,8 @@ export function DictationControl() {
   const owner = useRef<{ key?: string }>({});
   const [state, setState] = useState<DictationState>({ status: "idle" });
   const [saved, setSaved] = useState<SavedRecording[]>([]);
-  const [expanded, setExpanded] = useState(false);
+  const [retrying, setRetrying] = useState<string>();
+  const [failures, setFailures] = useState<ReadonlyMap<string, string>>(new Map());
   const refresh = useCallback(async (dictation: BrowserDictation) => {
     const recordings = await dictation.recoveries();
     if (service.current === dictation) setSaved(recordings);
@@ -112,7 +115,7 @@ export function DictationControl() {
       if (service.current === dictation) service.current = undefined;
       if (dictation.state.status === "recording" || dictation.state.status === "transcribing")
         void dictation
-          .finish()
+          .interrupt()
           .catch((error) => workspace.report(error))
           .finally(() => dictation.dispose());
       else dictation.dispose();
@@ -129,6 +132,60 @@ export function DictationControl() {
     owner.current.key = workspace.draftKey;
     workspace.updateDraft({}, owner.current.key);
   };
+  const retry = (id: string) => {
+    const dictation = service.current;
+    if (!dictation) return;
+    captureOwner();
+    setRetrying(id);
+    void dictation
+      .retry(id)
+      .then(() =>
+        setFailures((current) => {
+          const next = new Map(current);
+          next.delete(id);
+          return next;
+        }),
+      )
+      .catch((error) =>
+        setFailures((current) => new Map(current).set(id, error instanceof Error ? error.message : String(error))),
+      )
+      .finally(() => {
+        setRetrying(undefined);
+        void refresh(dictation).catch((error) => workspace.report(error));
+      });
+  };
+  return (
+    <DictationContext.Provider
+      value={{ hostId, service, owner, state, saved, retrying, failures, execute, captureOwner, retry, refresh }}
+    >
+      {children}
+    </DictationContext.Provider>
+  );
+}
+
+type DictationValue = {
+  hostId?: string;
+  service: { current: BrowserDictation | undefined };
+  owner: { current: { key?: string } };
+  state: DictationState;
+  saved: SavedRecording[];
+  retrying?: string;
+  failures: ReadonlyMap<string, string>;
+  execute(operation: (dictation: BrowserDictation) => Promise<void>): void;
+  captureOwner(): void;
+  retry(id: string): void;
+  refresh(dictation: BrowserDictation): Promise<void>;
+};
+const DictationContext = createContext<DictationValue | undefined>(undefined);
+function useDictation() {
+  const value = useContext(DictationContext);
+  if (!value) throw new Error("Dictation controls need a DictationProvider");
+  return value;
+}
+
+export function DictationControl() {
+  const workspace = useWorkspace();
+  const { hostId, service, owner, state, execute, captureOwner, refresh } = useDictation();
   const busy = state.status === "starting" || state.status === "transcribing";
   const [quick, setQuick] = useState<QuickPhase>();
   const press = useRef<{ timer: ReturnType<typeof setTimeout>; held: boolean; zone: DOMRect } | undefined>(
@@ -268,58 +325,90 @@ export function DictationControl() {
           <X size={14} />
         </button>
       )}
-      {saved.length > 0 && (
-        <button
-          type="button"
-          className="text-button recovery-toggle"
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {saved.length} saved recording{saved.length === 1 ? "" : "s"}
-        </button>
-      )}
-      {expanded && saved.length > 0 && (
-        <div className="recording-recovery menu-surface">
-          <strong>Saved dictation</strong>
-          <p>Retry into the selected draft or download the recording.</p>
-          {saved.map((recording) => (
-            <div key={recording.id}>
-              <span>{new Date(recording.createdAt).toLocaleString()}</span>
-              <button
-                type="button"
-                disabled={busy || state.status === "recording"}
-                onClick={() => {
-                  captureOwner();
-                  execute((dictation) => dictation.retry(recording.id));
-                }}
-              >
-                Retry
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const url = URL.createObjectURL(recording.blob);
-                  const link = document.createElement("a");
-                  link.href = url;
-                  link.download = `dictation-${recording.id}.${recording.blob.type.includes("mp4") ? "m4a" : "webm"}`;
-                  link.click();
-                  setTimeout(() => URL.revokeObjectURL(url), 1000);
-                }}
-              >
-                Download
-              </button>
-              <button
-                type="button"
-                aria-label="Discard saved recording"
-                onClick={() => execute((dictation) => dictation.discard(recording.id))}
-              >
-                <Trash2 size={14} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
+}
+
+export function recordingDuration(milliseconds: number | undefined) {
+  if (milliseconds === undefined) return undefined;
+  const seconds = Math.max(0, Math.round(milliseconds / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+export function RecordingTiles() {
+  const { saved, retrying, failures, retry, execute, state } = useDictation();
+  const [deleting, setDeleting] = useState<SavedRecording>();
+  if (!saved.length) return null;
+  return (
+    <>
+      {saved.map((recording) => {
+        const duration = recordingDuration(recording.durationMs);
+        const failure = failures.get(recording.id);
+        const transcribing = retrying === recording.id;
+        const status = transcribing
+          ? "Transcribing"
+          : failure
+            ? "Tap to retry"
+            : recording.interrupted
+              ? "Interrupted"
+              : "Not transcribed";
+        return (
+          <div className={`attachment-tile recording-tile ${failure ? "failed" : ""}`} key={recording.id}>
+            <button
+              type="button"
+              className="recording-open"
+              disabled={transcribing || Boolean(retrying) || state.status === "recording"}
+              aria-label={`Recording, ${duration ?? "unknown length"}, ${failure ? `Transcription failed, ${failure}` : status}`}
+              title={failure}
+              onClick={() => retry(recording.id)}
+            >
+              <AudioLines size={18} />
+              <span>
+                {duration ?? "Recording"}
+                <small>{status}</small>
+              </span>
+            </button>
+            <IconButton label="Delete recording" disabled={transcribing} onClick={() => setDeleting(recording)}>
+              <X size={14} />
+            </IconButton>
+          </div>
+        );
+      })}
+      {deleting && (
+        <Dialog title="Delete this recording?" close={() => setDeleting(undefined)}>
+          <p className="dialog-message">The audio is deleted and cannot be transcribed later.</p>
+          <div className="dialog-actions">
+            <button type="button" className="secondary" onClick={() => downloadRecording(deleting)}>
+              Download
+            </button>
+            <button type="button" className="secondary" onClick={() => setDeleting(undefined)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="primary destructive"
+              onClick={() => {
+                const id = deleting.id;
+                setDeleting(undefined);
+                execute((dictation) => dictation.discard(id));
+              }}
+            >
+              Delete Recording
+            </button>
+          </div>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+function downloadRecording(recording: SavedRecording) {
+  const url = URL.createObjectURL(recording.blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `dictation-${recording.id}.${recording.blob.type.includes("mp4") ? "m4a" : "webm"}`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 type QuickPhase = "held-sends" | "held-edits" | "sending" | "unsent";

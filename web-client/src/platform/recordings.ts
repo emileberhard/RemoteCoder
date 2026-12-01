@@ -2,6 +2,8 @@ export type SavedRecording = {
   id: string;
   hostId: string;
   createdAt: number;
+  durationMs?: number;
+  interrupted?: boolean;
   blob: Blob;
 };
 
