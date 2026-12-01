@@ -608,3 +608,15 @@ test("rollback drops persisted nameless pins before delivering subsequent marks"
   expect(workspace.conversationMarks()?.pendingCount).toBe(0);
   expect(workspace.conversationMarks()?.status).toBe("ready");
 });
+
+test("New Chat in Home Folder starts a blank chat in the selected host's home and yields to a newer chat", async () => {
+  const { workspace } = await setup(["mini", "book"]);
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  await workspace.newConversationInHome();
+  expect(workspace.getSnapshot().selected).toBeUndefined();
+  expect(workspace.draft.cwd).toBe("/home/fixture");
+  const superseded = workspace.newConversationInHome();
+  workspace.newConversation();
+  await superseded;
+  expect(workspace.draft.cwd).toBe("/workspace");
+});

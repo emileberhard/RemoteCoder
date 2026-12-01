@@ -60,6 +60,7 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
             return Boolean(conversation?.activeTurnId);
           case "toggleFastMode":
             return fast;
+          case "newChatInHomeFolder":
           case "chooseFolder":
           case "focusComposer":
           case "attachFile":
@@ -107,6 +108,8 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
         switch (command) {
           case "newChat":
             return workspace.newConversation();
+          case "newChatInHomeFolder":
+            return run(() => workspace.newConversationInHome());
           case "fork":
             return run(() => workspace.fork());
           case "changes":

@@ -473,6 +473,20 @@ export class Workspace {
     this.settings.seedNewDraft();
     this.publish();
   }
+  async newConversationInHome() {
+    this.newConversation();
+    const { selectedHostId, newDraftId } = this.state;
+    if (!selectedHostId) return;
+    const home = await this.hostDirectories(selectedHostId).resolveHomePath();
+    if (
+      this.disposed ||
+      this.state.selectedHostId !== selectedHostId ||
+      this.state.newDraftId !== newDraftId ||
+      this.state.selected
+    )
+      return;
+    this.updateDraft({ cwd: home });
+  }
   startsNewConversation(cwd: string) {
     const path = cwd.trim();
     return (

@@ -31,6 +31,7 @@ import { useEffect } from "react";
 
 export type ChatCommand =
   | "newChat"
+  | "newChatInHomeFolder"
   | "fork"
   | "changes"
   | "chooseFolder"
@@ -63,6 +64,12 @@ type Definition = { title: string; Icon: LucideIcon; shortcut?: Shortcut; inPale
 
 export const chatCommands: Record<ChatCommand, Definition> = {
   newChat: { title: "New Chat", Icon: SquarePen, inPalette: true },
+  newChatInHomeFolder: {
+    title: "New Chat in Home Folder",
+    Icon: SquarePen,
+    shortcut: { key: "n", option: true, label: "⌥⌘N" },
+    inPalette: true,
+  },
   fork: { title: "Fork Conversation", Icon: GitBranch, inPalette: true },
   changes: {
     title: "Changes",
@@ -150,7 +157,8 @@ function matches(event: KeyboardEvent, shortcut: Shortcut): boolean {
     primary &&
     extra &&
     event.shiftKey === Boolean(shortcut.shift) &&
-    event.key.toLowerCase() === shortcut.key.toLowerCase()
+    (event.key.toLowerCase() === shortcut.key.toLowerCase() ||
+      (event.altKey && /^[a-z]$/.test(shortcut.key) && event.code === `Key${shortcut.key.toUpperCase()}`))
   );
 }
 
