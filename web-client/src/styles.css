@@ -1325,6 +1325,16 @@ button.primary:hover:not(:disabled) {
 .reasoning-control:has(select:disabled) {
   opacity: 0.4;
 }
+.reasoning-label {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+@media (max-width: 420px) {
+  .reasoning-label {
+    display: none;
+  }
+}
 .model-control > span {
   overflow: hidden;
   text-overflow: ellipsis;

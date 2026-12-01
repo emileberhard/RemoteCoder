@@ -261,6 +261,7 @@ export function Composer({
             {contextUsage && <ContextWindowGauge usage={contextUsage} />}
             <div className="reasoning-control" title={`Reasoning: ${effortLabel(draft.effort)}`}>
               <ReasoningGauge efforts={choice?.efforts ?? []} effort={draft.effort} />
+              <span className="reasoning-label">{effortLabel(draft.effort)}</span>
               <select
                 aria-label="Reasoning effort"
                 value={draft.effort}

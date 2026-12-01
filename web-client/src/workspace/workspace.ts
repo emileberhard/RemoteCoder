@@ -406,6 +406,9 @@ export class Workspace {
   setPreference<K extends PreferenceKey>(key: K, value: PreferenceValues[K] | null) {
     this.preferences.set(key, value);
   }
+  visibleReasoningLevels(provider: "codex" | "claude") {
+    return this.preferences.visibleEfforts(provider);
+  }
   get selectedThemeID() {
     return this.preferences.themeID;
   }
@@ -711,6 +714,12 @@ export class Workspace {
   }
   modelVisibilityChoices() {
     return this.settings.modelVisibilityChoices();
+  }
+  newChatDefaultModel() {
+    return this.settings.newChatDefaultModel();
+  }
+  setReasoningVisible(provider: "codex" | "claude", effort: string, visible: boolean) {
+    this.settings.setReasoningVisible(provider, effort, visible);
   }
   setModelVisible(provider: Provider, id: string, visible: boolean) {
     this.settings.setModelVisible(provider, id, visible);

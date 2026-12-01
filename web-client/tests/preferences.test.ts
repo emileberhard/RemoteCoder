@@ -908,3 +908,23 @@ test("a conversation on an external model provider offers only that provider's m
       .map((choice) => choice.id),
   ).toEqual(["relay/model-a"]);
 });
+
+test("hiding a reasoning level re-clamps open drafts and the new-chat default follows visible models", async () => {
+  const { workspace, gateway } = setup();
+  await workspace.refreshHost("mini");
+  const sol = workspace.choices().find((choice) => choice.id === "gpt-6.1-sol");
+  await workspace.chooseModel(sol);
+  workspace.setReasoningVisible("codex", "max", true);
+  await workspace.chooseReasoning("max");
+  workspace.setReasoningVisible("codex", "max", false);
+  expect(workspace.draft.effort).toBe("xhigh");
+  expect(workspace.visibleReasoningLevels("codex")).toEqual(new Set(["low", "medium", "high", "xhigh"]));
+  await workspace.syncPreferences();
+  expect(gateway.document.entries["reasoning.visibleLevels.codex"]?.value).toBe("low,medium,high,xhigh");
+  workspace.setPreference("codex.newChatModel", "gpt-6.1-sol");
+  expect(workspace.newChatDefaultModel()).toMatchObject({
+    provider: "codex",
+    choice: { id: "gpt-6.1-sol" },
+    efforts: ["low", "medium", "high", "xhigh"],
+  });
+});

@@ -1,5 +1,5 @@
 import { type ExecutionTarget, sameBinding } from "../execution-context";
-import { canonicalModelID, clampedEffort, reasoningEffort } from "../preferences";
+import { canonicalModelID, clampedEffort, reasoningEffort, reasoningLevels } from "../preferences";
 import { type Address, addressKey, object, type Provider } from "../protocol/boundary";
 import nativeModelDefaults from "../protocol/native-model-defaults.json";
 import {
@@ -70,21 +70,7 @@ export class ConversationSettingsSelection {
     )
       return;
     const defaults = this.newChatDefaults;
-    const preferred = defaults.model ? canonicalModelID(defaults.model) : undefined;
-    const provider =
-      this.modelVisibilityChoices().find((choice) => choice.id === preferred)?.provider ?? "codex";
-    const visible = this.modelVisibilityChoices().filter(
-      (choice) => choice.visible && choice.provider === provider,
-    );
-    const choice =
-      visible.find((choice) => choice.id === preferred) ??
-      (provider === "codex"
-        ? (visible.find((choice) => choice.id === nativeModelDefaults.initialCodexModelID) ??
-          visible.find((choice) => choice.upstreamDefault))
-        : undefined) ??
-      visible[0];
-    const availableEfforts =
-      choice?.efforts.filter((effort) => this.preferences.visibleEfforts(provider).has(effort)) ?? [];
+    const { provider, choice, efforts: availableEfforts } = this.newChatDefaultModel();
     const speed = defaults.speed;
     this.drafts.update({
       provider,
@@ -98,6 +84,45 @@ export class ConversationSettingsSelection {
             ? "fast"
             : null,
     });
+  }
+  newChatDefaultModel() {
+    const defaults = this.newChatDefaults;
+    const preferred = defaults.model ? canonicalModelID(defaults.model) : undefined;
+    const provider =
+      this.modelVisibilityChoices().find((choice) => choice.id === preferred)?.provider ?? "codex";
+    const visible = this.modelVisibilityChoices().filter(
+      (choice) => choice.visible && choice.provider === provider,
+    );
+    const choice =
+      visible.find((choice) => choice.id === preferred) ??
+      (provider === "codex"
+        ? (visible.find((choice) => choice.id === nativeModelDefaults.initialCodexModelID) ??
+          visible.find((choice) => choice.upstreamDefault))
+        : undefined) ??
+      visible[0];
+    const efforts =
+      choice?.efforts.filter((effort) => this.preferences.visibleEfforts(provider).has(effort)) ?? [];
+    return { provider, choice, efforts };
+  }
+  setReasoningVisible(provider: "codex" | "claude", effort: string, visible: boolean) {
+    if (this.isRetired()) return;
+    const levels = this.preferences.visibleEfforts(provider);
+    if (visible) levels.add(effort);
+    else levels.delete(effort);
+    this.preferences.set(
+      `reasoning.visibleLevels.${provider}`,
+      reasoningLevels.filter((level) => levels.has(level)).join(","),
+    );
+    const catalog = this.modelVisibilityChoices();
+    for (const [key, draft] of this.drafts.snapshot) {
+      if (draft.provider !== provider || !draft.effort) continue;
+      const model = provider === "claude" ? canonicalModelID(draft.model) : draft.model;
+      const choice = catalog.find((entry) => entry.provider === provider && entry.id === model);
+      if (!choice) continue;
+      const available = choice.efforts.filter((level) => levels.has(level));
+      if (!available.includes(draft.effort))
+        this.drafts.update({ effort: clampedEffort(draft.effort, available) }, key);
+    }
   }
   choices(): ModelChoice[] {
     const catalog = this.modelVisibilityChoices();

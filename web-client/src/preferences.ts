@@ -52,6 +52,7 @@ const themes = [
   "night",
 ] as const;
 const efforts = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
+export const reasoningLevels: readonly string[] = efforts;
 const stateKey = "remotecoder.web.preferences.v1";
 const encoder = new TextEncoder();
 const bytes = (value: string) => encoder.encode(value).length;
