@@ -69,7 +69,15 @@ export function ConversationRow({
         <span className="history-meta">
           {row.showsHostLabel && (
             <>
-              <strong className="history-host">{row.hostName}</strong>
+              <strong className={`history-host ${row.availabilityLabel ? "unavailable" : ""}`}>
+                {row.hostName}
+              </strong>
+              <span aria-hidden="true">·</span>
+            </>
+          )}
+          {row.availabilityLabel && (
+            <>
+              <span className="history-availability">{row.availabilityLabel}</span>
               <span aria-hidden="true">·</span>
             </>
           )}

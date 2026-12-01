@@ -365,6 +365,12 @@ button.primary:hover:not(:disabled) {
   font-weight: 600;
   white-space: nowrap;
 }
+.history-host.unavailable {
+  color: var(--muted);
+}
+.history-availability {
+  white-space: nowrap;
+}
 .history-path {
   min-width: 0;
   overflow: hidden;
@@ -571,7 +577,7 @@ button.primary:hover:not(:disabled) {
   gap: 8px;
 }
 .error-banner,
-.connection-banner {
+.banners .host-problem {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -590,8 +596,8 @@ button.primary:hover:not(:disabled) {
   width: 24px;
   height: 24px;
 }
-.connection-banner {
-  color: var(--muted);
+.banners .host-problem {
+  color: var(--usage-low);
   background: var(--row);
   border-color: var(--glass-stroke);
 }
@@ -3934,4 +3940,44 @@ li.selected .directory-name > svg:first-child,
   justify-content: space-between;
   gap: 8px;
   align-self: stretch;
+}
+.host-availability {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.history-list > .host-availability {
+  padding: 0 12px 6px;
+}
+.host-problem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  color: var(--usage-low);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+}
+.host-problem > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.host-problem > svg {
+  flex: none;
+}
+.host-problem-detail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  width: min(300px, calc(100vw - 16px));
+  padding: 14px;
+}
+.host-problem-detail p {
+  margin: 0;
+  overflow-wrap: anywhere;
 }

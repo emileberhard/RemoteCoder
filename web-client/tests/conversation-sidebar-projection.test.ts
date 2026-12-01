@@ -36,6 +36,7 @@ const host = (
 ): ConversationSidebarHostInput => ({
   target: { hostId: "mini" },
   hostName: "Mini",
+  isUnavailable: false,
   threads,
   marks,
   homePath: "/workspace",
@@ -474,4 +475,11 @@ test("a loaded delegated pin does not become an unloaded root row", () => {
     },
   });
   expect(ids(project([state]))).toEqual([]);
+});
+
+test("rows on an unavailable host carry the native offline label", () => {
+  const rows = (isUnavailable: boolean) =>
+    project([host([thread("one")], { isUnavailable })]).sections.flatMap((section) => section.rows);
+  expect(rows(true)[0]?.availabilityLabel).toBe("offline");
+  expect(rows(false)[0]?.availabilityLabel).toBeUndefined();
 });

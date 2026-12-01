@@ -12,6 +12,7 @@ import { api } from "../gateway";
 import { browserDiagrams } from "../platform/diagrams";
 import { browserVisuals } from "../platform/visuals";
 import { addressKey } from "../protocol/boundary";
+import { isHostUnavailable } from "../workspace/host-presentation";
 import { ChangesReview } from "./chat/changes/changes-review";
 import { useCommandShortcuts } from "./chat/chat-commands";
 import { ChatHeader } from "./chat/chat-header";
@@ -19,6 +20,7 @@ import { type ChatWindow, useChatWindowActions } from "./chat/chat-window-action
 import { CommandPalette } from "./chat/command-palette";
 import { Composer, type ComposerHandle } from "./chat/composer/composer";
 import { EmptyConversation } from "./chat/empty-conversation";
+import { HostAvailabilityLines } from "./chat/host-availability-lines";
 import { Inspector } from "./chat/inspector";
 import { MediaProvider, VoiceDialog } from "./chat/media";
 import { ConversationStatusPills } from "./chat/transcript/status-pills";
@@ -178,7 +180,7 @@ export function ChatRoot() {
         <main className="main">
           <ChatHeader host={host} compact={compact} actions={actions} />
           <DeploymentUpdate />
-          {(snapshot.error || (host?.error && host.status !== "connected")) && (
+          {(snapshot.error || (host && isHostUnavailable(host))) && (
             <div className="banners">
               {snapshot.error && (
                 <div className="error-banner" role="alert">
@@ -189,12 +191,7 @@ export function ChatRoot() {
                   </IconButton>
                 </div>
               )}
-              {host?.error && host.status !== "connected" && (
-                <div className="connection-banner">
-                  <span className={`status-dot ${host.status}`} />
-                  <span>{host.error}</span>
-                </div>
-              )}
+              {host && <HostAvailabilityLines hosts={[host]} />}
             </div>
           )}
           {conversation ? (

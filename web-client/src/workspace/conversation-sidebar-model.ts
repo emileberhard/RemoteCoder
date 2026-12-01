@@ -26,6 +26,7 @@ import {
   projectConversationSidebar,
 } from "./conversation-sidebar-projection";
 import { type DrawerUndo, drawerUndo } from "./drawer-undo";
+import { isHostUnavailable } from "./host-presentation";
 import type { HostServices, HostState } from "./host-services";
 import { failure } from "./load-state";
 
@@ -408,6 +409,7 @@ export class ConversationSidebarModel {
       const input: ConversationSidebarHostInput = {
         target: host.target,
         hostName: host.host.name,
+        isUnavailable: isHostUnavailable(host),
         threads: host.threads,
         marks: state.marks.marks,
         homePath: home(host.host.id),

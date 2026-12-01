@@ -419,6 +419,9 @@ export class Workspace {
     }
     await Promise.allSettled(reads);
   }
+  async retryHost(target: ExecutionTarget) {
+    await this.hosts.connectNow(this.hosts.get(target)).catch(() => undefined);
+  }
   refreshVersions() {
     return this.hosts.refreshVersions();
   }

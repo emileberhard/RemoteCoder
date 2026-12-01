@@ -22,6 +22,7 @@ import { condensedPath } from "./working-directory-path";
 export type ConversationSidebarHostInput = Readonly<{
   target: ExecutionTarget;
   hostName: string;
+  isUnavailable: boolean;
   threads: readonly ConversationHeader[];
   marks: ConversationMarks | undefined;
   homePath: string | undefined;
@@ -42,6 +43,7 @@ export type ConversationSidebarRow = Readonly<{
   address: Address;
   hostName: string;
   showsHostLabel: boolean;
+  availabilityLabel?: "offline";
   title: string;
   preview: string;
   timestamp: number | null;
@@ -320,6 +322,7 @@ export function projectConversationSidebar(
         address,
         hostName: host.hostName,
         showsHostLabel,
+        ...(host.isUnavailable ? { availabilityLabel: "offline" as const } : {}),
         title: conversationTitle(
           thread,
           marks && marks.schemaVersion < 5 ? marks.threads[thread.id]?.pinName : undefined,

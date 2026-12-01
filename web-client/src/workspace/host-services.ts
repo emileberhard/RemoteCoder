@@ -50,6 +50,7 @@ type HostContext = {
   host: Host;
   status: ConnectionState;
   error?: string;
+  lastSeen?: number;
   threads: ConversationHeader[];
   history: "unread" | "loading" | "ready" | "failed";
   cursors: Partial<Record<Provider, string | null>>;
@@ -254,6 +255,9 @@ export class HostServices {
       thread.id === id && !thread.preview ? { ...thread, preview } : thread,
     );
   }
+  async connectNow(host: HostState) {
+    await host.connection?.connect();
+  }
   setError(host: HostState, error: unknown) {
     this.mutable(host).error = failure(error);
   }
@@ -299,6 +303,7 @@ export class HostServices {
           if (this.present(state)) this.actions.event(target, frame);
         },
         (status, error) => {
+          if (state.status === "connected" && status !== "connected") state.lastSeen = Date.now();
           state.status = status;
           state.error = error;
           if (status !== "connected") {

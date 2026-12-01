@@ -17,6 +17,7 @@ import type {
   UnsentDraftRow,
 } from "../../workspace/conversation-sidebar-projection";
 import { UsageRingsControl } from "../accounts/usage-rings";
+import { HostAvailabilityLines } from "../chat/host-availability-lines";
 import { ContextMenu, useContextMenu } from "../design-system/context-menu";
 import { IconButton } from "../design-system/icon-button";
 import { MenuItem } from "../design-system/menu";
@@ -143,6 +144,7 @@ export function HistorySidebar({
         />
       </label>
       <nav className="history-list" aria-label="Conversation list">
+        <HostAvailabilityLines hosts={snapshot.hosts} />
         {!selection && drafts.length > 0 && (
           <>
             <h3 className="section-header">Drafts</h3>
