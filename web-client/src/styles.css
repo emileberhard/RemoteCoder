@@ -2618,6 +2618,41 @@ li.selected .directory-name > svg:first-child,
 .html-visual-unavailable {
   color: var(--muted);
 }
+.catalog-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin: 4px 0 10px;
+}
+.catalog-source .error {
+  flex-basis: 100%;
+  margin: 0;
+}
+.catalog-source .spinning {
+  animation: spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .catalog-source .spinning {
+    animation: none;
+  }
+}
+.model-group h4 {
+  margin: 12px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.model-toggles label > .model-toggle-title {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.model-toggle-title small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .model-toggles {
   display: flex;
   flex-direction: column;

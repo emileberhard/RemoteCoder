@@ -38,6 +38,7 @@ export type ModelChoice = {
   hiddenUpstream?: boolean;
   upstreamDefault?: boolean;
   modelProvider?: string;
+  summary?: string;
 };
 type HostContext = {
   preferences: Load<PreferenceDocument>;
@@ -59,6 +60,9 @@ type HostContext = {
   agentWarnings: string[];
   pinnedRecoveryError?: string;
   choices: Load<ModelChoice[]>;
+  catalogFetchedAt?: number;
+  catalogError?: string;
+  catalogRefreshing: boolean;
   antigravity?: AntigravityStatus;
   version: Load<GatewayVersion>;
   rpc: Rpc;
@@ -284,6 +288,7 @@ export class HostServices {
       historyErrors: [],
       agentWarnings: [],
       choices: { status: "unread" },
+      catalogRefreshing: false,
       get version() {
         return versions.read(state.host.id);
       },
@@ -455,72 +460,82 @@ export class HostServices {
     host.threads = this.retainHeaders(host, [...distinct.values()]);
     host.history = results.some((result) => result.status === "rejected") ? "failed" : "ready";
     this.actions.publish();
-    if (!older && host.choices.status !== "ready") {
-      const catalogRead = ++host.catalogRead;
-      host.choices = { status: "loading" };
-      this.actions.publish();
-      try {
-        let cursor: string | null = null;
-        const catalog: Model[] = [];
-        const seen = new Set<string>();
-        do {
-          const response = object(
-            await host.rpc.call(
-              "model/list",
-              { cursor, includeHidden: true },
-              { signal: host.controller.signal },
-            ),
-          );
-          catalog.push(...models(response));
-          cursor = optionalString(response.nextCursor);
-          if (cursor && seen.has(cursor)) throw new Error("Model catalog repeated its cursor");
-          if (cursor) seen.add(cursor);
-        } while (cursor && catalog.length < 200);
-        if (controller.signal.aborted || host.catalogRead !== catalogRead || !this.present(host)) return;
-        const modelIDs = new Set<string>();
-        host.choices = {
-          status: "ready",
-          value: [
-            ...catalog
-              .filter((model) => {
-                if (modelIDs.has(model.model)) return false;
-                modelIDs.add(model.model);
-                return true;
-              })
-              .map((model) => ({
-                id: model.model,
-                name: external(model)
-                  ? `${model.displayName} · ${model.modelProviderName}`
-                  : agentProvider(model) === "antigravity"
-                    ? `${model.displayName} · Antigravity`
-                    : model.displayName,
-                provider: agentProvider(model),
-                modelProvider: external(model) ? model.modelProvider : undefined,
-                efforts: model.supportedReasoningEfforts.map((effort) => effort.reasoningEffort),
-                defaultEffort: model.defaultReasoningEffort,
-                hiddenUpstream: model.hidden,
-                upstreamDefault: model.isDefault,
-                fast:
-                  providerTraits(agentProvider(model)).speedTiers &&
-                  ((model.serviceTiers?.some((tier) => tier.id === "fast" || tier.id === "priority") ??
-                    false) ||
-                    (model.additionalSpeedTiers?.includes("fast") ?? false)),
-                ultrafast:
-                  agentProvider(model) === "codex" &&
-                  (model.serviceTiers?.some((tier) => tier.id === "ultrafast") ?? false),
-                images: model.inputModalities?.includes("image") ?? false,
-              })),
-            ...(catalog.some((model) => runsOnClaude(model) && !external(model)) ? [] : claudeCatalog),
-          ] as ModelChoice[],
-        };
-      } catch (error) {
-        if (controller.signal.aborted || host.catalogRead !== catalogRead || !this.present(host)) return;
-        host.choices = { status: "failed", error: failure(error) };
-      }
-      this.actions.catalogReady();
-      this.actions.publish();
-    }
+    if (!older && host.choices.status !== "ready") await this.refreshCatalog(host);
     await this.refreshAgentClassifications(host);
+  }
+
+  async refreshCatalog(state: HostState): Promise<void> {
+    const host = this.mutable(state);
+    const controller = host.controller;
+    const catalogRead = ++host.catalogRead;
+    if (host.choices.status !== "ready") host.choices = { status: "loading" };
+    host.catalogRefreshing = true;
+    host.catalogError = undefined;
+    this.actions.publish();
+    try {
+      let cursor: string | null = null;
+      const catalog: Model[] = [];
+      const seen = new Set<string>();
+      do {
+        const response = object(
+          await host.rpc.call(
+            "model/list",
+            { cursor, includeHidden: true },
+            { signal: host.controller.signal },
+          ),
+        );
+        catalog.push(...models(response));
+        cursor = optionalString(response.nextCursor);
+        if (cursor && seen.has(cursor)) throw new Error("Model catalog repeated its cursor");
+        if (cursor) seen.add(cursor);
+      } while (cursor && catalog.length < 200);
+      if (controller.signal.aborted || host.catalogRead !== catalogRead || !this.present(host)) return;
+      const modelIDs = new Set<string>();
+      host.choices = {
+        status: "ready",
+        value: [
+          ...catalog
+            .filter((model) => {
+              if (modelIDs.has(model.model)) return false;
+              modelIDs.add(model.model);
+              return true;
+            })
+            .map((model) => ({
+              id: model.model,
+              name: external(model)
+                ? `${model.displayName} · ${model.modelProviderName}`
+                : agentProvider(model) === "antigravity"
+                  ? `${model.displayName} · Antigravity`
+                  : model.displayName,
+              provider: agentProvider(model),
+              modelProvider: external(model) ? model.modelProvider : undefined,
+              efforts: model.supportedReasoningEfforts.map((effort) => effort.reasoningEffort),
+              defaultEffort: model.defaultReasoningEffort,
+              hiddenUpstream: model.hidden,
+              summary: model.description || undefined,
+              upstreamDefault: model.isDefault,
+              fast:
+                providerTraits(agentProvider(model)).speedTiers &&
+                ((model.serviceTiers?.some((tier) => tier.id === "fast" || tier.id === "priority") ??
+                  false) ||
+                  (model.additionalSpeedTiers?.includes("fast") ?? false)),
+              ultrafast:
+                agentProvider(model) === "codex" &&
+                (model.serviceTiers?.some((tier) => tier.id === "ultrafast") ?? false),
+              images: model.inputModalities?.includes("image") ?? false,
+            })),
+          ...(catalog.some((model) => runsOnClaude(model) && !external(model)) ? [] : claudeCatalog),
+        ] as ModelChoice[],
+      };
+      host.catalogFetchedAt = Date.now();
+    } catch (error) {
+      if (controller.signal.aborted || host.catalogRead !== catalogRead || !this.present(host)) return;
+      if (host.choices.status === "ready") host.catalogError = failure(error);
+      else host.choices = { status: "failed", error: failure(error) };
+    }
+    host.catalogRefreshing = false;
+    this.actions.catalogReady();
+    this.actions.publish();
   }
 
   protectPinnedThreads(host: HostState, ids: readonly string[]): Promise<void> {

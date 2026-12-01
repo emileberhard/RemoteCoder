@@ -941,3 +941,23 @@ test("the Voice Mode voice and dictation settings sync as shared preferences", a
   expect(gateway.document.entries["transcription.model"]?.value).toBe("azureMAITranscribe2");
   expect(gateway.document.entries["transcription.language"]?.value).toBe("englishAndSwedish");
 });
+
+test("a failed manual catalog refresh keeps the last list with its error and updated time", async () => {
+  const { workspace, gateway } = setup();
+  await workspace.refreshHost("mini");
+  const host = workspace.selectedHost;
+  const fetchedAt = host?.catalogFetchedAt;
+  expect(fetchedAt).toBeNumber();
+  gateway.readModels = () => {
+    throw new Error("catalog offline");
+  };
+  await workspace.refreshModelCatalog();
+  const after = workspace.selectedHost;
+  expect(after?.choices.status).toBe("ready");
+  expect(after?.catalogError).toContain("catalog offline");
+  expect(after?.catalogFetchedAt).toBe(fetchedAt);
+  expect(after?.catalogRefreshing).toBe(false);
+  gateway.readModels = undefined;
+  await workspace.refreshModelCatalog();
+  expect(workspace.selectedHost?.catalogError).toBeUndefined();
+});

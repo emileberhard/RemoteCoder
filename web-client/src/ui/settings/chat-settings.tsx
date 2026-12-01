@@ -1,4 +1,4 @@
-import { Check } from "lucide-react";
+import { Check, RefreshCw } from "lucide-react";
 import {
   canonicalModelID,
   clampedEffort,
@@ -6,10 +6,62 @@ import {
   reasoningEffort,
   reasoningLevels,
 } from "../../preferences";
+import type { ModelChoice } from "../../workspace/host-services";
 import { ProviderMark } from "../design-system/provider-mark";
 import { effortLabel } from "../formatting";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 import { themes } from "./themes";
+
+const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+function updatedText(milliseconds: number) {
+  const seconds = Math.round((milliseconds - Date.now()) / 1000);
+  const units: [Intl.RelativeTimeFormatUnit, number][] = [
+    ["day", 86_400],
+    ["hour", 3_600],
+    ["minute", 60],
+  ];
+  const [unit, size] = units.find(([, size]) => Math.abs(seconds) >= size) ?? ["second", 1];
+  return relative.format(Math.round(seconds / size), unit);
+}
+const modelDetails = (choice: ModelChoice) =>
+  [
+    choice.summary,
+    choice.images ? undefined : "Text only",
+    choice.upstreamDefault ? "Host default" : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+function CatalogSource() {
+  const workspace = useWorkspace();
+  const run = useRun();
+  useSnapshot();
+  const host = workspace.selectedHost;
+  if (!host) return null;
+  return (
+    <div className="catalog-source">
+      <small className="subtle">
+        Source {host.host.name} · Updated{" "}
+        {host.catalogFetchedAt === undefined ? "Unknown" : updatedText(host.catalogFetchedAt)}
+      </small>
+      <button
+        type="button"
+        className="text-button"
+        disabled={host.catalogRefreshing}
+        onClick={() => run(() => workspace.refreshModelCatalog())}
+      >
+        <RefreshCw size={13} className={host.catalogRefreshing ? "spinning" : undefined} aria-hidden="true" />
+        Refresh
+      </button>
+      {(host.catalogError ?? (host.choices.status === "failed" ? host.choices.error : undefined)) && (
+        <p className="error">
+          {host.catalogError ?? (host.choices.status === "failed" ? host.choices.error : undefined)}
+          {host.catalogError && " Showing the last list the host reported."}
+        </p>
+      )}
+    </div>
+  );
+}
 
 export function ChatSettings() {
   const workspace = useWorkspace();
@@ -114,25 +166,53 @@ export function ChatSettings() {
         const visibleLevels = workspace.visibleReasoningLevels(provider);
         return (
           <section className="settings-section" key={provider}>
-            <h3>{provider === "claude" ? "Claude models" : "Codex models"}</h3>
-            <div className="model-toggles">
-              {choices.map((choice) => (
-                <label key={choice.id}>
-                  <ProviderMark provider={provider} />
-                  <span>{choice.name}</span>
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    className="switch"
-                    checked={choice.visible}
-                    aria-checked={choice.visible}
-                    onChange={(event) =>
-                      run(async () => workspace.setModelVisible(provider, choice.id, event.target.checked))
-                    }
-                  />
-                </label>
-              ))}
+            <div className="account-heading">
+              <h3>{provider === "claude" ? "Claude Code" : "Codex"}</h3>
+              <small className="subtle">
+                {choices.filter((choice) => choice.visible).length} of {choices.length}
+              </small>
             </div>
+            <CatalogSource />
+            {(provider === "codex"
+              ? [
+                  { title: "Shown in Pickers", entries: choices.filter((choice) => !choice.hiddenUpstream) },
+                  { title: "Hidden by the Host", entries: choices.filter((choice) => choice.hiddenUpstream) },
+                ]
+              : [
+                  { title: "Shown in Pickers", entries: choices.filter((choice) => !choice.modelProvider) },
+                  { title: "From the Host", entries: choices.filter((choice) => choice.modelProvider) },
+                ]
+            ).map(
+              ({ title, entries }) =>
+                entries.length > 0 && (
+                  <div key={title} className="model-group">
+                    <h4>{title}</h4>
+                    <div className="model-toggles">
+                      {entries.map((choice) => (
+                        <label key={choice.id}>
+                          <ProviderMark provider={provider} />
+                          <span className="model-toggle-title">
+                            <span>{choice.name}</span>
+                            {modelDetails(choice) && <small className="subtle">{modelDetails(choice)}</small>}
+                          </span>
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            className="switch"
+                            checked={choice.visible}
+                            aria-checked={choice.visible}
+                            onChange={(event) =>
+                              run(async () =>
+                                workspace.setModelVisible(provider, choice.id, event.target.checked),
+                              )
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                ),
+            )}
             {supported.length > 0 && (
               <>
                 <h4>Reasoning Levels</h4>

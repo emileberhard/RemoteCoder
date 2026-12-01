@@ -715,6 +715,11 @@ export class Workspace {
   modelVisibilityChoices() {
     return this.settings.modelVisibilityChoices();
   }
+  refreshModelCatalog() {
+    const host = this.selectedHost;
+    if (!host) throw new Error("Choose a configured host first");
+    return this.hosts.refreshCatalog(host);
+  }
   newChatDefaultModel() {
     return this.settings.newChatDefaultModel();
   }
