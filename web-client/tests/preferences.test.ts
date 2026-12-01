@@ -579,10 +579,10 @@ test("native-only keys stay outside the browser replica and unknown theme or lan
       "transcription.model": entry("azureMAITranscribe2"),
       "transcription.language": entry("futureLanguage"),
       "realtimeVoice.selectedVoice": entry("voice-id"),
+      "accounts.names-by-group.v1": entry({ "codex:group": "Personal" }),
     },
   };
   const nativeOnly = {
-    "accounts.names-by-group.v1": entry({ "codex:group": "Personal" }),
     ttsAutoSpeakEnabled: entry(true),
   };
   Object.assign(gateway.document.entries, nativeOnly);
@@ -596,6 +596,7 @@ test("native-only keys stay outside the browser replica and unknown theme or lan
     "transcription.model",
     "transcription.language",
     "realtimeVoice.selectedVoice",
+    "accounts.names-by-group.v1",
   ]);
   expect(workspace.drawerArrangement.mode).toBe("projects");
   expect(workspace.preference("transcription.model")).toBe("azureMAITranscribe2");

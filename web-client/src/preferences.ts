@@ -25,11 +25,12 @@ export type PreferenceValues = {
   "transcription.model": TranscriptionModel;
   "transcription.language": TranscriptionLanguage;
   "realtimeVoice.selectedVoice": string;
+  "accounts.names-by-group.v1": Record<string, string>;
 };
 export type PreferenceKey = keyof PreferenceValues;
 export type PreferenceEntry = { value: JsonValue; updatedAt: number; device: string };
 export type PreferenceDocument = { entries: Partial<Record<PreferenceKey, PreferenceEntry>> };
-const kinds: Record<PreferenceKey, "string" | "speed"> = {
+const kinds: Record<PreferenceKey, "string" | "speed" | "names"> = {
   "codex.modelVisibility": "string",
   "claude.modelVisibility": "string",
   "reasoning.visibleLevels.codex": "string",
@@ -44,6 +45,7 @@ const kinds: Record<PreferenceKey, "string" | "speed"> = {
   "transcription.model": "string",
   "transcription.language": "string",
   "realtimeVoice.selectedVoice": "string",
+  "accounts.names-by-group.v1": "names",
 };
 const themes = [
   "caribbeanSunset",
@@ -139,6 +141,13 @@ export class SyncedPreferences {
     if (value === undefined || value === null) return null;
     if (kinds[key] === "speed") {
       if (typeof value !== "boolean" && value !== "ultrafast") return null;
+    } else if (kinds[key] === "names") {
+      if (
+        typeof value !== "object" ||
+        Array.isArray(value) ||
+        Object.values(value).some((name) => typeof name !== "string")
+      )
+        return null;
     } else if (typeof value !== kinds[key]) return null;
     if (key === "conversationDrawer.mode" && value !== "priority" && value !== "projects") return null;
     if (key === "appearance.selectedThemeID" && !themes.includes(value as ThemeID)) return null;

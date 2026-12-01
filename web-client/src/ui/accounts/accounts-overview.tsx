@@ -1,8 +1,18 @@
-import { AlertTriangle, Circle, CircleCheck, RefreshCw, ShieldCheck } from "lucide-react";
-import { useCallback, useEffect } from "react";
+import {
+  AlertTriangle,
+  Circle,
+  CircleCheck,
+  MoreHorizontal,
+  Pencil,
+  RefreshCw,
+  ShieldCheck,
+} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { claudeAutomaticMarks, type UsageAccount } from "../../workspace/account-usage-store";
 import { type ClaudeChoice, type CopilotAccount, routeTitle } from "../../workspace/router-routes";
+import { Dialog } from "../design-system/dialog";
 import { IconButton } from "../design-system/icon-button";
+import { Menu, MenuItem } from "../design-system/menu";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 import { AccountResetOffers, OrphanedAccountResets } from "./account-resets";
 import { remainingColor, UsageDetailsContent } from "./usage-details";
@@ -32,10 +42,49 @@ function SelectionMark({ selected }: { selected: boolean }) {
   );
 }
 
+function CodexAccountRename({ account, close }: { account: UsageAccount; close(): void }) {
+  const workspace = useWorkspace();
+  const [name, setName] = useState(workspace.codexAccountNickname(account.id) ?? "");
+  return (
+    <Dialog title="Rename Account" close={close}>
+      <form
+        className="settings-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          workspace.renameCodexAccount(account.id, name);
+          close();
+        }}
+      >
+        <input
+          aria-label="Account name"
+          placeholder={workspace.codexAccountDefaultName(account.id) ?? "Codex account"}
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          autoFocus
+        />
+        <button type="submit" className="primary">
+          Save
+        </button>
+      </form>
+    </Dialog>
+  );
+}
+
 function CodexAccount({ account }: { account: UsageAccount }) {
+  const [renaming, setRenaming] = useState(false);
   return (
     <div className="account-card">
-      <strong>{account.title}</strong>
+      <div className="account-card-heading">
+        <strong>{account.title}</strong>
+        {account.id.startsWith("codex:") && (
+          <Menu label={`Options for ${account.title}`} icon={<MoreHorizontal size={16} />}>
+            <MenuItem icon={<Pencil size={15} />} onSelect={() => setRenaming(true)}>
+              Rename
+            </MenuItem>
+          </Menu>
+        )}
+      </div>
+      {renaming && <CodexAccountRename account={account} close={() => setRenaming(false)} />}
       {account.plan && <small className="subtle">{capitalized(account.plan)}</small>}
       <div className="account-remaining">
         {(["fiveHour", "weekly"] as const).map((kind) => {

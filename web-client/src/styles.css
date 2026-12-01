@@ -1809,9 +1809,21 @@ button.primary:hover:not(:disabled) {
   align-items: center;
   gap: 11px;
 }
-.host-card-heading > div {
+.host-select {
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  color: var(--foreground);
+  text-align: left;
+}
+.host-select > span {
+  flex: 1;
+  min-width: 0;
+}
+.host-active {
+  color: var(--accent);
 }
 .host-card-heading strong {
   display: block;
@@ -1924,6 +1936,12 @@ button.primary:hover:not(:disabled) {
 }
 .provider-choice[aria-pressed="true"] {
   color: var(--accent);
+}
+.account-card-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .account-route {
   display: flex;
@@ -2617,6 +2635,26 @@ li.selected .directory-name > svg:first-child,
 }
 .html-visual-unavailable {
   color: var(--muted);
+}
+.about-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 12px;
+  font-size: 14px;
+}
+.about-row + .about-row {
+  border-top: 1px solid var(--line);
+}
+.about-row > span {
+  flex: 1;
+}
+.about-row > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 .catalog-source {
   display: flex;

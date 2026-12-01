@@ -1,4 +1,4 @@
-import { Laptop, Monitor, MoreHorizontal, Pencil, RefreshCw } from "lucide-react";
+import { Check, Copy, Laptop, Monitor, MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../gateway";
 import type { Host } from "../../protocol/boundary";
@@ -9,7 +9,7 @@ import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 export function HostsSettings() {
   const workspace = useWorkspace();
   const run = useRun();
-  const { hosts } = useSnapshot();
+  const { hosts, selectedHostId } = useSnapshot();
   const [editing, setEditing] = useState<Host>();
   useEffect(() => run(() => workspace.refreshVersions()), [workspace, run]);
   return (
@@ -23,16 +23,40 @@ export function HostsSettings() {
             ) : (
               <div className="host-card" key={state.host.id}>
                 <div className="host-card-heading">
-                  {state.host.name.includes("MacBook") ? <Laptop size={22} /> : <Monitor size={22} />}
-                  <div>
-                    <strong>{state.host.name}</strong>
-                    <small>{gatewayVersion(state)}</small>
-                  </div>
+                  <button
+                    type="button"
+                    className="host-select"
+                    aria-pressed={state.host.id === selectedHostId}
+                    onClick={() =>
+                      state.host.id !== selectedHostId && run(() => workspace.selectHost(state.host.id))
+                    }
+                  >
+                    {state.host.name.includes("MacBook") ? <Laptop size={22} /> : <Monitor size={22} />}
+                    <span>
+                      <strong>{state.host.name}</strong>
+                      <small>{gatewayVersion(state)}</small>
+                    </span>
+                    {state.host.id === selectedHostId && (
+                      <Check size={16} className="host-active" aria-label="Active" />
+                    )}
+                  </button>
                   <span className={`status-dot ${state.status}`} title={state.status} />
                   <Menu label={`Options for ${state.host.name}`} icon={<MoreHorizontal size={18} />}>
                     {!state.host.id.startsWith("fixture-") && (
                       <MenuItem icon={<Pencil size={15} />} onSelect={() => setEditing(state.host)}>
                         Edit
+                      </MenuItem>
+                    )}
+                    {state.version.status === "ready" && state.version.value.commit && (
+                      <MenuItem
+                        icon={<Copy size={15} />}
+                        onSelect={() => {
+                          const commit =
+                            state.version.status === "ready" ? state.version.value.commit : undefined;
+                          if (commit) run(() => navigator.clipboard.writeText(commit));
+                        }}
+                      >
+                        Copy Gateway Commit
                       </MenuItem>
                     )}
                     <MenuItem
@@ -41,6 +65,17 @@ export function HostsSettings() {
                     >
                       Reconnect
                     </MenuItem>
+                    {hosts.length > 1 && !state.host.id.startsWith("fixture-") && (
+                      <MenuItem
+                        icon={<Trash2 size={15} />}
+                        onSelect={() =>
+                          window.confirm(`Delete ${state.host.name} from this browser bridge?`) &&
+                          run(() => workspace.deleteHost(state.host.id))
+                        }
+                      >
+                        Delete
+                      </MenuItem>
+                    )}
                   </Menu>
                 </div>
                 {state.error && <p className="error">{state.error}</p>}

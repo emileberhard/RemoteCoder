@@ -2,6 +2,7 @@ import { expect, jest, test } from "bun:test";
 import {
   AccountUsageStore,
   claudeAutomaticMarks,
+  namedAccountUsage,
   parseClaudeUsageDirectory,
   parseCodexUsageDirectory,
 } from "../src/workspace/account-usage-store";
@@ -693,4 +694,20 @@ test("a conversation's inference provider is confirmed by the gateway's readback
   expect(mini && store.conversationProviders(mini)?.routes).toEqual({});
   store.dispose();
   services.dispose();
+});
+
+test("synced nicknames rename the selected Codex account and leave others untouched", async () => {
+  const services = hosts();
+  const store = new AccountUsageStore(
+    () => services.snapshot,
+    () => {},
+    async () => directory(account()),
+  );
+  await store.refresh("codex");
+  const usage = store.snapshot(now, { hostId: "mini" });
+  const id = usage.codex.account?.id ?? "";
+  const named = namedAccountUsage(usage, { [id]: "Work", "codex:other": "Ignored" });
+  expect(named.codex.account?.title).toBe("Work");
+  expect(named.codex.accounts.map((entry) => entry.title)).toEqual(["Work"]);
+  expect(namedAccountUsage(usage, { "codex:other": "Ignored" })).toBe(usage);
 });

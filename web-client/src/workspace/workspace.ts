@@ -31,11 +31,12 @@ import {
 } from "../protocol/boundary";
 import type { MarkdownBlocks } from "../rendering";
 import { type ResetOffer, type ResetRedemption, ResetRedemptions } from "./account-resets";
-import type {
-  AccountUsageSnapshot,
-  AccountUsageStore,
-  ProviderUsage,
-  UsageAccount,
+import {
+  type AccountUsageSnapshot,
+  type AccountUsageStore,
+  namedAccountUsage,
+  type ProviderUsage,
+  type UsageAccount,
 } from "./account-usage-store";
 import { geminiUsage } from "./antigravity-status";
 import { hostCoverage } from "./cluster-coverage";
@@ -147,6 +148,7 @@ export class Workspace {
   );
   private readonly drawerPreferences: ConversationDrawerPreferences;
   private readonly accountUsageStore: AccountUsageStore;
+  private namedUsage?: { usage: AccountUsageSnapshot; key: string; value: AccountUsageSnapshot };
   private readonly resets: ResetRedemptions;
   private readonly lifecycle = new AbortController();
   private readonly directoryOwners = new Map<string, { host: HostState; directories: HostDirectories }>();
@@ -309,7 +311,7 @@ export class Workspace {
       conversations: this.sessions.snapshot,
       drafts: this.drafts.snapshot,
       sidebar: this.drawerSnapshot(),
-      accountUsage: this.accountUsageStore.snapshot(Math.floor(Date.now() / 1000), this.state.selectedTarget),
+      accountUsage: this.accountUsage,
       geminiUsage: geminiUsage(this.hosts.snapshot, Date.now() / 1000),
       directoryPicker: this.picker,
       favoriteFolders: this.favoriteFolders,
@@ -428,6 +430,10 @@ export class Workspace {
         ? this.draft.cwd
         : host.host.cwd,
     );
+  }
+  async deleteHost(id: string) {
+    await api(`/api/hosts?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    await this.refreshHosts();
   }
   async refreshHosts() {
     await this.readHosts();
@@ -1224,7 +1230,28 @@ export class Workspace {
     return contextWindowUsage(this.selectedConversation?.usage);
   }
   get accountUsage() {
-    return this.accountUsageStore.snapshot(Math.floor(Date.now() / 1000), this.state.selectedTarget);
+    const usage = this.accountUsageStore.snapshot(Math.floor(Date.now() / 1000), this.state.selectedTarget);
+    const names = this.preferences.get("accounts.names-by-group.v1") ?? {};
+    const key = JSON.stringify(names);
+    if (this.namedUsage?.usage !== usage || this.namedUsage.key !== key)
+      this.namedUsage = { usage, key, value: namedAccountUsage(usage, names) };
+    return this.namedUsage.value;
+  }
+  renameCodexAccount(groupId: string, name: string) {
+    const names = { ...(this.preferences.get("accounts.names-by-group.v1") ?? {}) };
+    const trimmed = name.trim();
+    if (trimmed) names[groupId] = trimmed;
+    else delete names[groupId];
+    this.preferences.set("accounts.names-by-group.v1", names);
+  }
+  codexAccountDefaultName(groupId: string) {
+    const account = this.accountUsageStore
+      .snapshot(Math.floor(Date.now() / 1000), this.state.selectedTarget)
+      .codex.accounts.find((entry) => entry.id === groupId);
+    return account?.title;
+  }
+  codexAccountNickname(groupId: string) {
+    return this.preferences.get("accounts.names-by-group.v1")?.[groupId];
   }
   private syncAccountUsageForeground() {
     if (typeof document === "undefined" || this.disposed) return;

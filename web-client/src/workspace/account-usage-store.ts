@@ -246,6 +246,24 @@ function confirms(directory: ClaudeUsageDirectory, selection: RouterSelection) {
     ? activeCodexRoute(directory.routes) === selection.route
     : sameChoice(claudeChoice(directory.routes, directory.preference), selection.choice);
 }
+export function namedAccountUsage(
+  usage: AccountUsageSnapshot,
+  names: Readonly<Record<string, string>>,
+): AccountUsageSnapshot {
+  const named = (account: UsageAccount): UsageAccount => {
+    const title = names[account.id];
+    return title ? { ...account, title } : account;
+  };
+  if (!usage.codex.accounts.some((account) => names[account.id])) return usage;
+  return {
+    ...usage,
+    codex: {
+      ...usage.codex,
+      accounts: usage.codex.accounts.map(named),
+      account: usage.codex.account && named(usage.codex.account),
+    },
+  };
+}
 export function copilotUsageRows(copilot: CopilotAccount, stale: boolean): UsageRow[] {
   const budget = copilot.budget;
   if (budget?.spentUsd === undefined || budget.remainingUsd === undefined) return [];

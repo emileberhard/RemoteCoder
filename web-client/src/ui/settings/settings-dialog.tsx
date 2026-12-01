@@ -2,25 +2,28 @@ import {
   AudioLines,
   CircleUserRound,
   History,
+  Info,
   type LucideIcon,
   MessageSquareText,
   Server,
 } from "lucide-react";
 import { useState } from "react";
 import { Dialog } from "../design-system/dialog";
+import { AboutSettings } from "./about-settings";
 import { AccountsSettings } from "./accounts-settings";
 import { AutomationsSettings } from "./automations-settings";
 import { ChatSettings } from "./chat-settings";
 import { HostsSettings } from "./hosts-settings";
 import { VoiceSettings } from "./voice-settings";
 
-export type SettingsTab = "chat" | "accounts" | "hosts" | "automations" | "voice";
+export type SettingsTab = "chat" | "accounts" | "hosts" | "automations" | "voice" | "about";
 const tabs: readonly { id: SettingsTab; title: string; Icon: LucideIcon }[] = [
   { id: "chat", title: "Chat", Icon: MessageSquareText },
   { id: "accounts", title: "Accounts", Icon: CircleUserRound },
   { id: "hosts", title: "Hosts", Icon: Server },
   { id: "automations", title: "Automations", Icon: History },
   { id: "voice", title: "Voice", Icon: AudioLines },
+  { id: "about", title: "About", Icon: Info },
 ];
 
 export function SettingsDialog({ initialTab, close }: { initialTab: SettingsTab; close(): void }) {
@@ -73,6 +76,7 @@ export function SettingsDialog({ initialTab, close }: { initialTab: SettingsTab;
         {tab === "hosts" && <HostsSettings />}
         {tab === "automations" && <AutomationsSettings />}
         {tab === "voice" && <VoiceSettings />}
+        {tab === "about" && <AboutSettings />}
       </div>
       <p>
         <a href="/THIRD_PARTY_NOTICES.md" target="_blank" rel="noreferrer">
