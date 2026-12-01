@@ -88,7 +88,7 @@ function restorableRestores(value: unknown, text: string): DictationRestore[] | 
       Number.isSafeInteger(entry?.length) &&
       typeof entry?.everyone === "string" &&
       entry.location >= 0 &&
-      entry.length > 0 &&
+      entry.length >= 0 &&
       entry.location + entry.length <= text.length,
   );
   return restores.length ? restores : undefined;
@@ -217,7 +217,7 @@ export class ComposerDraftStore {
     const draft = this.drafts.get(key);
     if (!draft) throw new Error("The original dictation draft is unavailable; the recording was retained.");
     const kept = draft.text.trimEnd();
-    const location = kept ? kept.length + 1 : 0;
+    const location = !text ? kept.length : kept ? kept.length + 1 : 0;
     const restored = everyone?.trim();
     const restores = shiftedRestores(draft.dictationRestores, draft.text, kept) ?? [];
     const candidate = this.candidate(
@@ -245,9 +245,11 @@ export class ComposerDraftStore {
     if (!draft?.dictationRestores?.length) return;
     let text = draft.text;
     for (const restore of [...draft.dictationRestores].sort((left, right) => right.location - left.location))
-      if (restore.location + restore.length <= text.length)
-        text =
-          text.slice(0, restore.location) + restore.everyone + text.slice(restore.location + restore.length);
+      if (restore.location + restore.length <= text.length) {
+        const before = text.slice(0, restore.location);
+        const separator = before && !before.endsWith("\n") ? "\n" : "";
+        text = before + separator + restore.everyone + text.slice(restore.location + restore.length);
+      }
     this.update({ text, dictationRestores: [] }, key);
   }
   persist(required = false) {

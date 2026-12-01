@@ -34,7 +34,7 @@ export class BrowserDictation {
   private generation = 0;
   private capture?: Capture;
   private transcription?: AbortController;
-  private finishing?: { capture: Capture; operation: Promise<void> };
+  private finishing?: { capture: Capture; operation: Promise<boolean> };
   private unsaved?: SavedRecording;
   private retired = false;
   private readonly store: RecordingStore;
@@ -143,16 +143,16 @@ export class BrowserDictation {
     return this.capture?.stream;
   }
 
-  interrupt(): Promise<void> {
+  interrupt(): Promise<boolean> {
     if (this.capture) this.capture.interrupted = true;
     return this.finish();
   }
 
-  finish(): Promise<void> {
+  finish(): Promise<boolean> {
     const capture = this.capture;
     const current = this.finishing;
     if (current && (!capture || current.capture === capture)) return current.operation;
-    if (!capture) return Promise.resolve();
+    if (!capture) return Promise.resolve(false);
     const finishing = { capture, operation: this.finishCapture(capture, this.generation) };
     this.finishing = finishing;
     void finishing.operation
@@ -163,14 +163,14 @@ export class BrowserDictation {
     return finishing.operation;
   }
 
-  private async finishCapture(capture: Capture, generation: number): Promise<void> {
+  private async finishCapture(capture: Capture, generation: number): Promise<boolean> {
     this.publish({ status: "transcribing" });
     try {
       clearTimeout(capture.limit);
       if (capture.recorder.state !== "inactive") capture.recorder.stop();
       const blob = await capture.result;
       if (this.capture === capture) this.capture = undefined;
-      if (generation !== this.generation || this.retired) return;
+      if (generation !== this.generation || this.retired) return false;
       if (!blob.size) throw new Error("The microphone recording was empty");
       const recording: SavedRecording = {
         id: crypto.randomUUID(),
@@ -183,10 +183,10 @@ export class BrowserDictation {
       this.unsaved = recording;
       await this.store.save(recording);
       if (this.unsaved === recording) this.unsaved = undefined;
-      if (generation !== this.generation || this.retired) return;
-      await this.transcribe(recording, capture.settings, generation);
+      if (generation !== this.generation || this.retired) return false;
+      return await this.transcribe(recording, capture.settings, generation);
     } catch (error) {
-      if (generation !== this.generation || this.retired || isCanceled(error)) return;
+      if (generation !== this.generation || this.retired || isCanceled(error)) return false;
       this.publish({ status: "failed", error: errorMessage(error) });
       throw error;
     }
@@ -196,7 +196,7 @@ export class BrowserDictation {
     recording: SavedRecording,
     settings: TranscriptionSettings,
     generation: number,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const controller = new AbortController();
     this.transcription = controller;
     this.publish({ status: "transcribing" });
@@ -243,12 +243,14 @@ export class BrowserDictation {
           this.options,
         );
       }
-      if (generation !== this.generation || this.retired) return;
-      if (text) await this.onTranscript(text, everyone);
-      if (generation !== this.generation || this.retired) return;
+      if (generation !== this.generation || this.retired) return false;
+      const delivered = Boolean(text || everyone);
+      if (delivered) await this.onTranscript(text, everyone);
+      if (generation !== this.generation || this.retired) return delivered;
       await this.store.remove(recording.id);
       if (this.unsaved?.id === recording.id) this.unsaved = undefined;
       if (generation === this.generation && !this.retired) this.publish({ status: "idle" });
+      return delivered;
     } finally {
       if (this.transcription === controller) this.transcription = undefined;
     }

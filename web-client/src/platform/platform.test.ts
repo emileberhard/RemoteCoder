@@ -377,6 +377,44 @@ describe("browser speech service ownership", () => {
     service.dispose();
   });
 
+  test("finish reports delivery, including a result whose own voice was filtered out", async () => {
+    const delivered: [string, string | undefined][] = [];
+    const dictation = (reply: Record<string, unknown>) =>
+      new BrowserDictation(
+        "host-1",
+        () => undefined,
+        (text, everyone) => {
+          delivered.push([text, everyone]);
+        },
+        scribe,
+        {
+          store: new MemoryRecordings(),
+          capture: async () => mediaStream().stream,
+          recorder,
+          decode: async () => new Float32Array(16_000),
+          uploadDictation: async (file) => ({ path: "/upload.wav", bytes: file.size, sha256: "digest" }),
+          request: async () => reply,
+        },
+      );
+    const filtered = dictation({ text: "", everyone: "only the others", model: "batch" });
+    await filtered.start();
+    expect(await filtered.finish()).toBe(true);
+    expect(delivered).toEqual([["", "only the others"]]);
+    filtered.dispose();
+    const silent = dictation({ text: "", model: "batch" });
+    await silent.start();
+    expect(await silent.finish()).toBe(false);
+    expect(delivered).toHaveLength(1);
+    silent.dispose();
+    const cancelled = dictation({ text: "words", model: "batch" });
+    await cancelled.start();
+    const finishing = cancelled.finish();
+    cancelled.cancel();
+    expect(await finishing).toBe(false);
+    expect(delivered).toHaveLength(1);
+    cancelled.dispose();
+  });
+
   test.each(["host", "relay"])("%s dictation retains audio until draft flush succeeds", async (path) => {
     const store = new MemoryRecordings();
     const flush = deferred<void>();

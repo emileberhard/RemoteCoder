@@ -26,3 +26,15 @@ test("editing inside filtered text drops its restore; an unfiltered result recor
   workspace.updateDraft({ text: "mike\nsame" });
   expect(workspace.draft.dictationRestores).toBeUndefined();
 });
+
+test("a dictation whose own voice was filtered out leaves a restore point at the end", async () => {
+  const { workspace } = await setup(["mini"], new MemoryStorage());
+  workspace.updateDraft({ text: "Intro" });
+  workspace.applyDictation(workspace.draftKey, "", "only the others");
+  expect(workspace.draft.text).toBe("Intro");
+  expect(workspace.draft.dictationRestores).toEqual([
+    { location: 5, length: 0, everyone: "only the others" },
+  ]);
+  workspace.restoreEveryone();
+  expect(workspace.draft.text).toBe("Intro\nonly the others");
+});
