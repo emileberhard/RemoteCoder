@@ -63,3 +63,66 @@ export function conversationActivity(
   }
   return { states, waitingSince };
 }
+
+export type DispatchBlock = "otherClient" | "externalWork" | "unknown";
+export const dispatchBlockLabel: Record<DispatchBlock, string> = {
+  otherClient: "Open in another client",
+  externalWork: "Active in another client",
+  unknown: "Waiting for session status",
+};
+export const dispatchBlockMessage: Record<DispatchBlock, string> = {
+  otherClient:
+    "This conversation is open in another client. Take it over here before sending or starting Voice Mode.",
+  externalWork:
+    "This conversation is active in another client. Wait for it to finish before sending or starting Voice Mode here.",
+  unknown:
+    "Could not verify whether this conversation is already running. Try again when its activity status is available.",
+};
+
+export function externalActivityState(
+  value: unknown,
+  threadId: string,
+): ConversationActivityState | undefined {
+  if (value === undefined) return undefined;
+  const snapshot = object(value);
+  if (array(snapshot.activeTurns, 1000).some((entry) => object(entry).threadId === threadId))
+    return "working";
+  const external = snapshot.externalActivity == null ? undefined : object(snapshot.externalActivity);
+  const session = external
+    ? array(external.sessions, 4000)
+        .map(object)
+        .find((entry) => entry.threadId === threadId)
+    : undefined;
+  return session ? (session.state as ConversationActivityState) : undefined;
+}
+
+export function dispatchBlock(
+  value: unknown,
+  threadId: string,
+  hasManagedTurn: boolean,
+): DispatchBlock | undefined {
+  if (hasManagedTurn) return undefined;
+  if (value === undefined) return "unknown";
+  const snapshot = object(value);
+  const coverage = object(snapshot.coverage);
+  if (array(snapshot.activeTurns, 1000).some((entry) => object(entry).threadId === threadId))
+    return undefined;
+  const external = snapshot.externalActivity == null ? undefined : object(snapshot.externalActivity);
+  const provider = providerForThread(threadId);
+  const covered =
+    provider === "claude"
+      ? external?.claudeAvailable === true
+      : provider === "antigravity"
+        ? coverage.antigravity === true
+        : external?.codexAvailable === true && coverage.codex === true;
+  if (!external || !covered) return "unknown";
+  const sessions = array(external.sessions, 4000)
+    .map(object)
+    .filter((session) => session.threadId === threadId);
+  const owners = sessions.map((session) => session.owner);
+  if (owners.includes("client")) return "otherClient";
+  if (owners.includes("gateway")) return undefined;
+  const state = sessions[0]?.state ?? "idle";
+  if (state === "idle") return undefined;
+  return state === "working" || state === "waiting" ? "externalWork" : "unknown";
+}

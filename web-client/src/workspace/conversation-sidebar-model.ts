@@ -152,6 +152,9 @@ export class ConversationSidebarModel {
       if (this.hosts.present(host)) this.publish();
     }
   }
+  activityValue(host: HostState) {
+    return this.state(host).activityValue;
+  }
   receiveActivity(host: HostState, value: unknown) {
     const state = this.state(host);
     state.activityRead++;

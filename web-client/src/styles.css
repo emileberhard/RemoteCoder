@@ -5343,3 +5343,76 @@ details.automation-group {
   gap: 8px;
   margin-top: 12px;
 }
+.take-over-panel {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 84px;
+  padding: 0 16px 0 18px;
+  border-radius: 20px;
+  text-align: left;
+  color: color-mix(in srgb, white 72%, transparent);
+  background: color-mix(in srgb, black 88%, transparent);
+  border: 0.6px solid color-mix(in srgb, white 8%, transparent);
+}
+.take-over-panel:disabled {
+  opacity: 0.9;
+}
+.take-over-status {
+  display: flex;
+  justify-content: center;
+  min-width: 32px;
+  color: var(--accent);
+}
+.take-over-status.working svg {
+  animation: take-over-pulse 1.2s ease-in-out infinite;
+}
+@keyframes take-over-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .take-over-status.working svg {
+    animation: none;
+  }
+}
+.take-over-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.take-over-lock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.dispatch-block-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 6px 8px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.dispatch-block-strip > span:last-child {
+  margin-left: auto;
+}
+.dialog-message {
+  margin: 0 0 4px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.primary.destructive {
+  background: var(--danger);
+}

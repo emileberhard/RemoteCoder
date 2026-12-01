@@ -51,6 +51,7 @@ import {
   maximumDraftCount,
 } from "./composer-draft-store";
 import { contextWindowUsage } from "./context-window-usage";
+import { dispatchBlock, externalActivityState } from "./conversation-activity";
 import type { ReviewNote } from "./conversation-changes";
 import {
   type ConversationDrawerMode,
@@ -939,6 +940,32 @@ export class Workspace {
   }
   interrupt() {
     return this.dispatcher.interrupt();
+  }
+  get dispatchBlock() {
+    const conversation = this.selectedConversation;
+    const host = this.selectedHost;
+    if (!conversation || !host) return undefined;
+    return dispatchBlock(
+      this.sidebar.activityValue(host),
+      conversation.address.threadId,
+      typeof conversation.activeTurnId === "string",
+    );
+  }
+  get selectedExternalActivity() {
+    const conversation = this.selectedConversation;
+    const host = this.selectedHost;
+    return conversation && host
+      ? externalActivityState(this.sidebar.activityValue(host), conversation.address.threadId)
+      : undefined;
+  }
+  get takeOverState() {
+    return this.dispatcher.takeOverState(this.state.selected);
+  }
+  takeOver() {
+    return this.dispatcher.takeOver();
+  }
+  dismissTakeOverFailure() {
+    if (this.state.selected) this.dispatcher.dismissTakeOverFailure(this.state.selected);
   }
   stopState(conversation: Conversation) {
     return this.dispatcher.stopState(conversation);

@@ -37,6 +37,7 @@ import {
   draftRuns,
   restorablePastes,
 } from "./composer-pastes";
+import { dispatchBlock, dispatchBlockMessage } from "./conversation-activity";
 import { conversationHeader } from "./conversation-header";
 import type { Conversation, Row } from "./conversation-session";
 import type { ConversationSessions } from "./conversation-sessions";
@@ -63,6 +64,7 @@ export class TurnDispatcher {
   private readonly preparations = new Map<string, Promise<Conversation>>();
   private readonly receipts = new Map<string, SubmissionReceipt>();
   private readonly stops = new TurnStops();
+  private readonly takeOvers = new Map<string, { pending: boolean; failure?: string }>();
   private readonly stopped = new Map<
     string,
     { turnId: string; acknowledged: boolean; continuing: boolean }
@@ -372,7 +374,9 @@ export class TurnDispatcher {
     if (selected) {
       if (selected.status !== "ready" || selected.submitting)
         return Promise.reject(new Error("Wait for this conversation to finish loading or submitting"));
-      return this.validateExecution(host).then(() => selected);
+      return this.validateExecution(host)
+        .then(() => this.verifyDispatchAllowed(host, selected.address))
+        .then(() => selected);
     }
     const draft = { ...this.current().draft, attachments: [...this.current().draft.attachments] };
     const fence = this.current().selection;
@@ -445,12 +449,12 @@ export class TurnDispatcher {
     const readyController = conversation?.controller;
 
     if (conversation && conversation.activeTurnId === undefined && mode === "send") {
-      const read = this.hosts.beginActivityRead(host);
-      const activity = await host.rpc.call("daemon/activeTurns", {});
-      if (host.activityRead === read) this.sessions.applyActivity(host, activity);
+      await this.readActivity(host);
       if (conversation.activeTurnId === undefined)
         throw new Error("Turn status is unavailable. Refresh its authoritative status before sending.");
     }
+    if (conversation && conversation.activeTurnId === null && mode === "send")
+      await this.verifyDispatchAllowed(host, conversation.address);
     if (conversation && (conversation.status !== "ready" || conversation.controller !== readyController))
       throw new Error("The conversation refreshed while sending. Wait for it to finish and try again.");
     if (conversation?.submitting) throw new Error("A submission is still waiting for acknowledgment");
@@ -647,6 +651,49 @@ export class TurnDispatcher {
       if (steerFallback) await this.fallBackToTurn(host, current, steerFallback, mode, override);
     }
   }
+  private async readActivity(host: HostState) {
+    const read = this.hosts.beginActivityRead(host);
+    const activity = await host.rpc.call("daemon/activeTurns", {});
+    if (host.activityRead === read) this.sessions.applyActivity(host, activity);
+    return activity;
+  }
+  private async verifyDispatchAllowed(host: HostState, address: Address) {
+    const activity = await this.readActivity(host);
+    const managed = typeof this.sessions.get(address)?.snapshot.activeTurnId === "string";
+    const block = dispatchBlock(activity, address.threadId, managed);
+    if (block) throw new Error(dispatchBlockMessage[block]);
+  }
+  takeOverState(address: Address | undefined) {
+    return address ? this.takeOvers.get(addressKey(address)) : undefined;
+  }
+  dismissTakeOverFailure(address: Address) {
+    const key = addressKey(address);
+    if (this.takeOvers.get(key)?.failure) this.takeOvers.delete(key);
+    this.publish();
+  }
+  async takeOver() {
+    const { host, conversation } = this.current();
+    if (!host || !conversation) throw new Error("Open the conversation before taking it over");
+    const key = addressKey(conversation.address);
+    if (this.takeOvers.get(key)?.pending) return;
+    const attempt = { pending: true } as { pending: boolean; failure?: string };
+    this.takeOvers.set(key, attempt);
+    this.publish();
+    try {
+      await host.rpc.call(
+        "conversation/takeOver",
+        { threadId: conversation.address.threadId },
+        { timeout: 150000 },
+      );
+      await this.readActivity(host);
+      if (this.takeOvers.get(key) === attempt) this.takeOvers.delete(key);
+    } catch (error) {
+      if (this.takeOvers.get(key) === attempt)
+        this.takeOvers.set(key, { pending: false, failure: failure(error) });
+    } finally {
+      this.publish();
+    }
+  }
   private async fallBackToTurn(
     host: HostState,
     conversation: Conversation,
@@ -654,9 +701,7 @@ export class TurnDispatcher {
     mode: "send" | "queue",
     override: string | undefined,
   ) {
-    const read = this.hosts.beginActivityRead(host);
-    const activity = await host.rpc.call("daemon/activeTurns", {});
-    if (host.activityRead === read) this.sessions.applyActivity(host, activity);
+    await this.readActivity(host);
     const latest = this.sessions.get(conversation.address)?.snapshot;
     if (latest?.activeTurnId !== null || this.current().conversation !== latest) throw fallback.error;
     await this.dispatchSend(mode, override);
@@ -678,6 +723,7 @@ export class TurnDispatcher {
     this.publish();
     try {
       await this.validateExecution(host);
+      await this.verifyDispatchAllowed(host, conversation.address);
       if (conversation.resumeRequired) {
         await host.rpc.call(
           "thread/resume",

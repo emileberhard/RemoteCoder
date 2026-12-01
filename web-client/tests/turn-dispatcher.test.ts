@@ -385,10 +385,14 @@ test("reload during an unacknowledged dispatch restores an uncertain submission 
   await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
   workspace.updateDraft({ model: "test-model", text: "Do not duplicate" });
   const pending = deferred<unknown>();
-  harness.handler = (method) => (method === "turn/start" ? pending.promise : undefined);
+  const dispatched = deferred<void>();
+  harness.handler = (method) => {
+    if (method !== "turn/start") return undefined;
+    dispatched.resolve();
+    return pending.promise;
+  };
   const sending = workspace.send();
-  await Promise.resolve();
-  await Promise.resolve();
+  await dispatched.promise;
   expect(storage.getItem("remotecoder.web.submissions.v1")).toContain("shared");
   const reloaded = await setup(["mini"], storage);
   await reloaded.workspace.selectConversation({ hostId: "mini", threadId: "shared" });

@@ -40,6 +40,7 @@ export const activity = (coverage = true) => ({
   revision: 1,
   activeTurns: [],
   coverage: { codex: coverage, claude: true },
+  externalActivity: { sessions: [], claudeAvailable: true, codexAvailable: true },
 });
 export const inventory = (pending: boolean, revision: number) => ({
   threads: [
