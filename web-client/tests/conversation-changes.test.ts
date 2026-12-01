@@ -8,7 +8,8 @@ import {
   gitPath,
   patchPath,
   readConversationChanges,
-  reviewComment,
+  reviewAnchor,
+  reviewCommentsPrompt,
 } from "../src/workspace/conversation-changes";
 import { applyMarkChange, decodeConversationMarks } from "../src/workspace/conversation-marks";
 import { cleanupWorkspaces, setup } from "./fixtures/workspace";
@@ -55,7 +56,9 @@ test("change reads retain incomplete coverage and quote review comments against 
   if (read.status !== "ready" || !read.files[0]) throw new Error("Missing parsed patch");
   const line = diffLines(patch).find((line) => line.kind === "deletion");
   if (!line) throw new Error("Missing removed line");
-  expect(reviewComment(read.files[0], line, "Last Turn (turn-7)", " Keep this check ")).toBe(
+  const anchor = reviewAnchor(read.files[0], line, "Last Turn (turn-7)");
+  if (!anchor) throw new Error("Missing anchor");
+  expect(reviewCommentsPrompt([{ anchor, text: " Keep this check " }])).toBe(
     "Review comments on Last Turn (turn-7) in /repo:\n\nspace\tå.ts:4 (removed line)\n> - old\nKeep this check",
   );
   expect(decodeChangeRead({ status: "noRecentEdits", complete: false }, "Last Turn")).toEqual({
@@ -200,4 +203,53 @@ test("Start From lists the six latest distinct prompts by their first line", () 
   ]);
   expect(points[1]?.preview).toBe("Prompt 6");
   expect(changesStartPoints([{ turnId: "t", text: "x".repeat(90) }])[0]?.preview).toBe(`${"x".repeat(80)}…`);
+});
+
+test("batched comments group by comparison and checkout and skip unwritten drafts", () => {
+  const anchor = (comparison: string, root: string, path: string, line: number) => ({
+    comparison,
+    root,
+    path,
+    side: "new" as const,
+    line,
+    marker: "+" as const,
+    excerpt: "x".repeat(210),
+  });
+  expect(
+    reviewCommentsPrompt([
+      { anchor: anchor("Branch", "/a", "one.ts", 1), text: "First" },
+      { anchor: anchor("Last Turn", "/a", "two.ts", 2), text: "Second" },
+      { anchor: anchor("Branch", "/a", "three.ts", 3), text: "Third" },
+      { anchor: anchor("Branch", "/b", "four.ts", 4), text: "  " },
+    ]),
+  ).toBe(
+    `Review comments on Branch in /a:\n\none.ts:1\n> + ${"x".repeat(200)}…\nFirst\n\nthree.ts:3\n> + ${"x".repeat(200)}…\nThird\n\nReview comments on Last Turn in /a:\n\ntwo.ts:2\n> + ${"x".repeat(200)}…\nSecond`,
+  );
+  expect(reviewCommentsPrompt([{ anchor: anchor("Branch", "/a", "one.ts", 1), text: "" }])).toBeUndefined();
+});
+
+test("unsent review comments stay with their conversation until another review writes its own", async () => {
+  const { workspace } = await setup();
+  const first = { hostId: "mini", threadId: "shared" };
+  const second = { hostId: "mini", threadId: "other" };
+  const note = {
+    anchor: {
+      comparison: "Branch",
+      root: "/r",
+      path: "a.ts",
+      side: "new" as const,
+      line: 1,
+      marker: "+" as const,
+      excerpt: "x",
+    },
+    text: "Check",
+  };
+  workspace.keepReviewNotes(first, [note]);
+  expect(workspace.keptReviewNotes(second)).toEqual([]);
+  workspace.keepReviewNotes(second, []);
+  expect(workspace.keptReviewNotes(first)).toEqual([note]);
+  workspace.keepReviewNotes(second, [note]);
+  expect(workspace.keptReviewNotes(first)).toEqual([]);
+  workspace.keepReviewNotes(second, []);
+  expect(workspace.keptReviewNotes(second)).toEqual([]);
 });

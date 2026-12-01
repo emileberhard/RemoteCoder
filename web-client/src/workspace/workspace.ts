@@ -49,6 +49,7 @@ import {
   maximumDraftCount,
 } from "./composer-draft-store";
 import { contextWindowUsage } from "./context-window-usage";
+import type { ReviewNote } from "./conversation-changes";
 import {
   type ConversationDrawerMode,
   ConversationDrawerPreferences,
@@ -125,6 +126,7 @@ async function sendReset(hostId: string, path: string, body: unknown) {
 
 export class Workspace {
   readonly filePreviews = new HostFilePreviews();
+  private reviewNotes?: { key: string; notes: readonly ReviewNote[] };
   private state: Pick<
     Snapshot,
     | "selectedHostId"
@@ -1237,6 +1239,14 @@ export class Workspace {
   }
   selectChangesView(address: Address, view: ChangesView | null) {
     this.sidebar.marks(address).recordChanges([{ op: "setChangesView", threadId: address.threadId, view }]);
+  }
+  keptReviewNotes(address: Address): readonly ReviewNote[] {
+    return this.reviewNotes?.key === addressKey(address) ? this.reviewNotes.notes : [];
+  }
+  keepReviewNotes(address: Address, notes: readonly ReviewNote[]) {
+    const key = addressKey(address);
+    if (notes.length) this.reviewNotes = { key, notes };
+    else if (this.reviewNotes?.key === key) this.reviewNotes = undefined;
   }
   appendReviewComment(address: Address, comment: string) {
     if (!this.state.selected || addressKey(this.state.selected) !== addressKey(address))

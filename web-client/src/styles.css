@@ -4079,17 +4079,73 @@ details.automation-group {
 .change-more {
   margin: 8px 12px;
 }
-.review-comment {
-  margin-top: 16px;
+.review-note {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  margin: 6px 12px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: 10px;
+  background: var(--surface-solid);
 }
-.review-comment label {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.review-comment textarea {
-  min-height: 100px;
+.review-note textarea {
+  width: 100%;
+  min-height: 2.6em;
   resize: vertical;
+}
+.review-note .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.review-notes-outside {
+  display: grid;
+  gap: 8px;
+  padding: 16px 12px;
+}
+.review-notes-outside h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.review-notes-outside p {
+  margin: 0;
+}
+.review-notes-outside code {
+  display: block;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-notes-outside .review-note {
+  margin: 4px 0 0;
+}
+.change-note-count {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.review-comment-bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 10px 0 0;
+  background: var(--surface-solid);
+}
+.review-comment-bar .primary {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
 }
 
 .host-image {

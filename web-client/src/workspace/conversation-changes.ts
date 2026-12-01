@@ -305,12 +305,50 @@ export async function readConversationChanges(
     );
   return result;
 }
-export function reviewComment(file: ChangeFile, line: DiffLine, comparison: string, comment: string) {
+export type ReviewAnchor = Readonly<{
+  comparison: string;
+  root: string;
+  path: string;
+  side: "old" | "new";
+  line: number;
+  marker: "+" | "-" | " ";
+  excerpt: string;
+}>;
+export type ReviewNote = Readonly<{ anchor: ReviewAnchor; text: string }>;
+export const reviewAnchorKey = (anchor: ReviewAnchor) =>
+  JSON.stringify([anchor.comparison, anchor.root, anchor.path, anchor.side, anchor.line]);
+export function reviewAnchor(file: ChangeFile, line: DiffLine, comparison: string): ReviewAnchor | undefined {
   const number = line.kind === "deletion" ? line.oldNumber : line.newNumber;
-  if (!file.path || number === undefined || !comment.trim())
-    throw new Error("This line cannot receive a review comment.");
-  const marker = line.kind === "addition" ? "+" : line.kind === "deletion" ? "-" : " ";
-  return `Review comments on ${comparison} in ${file.root}:\n\n${file.path}:${number}${line.kind === "deletion" ? " (removed line)" : ""}\n> ${marker} ${line.text.slice(0, 200)}${line.text.length > 200 ? "…" : ""}\n${comment.trim()}`;
+  if (!file.path || number === undefined || line.kind === "header") return;
+  return {
+    comparison,
+    root: file.root,
+    path: file.path,
+    side: line.kind === "deletion" ? "old" : "new",
+    line: number,
+    marker: line.kind === "addition" ? "+" : line.kind === "deletion" ? "-" : " ",
+    excerpt: line.text,
+  };
+}
+export function reviewCommentsPrompt(notes: readonly ReviewNote[]): string | undefined {
+  const groups = new Map<string, ReviewNote[]>();
+  for (const note of notes) {
+    if (!note.text.trim()) continue;
+    const key = JSON.stringify([note.anchor.comparison, note.anchor.root]);
+    groups.set(key, [...(groups.get(key) ?? []), note]);
+  }
+  if (!groups.size) return;
+  return [...groups.values()]
+    .map((group) => {
+      const first = group[0]?.anchor;
+      const comments = group.map(({ anchor, text }) => {
+        const excerpt = [...anchor.excerpt];
+        const quoted = excerpt.length > 200 ? `${excerpt.slice(0, 200).join("")}…` : anchor.excerpt;
+        return `${anchor.path}:${anchor.line}${anchor.side === "old" ? " (removed line)" : ""}\n> ${anchor.marker} ${quoted}\n${text.trim()}`;
+      });
+      return `Review comments on ${first?.comparison} in ${first?.root}:\n\n${comments.join("\n\n")}`;
+    })
+    .join("\n\n");
 }
 
 export function changeTotals(

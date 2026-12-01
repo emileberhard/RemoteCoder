@@ -1,4 +1,4 @@
-import { ChevronRight, Copy, FileText, Link, MessageSquare, MoreHorizontal } from "lucide-react";
+import { ChevronRight, Copy, FileText, Link, MessageSquare, MoreHorizontal, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { addressKey, object } from "../../../protocol/boundary";
 import {
@@ -9,10 +9,13 @@ import {
   changesStartPoints,
   type DiffLine,
   formatSinceTime,
+  type ReviewNote,
   readChangeSummary,
   readConversationChanges,
   readNewestTurnId,
-  reviewComment,
+  reviewAnchor,
+  reviewAnchorKey,
+  reviewCommentsPrompt,
 } from "../../../workspace/conversation-changes";
 import type { ChangesView } from "../../../workspace/conversation-marks";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
@@ -87,17 +90,35 @@ export const ChangesReview = memo(function ChangesReview({
     };
   }, [transport, address.threadId, inventory.refresh, read.refresh]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const [annotation, setAnnotation] = useState<{ file: ChangeFile; line: DiffLine; comparison: string }>();
-  const [commentText, setCommentText] = useState("");
+  const [notes, setNotes] = useState<ReadonlyMap<string, ReviewNote>>(
+    () => new Map(workspace.keptReviewNotes(address).map((note) => [reviewAnchorKey(note.anchor), note])),
+  );
+  const [focusedNote, setFocusedNote] = useState<string>();
+  useEffect(() => workspace.keepReviewNotes(address, [...notes.values()]), [workspace, address, notes]);
+  const editNote = (key: string, text: string) =>
+    setNotes((previous) => {
+      const note = previous.get(key);
+      return note ? new Map(previous).set(key, { ...note, text }) : previous;
+    });
+  const deleteNote = (key: string) =>
+    setNotes((previous) => {
+      const next = new Map(previous);
+      next.delete(key);
+      return next;
+    });
+  const written = [...notes.values()].filter((note) => note.text.trim());
   const result = read.value?.status === "ready" ? read.value : undefined;
   const prepared = usePreparedFiles(result?.files);
   const lineMenu = useContextMenu<{ file: ChangeFile; line: DiffLine }>();
   const [lineLimit, setLineLimit] = useState(lineStep);
   const comment = (file: ChangeFile, line: DiffLine) => {
-    if (getSelection()?.toString() || !result || !commentable(file, line)) return;
-    setAnnotation({ file, line, comparison: result.comparison });
-    setCommentText("");
+    const anchor = result && reviewAnchor(file, line, result.comparison);
+    if (getSelection()?.toString() || !anchor) return;
+    const key = reviewAnchorKey(anchor);
+    setNotes((previous) => (previous.has(key) ? previous : new Map(previous).set(key, { anchor, text: "" })));
+    setFocusedNote(key);
   };
+  const noteProps = { notes, focusedNote, setFocusedNote, editNote, deleteNote };
   const mode = view?.kind === "git" ? view.source : (view?.kind ?? "branch");
   const rows = conversation.rows;
   const startPoints = useMemo(() => changesStartPoints(rows.flatMap(promptMessage)), [rows]);
@@ -235,11 +256,15 @@ export const ChangesReview = memo(function ChangesReview({
               </div>
             )}
             {prepared.error && <p className="inline-error">{prepared.error}</p>}
+            {!result.files.length && notes.size > 0 && (
+              <NotesOutside entries={[...notes.values()]} {...noteProps} />
+            )}
             {result.files.length > 0 && (
               <div className="change-files">
                 {(() => {
                   let remaining = lineLimit;
                   let hidden = 0;
+                  const shownNotes = new Set<string>();
                   const roots = new Set(result.files.map((file) => file.root));
                   const sections = result.files.map((file, index) => {
                     const key = fileKey(file, index);
@@ -249,6 +274,10 @@ export const ChangesReview = memo(function ChangesReview({
                     const shown = Math.max(0, Math.min(rows, remaining));
                     remaining -= shown;
                     hidden += rows - shown;
+                    for (const row of preparation?.rows.slice(0, folded ? undefined : shown) ?? []) {
+                      const anchor = row.kind === "line" && reviewAnchor(file, row.line, result.comparison);
+                      if (anchor) shownNotes.add(reviewAnchorKey(anchor));
+                    }
                     return (
                       <ChangeFileSection
                         key={key}
@@ -269,11 +298,16 @@ export const ChangesReview = memo(function ChangesReview({
                           })
                         }
                         comment={comment}
+                        comparison={result.comparison}
+                        {...noteProps}
                         lineTriggers={lineMenu.triggerProps}
                         consumeHold={lineMenu.consumeHold}
                       />
                     );
                   });
+                  const outside = [...notes.entries()]
+                    .filter(([key]) => !shownNotes.has(key))
+                    .map(([, note]) => note);
                   return (
                     <>
                       {sections}
@@ -286,6 +320,7 @@ export const ChangesReview = memo(function ChangesReview({
                           Show {Math.min(hidden, lineStep).toLocaleString()} more lines
                         </button>
                       )}
+                      {outside.length > 0 && <NotesOutside entries={outside} {...noteProps} />}
                     </>
                   );
                 })()}
@@ -340,44 +375,36 @@ export const ChangesReview = memo(function ChangesReview({
             </div>
           </>
         )}
-        {annotation && (
-          <form
-            className="panel-form review-comment"
-            onSubmit={(event) => {
-              event.preventDefault();
-              run(() => {
-                workspace.appendReviewComment(
-                  address,
-                  reviewComment(annotation.file, annotation.line, annotation.comparison, commentText),
-                );
-                setAnnotation(undefined);
-                setCommentText("");
-              });
-            }}
-          >
-            <p>
-              {annotation.file.path}:{annotation.line.newNumber ?? annotation.line.oldNumber}
-            </p>
-            <label>
-              Review comment
-              <textarea
-                value={commentText}
-                maxLength={8192}
-                onChange={(event) => setCommentText(event.target.value)}
-                autoFocus
-              />
-            </label>
-            <div className="panel-actions">
-              <button type="submit" disabled={!commentText.trim()}>
-                Add to message
-              </button>
-              <button type="button" onClick={() => setAnnotation(undefined)}>
-                Cancel
-              </button>
-            </div>
-          </form>
-        )}
+        {!result && notes.size > 0 && <NotesOutside entries={[...notes.values()]} {...noteProps} />}
       </div>
+      {written.length > 0 && (
+        <div className="review-comment-bar">
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Discard the comments"
+            title="Discard the comments"
+            onClick={() => setNotes(new Map())}
+          >
+            <Trash2 size={17} />
+          </button>
+          <button
+            type="button"
+            className="primary"
+            onClick={() =>
+              run(() => {
+                const prompt = reviewCommentsPrompt(written);
+                if (!prompt) return;
+                workspace.appendReviewComment(address, prompt);
+                setNotes(new Map());
+              })
+            }
+          >
+            <MessageSquare size={16} />
+            {written.length === 1 ? "Add Comment to Message" : `Add ${written.length} Comments to Message`}
+          </button>
+        </div>
+      )}
     </Dialog>
   );
 });
@@ -464,9 +491,11 @@ const ChangeFileSection = memo(function ChangeFileSection({
   shownRows,
   toggle,
   comment,
+  comparison,
   lineTriggers,
   consumeHold,
-}: {
+  ...noteProps
+}: NoteProps & {
   file: ChangeFile;
   preparation: PreparedFile | undefined;
   rootLabel: string | undefined;
@@ -474,6 +503,7 @@ const ChangeFileSection = memo(function ChangeFileSection({
   shownRows: number;
   toggle(): void;
   comment(file: ChangeFile, line: DiffLine): void;
+  comparison: string;
   lineTriggers: ReturnType<typeof useContextMenu<{ file: ChangeFile; line: DiffLine }>>["triggerProps"];
   consumeHold(): boolean;
 }) {
@@ -487,6 +517,12 @@ const ChangeFileSection = memo(function ChangeFileSection({
       ? statusBadges[status.kind]
       : ["", ""];
   const rows = preparation?.rows.slice(0, shownRows) ?? [];
+  const noteCount = [...noteProps.notes.values()].filter(
+    (note) =>
+      note.anchor.comparison === comparison &&
+      note.anchor.root === file.root &&
+      note.anchor.path === file.path,
+  ).length;
   const digits = String(
     Math.max(0, ...rows.map((row) => (row.kind === "line" ? (lineNumber(row.line) ?? 0) : 0))),
   ).length;
@@ -511,6 +547,15 @@ const ChangeFileSection = memo(function ChangeFileSection({
             {slash >= 0 && <span>{path.slice(0, slash + 1)}</span>}
             <strong>{path.slice(slash + 1)}</strong>
           </span>
+          {noteCount > 0 && (
+            <span
+              className="change-note-count"
+              title={noteCount === 1 ? "1 comment" : `${noteCount} comments`}
+            >
+              <MessageSquare size={13} />
+              {noteCount}
+            </span>
+          )}
           {file.hasLineCounts && (
             <span className="change-counts">
               <span className="added">+{file.additions}</span>{" "}
@@ -554,8 +599,10 @@ const ChangeFileSection = memo(function ChangeFileSection({
                 file={file}
                 row={row}
                 comment={comment}
+                comparison={comparison}
                 triggers={lineTriggers}
                 consumeHold={consumeHold}
+                {...noteProps}
               />
             ))}
             {file.replacedInvalidUtf8 && (
@@ -571,12 +618,15 @@ function ChangeRow({
   file,
   row,
   comment,
+  comparison,
   triggers,
   consumeHold,
-}: {
+  ...noteProps
+}: NoteProps & {
   file: ChangeFile;
   row: PreparedRow;
   comment(file: ChangeFile, line: DiffLine): void;
+  comparison: string;
   triggers: ReturnType<typeof useContextMenu<{ file: ChangeFile; line: DiffLine }>>["triggerProps"];
   consumeHold(): boolean;
 }) {
@@ -593,28 +643,99 @@ function ChangeRow({
       </div>
     );
   const { line } = row;
+  const anchor = reviewAnchor(file, line, comparison);
+  const key = anchor && reviewAnchorKey(anchor);
+  const note = key ? noteProps.notes.get(key) : undefined;
   return (
-    <button
-      type="button"
-      className={`change-line ${line.kind}`}
-      title={commentable(file, line) ? "Comment on this line" : undefined}
-      {...triggers({ file, line })}
-      onClick={() => {
-        if (!consumeHold()) comment(file, line);
-      }}
-    >
-      <span className="change-number">{lineNumber(line)}</span>
-      <span className="change-marker">
-        {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
-      </span>
-      <span className="change-text">
-        <code dangerouslySetInnerHTML={{ __html: row.html }} />
-        {row.hiddenCharacters > 0 && (
-          <small> … {row.hiddenCharacters.toLocaleString()} more characters</small>
-        )}
-        {row.lacksFinalNewline && <small className="change-eof">No newline at end of file</small>}
-      </span>
-    </button>
+    <>
+      <button
+        type="button"
+        className={`change-line ${line.kind}`}
+        title={commentable(file, line) ? "Comment on this line" : undefined}
+        {...triggers({ file, line })}
+        onClick={() => {
+          if (!consumeHold()) comment(file, line);
+        }}
+      >
+        <span className="change-number">{lineNumber(line)}</span>
+        <span className="change-marker">
+          {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
+        </span>
+        <span className="change-text">
+          <code dangerouslySetInnerHTML={{ __html: row.html }} />
+          {row.hiddenCharacters > 0 && (
+            <small> … {row.hiddenCharacters.toLocaleString()} more characters</small>
+          )}
+          {row.lacksFinalNewline && <small className="change-eof">No newline at end of file</small>}
+        </span>
+      </button>
+      {key && note && <NoteEditor noteKey={key} note={note} {...noteProps} />}
+    </>
+  );
+}
+
+type NoteProps = {
+  notes: ReadonlyMap<string, ReviewNote>;
+  focusedNote: string | undefined;
+  setFocusedNote(key: string | undefined): void;
+  editNote(key: string, text: string): void;
+  deleteNote(key: string): void;
+};
+
+function NoteEditor({
+  noteKey,
+  note,
+  focusedNote,
+  setFocusedNote,
+  editNote,
+  deleteNote,
+}: NoteProps & { noteKey: string; note: ReviewNote }) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const focused = focusedNote === noteKey;
+  useEffect(() => {
+    if (focused && document.activeElement !== field.current) field.current?.focus();
+  }, [focused]);
+  return (
+    <div className="review-note">
+      <textarea
+        ref={field}
+        aria-label="Comment"
+        placeholder="Comment"
+        rows={2}
+        maxLength={8192}
+        value={note.text}
+        onChange={(event) => editNote(noteKey, event.target.value)}
+        onFocus={() => setFocusedNote(noteKey)}
+        onBlur={() => {
+          if (focused) setFocusedNote(undefined);
+        }}
+      />
+      <button type="button" className="text-button" onClick={() => deleteNote(noteKey)}>
+        <Trash2 size={14} />
+        Delete
+      </button>
+    </div>
+  );
+}
+
+function NotesOutside({ entries, ...noteProps }: NoteProps & { entries: readonly ReviewNote[] }) {
+  return (
+    <section className="review-notes-outside">
+      <h3>Comments on Lines Not Shown</h3>
+      {entries.map((note) => {
+        const key = reviewAnchorKey(note.anchor);
+        const { comparison, root, path, line, excerpt } = note.anchor;
+        return (
+          <div key={key}>
+            <p className="subtle">
+              {comparison} · {root.split("/").filter(Boolean).at(-1) ?? root} · {path}:{line}
+            </p>
+            <code>{excerpt.trim()}</code>
+            <NoteEditor noteKey={key} note={note} {...noteProps} />
+          </div>
+        );
+      })}
+    </section>
   );
 }
 

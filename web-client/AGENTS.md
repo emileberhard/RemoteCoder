@@ -201,7 +201,11 @@ foldable. `changes.worker.ts` prepares its rows off the main thread with
 `change-review-preparation.ts` (status, hunk gaps, highlighting from
 `highlighting.ts`, word emphasis) for at most 10,000 patch lines; later files
 show a budget notice. Rendering starts at 2,000 rows and grows by 2,000.
-Comments append to the captured conversation's existing draft and never send.
+Line comments are drafts anchored to comparison, checkout, path, side and line;
+they survive file and comparison changes, list as Comments on Lines Not Shown
+when off view, and `Workspace` keeps one conversation's unsent drafts across
+closing until another review writes its own. Add Comments appends one grouped
+prompt to the captured conversation's existing draft and never sends.
 
 File previews share the workspace's bounded queue. Text preview is capped at
 512 KiB, Markdown at 2 MiB (rendered by a worker the mounted preview owns, with
