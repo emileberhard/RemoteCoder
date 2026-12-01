@@ -199,7 +199,9 @@ export class TurnDispatcher {
     const context = draft.visualPins?.length ? this.actions.visualPinContexts(draft.visualPins) : "";
     const text = appendAttachedFiles(
       context
-        ? [body && encodeInlinePrompt(draftRuns(body, draft.pastes ?? [])), context].filter(Boolean).join("\n\n")
+        ? [body && encodeInlinePrompt(draftRuns(body, draft.pastes ?? [])), context]
+            .filter(Boolean)
+            .join("\n\n")
         : draftPrompt(body, draft.pastes ?? []),
       files.map((file) => file.path),
     );

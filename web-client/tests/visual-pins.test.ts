@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { draftHasContent } from "../src/workspace/composer-draft-store";
+import { pasteToken } from "../src/workspace/composer-pastes";
 import { userMessageText } from "../src/workspace/user-message-text";
 import { pinContexts, pinnedVisual, unpinnedVisual, type VisualPin } from "../src/workspace/visual-context";
 import { cleanupWorkspaces, setup } from "./fixtures/workspace";
@@ -84,4 +85,28 @@ test("pins alone make a sendable message", async () => {
     text: string;
   }[];
   expect(userMessageText(input[0]?.text ?? "").visualContexts[0]?.pins).toHaveLength(1);
+});
+
+test("pins and pasted-text chips travel together in one message", async () => {
+  const { workspace, harness } = await setup();
+  harness.handler = (method) => (method === "turn/start" ? { turn: { id: "new-turn" } } : undefined);
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  const paste = { id: crypto.randomUUID(), token: 1, text: "line\n".repeat(400) };
+  workspace.updateDraft({
+    text: `Explain ${pasteToken(paste)}`,
+    pastes: [paste],
+    visualPins: [pin("Plan", first, "#total", "Total")],
+  });
+  await workspace.send();
+  const input = harness.calls.find((call) => call.method === "turn/start")?.params.input as {
+    text: string;
+  }[];
+  const message = userMessageText(input[0]?.text ?? "");
+  expect(message.inline).toMatchObject([
+    { type: "text", text: "Explain " },
+    { type: "paste", entry: { text: paste.text } },
+  ]);
+  expect(message.visualContexts).toMatchObject([{ title: "Plan", pins: [{ label: "Total" }] }]);
+  expect(workspace.draft.pastes).toEqual([]);
+  expect(workspace.draft.visualPins).toBeUndefined();
 });
