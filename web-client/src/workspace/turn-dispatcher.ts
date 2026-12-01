@@ -53,12 +53,13 @@ import { encodeInlinePrompt } from "./inline-pasted-text";
 import { failure } from "./load-state";
 import { restorableComposerRuns } from "./sent-prompt-recall";
 import { type StopState, stopTurnNotRunning, TurnStops } from "./turn-stops";
-import type { VisualPin } from "./visual-context";
+import { pinnedVisual, type VisualPin } from "./visual-context";
 export type SubmissionReceipt = {
   address: Address;
   draftKey: string;
   revision: number;
   destinationRevision: number;
+  override?: true;
   steer?: {
     entry: Entry;
     input: Pick<Draft, "text" | "attachments" | "pastes" | "visualPins">;
@@ -108,7 +109,7 @@ export class TurnDispatcher {
     return new Set([
       ...this.admissions.keys(),
       ...[...this.receipts.values()]
-        .filter((receipt) => !receipt.steer?.acknowledged)
+        .filter((receipt) => !receipt.steer?.acknowledged && !receipt.override)
         .flatMap((receipt) => [receipt.draftKey, addressKey(receipt.address)]),
     ]);
   }
@@ -134,6 +135,7 @@ export class TurnDispatcher {
           draftKey: identifier(receipt.draftKey),
           revision: Number(receipt.revision),
           destinationRevision: Number(receipt.destinationRevision ?? receipt.revision),
+          ...(receipt.override === true ? { override: true as const } : {}),
         };
         if (receipt.steer !== undefined) {
           const steer = object(receipt.steer);
@@ -188,7 +190,7 @@ export class TurnDispatcher {
         )
           throw new Error("Saved submission receipt has an invalid revision");
         this.receipts.set(identifier(id), parsed);
-        if (parsed.steer?.acknowledged) continue;
+        if (parsed.steer?.acknowledged || parsed.override) continue;
         const key = addressKey(parsed.address);
         this.drafts.restoreUncertain(key, parsed.draftKey, identifier(id));
       }
@@ -501,7 +503,7 @@ export class TurnDispatcher {
     )
       throw new Error("This host's Gemini cannot take a message while it works. Wait for it or stop it.");
     session.setSubmitting(true);
-    let steerFallback: { error: unknown; turnId: string } | undefined;
+    let steerFallback: { error: unknown; turnId: string; draftKey: string; revision: number } | undefined;
     let submitted = false;
     let accepted = false;
     const steerTurnId = mode === "queue" ? null : current.activeTurnId;
@@ -536,6 +538,7 @@ export class TurnDispatcher {
         draftKey,
         revision: draft.revision,
         destinationRevision,
+        ...(override ? { override: true as const } : {}),
         ...(steerTurnId
           ? {
               steer: {
@@ -657,7 +660,7 @@ export class TurnDispatcher {
         this.receipts.delete(clientId);
         this.persistReceipts();
         session.removeSubmission(clientId);
-        steerFallback = { error, turnId: steerTurnId };
+        steerFallback = { error, turnId: steerTurnId, draftKey, revision: draft.revision };
         return;
       }
       const uncertain = submitted && this.receipts.has(clientId) && !(error instanceof RpcError);
@@ -666,7 +669,7 @@ export class TurnDispatcher {
         this.persistReceipts();
       }
       delivery(uncertain ? "uncertain" : "failed", failure(error));
-      if (uncertain) this.drafts.update({ uncertain: clientId }, addressKey(current.address));
+      if (uncertain && !override) this.drafts.update({ uncertain: clientId }, addressKey(current.address));
       this.drafts.persist();
       throw error;
     } finally {
@@ -812,13 +815,19 @@ export class TurnDispatcher {
   private async fallBackToTurn(
     host: HostState,
     conversation: Conversation,
-    fallback: { error: unknown; turnId: string },
+    fallback: { error: unknown; turnId: string; draftKey: string; revision: number },
     mode: "send" | "queue",
     override: string | undefined,
   ) {
     await this.readActivity(host);
     const latest = this.sessions.get(conversation.address)?.snapshot;
     if (latest?.activeTurnId !== null || this.current().conversation !== latest) throw fallback.error;
+    if (
+      !override &&
+      (this.current().draftKey !== fallback.draftKey ||
+        this.drafts.snapshot.get(fallback.draftKey)?.revision !== fallback.revision)
+    )
+      throw fallback.error;
     await this.dispatchSend(mode, override);
   }
   async startQueued(queuedSubmissionId: string) {
@@ -867,20 +876,24 @@ export class TurnDispatcher {
     const restored = restorableComposerRuns(entry.input);
     if (restored === undefined)
       throw new Error("This queued message has attachments the composer cannot keep");
+    const pinned = (draft: Draft | undefined) =>
+      restored.visualPins.reduce<VisualPin[]>(pinnedVisual, draft?.visualPins ?? []);
     const key = addressKey(conversation.address);
     const session = this.sessions.get(conversation.address);
     if (!session) throw new Error("The conversation owner is unavailable");
     const merged = (draft: Draft | undefined) =>
-      appendContent({ text: draft?.text ?? "", pastes: draft?.pastes ?? [] }, restored);
+      appendContent({ text: draft?.text ?? "", pastes: draft?.pastes ?? [] }, restored.runs);
     if (merged(this.drafts.snapshot.get(key)).text.length > maximumDraftTextLength)
       throw new Error("Editing this queued message would exceed the draft text capacity");
+    pinned(this.drafts.snapshot.get(key));
     if (!(await session.deleteQueued(entry.id))) return;
     const content = merged(this.drafts.snapshot.get(key));
     if (content.text.length > maximumDraftTextLength)
       throw new Error(
         "Removed from the queue, but the draft could not keep it: it exceeds the draft text capacity",
       );
-    this.drafts.update(content, key);
+    const visualPins = pinned(this.drafts.snapshot.get(key));
+    this.drafts.update({ ...content, ...(visualPins.length ? { visualPins } : {}) }, key);
     this.drafts.persist();
   }
   stopState(conversation: Conversation): StopState {
@@ -972,18 +985,31 @@ export class TurnDispatcher {
         : [];
     });
     if (discarded.length) {
+      if (this.admissions.has(key)) return;
       const content = discarded.reduce(
         (merged, steer) => appendContent(merged, draftRuns(steer.input.text, steer.input.pastes ?? [])),
         { text: "", pastes: [] } as DraftContent,
       );
+      const visualPins = discarded
+        .flatMap((steer) => steer.input.visualPins ?? [])
+        .reduce<VisualPin[]>(pinnedVisual, []);
       const prompt = this.inputs({
         ...blank(),
         text: content.text,
         pastes: content.pastes,
         attachments: discarded.flatMap((steer) => steer.input.attachments),
+        ...(visualPins.length ? { visualPins } : {}),
       })[0];
       if (prompt?.type !== "text") return;
-      await this.dispatchSend("send", prompt.text);
+      this.admissions.add(key);
+      this.publish();
+      try {
+        await this.dispatchSend("send", prompt.text);
+      } finally {
+        this.admissions.delete(key);
+        this.publish();
+      }
+      if (visualPins.length) this.actions.sentVisualPins(visualPins);
       for (const steer of discarded) {
         this.receipts.delete(steer.id);
         session.removeSubmission(steer.row.entry.item.id);
@@ -1011,6 +1037,7 @@ export class TurnDispatcher {
       const receipt = this.receipts.get(id);
       if (!receipt || addressKey(receipt.address) !== addressKey(conversation.address)) continue;
       this.receipts.delete(id);
+      if (receipt.override) continue;
       for (const key of new Set([receipt.draftKey, addressKey(receipt.address)])) {
         const draft = this.drafts.snapshot.get(key);
         if (draft?.uncertain === id)

@@ -942,8 +942,13 @@ export class Workspace {
   async send(mode: "send" | "queue" = "send", override?: string) {
     if (!override && this.pendingUploads.length) throw new Error("Wait for files to finish uploading");
     const address = this.selectedConversation?.address;
-    if (!override && address && this.draft.visualPins?.length)
+    const draftKey = this.draftKey;
+    if (!override && address && this.draft.visualPins?.length) {
       await this.hostDirectories(address.hostId).resolveVisualState();
+      const selected = this.selectedConversation?.address;
+      if (this.draftKey !== draftKey || !selected || addressKey(selected) !== addressKey(address))
+        throw new Error("The conversation changed before sending");
+    }
     return this.dispatcher.send(mode, override);
   }
   openVisualPage(visual: VisualIdentity, deliver: (json: string | null) => void) {
@@ -1531,6 +1536,7 @@ export class Workspace {
       this.drafts.restoreSnapshot(previous);
       throw error;
     }
+    this.uploads.removeDraft(key);
     const wasShown = this.draftKey === key;
     if (wasShown) this.newConversation();
     else this.publish();

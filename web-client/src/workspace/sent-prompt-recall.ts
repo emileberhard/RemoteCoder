@@ -2,6 +2,7 @@ import type { UserInput } from "../protocol/generated/v2/UserInput";
 import type { Row } from "./conversation-session";
 import { expandedText, type InlineRun, isBlank } from "./inline-pasted-text";
 import { type UserMessageText, userMessageText } from "./user-message-text";
+import type { VisualPin } from "./visual-context";
 
 const questionReplyStart = "<send_user_message_question_reply>";
 
@@ -24,11 +25,22 @@ export function composerRuns(message: UserMessageText): InlineRun[] | undefined 
   return isBlank(expandedText(runs)) ? undefined : runs;
 }
 
-export function restorableComposerRuns(input: readonly UserInput[]): InlineRun[] | undefined {
+export function restorableComposerRuns(
+  input: readonly UserInput[],
+): { runs: InlineRun[]; visualPins: VisualPin[] } | undefined {
   if (input.some((value) => value.type !== "text")) return undefined;
   const message = userMessageText(userInputText(input));
-  if (message.filePaths.length || message.visualContexts.length) return undefined;
-  return composerRuns(message);
+  if (message.filePaths.length) return undefined;
+  const visualPins = message.visualContexts.flatMap((context) =>
+    context.pins.map((pin) => ({
+      title: context.title,
+      version: context.version,
+      label: pin.label,
+      selector: pin.selector,
+    })),
+  );
+  const runs = composerRuns(message) ?? (visualPins.length ? [] : undefined);
+  return runs && { runs, visualPins };
 }
 
 export function sentPrompts(rows: readonly Row[]): InlineRun[][] {

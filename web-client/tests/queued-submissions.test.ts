@@ -78,5 +78,8 @@ test("queued messages with uploaded files are not restorable into the composer",
       ).input,
     ),
   ).toBeUndefined();
-  expect(restorableComposerRuns(queued("q2", "Plain").input)).toEqual([{ type: "text", text: "Plain" }]);
+  expect(restorableComposerRuns(queued("q2", "Plain").input)).toEqual({
+    runs: [{ type: "text", text: "Plain" }],
+    visualPins: [],
+  });
 });
