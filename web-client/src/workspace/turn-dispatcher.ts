@@ -30,13 +30,14 @@ import {
   reportedServiceTier,
   supportedServiceTier,
 } from "./composer-draft-store";
+import { appendContent, draftPrompt, draftRuns, restorablePastes } from "./composer-pastes";
 import { conversationHeader } from "./conversation-header";
 import type { Conversation, Row } from "./conversation-session";
 import type { ConversationSessions } from "./conversation-sessions";
 import type { HostServices, HostState, ModelChoice } from "./host-services";
 import { encodeInlinePrompt } from "./inline-pasted-text";
 import { failure } from "./load-state";
-import { restorableComposerText } from "./sent-prompt-recall";
+import { restorableComposerRuns } from "./sent-prompt-recall";
 import { type StopState, stopTurnNotRunning, TurnStops } from "./turn-stops";
 import type { VisualPin } from "./visual-context";
 export type SubmissionReceipt = {
@@ -44,7 +45,11 @@ export type SubmissionReceipt = {
   draftKey: string;
   revision: number;
   destinationRevision: number;
-  steer?: { entry: Entry; input: Pick<Draft, "text" | "attachments" | "visualPins">; acknowledged: boolean };
+  steer?: {
+    entry: Entry;
+    input: Pick<Draft, "text" | "attachments" | "pastes" | "visualPins">;
+    acknowledged: boolean;
+  };
 };
 
 export class TurnDispatcher {
@@ -113,11 +118,14 @@ export class TurnDispatcher {
         if (receipt.steer !== undefined) {
           const steer = object(receipt.steer);
           const input = object(steer.input);
+          const pastes = restorablePastes(input.pastes);
+          if (!pastes) throw new Error("Saved steer has invalid pasted text");
           parsed.steer = {
             entry: entry(steer.entry),
             acknowledged: steer.acknowledged === true,
             input: {
               text: string(input.text),
+              pastes,
               attachments: array(input.attachments).map((value) => {
                 const file = object(value);
                 if (!Number.isSafeInteger(file.bytes) || Number(file.bytes) < 0)
@@ -171,8 +179,8 @@ export class TurnDispatcher {
     const context = draft.visualPins?.length ? this.actions.visualPinContexts(draft.visualPins) : "";
     const text = appendAttachedFiles(
       context
-        ? [body && encodeInlinePrompt([{ type: "text", text: body }]), context].filter(Boolean).join("\n\n")
-        : body,
+        ? [body && encodeInlinePrompt(draftRuns(body, draft.pastes ?? [])), context].filter(Boolean).join("\n\n")
+        : draftPrompt(body, draft.pastes ?? []),
       files.map((file) => file.path),
     );
     if (!text) throw new Error("Write a message or attach a file first");
@@ -388,7 +396,7 @@ export class TurnDispatcher {
     const draftKey = this.current().draftKey;
     const draft = {
       ...this.current().draft,
-      ...(override ? { text: override, attachments: [], visualPins: undefined } : {}),
+      ...(override ? { text: override, attachments: [], pastes: [], visualPins: undefined } : {}),
     };
     if (mode === "queue" && draft.provider === "claude" && !this.actions.claudeQueue(host.host.id))
       throw new Error("This host does not support queued Claude messages.");
@@ -506,6 +514,7 @@ export class TurnDispatcher {
                 input: structuredClone({
                   text: draft.text,
                   attachments: draft.attachments,
+                  pastes: draft.pastes ?? [],
                   ...(draft.visualPins?.length ? { visualPins: draft.visualPins } : {}),
                 }),
                 acknowledged: false,
@@ -581,7 +590,7 @@ export class TurnDispatcher {
       if (!override) {
         if (this.drafts.snapshot.get(draftKey)?.revision === draft.revision)
           this.drafts.update(
-            { text: "", attachments: [], visualPins: undefined, uncertain: undefined },
+            { text: "", attachments: [], pastes: [], visualPins: undefined, uncertain: undefined },
             draftKey,
           );
         if (
@@ -589,7 +598,7 @@ export class TurnDispatcher {
           this.drafts.snapshot.get(destinationKey)?.revision === destinationRevision
         )
           this.drafts.update(
-            { text: "", attachments: [], visualPins: undefined, uncertain: undefined },
+            { text: "", attachments: [], pastes: [], visualPins: undefined, uncertain: undefined },
             destinationKey,
           );
         if (draft.visualPins?.length) this.actions.sentVisualPins(draft.visualPins);
@@ -657,23 +666,23 @@ export class TurnDispatcher {
   async editQueued(entry: QueuedSubmission) {
     const conversation = this.current().conversation;
     if (!conversation) throw new Error("Open the conversation before editing a queued message");
-    const restored = restorableComposerText(entry.input);
+    const restored = restorableComposerRuns(entry.input);
     if (restored === undefined)
       throw new Error("This queued message has attachments the composer cannot keep");
     const key = addressKey(conversation.address);
     const session = this.sessions.get(conversation.address);
     if (!session) throw new Error("The conversation owner is unavailable");
     const merged = (draft: Draft | undefined) =>
-      [draft?.text ?? "", restored].filter((text) => text.length).join("\n");
-    if (merged(this.drafts.snapshot.get(key)).length > maximumDraftTextLength)
+      appendContent({ text: draft?.text ?? "", pastes: draft?.pastes ?? [] }, restored);
+    if (merged(this.drafts.snapshot.get(key)).text.length > maximumDraftTextLength)
       throw new Error("Editing this queued message would exceed the draft text capacity");
     if (!(await session.deleteQueued(entry.id))) return;
-    const text = merged(this.drafts.snapshot.get(key));
-    if (text.length > maximumDraftTextLength)
+    const content = merged(this.drafts.snapshot.get(key));
+    if (content.text.length > maximumDraftTextLength)
       throw new Error(
         "Removed from the queue, but the draft could not keep it: it exceeds the draft text capacity",
       );
-    this.drafts.update({ text }, key);
+    this.drafts.update(content, key);
     this.drafts.persist();
   }
   stopState(conversation: Conversation): StopState {
@@ -735,7 +744,7 @@ export class TurnDispatcher {
               uncertain: undefined,
               ...(draft.revision ===
               (key === receipt.draftKey ? receipt.revision : receipt.destinationRevision)
-                ? { text: "", attachments: [], visualPins: undefined }
+                ? { text: "", attachments: [], pastes: [], visualPins: undefined }
                 : {}),
             },
             key,
@@ -767,15 +776,17 @@ export class TurnDispatcher {
     const attachments = new Map(draft.attachments.map((attachment) => [attachment.id, attachment]));
     for (const attachment of input.attachments)
       if (!attachments.has(attachment.id)) attachments.set(attachment.id, attachment);
-    const text = alreadyInDraft
-      ? draft.text
-      : [draft.text, input.text].filter((text) => text.length).join("\n");
+    const current = { text: draft.text, pastes: draft.pastes ?? [] };
+    const { text, pastes } = alreadyInDraft
+      ? current
+      : appendContent(current, draftRuns(input.text, input.pastes ?? []));
     if (text.length > maximumDraftTextLength)
       throw new Error("Restoring this steer would exceed the saved draft text capacity");
     const previousDrafts = this.drafts.snapshot;
     this.drafts.update(
       {
         text,
+        pastes,
         attachments: [...attachments.values()],
         ...(!alreadyInDraft && input.visualPins?.length && !draft.visualPins?.length
           ? { visualPins: input.visualPins }

@@ -16,8 +16,16 @@ import { type Ref, useImperativeHandle, useMemo, useRef, useState } from "react"
 import { providerNames } from "../../../protocol/agent-provider";
 import type { Provider } from "../../../protocol/boundary";
 import { draftHasContent } from "../../../workspace/composer-draft-store";
+import {
+  type DraftContent,
+  draftContent,
+  isChipPaste,
+  nextPasteToken,
+  pasteToken,
+  retainedPastes,
+} from "../../../workspace/composer-pastes";
 import type { Conversation } from "../../../workspace/conversation-session";
-import { restorableComposerText, sentPrompts } from "../../../workspace/sent-prompt-recall";
+import { restorableComposerRuns, sentPrompts } from "../../../workspace/sent-prompt-recall";
 import { IconButton } from "../../design-system/icon-button";
 import { Menu, MenuItem } from "../../design-system/menu";
 import { effortLabel, inputText } from "../../formatting";
@@ -106,9 +114,25 @@ export function Composer({
     (conversation?.header.provider === "codex" ||
       (conversation?.header.provider === "claude" && workspace.claudeQueue(conversation.address.hostId)));
   const editText = (text: string) => {
-    if (workspace.draft.text !== text) workspace.updateDraft({ text });
+    const current = workspace.draft;
+    if (current.text === text) return;
+    const pastes = current.pastes ?? [];
+    const retained = retainedPastes(text, pastes);
+    workspace.updateDraft(retained.length === pastes.length ? { text } : { text, pastes: retained });
+  };
+  const pasteChip = (field: HTMLTextAreaElement, pasted: string) => {
+    const current = workspace.draft;
+    const pastes = current.pastes ?? [];
+    const paste = { id: crypto.randomUUID(), token: nextPasteToken(pastes), text: pasted };
+    const token = pasteToken(paste);
+    const text = current.text.slice(0, field.selectionStart) + token + current.text.slice(field.selectionEnd);
+    const caret = field.selectionStart + token.length;
+    workspace.updateDraft({ text, pastes: [...pastes, paste] });
+    requestAnimationFrame(() => field.setSelectionRange(caret, caret));
   };
   const recall = useRef<{ key: string; index: number; text: string }>(undefined);
+  const restoreContent = (content: DraftContent) =>
+    workspace.updateDraft({ text: content.text, pastes: content.pastes });
   const recallSentPrompt = (field: HTMLTextAreaElement, older: boolean, consume: () => void) => {
     if (!conversation || field.selectionStart !== field.selectionEnd) return;
     const value = field.value;
@@ -122,11 +146,12 @@ export function Composer({
     if (recalled && !older && value.indexOf("\n", field.selectionEnd) >= 0) return;
     const prompts = sentPrompts(conversation.rows);
     const index = (recalled?.index ?? -1) + (older ? 1 : -1);
-    const text = index < 0 ? "" : prompts[index];
-    if (text === undefined) return;
+    const runs = index < 0 ? [] : prompts[index];
+    if (runs === undefined) return;
     consume();
-    recall.current = index < 0 ? undefined : { key: workspace.draftKey, index, text };
-    editText(text);
+    const content = draftContent(runs);
+    recall.current = index < 0 ? undefined : { key: workspace.draftKey, index, text: content.text };
+    restoreContent(content);
   };
   return (
     <div className="composer-dock">
@@ -149,7 +174,7 @@ export function Composer({
                     <ArrowUp size={14} />
                   </IconButton>
                 )}
-                {restorableComposerText(entry.input) !== undefined && (
+                {restorableComposerRuns(entry.input) !== undefined && (
                   <IconButton label="Edit" onClick={() => run(() => workspace.editQueued(entry))}>
                     <Pencil size={13} />
                   </IconButton>
@@ -211,6 +236,7 @@ export function Composer({
           }}
         >
           <AttachmentTiles
+            pastes={draft.pastes ?? []}
             attachments={draft.attachments}
             pending={pendingUploads}
             hostId={workspace.selectedHost?.host.id}
@@ -329,6 +355,12 @@ export function Composer({
                 if (event.clipboardData.files.length) {
                   event.preventDefault();
                   run(() => attach(event.clipboardData.files));
+                  return;
+                }
+                const pasted = event.clipboardData.getData("text/plain");
+                if (isChipPaste(pasted)) {
+                  event.preventDefault();
+                  pasteChip(event.currentTarget, pasted);
                 }
               }}
               disabled={!workspace.selectedHost}

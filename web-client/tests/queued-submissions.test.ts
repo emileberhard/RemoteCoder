@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { QueuedSubmission } from "../src/protocol/generated/v2/QueuedSubmission";
-import { restorableComposerText } from "../src/workspace/sent-prompt-recall";
+import { restorableComposerRuns } from "../src/workspace/sent-prompt-recall";
 import { activity, cleanupWorkspaces, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
@@ -71,12 +71,12 @@ test("Edit keeps the draft unchanged when the gateway had already started or rem
 
 test("queued messages with uploaded files are not restorable into the composer", () => {
   expect(
-    restorableComposerText(
+    restorableComposerRuns(
       queued(
         "q1",
         "Look\n\nAttached files (uploaded to this host; use these absolute paths):\n- /tmp/uploads/a.png",
       ).input,
     ),
   ).toBeUndefined();
-  expect(restorableComposerText(queued("q2", "Plain").input)).toBe("Plain");
+  expect(restorableComposerRuns(queued("q2", "Plain").input)).toEqual([{ type: "text", text: "Plain" }]);
 });

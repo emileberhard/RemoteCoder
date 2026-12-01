@@ -1,5 +1,6 @@
 import type { Host, Provider } from "../protocol/boundary";
 import { array, object } from "../protocol/boundary";
+import { type DraftPaste, restorablePastes } from "./composer-pastes";
 import type { VisualPin } from "./visual-context";
 export type Attachment = {
   id: string;
@@ -14,6 +15,7 @@ export type Draft = {
   modifiedAt?: number;
   text: string;
   attachments: Attachment[];
+  pastes?: DraftPaste[];
   model: string;
   provider: Provider;
   effort: string;
@@ -71,7 +73,8 @@ function restorableDraft(key: unknown, draft: Record<string, unknown>) {
     typeof key === "string" &&
     typeof draft.text === "string" &&
     draft.text.length <= maximumDraftTextLength &&
-    Array.isArray(draft.attachments)
+    Array.isArray(draft.attachments) &&
+    restorablePastes(draft.pastes) !== undefined
   );
 }
 

@@ -30,7 +30,11 @@ async function uploading() {
   return { workspace, calls };
 }
 const file = (name: string) => new File(["content"], name, { type: "text/plain" });
-const stored = (name: string): BrowserUploadedFile => ({ path: `/uploads/${name}`, bytes: 7, sha256: "a".repeat(64) });
+const stored = (name: string): BrowserUploadedFile => ({
+  path: `/uploads/${name}`,
+  bytes: 7,
+  sha256: "a".repeat(64),
+});
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test("uploads run four at a time with per-file progress, and send waits for all of them", async () => {
@@ -92,6 +96,8 @@ test("removing a pending tile aborts its upload and never attaches it", async ()
 test("attachments are capped at eight including pending uploads", async () => {
   const { workspace } = await uploading();
   workspace.attachFiles(["a", "b", "c", "d", "e", "f"].map(file));
-  expect(() => workspace.attachFiles(["g", "h", "i"].map(file))).toThrow("Attach up to eight files per message");
+  expect(() => workspace.attachFiles(["g", "h", "i"].map(file))).toThrow(
+    "Attach up to eight files per message",
+  );
   expect(workspace.pendingUploads).toHaveLength(6);
 });

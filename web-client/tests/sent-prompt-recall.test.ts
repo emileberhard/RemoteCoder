@@ -34,6 +34,9 @@ test("sent prompts walk newest first, skipping attachment-only messages, questio
     user("5", reply),
     user("6", "Second prompt"),
   ];
-  expect(sentPrompts(rows)).toEqual(["Second prompt", "First prompt"]);
+  expect(sentPrompts(rows)).toEqual([
+    [{ type: "text", text: "Second prompt" }],
+    [{ type: "text", text: "First prompt" }],
+  ]);
   expect(sentPrompts([])).toEqual([]);
 });

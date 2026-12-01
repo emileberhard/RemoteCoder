@@ -1,7 +1,11 @@
-import { File, RotateCw, X } from "lucide-react";
+import { AlignLeft, File, RotateCw, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { PendingUpload } from "../../../workspace/attachment-uploads";
 import type { Attachment } from "../../../workspace/composer-draft-store";
+import { type DraftPaste, pasteToken } from "../../../workspace/composer-pastes";
+import { pastedTextTitle } from "../../../workspace/inline-pasted-text";
+import { lineCountLabel } from "../../../workspace/user-message-text";
+import { Dialog } from "../../design-system/dialog";
 import { IconButton } from "../../design-system/icon-button";
 import { imageMimeType } from "../../files/file-kind";
 import { useRun, useWorkspace } from "../../workspace-context";
@@ -14,20 +18,73 @@ export function fileSize(bytes: number) {
 }
 
 export function AttachmentTiles({
+  pastes,
   attachments,
   pending,
   hostId,
   cwd,
 }: {
+  pastes: readonly DraftPaste[];
   attachments: readonly Attachment[];
   pending: readonly PendingUpload[];
   hostId: string | undefined;
   cwd: string;
 }) {
   const workspace = useWorkspace();
-  if (!attachments.length && !pending.length) return null;
+  const [editing, setEditing] = useState<DraftPaste>();
+  if (!attachments.length && !pending.length && !pastes.length) return null;
   return (
     <div className="attachments">
+      {pastes.map((paste) => (
+        <div className="attachment-tile paste-tile" key={paste.id}>
+          <button
+            type="button"
+            className="paste-open"
+            aria-label={`Pasted text, ${pastedTextTitle(paste.text)}`}
+            onClick={() => setEditing(paste)}
+          >
+            <AlignLeft size={18} />
+            <span>
+              {pastedTextTitle(paste.text)}
+              <small>
+                {pasteToken(paste)} · {lineCountLabel(paste.text)}
+              </small>
+            </span>
+          </button>
+          <IconButton
+            label="Remove pasted text"
+            onClick={() => {
+              const draft = workspace.draft;
+              workspace.updateDraft({
+                text: draft.text.replaceAll(pasteToken(paste), ""),
+                pastes: (draft.pastes ?? []).filter((entry) => entry.id !== paste.id),
+              });
+            }}
+          >
+            <X size={13} />
+          </IconButton>
+        </div>
+      ))}
+      {editing && (
+        <PastedTextEditor
+          text={editing.text}
+          close={() => setEditing(undefined)}
+          save={(text) => {
+            const draft = workspace.draft;
+            const pastes = draft.pastes ?? [];
+            if (!text.trim())
+              workspace.updateDraft({
+                text: draft.text.replaceAll(pasteToken(editing), ""),
+                pastes: pastes.filter((entry) => entry.id !== editing.id),
+              });
+            else
+              workspace.updateDraft({
+                pastes: pastes.map((entry) => (entry.id === editing.id ? { ...entry, text } : entry)),
+              });
+            setEditing(undefined);
+          }}
+        />
+      )}
       {attachments.map((attachment) => (
         <Tile
           key={attachment.id}
@@ -128,7 +185,7 @@ function Tile({
   remove(): void;
 }) {
   return (
-    <div className={`attachment-tile ${image ? "image" : ""}`} role="group" aria-label={label}>
+    <div className={`attachment-tile ${image ? "image" : ""}`} title={label}>
       {image ? (
         <span className="tile-image">{image}</span>
       ) : (
@@ -168,4 +225,32 @@ function HostThumbnail({ hostId, path, cwd }: { hostId: string; path: string; cw
     };
   }, [workspace, hostId, path, cwd]);
   return url ? <img src={url} alt="" /> : <File size={21} />;
+}
+
+function PastedTextEditor({ text, close, save }: { text: string; close(): void; save(text: string): void }) {
+  const [value, setValue] = useState(text);
+  return (
+    <Dialog title="Pasted Text" close={close} wide>
+      <textarea
+        className="pasted-text-editor"
+        aria-label="Pasted text"
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            save(value);
+          }
+        }}
+      />
+      <div className="dialog-actions">
+        <button type="button" className="secondary" onClick={close}>
+          Cancel
+        </button>
+        <button type="button" className="primary" onClick={() => save(value)}>
+          Save
+        </button>
+      </div>
+    </Dialog>
+  );
 }

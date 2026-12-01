@@ -142,7 +142,8 @@ export class AttachmentUploads {
       if (!current) return;
       const draft = this.drafts.snapshot.get(entry.draftKey);
       if (!draft) throw new Error("The attachment's original draft is unavailable");
-      if (draft.attachments.length >= maximumAttachments) throw new Error("Attach up to eight files per message");
+      if (draft.attachments.length >= maximumAttachments)
+        throw new Error("Attach up to eight files per message");
       const attachment: Attachment = {
         id: entry.id,
         name: entry.name,
@@ -155,7 +156,8 @@ export class AttachmentUploads {
       this.discard(current);
     } catch (error) {
       const current = this.current(entry.id, controller);
-      if (current) this.replace(current, { controller: undefined, state: { status: "failed", error: failure(error) } });
+      if (current)
+        this.replace(current, { controller: undefined, state: { status: "failed", error: failure(error) } });
     }
     this.pump();
     this.publish();

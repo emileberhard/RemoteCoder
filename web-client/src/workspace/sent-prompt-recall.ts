@@ -1,6 +1,6 @@
 import type { UserInput } from "../protocol/generated/v2/UserInput";
 import type { Row } from "./conversation-session";
-import { expandedText } from "./inline-pasted-text";
+import { expandedText, type InlineRun, isBlank } from "./inline-pasted-text";
 import { type UserMessageText, userMessageText } from "./user-message-text";
 
 const questionReplyStart = "<send_user_message_question_reply>";
@@ -9,28 +9,39 @@ export function userInputText(input: readonly UserInput[]) {
   return input.flatMap((value) => (value.type === "text" ? [value.text] : [])).join("\n\n");
 }
 
-export function composerText(message: UserMessageText): string | undefined {
+export function composerRuns(message: UserMessageText): InlineRun[] | undefined {
   if (message.body.startsWith(questionReplyStart)) return undefined;
-  const text = message.inline
-    ? expandedText(message.inline)
-    : [message.body, ...message.pasted.map((entry) => entry.text)].filter((part) => part.length).join("\n\n");
-  return text.trim() ? text : undefined;
+  const runs: InlineRun[] = message.inline
+    ? [...message.inline]
+    : [
+        {
+          type: "text",
+          text: [message.body, ...message.pasted.map((entry) => entry.text)]
+            .filter((part) => part.length)
+            .join("\n\n"),
+        },
+      ];
+  return isBlank(expandedText(runs)) ? undefined : runs;
 }
 
-export function restorableComposerText(input: readonly UserInput[]): string | undefined {
+export function restorableComposerRuns(input: readonly UserInput[]): InlineRun[] | undefined {
   if (input.some((value) => value.type !== "text")) return undefined;
   const message = userMessageText(userInputText(input));
   if (message.filePaths.length || message.visualContexts.length) return undefined;
-  return composerText(message);
+  return composerRuns(message);
 }
 
-export function sentPrompts(rows: readonly Row[]): string[] {
-  const prompts: string[] = [];
+export function sentPrompts(rows: readonly Row[]): InlineRun[][] {
+  const prompts: InlineRun[][] = [];
+  let previous: string | undefined;
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const item = rows[index]?.entry.item;
     if (item?.type !== "userMessage") continue;
-    const text = composerText(userMessageText(userInputText(item.content as UserInput[])));
-    if (text !== undefined && prompts.at(-1) !== text) prompts.push(text);
+    const runs = composerRuns(userMessageText(userInputText(item.content as UserInput[])));
+    if (!runs) continue;
+    const expanded = expandedText(runs);
+    if (expanded !== previous) prompts.push(runs);
+    previous = expanded;
   }
   return prompts;
 }

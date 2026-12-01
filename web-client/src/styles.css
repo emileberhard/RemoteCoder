@@ -5287,11 +5287,11 @@ details.automation-group {
 .attachment-tile progress.waiting {
   opacity: 0.5;
 }
-.tile-failure {
-  display: flex !important;
+.attachment-tile small.tile-failure {
+  display: flex;
   align-items: center;
   gap: 4px;
-  color: var(--danger) !important;
+  color: var(--danger);
   max-width: 150px;
 }
 .tile-failure > span {
@@ -5311,4 +5311,35 @@ details.automation-group {
   justify-content: center;
   color: white;
   background: var(--danger);
+}
+.paste-tile .paste-open {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  text-align: left;
+  color: inherit;
+}
+.paste-tile .paste-open > span {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pasted-text-editor {
+  width: 100%;
+  min-height: min(420px, 55dvh);
+  resize: vertical;
+  font: 13px / 1.55 var(--mono, ui-monospace, monospace);
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--foreground);
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
 }
