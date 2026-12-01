@@ -125,7 +125,7 @@ impl Gateway {
         let mut ready = serde_json::json!({
             "notificationEpoch": notification_epoch,
             "notificationSequence": opened_after,
-            "capabilities": {"cancelRequest": true, "claudeAccount": true}
+            "capabilities": {"cancelRequest": true, "claudeAccount": true, "dictationEveryone": true}
         });
         if out_tx.antigravity
             && let Some(provider) = self.antigravity()

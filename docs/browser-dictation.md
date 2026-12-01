@@ -16,7 +16,9 @@ voices. When voice filtering removed speakers, the result also carries
 the inserted span in the draft, as native `ComposerDictationRestore` does: edits
 before the span shift it, edits inside it drop it, and Restore Everyone
 replaces each surviving span with everyone's text. A host omits `everyone`
-when nothing was removed, so unfiltered results keep the earlier wire shape.
+when nothing was removed, and the Mac sends it only to a gateway whose
+`daemon/ready` advertises `capabilities.dictationEveryone`, because older
+gateways refuse unknown result fields.
 
 An opted-in Mac app declares `dictation/host/declare` on each connection. The
 newest serving declaration receives new operations; declarations are applied in

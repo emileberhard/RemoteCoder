@@ -146,7 +146,8 @@ blocks startup or provider journal retirement.
   before the client speaks. The app's route handshake waits for that first
   frame, so a `/ws` path that sends nothing first never connects. Its
   `capabilities.cancelRequest: true` advertises connection-scoped query
-  cancellation, and its `providers` carries the gateway-owned provider health
+  cancellation, `capabilities.dictationEveryone: true` that a
+  `dictation/host/result` may carry `everyone`, and its `providers` carries the gateway-owned provider health
   ([Provider health](../docs/provider-health.md)).
 - Only draining refuses a client. While Codex control is not ready (including
   a pending recovery journal) or a connection's own app-server connect fails,

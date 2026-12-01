@@ -1497,6 +1497,8 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     }
 
     private func sendBrowserDictationResult(_ result: BrowserDictationResult, generation: UUID) async {
+        var result = result
+        if daemonReady?.dictationEveryone != true { result.everyone = nil }
         for attempt in 0..<3 {
             guard generation == connectionGeneration, webSocket != nil, !Task.isCancelled else { return }
             do {

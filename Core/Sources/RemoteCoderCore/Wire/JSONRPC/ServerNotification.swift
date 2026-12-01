@@ -47,6 +47,7 @@ enum ServerNotification: Sendable {
         let sequence: UInt64
         let cancelRequest: Bool
         let antigravity: Bool
+        let dictationEveryone: Bool
         let providerHealth: ProviderHealth?
         let antigravityStatus: AntigravityStatus?
     }
@@ -196,6 +197,7 @@ extension ServerNotification {
         struct Capabilities: Decodable {
             let cancelRequest: Bool?
             let antigravity: Bool?
+            let dictationEveryone: Bool?
         }
     }
 
@@ -287,7 +289,8 @@ extension ServerNotification {
             let payload = try params(ReadyPayload.self, in: frame)
             return .daemonReady(DaemonReady(epoch: payload.notificationEpoch, sequence: payload.notificationSequence,
                 cancelRequest: payload.capabilities?.cancelRequest == true,
-                antigravity: payload.capabilities?.antigravity == true, providerHealth: payload.providers,
+                antigravity: payload.capabilities?.antigravity == true,
+                dictationEveryone: payload.capabilities?.dictationEveryone == true, providerHealth: payload.providers,
                 antigravityStatus: payload.antigravity))
         case "calls/changed":
             return .callChanged(try params(CallChanged.self, in: frame))
