@@ -145,3 +145,23 @@ test("Ask an agent starts a new chat that sends the native search prompt", async
   const start = harness.calls.find((call) => call.method === "turn/start");
   expect(JSON.stringify(start?.params)).toContain("<search_query>\\nflaky deploy\\n</search_query>");
 });
+
+test("a failing cluster/list still lets the host answer keyword search", async () => {
+  const { workspace, harnesses } = await setup(["mini"]);
+  const mini = harnesses.get("mini");
+  if (!mini) throw new Error("missing harness");
+  mini.handler = (method) => {
+    if (method === "host/info") return { homeDirectory: "/home", conversationSearch: true };
+    if (method === "cluster/list") throw new Error("cluster/list is unsupported");
+    if (method === "sessions/conversations/search") return { schemaVersion: 1, conversations: [] };
+    return undefined;
+  };
+  workspace.setDrawerQuery("gateway");
+  await wait(600);
+  expect(mini.calls.some((call) => call.method === "sessions/conversations/search")).toBe(true);
+  expect(workspace.getSnapshot().search.status).toMatchObject({
+    searching: false,
+    unansweredHosts: [],
+    unsupportedHosts: [],
+  });
+});
