@@ -28,6 +28,7 @@ import { age } from "../formatting";
 import type { SettingsTab } from "../settings/settings-dialog";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 import type { ChatRename } from "./chat-rename-dialog";
+import { ConversationProviderDialog } from "./conversation-provider-dialog";
 import { ActivityIndicator, ConversationRow } from "./conversation-row";
 import { ConversationRowMenu } from "./conversation-row-menu";
 import { ConversationSearchList } from "./conversation-search-list";
@@ -61,6 +62,10 @@ export function HistorySidebar({
   const [undo, setUndo] = useState<Undo>();
   const [draftsRevealed, setDraftsRevealed] = useState(false);
   const [placement, setPlacement] = useState<Address>();
+  const [providerChoice, setProviderChoice] = useState<Address>();
+  useEffect(() => {
+    if (!hidden) void workspace.refreshConversationProviders();
+  }, [workspace, hidden]);
   useEffect(() => {
     if (hidden) return;
     workspace.openDrawer();
@@ -344,10 +349,14 @@ export function HistorySidebar({
             renameChat={renameChat}
             settle={(row) => settle([row])}
             moveUnder={setPlacement}
+            chooseInferenceProvider={setProviderChoice}
           />
         )}
       </ContextMenu>
       {placement && <AgentPlacementDialog agent={placement} close={() => setPlacement(undefined)} />}
+      {providerChoice && (
+        <ConversationProviderDialog address={providerChoice} close={() => setProviderChoice(undefined)} />
+      )}
       <ContextMenu surface={draftMenu.surface}>
         {draftMenu.subject && (
           <MenuItem

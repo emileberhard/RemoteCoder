@@ -1,6 +1,7 @@
 import { AlertTriangle, Circle, CircleCheck, RefreshCw, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect } from "react";
-import type { UsageAccount } from "../../workspace/account-usage-store";
+import { claudeAutomaticMarks, type UsageAccount } from "../../workspace/account-usage-store";
+import { type ClaudeChoice, type CopilotAccount, routeTitle } from "../../workspace/router-routes";
 import { IconButton } from "../design-system/icon-button";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 import { AccountResetOffers, OrphanedAccountResets } from "./account-resets";
@@ -15,6 +16,12 @@ function availabilityText(account: UsageAccount): string | undefined {
   return account.availableAt !== undefined && account.availability !== "available"
     ? `${state} until ${availabilityFormat.format(new Date(account.availableAt * 1000))}`
     : state;
+}
+
+function copilotAvailabilityText(account: CopilotAccount) {
+  return account.availability === "exhausted" && account.availableAt !== undefined
+    ? `Exhausted until ${availabilityFormat.format(new Date(account.availableAt * 1000))}`
+    : capitalized(account.availability);
 }
 
 function SelectionMark({ selected }: { selected: boolean }) {
@@ -60,7 +67,10 @@ export function AccountsOverview() {
     run(() => workspace.refreshGeminiQuota());
   }, [workspace, run]);
   useEffect(refresh, [refresh]);
-  const choose = (account: string | null) => run(() => workspace.setClaudeAccountPreference(account));
+  const choose = (choice: ClaudeChoice) =>
+    run(() => workspace.selectAccountRoute({ provider: "claude", choice }));
+  const selectedAccount = (id: string) => claude.choice?.kind === "account" && claude.choice.id === id;
+  const selectedRoute = (route: string) => claude.choice?.kind === "route" && claude.choice.route === route;
   const failed = [claude.error, codex.error].filter((error): error is string => Boolean(error));
   return (
     <>
@@ -70,11 +80,11 @@ export function AccountsOverview() {
           <button
             type="button"
             className="account-choice"
-            aria-pressed={claude.preference == null}
+            aria-pressed={claude.choice?.kind === "automatic"}
             disabled={!claude.canSelect}
-            onClick={() => choose(null)}
+            onClick={() => choose({ kind: "automatic" })}
           >
-            <SelectionMark selected={claude.preference == null} />
+            <SelectionMark selected={claude.choice?.kind === "automatic"} />
             <span>Automatic</span>
           </button>
           {claude.accounts.map((account) => (
@@ -82,11 +92,11 @@ export function AccountsOverview() {
               <button
                 type="button"
                 className="account-choice"
-                aria-pressed={claude.preference === account.id}
+                aria-pressed={selectedAccount(account.id)}
                 disabled={!claude.canSelect}
-                onClick={() => choose(account.id)}
+                onClick={() => choose({ kind: "account", id: account.id })}
               >
-                <SelectionMark selected={claude.preference === account.id} />
+                <SelectionMark selected={selectedAccount(account.id)} />
                 <strong>{account.title}</strong>
                 {account.cyberVerified && (
                   <ShieldCheck
@@ -98,7 +108,9 @@ export function AccountsOverview() {
                     <title>Cyber Verification Program</title>
                   </ShieldCheck>
                 )}
-                {account.id === claude.automatic && <small className="subtle">Automatic</small>}
+                {claudeAutomaticMarks(claude, account.id).length > 0 && (
+                  <small className="subtle">{claudeAutomaticMarks(claude, account.id).join(" · ")}</small>
+                )}
               </button>
               <div className="account-details">
                 <small className="subtle">
@@ -115,6 +127,49 @@ export function AccountsOverview() {
               </div>
             </div>
           ))}
+          {claude.claudeRoutes.map((route) =>
+            route === "copilot" && claude.copilot ? (
+              <div key={route} className="account-card">
+                <button
+                  type="button"
+                  className="account-choice"
+                  aria-pressed={selectedRoute(route)}
+                  aria-label={`GitHub Copilot, ${claude.copilot.account.label}`}
+                  disabled={!claude.canSelect}
+                  onClick={() => choose({ kind: "route", route })}
+                >
+                  <SelectionMark selected={selectedRoute(route)} />
+                  <strong>GitHub Copilot</strong>
+                </button>
+                <div className="account-details">
+                  <small className="subtle">
+                    {[
+                      claude.copilot.account.label,
+                      capitalized(claude.copilot.account.plan),
+                      copilotAvailabilityText(claude.copilot.account),
+                    ].join(" · ")}
+                  </small>
+                  <UsageDetailsContent
+                    rows={claude.copilot.rows}
+                    notice={claude.copilot.notice}
+                    loading={claude.loading}
+                  />
+                </div>
+              </div>
+            ) : (
+              <button
+                key={route}
+                type="button"
+                className="account-choice"
+                aria-pressed={selectedRoute(route)}
+                disabled={!claude.canSelect}
+                onClick={() => choose({ kind: "route", route })}
+              >
+                <SelectionMark selected={selectedRoute(route)} />
+                <span>{routeTitle(route)}</span>
+              </button>
+            ),
+          )}
         </section>
       )}
       {codex.accounts.length > 0 && (
@@ -123,6 +178,31 @@ export function AccountsOverview() {
             <h3>Codex</h3>
             <small className="subtle">Remaining</small>
           </div>
+          {claude.codexRoutes.length > 1 && (
+            <label className="account-route">
+              <span>Codex runs on</span>
+              <select
+                className="settings-select"
+                value={claude.codexRoute ?? ""}
+                disabled={!claude.canSelect}
+                onChange={(event) =>
+                  run(() => workspace.selectAccountRoute({ provider: "codex", route: event.target.value }))
+                }
+              >
+                {claude.codexRoute === undefined && <option value="" disabled />}
+                {claude.codexRoutes.map((route) => (
+                  <option key={route} value={route}>
+                    {routeTitle(route)}
+                  </option>
+                ))}
+                {claude.codexRoute !== undefined && !claude.codexRoutes.includes(claude.codexRoute) && (
+                  <option value={claude.codexRoute} disabled>
+                    {routeTitle(claude.codexRoute)}
+                  </option>
+                )}
+              </select>
+            </label>
+          )}
           {codex.accounts.map((account) => (
             <CodexAccount key={account.id} account={account} />
           ))}

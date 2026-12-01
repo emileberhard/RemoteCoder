@@ -271,11 +271,11 @@ test("uncertain Claude preference writes read back without resubmitting through 
     },
   );
   await store.refresh("claude", false);
-  await store.setClaudePreference("second");
+  await store.select({ provider: "claude", choice: { kind: "account", id: "second" } });
   expect(store.snapshot(now, undefined).claude.account?.id).toBe("second");
   expect(store.snapshot(now, undefined).claude.error).toBeUndefined();
   expect(writes).toBe(1);
-  await store.setClaudePreference(null);
+  await store.select({ provider: "claude", choice: { kind: "automatic" } });
   expect(store.snapshot(now, undefined).claude.account?.id).toBe("first");
   expect(writes).toBe(2);
   store.dispose();
@@ -437,7 +437,7 @@ test("Claude settings use the shared validated inventory and retain uncertain se
   await store.refresh("claude", false);
   const accountState = store.snapshot(now, undefined).claude.account;
   expect(accountState).toMatchObject({ shared: false, credential: "ready", observedAt: now });
-  const selection = store.setClaudePreference("second");
+  const selection = store.select({ provider: "claude", choice: { kind: "account", id: "second" } });
   await written.promise;
   store.stopForeground();
   expect(writeSignal?.aborted).toBe(false);
@@ -605,4 +605,92 @@ test("claude accounts keep their families and Cyber Verification status", () => 
     [["mythos", "opus"], true],
     [undefined, false],
   ]);
+});
+
+test("route selections send the router's shapes and Copilot shows its dollar budget", async () => {
+  const services = hosts();
+  const writes: { path: string; body: unknown }[] = [];
+  let state: Record<string, unknown> = {
+    route: "subscription",
+    codexRoute: "subscription",
+    claudeRouteOptions: ["subscription", "anthropic", "copilot"],
+    codexRouteOptions: ["subscription", "copilot"],
+    copilot: {
+      label: "octo",
+      plan: "pro",
+      availability: "available",
+      availableAt: null,
+      error: null,
+      budget: { limitUsd: 40, spentUsd: 10, remainingUsd: 30, resetsAt: now + 86_400 },
+    },
+  };
+  const store = new AccountUsageStore(
+    () => services.snapshot,
+    () => {},
+    async (path, init) => {
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        writes.push({ path: path.replace(/^\/api\/hosts\/[^/]+\//, ""), body });
+        state =
+          body.route && path.endsWith("codex/route")
+            ? { ...state, codexRoute: body.route }
+            : { ...state, route: body.account === "copilot" ? "copilot" : body.route };
+      }
+      return router(state);
+    },
+  );
+  await store.refresh("claude", false);
+  const before = store.snapshot(now, undefined).claude;
+  expect(before.choice).toEqual({ kind: "automatic" });
+  expect(before.claudeRoutes).toEqual(["anthropic", "copilot"]);
+  expect(before.copilot?.rows[0]).toMatchObject({ remainingPercent: 75, valueText: "$30 left" });
+  await store.select({ provider: "claude", choice: { kind: "route", route: "copilot" } });
+  await store.select({ provider: "claude", choice: { kind: "route", route: "anthropic" } });
+  await store.select({ provider: "codex", route: "copilot" });
+  expect(writes).toEqual([
+    { path: "claude/accounts/preference", body: { account: "copilot" } },
+    { path: "claude/accounts/preference", body: { route: "anthropic" } },
+    { path: "codex/route", body: { route: "copilot" } },
+  ]);
+  const after = store.snapshot(now + 1, undefined).claude;
+  expect(after).toMatchObject({ choice: { kind: "route", route: "anthropic" }, codexRoute: "copilot" });
+  expect(after.error).toBeUndefined();
+  await expect(store.select({ provider: "codex", route: "openrouter" })).rejects.toThrow(
+    "OpenRouter unavailable.",
+  );
+  store.dispose();
+  services.dispose();
+});
+
+test("a conversation's inference provider is confirmed by the gateway's readback", async () => {
+  const services = hosts();
+  let routes: Record<string, string> = {};
+  const store = new AccountUsageStore(
+    () => services.snapshot,
+    () => {},
+    async (_path, init) => {
+      if (init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        routes = body.route
+          ? { ...routes, [body.threadId]: body.route === "copilot" ? "openrouter" : body.route }
+          : {};
+      }
+      return { routes, claude: ["copilot", "openrouter"], codex: [] };
+    },
+  );
+  await store.refreshConversationProviders();
+  const [mini] = services.snapshot;
+  expect(mini && store.conversationProviders(mini)?.claude).toEqual(["copilot", "openrouter"]);
+  await store.setConversationProvider("mini", "claude_a", "openrouter");
+  expect(mini && store.conversationProviders(mini)?.routes).toEqual({ claude_a: "openrouter" });
+  await expect(store.setConversationProvider("mini", "claude_a", "copilot")).rejects.toThrow(
+    "did not confirm",
+  );
+  await expect(store.setConversationProvider("mini", "codex-thread", "copilot")).rejects.toThrow(
+    "unavailable",
+  );
+  await store.setConversationProvider("mini", "claude_a", null);
+  expect(mini && store.conversationProviders(mini)?.routes).toEqual({});
+  store.dispose();
+  services.dispose();
 });

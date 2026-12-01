@@ -10,6 +10,26 @@ import { array, identifier, object, type Provider, string } from "../protocol/bo
 import { type AccountResets, parseResets } from "./account-resets";
 import type { HostState } from "./host-services";
 import { failure, type Load } from "./load-state";
+import {
+  activeCodexRoute,
+  type ClaudeChoice,
+  type ConversationProviderChoices,
+  type CopilotAccount,
+  claudeChoice,
+  conversationProviderChoices,
+  conversationRouteOptions,
+  copilotNotice,
+  formatDollars,
+  preferenceBody,
+  type RouterRoute,
+  type RouterRoutes,
+  type RouterSelection,
+  routerRoutes,
+  sameChoice,
+  selectableClaudeRoutes,
+  selectableCodexRoutes,
+  selectionUnavailable,
+} from "./router-routes";
 
 export type UsageRow = Readonly<{
   id: string;
@@ -20,6 +40,7 @@ export type UsageRow = Readonly<{
   stale: boolean;
   resetsAt?: number;
   runOutWarning?: Readonly<{ leadSeconds: number; severity: number }>;
+  valueText?: string;
 }>;
 export type UsageAccount = Readonly<{
   id: string;
@@ -55,6 +76,11 @@ export type AccountUsageSnapshot = Readonly<{
       automatic?: string;
       preference?: string | null;
       models?: readonly ClaudeModelAutomaticChoice[];
+      choice?: ClaudeChoice;
+      claudeRoutes: readonly RouterRoute[];
+      codexRoutes: readonly RouterRoute[];
+      codexRoute?: RouterRoute;
+      copilot?: Readonly<{ account: CopilotAccount; rows: readonly UsageRow[]; notice?: string }>;
       selecting: boolean;
       canSelect: boolean;
     }>;
@@ -90,6 +116,7 @@ export type ClaudeUsageDirectory = {
   automatic: string;
   preference: string | null;
   models?: ClaudeModelAutomaticChoice[];
+  routes: RouterRoutes;
 };
 type HostRead = {
   host: HostState;
@@ -204,7 +231,36 @@ export function parseClaudeUsageDirectory(value: unknown): ClaudeUsageDirectory 
   if (!seen.has(automatic) || (preference !== null && !seen.has(preference)))
     throw new Error("Claude routing refers to an unavailable account");
   const models = directory.models == null ? undefined : modelAutomaticChoices(directory.models, seen);
-  return { accounts, automatic, preference, models };
+  return { accounts, automatic, preference, models, routes: routerRoutes(directory) };
+}
+function offers(directory: ClaudeUsageDirectory, selection: RouterSelection) {
+  if (selection.provider === "codex")
+    return selectableCodexRoutes(directory.routes).includes(selection.route);
+  const { choice } = selection;
+  if (choice.kind === "automatic") return true;
+  if (choice.kind === "account") return directory.accounts.some((account) => account.id === choice.id);
+  return selectableClaudeRoutes(directory.routes).includes(choice.route);
+}
+function confirms(directory: ClaudeUsageDirectory, selection: RouterSelection) {
+  return selection.provider === "codex"
+    ? activeCodexRoute(directory.routes) === selection.route
+    : sameChoice(claudeChoice(directory.routes, directory.preference), selection.choice);
+}
+export function copilotUsageRows(copilot: CopilotAccount, stale: boolean): UsageRow[] {
+  const budget = copilot.budget;
+  if (budget?.spentUsd === undefined || budget.remainingUsd === undefined) return [];
+  const used = budget.limitUsd > 0 ? Math.min(100, (budget.spentUsd / budget.limitUsd) * 100) : 100;
+  return [
+    {
+      id: "copilot-monthly",
+      title: "Monthly",
+      kind: "other",
+      remainingPercent: Math.round(100 - used),
+      stale,
+      resetsAt: budget.resetsAt,
+      valueText: `${formatDollars(budget.remainingUsd)} left`,
+    },
+  ];
 }
 function modelAutomaticChoices(value: unknown, accounts: ReadonlySet<string>): ClaudeModelAutomaticChoice[] {
   const seen = new Set<string>();
@@ -328,6 +384,9 @@ export class AccountUsageStore {
     foreground?: object;
   };
   private disposed = false;
+  private readonly providers = new Map<HostState, ConversationProviderChoices>();
+  private readonly providerReads = new Map<HostState, object>();
+  private readonly providerWrites = new Set<HostState>();
   private foreground?: { timer?: ReturnType<typeof setTimeout> };
   private presentationCache?: { now: number; target: string; value: AccountUsageSnapshot };
   constructor(
@@ -355,6 +414,8 @@ export class AccountUsageStore {
       if (!active.includes(host)) {
         this.hosts.get(host)?.controller.abort();
         this.hosts.delete(host);
+        this.providers.delete(host);
+        this.providerReads.delete(host);
       }
     for (const host of active)
       if (!this.hosts.has(host))
@@ -518,6 +579,15 @@ export class AccountUsageStore {
         automatic: this.claude?.automatic,
         preference: this.claude?.preference,
         models: this.claude?.models,
+        choice: this.claude && claudeChoice(this.claude.routes, this.claude.preference),
+        claudeRoutes: this.claude ? selectableClaudeRoutes(this.claude.routes) : [],
+        codexRoutes: this.claude ? selectableCodexRoutes(this.claude.routes) : [],
+        codexRoute: this.claude && activeCodexRoute(this.claude.routes),
+        copilot: this.claude?.routes.copilot && {
+          account: this.claude.routes.copilot,
+          rows: copilotUsageRows(this.claude.routes.copilot, Boolean(this.claudeError)),
+          notice: copilotNotice(this.claude.routes.copilot),
+        },
         selecting: Boolean(this.claudeOperation?.selecting),
         canSelect: Boolean(this.claudeHost && !this.claudeOperation?.selecting),
       },
@@ -661,12 +731,13 @@ export class AccountUsageStore {
     this.publish();
     return operation.task;
   }
-  async setClaudePreference(id: string | null): Promise<void> {
+  async select(selection: RouterSelection): Promise<void> {
     if (this.disposed) return;
     this.reconcile();
-    if (this.claudeOperation?.selecting) return;
-    if (id !== null && !this.claude?.accounts.some((account) => account.id === id))
-      throw new Error("Claude account unavailable.");
+    if (this.claudeOperation?.selecting) throw new Error("An account selection is already in progress.");
+    const automatic = selection.provider === "claude" && selection.choice.kind === "automatic";
+    if (this.claude ? !offers(this.claude, selection) : !automatic)
+      throw new Error(selectionUnavailable(selection));
     this.claudeOperation?.controller.abort();
     return this.runClaude(false, true, async (controller) => {
       const hosts = [...this.hosts.keys()].sort(
@@ -679,9 +750,9 @@ export class AccountUsageStore {
           if (controller.signal.aborted || !this.present(host)) return;
           this.claude = available;
           this.claudeHost = host;
-          if (id !== null && !available.accounts.some((account) => account.id === id)) {
-            this.claudeError = "Claude account unavailable.";
-            return;
+          if (!offers(available, selection)) {
+            failures.push(`${host.host.name}: ${selectionUnavailable(selection)}`);
+            continue;
           }
         } catch (error) {
           if (controller.signal.aborted) return;
@@ -690,14 +761,23 @@ export class AccountUsageStore {
         }
         try {
           const response = parseClaudeUsageDirectory(
-            await this.http(host, "claude/accounts/preference", controller, {
-              method: "PUT",
-              body: JSON.stringify({ account: id }),
-            }),
+            await this.http(
+              host,
+              selection.provider === "codex" ? "codex/route" : "claude/accounts/preference",
+              controller,
+              {
+                method: "PUT",
+                body: JSON.stringify(
+                  selection.provider === "codex"
+                    ? { route: selection.route }
+                    : preferenceBody(selection.choice),
+                ),
+              },
+            ),
           );
           if (controller.signal.aborted || !this.present(host)) return;
-          if (response.preference !== id)
-            throw new Error("The gateway did not confirm the Claude account selection.");
+          if (!confirms(response, selection))
+            throw new Error("The gateway did not confirm the account selection.");
           this.claude = response;
           this.claudeError = undefined;
         } catch (error) {
@@ -711,7 +791,7 @@ export class AccountUsageStore {
               if (controller.signal.aborted || !this.present(candidate)) return;
               this.claude = confirmed;
               this.claudeHost = candidate;
-              this.claudeError = confirmed.preference === id ? undefined : selectionError;
+              this.claudeError = confirms(confirmed, selection) ? undefined : selectionError;
               return;
             } catch (readError) {
               if (controller.signal.aborted) return;
@@ -724,8 +804,57 @@ export class AccountUsageStore {
         return;
       }
       this.claudeHost = undefined;
-      this.claudeError = failures.join("\n") || "No gateway is available for Claude account selection.";
+      this.claudeError = failures.join("\n") || "No gateway is available for account selection.";
     });
+  }
+  conversationProviders(host: HostState): ConversationProviderChoices | undefined {
+    return this.providers.get(host);
+  }
+  async refreshConversationProviders(): Promise<void> {
+    if (this.disposed) return;
+    this.reconcile();
+    let changed = false;
+    await Promise.all(
+      [...this.hosts.keys()]
+        .filter((host) => !this.providerWrites.has(host))
+        .map(async (host) => {
+          const read = {};
+          this.providerReads.set(host, read);
+          try {
+            const choices = conversationProviderChoices(await this.http(host, "conversation/provider"));
+            if (this.providerReads.get(host) !== read || !this.present(host)) return;
+            if (JSON.stringify(this.providers.get(host)) === JSON.stringify(choices)) return;
+            this.providers.set(host, choices);
+            changed = true;
+          } catch {}
+        }),
+    );
+    if (changed) this.publish();
+  }
+  async setConversationProvider(hostId: string, threadId: string, route: RouterRoute | null): Promise<void> {
+    const host = [...this.hosts.keys()].find((host) => host.host.id === hostId);
+    const current = host && this.providers.get(host);
+    if (!host || !current || (route !== null && !conversationRouteOptions(current, threadId).includes(route)))
+      throw new Error("This provider is unavailable for the conversation.");
+    if (this.providerWrites.has(host))
+      throw new Error("A provider selection is already in progress on this gateway.");
+    this.providerWrites.add(host);
+    this.providerReads.delete(host);
+    try {
+      const confirmed = conversationProviderChoices(
+        await this.http(host, "conversation/provider", undefined, {
+          method: "PUT",
+          body: JSON.stringify({ threadId, route }),
+        }),
+      );
+      if (!this.present(host)) return;
+      this.providers.set(host, confirmed);
+      this.publish();
+      if ((confirmed.routes[threadId] ?? null) !== route)
+        throw new Error("The gateway did not confirm the inference provider.");
+    } finally {
+      this.providerWrites.delete(host);
+    }
   }
   startForeground() {
     if (this.disposed || this.foreground) return;

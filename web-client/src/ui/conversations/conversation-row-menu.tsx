@@ -14,6 +14,7 @@ import {
   Undo2,
   Users,
   WandSparkles,
+  Waypoints,
 } from "lucide-react";
 import { providerForThread, providerTraits } from "../../protocol/agent-provider";
 import { type Address, codexDesktopLink } from "../../protocol/boundary";
@@ -29,10 +30,12 @@ export function ConversationRowMenu({
   renameChat,
   settle,
   moveUnder,
+  chooseInferenceProvider,
 }: {
   row: ConversationSidebarRow;
   open(address: Address): void;
   moveUnder(address: Address): void;
+  chooseInferenceProvider(address: Address): void;
   renameChat(rename: ChatRename): void;
   settle(row: ConversationSidebarRow): void;
 }) {
@@ -78,6 +81,11 @@ export function ConversationRowMenu({
       <MenuItem icon={<Users size={16} />} onSelect={() => moveUnder(address)}>
         Move under…
       </MenuItem>
+      {row.canChooseInferenceProvider && (
+        <MenuItem icon={<Waypoints size={16} />} onSelect={() => chooseInferenceProvider(address)}>
+          Inference Provider…
+        </MenuItem>
+      )}
       {row.isUnread ? (
         <MenuItem
           icon={<MailOpen size={16} />}

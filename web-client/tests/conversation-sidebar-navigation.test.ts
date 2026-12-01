@@ -31,6 +31,7 @@ function row(threadId: string, changes: Partial<ConversationSidebarRow> = {}): C
     canRename: true,
     canRegenerateName: true,
     notifications: "enabled",
+    canChooseInferenceProvider: false,
     ...changes,
   };
 }

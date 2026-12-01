@@ -56,7 +56,9 @@ export function UsageDetailsContent({
           <div key={row.id} className="usage-row">
             <div>
               <span>{row.title}</span>
-              <strong style={{ color: remainingColor(row) }}>{row.remainingPercent}% left</strong>
+              <strong style={{ color: remainingColor(row) }}>
+                {row.valueText ?? `${row.remainingPercent}% left`}
+              </strong>
             </div>
             <span className="usage-bar" style={{ opacity: row.stale ? 0.5 : 1 }}>
               <span style={{ width: `${row.remainingPercent}%`, background: remainingColor(row) }} />

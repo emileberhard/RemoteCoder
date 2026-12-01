@@ -448,6 +448,7 @@ export class ConversationSidebarModel {
           ...(state.projects.error ? [state.projects.error] : []),
         ],
         canLoadMore: Object.values(host.cursors).some((cursor) => typeof cursor === "string"),
+        providers: this.hosts.accountUsage.conversationProviders(host),
       };
       const previous = state.input;
       if (

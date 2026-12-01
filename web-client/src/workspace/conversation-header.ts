@@ -22,6 +22,7 @@ export type ConversationHeader = Pick<
   | "extra"
 > & {
   provider: Provider;
+  modelProvider?: string;
   updatedAt: number | null;
   createdAt: number | null;
   lastTurnCompletedAt: number | null;
@@ -56,6 +57,7 @@ export function conversationHeader(value: unknown, provider: Provider): Conversa
     preview: string(record.preview ?? ""),
     cwd: string(record.cwd),
     model: optionalString(record.model),
+    ...(typeof record.modelProvider === "string" ? { modelProvider: record.modelProvider } : {}),
     reasoningEffort:
       record.reasoningEffort == null
         ? null

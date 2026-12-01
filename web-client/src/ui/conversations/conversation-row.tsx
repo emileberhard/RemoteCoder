@@ -9,10 +9,12 @@ import {
   History,
   MessageCircleQuestion,
   Pin,
+  Waypoints,
 } from "lucide-react";
 import { providerForThread } from "../../protocol/agent-provider";
 import type { ConversationActivityState } from "../../workspace/conversation-activity";
 import type { ConversationSidebarRow } from "../../workspace/conversation-sidebar-projection";
+import { routeTitle } from "../../workspace/router-routes";
 import { ProviderMark } from "../design-system/provider-mark";
 import { age } from "../formatting";
 
@@ -98,6 +100,9 @@ export function ConversationRow({
               {row.forkSource && <GitBranch size={11} aria-label="Forked conversation" />}
               {row.isPinned && <Pin size={11} className="pin-mark" aria-label="Pinned" />}
               {row.notifications === "muted" && <BellOff size={11} aria-label="Muted" />}
+              {row.inferenceProvider && (
+                <Waypoints size={11} aria-label={`${routeTitle(row.inferenceProvider)} inference override`} />
+              )}
               {questions > 0 && (
                 <span
                   className="question-badge"

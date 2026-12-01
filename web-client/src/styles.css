@@ -1893,6 +1893,36 @@ button.primary:hover:not(:disabled) {
   border-radius: 14px;
   background: var(--row);
 }
+.provider-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: min(320px, 80vw);
+}
+.provider-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  color: var(--foreground);
+  text-align: left;
+}
+.provider-choice:hover:not(:disabled) {
+  background: var(--row);
+}
+.provider-choice[aria-pressed="true"] {
+  color: var(--accent);
+}
+.account-route {
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+}
+.account-route .settings-select {
+  margin-top: 6px;
+}
 .account-resets {
   display: flex;
   flex-direction: column;

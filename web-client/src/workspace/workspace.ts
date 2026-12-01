@@ -75,6 +75,7 @@ import { GatewayIdentities } from "./gateway-identity";
 import { HostDirectories } from "./host-directories";
 import { HostServices, type HostState, type ModelChoice, type RpcFactory } from "./host-services";
 import { failure } from "./load-state";
+import type { RouterRoute, RouterSelection } from "./router-routes";
 import { SyncedPreferenceExchange } from "./synced-preference-exchange";
 import { TurnDispatcher } from "./turn-dispatcher";
 export type Snapshot = {
@@ -1220,8 +1221,22 @@ export class Workspace {
   refreshAccountUsage(provider: Provider, interactive = true) {
     return this.accountUsageStore.refresh(provider, interactive);
   }
-  setClaudeAccountPreference(id: string | null) {
-    return this.accountUsageStore.setClaudePreference(id);
+  selectAccountRoute(selection: RouterSelection) {
+    return this.accountUsageStore.select(selection);
+  }
+  conversationProviders(address: Address) {
+    if (address.enrollment) return undefined;
+    const host = this.hosts.snapshot.find(
+      (host) => host.host.id === address.hostId && !host.target.enrollment,
+    );
+    return host && this.accountUsageStore.conversationProviders(host);
+  }
+  refreshConversationProviders() {
+    return this.accountUsageStore.refreshConversationProviders();
+  }
+  setConversationProvider(address: Address, route: RouterRoute | null) {
+    if (address.enrollment) throw new Error("This provider is unavailable for the conversation.");
+    return this.accountUsageStore.setConversationProvider(address.hostId, address.threadId, route);
   }
   async refreshGeminiQuota(hostId?: string) {
     const hosts = this.hosts.snapshot.filter(

@@ -16,6 +16,7 @@ import {
   isUnseenQuestion,
 } from "./conversation-marks";
 import type { ProjectIdentity } from "./conversation-projects";
+import { type ConversationProviderChoices, offersConversationRoute, type RouterRoute } from "./router-routes";
 import { foldSearchText } from "./search-text";
 import { condensedPath } from "./working-directory-path";
 
@@ -37,6 +38,7 @@ export type ConversationSidebarHostInput = Readonly<{
   errors: readonly string[];
   canLoadMore: boolean;
   marksStatus: "unread" | "loading" | "ready" | "failed";
+  providers?: ConversationProviderChoices;
 }>;
 export type ConversationSidebarRow = Readonly<{
   id: string;
@@ -63,6 +65,8 @@ export type ConversationSidebarRow = Readonly<{
   canRename: boolean;
   canRegenerateName: boolean;
   notifications: "unavailable" | "enabled" | "muted";
+  inferenceProvider?: RouterRoute;
+  canChooseInferenceProvider: boolean;
 }>;
 export type ConversationSectionSummary = Readonly<{
   fold: "expanded" | "folded" | "searching";
@@ -352,6 +356,10 @@ export function projectConversationSidebar(
         workingDirectory: condensedPath(thread.cwd, host.homePath),
         ...markState,
         isAutomation: marks?.threads[thread.id]?.purpose === "automation",
+        ...(host.providers?.routes[thread.id] ? { inferenceProvider: host.providers.routes[thread.id] } : {}),
+        canChooseInferenceProvider:
+          host.providers !== undefined &&
+          offersConversationRoute(host.providers, thread.id, thread.modelProvider),
         isSelected,
         isLoading: host.loadingThreadId === thread.id,
         activity,

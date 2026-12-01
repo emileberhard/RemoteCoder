@@ -371,25 +371,27 @@ const server = Bun.serve<BridgeData>({
           });
         const accountId = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
         const method =
-          action === "ws" ||
-          action === "health" ||
-          action === "version" ||
-          action === "accounts" ||
-          action === "claude/accounts" ||
-          visualDigest
-            ? "GET"
-            : action === "uploads" ||
-                action === "download" ||
-                action === "claude/accounts/refresh" ||
-                action === "claude/accounts/resets/redeem" ||
-                action === "accounts/default-codex/resets/redeem" ||
-                new RegExp(`^accounts/${accountId}/remove$`).test(action)
-              ? "POST"
-              : action === "claude/accounts/preference"
-                ? "PUT"
-                : new RegExp(`^accounts/${accountId}$`).test(action)
-                  ? "PATCH"
-                  : undefined;
+          action === "conversation/provider" && (request.method === "GET" || request.method === "PUT")
+            ? request.method
+            : action === "ws" ||
+                action === "health" ||
+                action === "version" ||
+                action === "accounts" ||
+                action === "claude/accounts" ||
+                visualDigest
+              ? "GET"
+              : action === "uploads" ||
+                  action === "download" ||
+                  action === "claude/accounts/refresh" ||
+                  action === "claude/accounts/resets/redeem" ||
+                  action === "accounts/default-codex/resets/redeem" ||
+                  new RegExp(`^accounts/${accountId}/remove$`).test(action)
+                ? "POST"
+                : action === "claude/accounts/preference" || action === "codex/route"
+                  ? "PUT"
+                  : new RegExp(`^accounts/${accountId}$`).test(action)
+                    ? "PATCH"
+                    : undefined;
         if (!speech && !method) return json({ error: "Unknown browser endpoint" }, 404);
         if (!speech && request.method !== method) return json({ error: "Method not allowed" }, 405);
         const socketRoute = action === "ws" || speech === "websocket";

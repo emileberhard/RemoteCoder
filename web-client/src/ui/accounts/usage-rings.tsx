@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { providerNames } from "../../protocol/agent-provider";
 import type { Provider } from "../../protocol/boundary";
 import type { AccountUsageSnapshot, ProviderUsage, UsageRow } from "../../workspace/account-usage-store";
+import { type ClaudeChoice, copilotMenuTitle, routeTitle } from "../../workspace/router-routes";
 import { useAnchoredPopover } from "../design-system/anchored-popover";
 import { Menu, MenuChoice, MenuItem } from "../design-system/menu";
 import { ProviderMark } from "../design-system/provider-mark";
@@ -108,7 +109,7 @@ function UsageDetails({
       {content ?? (
         <UsageDetailsContent rows={account?.rows ?? []} notice={account?.notice} loading={usage.loading} />
       )}
-      {provider !== "antigravity" && <AccountResetCount resets={account?.resets} />}
+      {!content && provider !== "antigravity" && <AccountResetCount resets={account?.resets} />}
     </div>
   );
 }
@@ -190,7 +191,18 @@ function ClaudeUsageDetails({
 }) {
   const workspace = useWorkspace();
   const run = useRun();
-  const title = usage.preference == null ? "Automatic" : (usage.account?.title ?? "Choose Account");
+  const choice = usage.choice;
+  const title =
+    choice === undefined
+      ? "Choose Account"
+      : choice.kind === "automatic"
+        ? "Automatic"
+        : choice.kind === "route"
+          ? routeTitle(choice.route)
+          : (usage.account?.title ?? "Choose Account");
+  const copilot = choice?.kind === "route" && choice.route === "copilot" ? usage.copilot : undefined;
+  const select = (choice: ClaudeChoice) =>
+    run(() => workspace.selectAccountRoute({ provider: "claude", choice }));
   return (
     <UsageDetails
       provider="claude"
@@ -209,23 +221,40 @@ function ClaudeUsageDetails({
           }
         >
           <MenuChoice
-            selected={usage.preference == null}
+            selected={choice?.kind === "automatic"}
             disabled={!usage.canSelect}
-            onSelect={() => run(() => workspace.setClaudeAccountPreference(null))}
+            onSelect={() => select({ kind: "automatic" })}
           >
             Automatic
           </MenuChoice>
           {usage.accounts.map((account) => (
             <MenuChoice
               key={account.id}
-              selected={usage.preference === account.id}
+              selected={choice?.kind === "account" && choice.id === account.id}
               disabled={!usage.canSelect}
-              onSelect={() => run(() => workspace.setClaudeAccountPreference(account.id))}
+              onSelect={() => select({ kind: "account", id: account.id })}
             >
               {account.title}
               {account.id === usage.automatic ? " · Automatic" : ""}
             </MenuChoice>
           ))}
+          {usage.claudeRoutes.map((route) => (
+            <MenuChoice
+              key={route}
+              selected={choice?.kind === "route" && choice.route === route}
+              disabled={!usage.canSelect}
+              onSelect={() => select({ kind: "route", route })}
+            >
+              {route === "copilot" && usage.copilot
+                ? copilotMenuTitle(usage.copilot.account)
+                : routeTitle(route)}
+            </MenuChoice>
+          ))}
+          {choice?.kind === "route" && !usage.claudeRoutes.includes(choice.route) && (
+            <MenuChoice selected disabled onSelect={() => undefined}>
+              {routeTitle(choice.route)}
+            </MenuChoice>
+          )}
           <hr />
           <MenuItem icon={<Users size={16} />} onSelect={showAccounts}>
             All Accounts
@@ -233,7 +262,13 @@ function ClaudeUsageDetails({
         </Menu>
       }
       content={
-        usage.accounts.length > 1 && usage.preference == null && usage.models !== undefined ? (
+        copilot ? (
+          <UsageDetailsContent rows={copilot.rows} notice={copilot.notice} loading={usage.loading} />
+        ) : choice?.kind === "route" && choice.route !== "anthropic" ? (
+          <UsageDetailsContent rows={[]} notice="Usage unavailable" loading={usage.loading} />
+        ) : usage.accounts.length > 1 &&
+          (choice?.kind === "automatic" || (choice?.kind === "route" && choice.route === "anthropic")) &&
+          usage.models !== undefined ? (
           <ClaudeAutomaticUsage usage={usage} />
         ) : undefined
       }
