@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { Workspace } from "../src/workspace/workspace";
 import {
   cleanupWorkspaces,
@@ -73,6 +73,42 @@ test("an opted-in gateway lists Gemini history, offers Gemini and starts it with
   expect(start?.provider).toBe("antigravity");
   expect(start).not.toHaveProperty("acceptProviderFallback");
   expect(start).not.toHaveProperty("serviceTier");
+});
+
+test("a Gemini window reads full with no reset once its reset passes, at the reset itself", () => {
+  jest.useFakeTimers();
+  try {
+    let gateway: Harness | undefined;
+    const workspace = new Workspace((_host, event) => (gateway = new Harness(event)), new MemoryStorage());
+    workspaces.push(workspace);
+    workspace.configureHosts([host("mini")]);
+    if (!gateway) throw new Error("Missing gateway");
+    const reset = Date.now() / 1000 + 60;
+    const fiveHour = {
+      ...status.quota.windows[0],
+      id: "gemini-5h",
+      label: "5-hour",
+      durationMinutes: 300,
+      usedPercent: 51,
+      resetsAt: reset,
+    };
+    gateway.emit("daemon/ready", {
+      capabilities: { antigravity: true },
+      antigravity: { ...status, quota: { ...status.quota, windows: [...status.quota.windows, fiveHour] } },
+    });
+    expect(workspace.getSnapshot().geminiUsage?.fiveHour).toMatchObject({
+      remainingPercent: 49,
+      resetsAt: reset,
+    });
+    jest.advanceTimersByTime(60_000);
+    expect(workspace.getSnapshot().geminiUsage?.fiveHour).toMatchObject({
+      remainingPercent: 100,
+      resetsAt: undefined,
+    });
+    expect(workspace.getSnapshot().geminiUsage?.weekly).toMatchObject({ remainingPercent: 75 });
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test("Ultrafast is chosen explicitly and reaches the new thread until Standard clears it", async () => {

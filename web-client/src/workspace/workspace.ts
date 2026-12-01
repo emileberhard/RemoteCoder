@@ -85,6 +85,7 @@ export class Workspace {
   private snapshot: Snapshot;
   private readonly listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setTimeout>;
+  private geminiResetTimer?: ReturnType<typeof setTimeout>;
   private selection = 0;
   private seenCompletion?: { key: string; completedAt: number };
   private disposed = false;
@@ -250,7 +251,7 @@ export class Workspace {
       drafts: this.drafts.snapshot,
       sidebar: this.drawerSnapshot(),
       accountUsage: this.accountUsageStore.snapshot(Math.floor(Date.now() / 1000), this.state.selectedTarget),
-      geminiUsage: geminiUsage(this.hosts.snapshot, Math.floor(Date.now() / 1000)),
+      geminiUsage: geminiUsage(this.hosts.snapshot, Date.now() / 1000),
       directoryPicker: this.picker,
       favoriteFolders: this.favoriteFolders,
     };
@@ -303,7 +304,24 @@ export class Workspace {
     this.timer = undefined;
     this.state = { ...this.state, revision: this.state.revision + 1 };
     this.snapshot = this.project();
+    this.scheduleGeminiReset();
     for (const listener of this.listeners) listener();
+  }
+  private scheduleGeminiReset() {
+    clearTimeout(this.geminiResetTimer);
+    const now = Date.now() / 1000;
+    const next = Math.min(
+      ...(this.snapshot.geminiUsage?.accounts ?? []).flatMap((account) =>
+        account.rows.flatMap((row) =>
+          row.resetsAt !== undefined && row.resetsAt > now ? [row.resetsAt] : [],
+        ),
+      ),
+    );
+    if (!Number.isFinite(next)) return;
+    this.geminiResetTimer = setTimeout(
+      () => this.publish(),
+      Math.min(Math.ceil((next - now) * 1000), 2_147_483_647),
+    );
   }
   report(error: unknown) {
     this.state.error = failure(error);
@@ -1119,6 +1137,7 @@ export class Workspace {
     for (const entry of this.directoryOwners.values()) entry.directories.dispose();
     this.directoryOwners.clear();
     clearTimeout(this.timer);
+    clearTimeout(this.geminiResetTimer);
     this.drafts.flush();
     this.hosts.dispose();
     this.sessions.dispose();

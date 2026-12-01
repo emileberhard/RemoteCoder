@@ -69,7 +69,11 @@ export function geminiUsage(hosts: readonly HostState[], now: number): ProviderU
   const accounts = hosts.flatMap((host): UsageAccount[] => {
     const status = host.antigravity;
     if (!status?.enabled || !status.quota) return [];
-    const windows = [...(status.quota.windows ?? [])];
+    const windows = (status.quota.windows ?? []).map((window) =>
+      window.resetsAt !== undefined && window.resetsAt <= now
+        ? { ...window, usedPercent: 0, resetsAt: undefined }
+        : window,
+    );
     const observed = windows.flatMap((window) =>
       window.observedAt === undefined ? [] : [window.observedAt],
     );
