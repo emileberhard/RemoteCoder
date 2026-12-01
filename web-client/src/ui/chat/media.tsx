@@ -122,7 +122,7 @@ export function DictationProvider({ children }: { children: ReactNode }) {
       else dictation.dispose();
     };
   }, [hostId, selectedTarget, workspace, refresh]);
-  const execute = (operation: (dictation: BrowserDictation) => Promise<void>) => {
+  const execute = (operation: (dictation: BrowserDictation) => Promise<unknown>) => {
     const dictation = service.current;
     if (!dictation) return;
     void operation(dictation)
@@ -186,7 +186,7 @@ type DictationValue = {
   saved: SavedRecording[];
   retrying?: string;
   failures: ReadonlyMap<string, string>;
-  execute(operation: (dictation: BrowserDictation) => Promise<void>): void;
+  execute(operation: (dictation: BrowserDictation) => Promise<unknown>): void;
   captureOwner(): void;
   retry(id: string): void;
   refresh(dictation: BrowserDictation): Promise<void>;
@@ -236,8 +236,8 @@ export function DictationControl() {
     setQuick("sending");
     void dictation
       .finish()
-      .then(async () => {
-        if (workspace.draftKey !== key) throw new Error("Not sent");
+      .then(async (delivered) => {
+        if (!delivered || workspace.draftKey !== key) throw new Error("Not sent");
         await workspace.send();
         settle("sending");
       })
@@ -300,6 +300,9 @@ export function DictationControl() {
           clearTimeout(current.timer);
           if (!current.held) return;
           suppressClick.current = true;
+          setTimeout(() => {
+            suppressClick.current = false;
+          });
           releaseQuick(quick === "held-edits" ? "edits" : "sends");
         }}
         onPointerCancel={() => {
@@ -530,6 +533,7 @@ function voiceHistory(conversation: Conversation) {
 export function VoiceCallProvider({ children }: { children: ReactNode }) {
   const workspace = useWorkspace();
   const call = useRef<VoiceCall | undefined>(undefined);
+  const attempt = useRef<object | undefined>(undefined);
   const [address, setAddress] = useState<Address>();
   const [state, setState] = useState<VoiceState>(idleVoice);
   const [preparing, setPreparing] = useState(false);
@@ -558,14 +562,20 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
   );
   const open = () => {
     setPresented(true);
-    if (call.current || preparing) return;
+    if (call.current || attempt.current) return;
     const provisional = !workspace.selectedConversation;
+    const current = {};
+    attempt.current = current;
     setPreparing(true);
     setState(idleVoice);
     void (async () => {
       let started: VoiceCall | undefined;
       try {
         const conversation = await workspace.prepareVoiceConversation();
+        if (attempt.current !== current) {
+          if (provisional) workspace.discardProvisionalVoiceConversation(conversation.address);
+          return;
+        }
         const draft = workspace.getSnapshot().drafts.get(addressKey(conversation.address));
         const session = new BrowserVoiceSession(workspace.featureTransport(conversation.address), (next) => {
           if (call.current?.session !== session) return;
@@ -579,6 +589,7 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
         setAddress(conversation.address);
         const catalog = await session.listVoices();
         if (call.current !== started) return;
+        if (attempt.current !== current) return finish(started);
         setVoices(catalog);
         const chosen = effectiveVoice(workspace.preference("realtimeVoice.selectedVoice"), catalog);
         await session.start({
@@ -594,7 +605,10 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
         if (started) finish(started);
         else setPresented(false);
       } finally {
-        setPreparing(false);
+        if (attempt.current === current) {
+          attempt.current = undefined;
+          setPreparing(false);
+        }
       }
     })();
   };
@@ -608,6 +622,8 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
     open,
     present: setPresented,
     end: () => {
+      attempt.current = undefined;
+      setPreparing(false);
       const active = call.current;
       if (!active) return setPresented(false);
       void active.session
