@@ -29,6 +29,12 @@ export type ChangeSummary = {
   complete: boolean;
   totals: ChangeTotals;
 };
+export type ChangeWindow =
+  | { kind: "turn"; id: string; startedAtMs: number; running: boolean; latest: boolean }
+  | { kind: "since"; turnId: string; boundary: "start" | "end"; atMs?: number; turns: number };
+export type ChangeScope =
+  | { kind: "git"; source: string; root: string; branch?: string; base?: string }
+  | { kind: "conversation"; window: ChangeWindow; commands: number; omittedAgents: number };
 export type ChangeRead =
   | {
       status: "ready";
@@ -37,8 +43,12 @@ export type ChangeRead =
       unlisted: number;
       label: string;
       comparison: string;
+      scope?: ChangeScope;
+      capturedAtMs?: number;
     }
-  | { status: "unavailable"; reason: string };
+  | { status: "unavailable"; reason: string }
+  | { status: "noRecentEdits"; complete: boolean }
+  | { status: "anchorMissing"; complete: boolean };
 export type DiffLine = {
   offset: number;
   text: string;
@@ -183,17 +193,8 @@ function files(value: unknown, root: string | undefined) {
 export function decodeChangeRead(value: unknown, label: string): ChangeRead {
   const result = object(value);
   if (result.status === "unavailable") return { status: "unavailable", reason: string(result.reason) };
-  if (result.status === "anchorMissing")
-    return { status: "unavailable", reason: "The selected start turn is no longer available." };
-  if (result.status === "noRecentEdits")
-    return {
-      status: "ready",
-      files: [],
-      complete: flag(result.complete),
-      unlisted: 0,
-      label,
-      comparison: label,
-    };
+  if (result.status === "anchorMissing" || result.status === "noRecentEdits")
+    return { status: result.status, complete: flag(result.complete) };
   if (result.status !== "ready") throw new Error("Invalid changes response");
   const snapshot = result.snapshot ? object(result.snapshot) : result;
   const root = optionalString(snapshot.root) ?? undefined;
@@ -202,6 +203,8 @@ export function decodeChangeRead(value: unknown, label: string): ChangeRead {
     : result.since
       ? `Since turn ${string(object(result.since).turnId)} (${string(object(result.since).boundary)})`
       : label;
+  const scope = changeScope(result, snapshot);
+  const captured = snapshot.capturedAtMs;
   return {
     status: "ready",
     files: files(snapshot.files, root),
@@ -209,7 +212,53 @@ export function decodeChangeRead(value: unknown, label: string): ChangeRead {
     unlisted: count(snapshot.unlistedFiles),
     label,
     comparison,
+    ...(scope ? { scope } : {}),
+    ...(typeof captured === "number" && Number.isFinite(captured) ? { capturedAtMs: captured } : {}),
   };
+}
+function changeScope(
+  result: Record<string, unknown>,
+  snapshot: Record<string, unknown>,
+): ChangeScope | undefined {
+  const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+  const time = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+  if (result.snapshot) {
+    const source = text(snapshot.source);
+    const root = text(snapshot.root);
+    if (!source || !root) return;
+    const branch = text(snapshot.branch);
+    const base = text(snapshot.base);
+    return { kind: "git", source, root, ...(branch ? { branch } : {}), ...(base ? { base } : {}) };
+  }
+  const conversation = (window: ChangeWindow): ChangeScope => ({
+    kind: "conversation",
+    window,
+    commands: count(result.commands ?? 0),
+    omittedAgents: count(result.omittedAgents ?? 0),
+  });
+  if (result.turn) {
+    const turn = object(result.turn);
+    const startedAtMs = time(turn.startedAtMs);
+    if (startedAtMs === undefined) return;
+    return conversation({
+      kind: "turn",
+      id: string(turn.id),
+      startedAtMs,
+      running: turn.running === true,
+      latest: turn.latest !== false,
+    });
+  }
+  if (result.since) {
+    const since = object(result.since);
+    const atMs = time(since.atMs);
+    return conversation({
+      kind: "since",
+      turnId: string(since.turnId),
+      boundary: since.boundary === "start" ? "start" : "end",
+      ...(atMs !== undefined ? { atMs } : {}),
+      turns: count(result.turns ?? 0),
+    });
+  }
 }
 export function changesLabel(view?: ChangesView) {
   return view?.kind === "git"
@@ -300,7 +349,7 @@ export function sumChangeTotals(entries: readonly (ChangeTotals | undefined)[]):
     ...(knowsEveryCount ? { lines: { additions, deletions } } : {}),
   };
 }
-function formatSinceTime(timestampMs: number, now: Date) {
+export function formatSinceTime(timestampMs: number, now = new Date()) {
   const date = new Date(timestampMs);
   const sameDay =
     date.getFullYear() === now.getFullYear() &&
@@ -441,4 +490,86 @@ export async function readNewestTurnId(reader: Reader, threadId: string, signal?
   const turn = array(object(response).data, 1)[0];
   if (!turn) throw new Error("This conversation has no turn to start from.");
   return identifier(object(turn).id);
+}
+
+export type ChangesStartPoint = Readonly<{ turnId: string; preview: string; atMs?: number }>;
+export function changesStartPoints(
+  messages: readonly { turnId: string; text: string; atMs?: number | null }[],
+): ChangesStartPoint[] {
+  const points: ChangesStartPoint[] = [];
+  const seen = new Set<string>();
+  for (const message of [...messages].reverse()) {
+    if (points.length >= 6) break;
+    if (message.turnId.startsWith("submission-") || seen.has(message.turnId)) continue;
+    seen.add(message.turnId);
+    const line =
+      message.text
+        .split(/\r?\n/)
+        .map((part) => part.trim())
+        .find(Boolean) ?? "";
+    const characters = [...line];
+    points.push({
+      turnId: message.turnId,
+      preview: characters.length > 80 ? `${characters.slice(0, 80).join("")}…` : line,
+      ...(typeof message.atMs === "number" ? { atMs: message.atMs } : {}),
+    });
+  }
+  return points;
+}
+export function changeNotices(read: Extract<ChangeRead, { status: "ready" }>): string[] {
+  const notices: string[] = [];
+  const scope = read.scope;
+  if (scope?.kind === "conversation") {
+    if (scope.window.kind === "turn" && !scope.window.latest) notices.push("Later turns made no edits.");
+    if (scope.commands > 0)
+      notices.push(
+        scope.commands === 1
+          ? "Also ran 1 command; files it changed aren’t listed."
+          : `Also ran ${scope.commands} commands; files they changed aren’t listed.`,
+      );
+    if (scope.omittedAgents > 0)
+      notices.push(
+        scope.omittedAgents === 1
+          ? "Edits by 1 agent aren’t included."
+          : `Edits by ${scope.omittedAgents} agents aren’t included.`,
+      );
+  }
+  if (read.unlisted > 0) {
+    const more = read.files.length ? " more" : "";
+    notices.push(
+      read.unlisted === 1 ? `1${more} file isn’t shown.` : `${read.unlisted}${more} files aren’t shown.`,
+    );
+  } else if (!read.complete)
+    notices.push(
+      scope?.kind === "conversation"
+        ? "Some history couldn’t be read, so edits may be missing."
+        : "This comparison is too large to read completely.",
+    );
+  return notices;
+}
+export function changeDetail(
+  read: Extract<ChangeRead, { status: "ready" }>,
+  displayPath: (path: string) => string,
+  now = new Date(),
+): string | undefined {
+  const scope = read.scope;
+  if (!scope || read.capturedAtMs === undefined) return;
+  const time = new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).format(new Date(read.capturedAtMs));
+  if (scope.kind === "git") {
+    const against = scope.source === "branch" && scope.base ? ` against ${scope.base}` : "";
+    return `${scope.branch ?? "Detached HEAD"}${against} · ${displayPath(scope.root)} · ${time}`;
+  }
+  const window = scope.window;
+  if (window.kind === "turn") {
+    const start = formatSinceTime(window.startedAtMs, now);
+    return window.running
+      ? `Turn started ${start}, still running · ${time}`
+      : `Turn started ${start} · ${time}`;
+  }
+  const turns = window.turns === 1 ? "1 turn" : `${window.turns} turns`;
+  if (window.atMs === undefined) return `Counting after the running turn · ${time}`;
+  const start = formatSinceTime(window.atMs, now);
+  return window.boundary === "end"
+    ? `After the reply at ${start} · ${turns} · ${time}`
+    : `From the prompt at ${start} · ${turns} · ${time}`;
 }

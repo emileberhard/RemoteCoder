@@ -1,5 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import {
+  changeDetail,
+  changeNotices,
+  changesStartPoints,
   decodeChangeRead,
   diffLines,
   gitPath,
@@ -55,10 +58,9 @@ test("change reads retain incomplete coverage and quote review comments against 
   expect(reviewComment(read.files[0], line, "Last Turn (turn-7)", " Keep this check ")).toBe(
     "Review comments on Last Turn (turn-7) in /repo:\n\nspace\tå.ts:4 (removed line)\n> - old\nKeep this check",
   );
-  expect(decodeChangeRead({ status: "noRecentEdits", complete: false }, "Last Turn")).toMatchObject({
-    status: "ready",
+  expect(decodeChangeRead({ status: "noRecentEdits", complete: false }, "Last Turn")).toEqual({
+    status: "noRecentEdits",
     complete: false,
-    files: [],
   });
   expect(() =>
     decodeChangeRead({ ...ready, snapshot: { ...ready.snapshot, complete: undefined } }, "Branch"),
@@ -133,4 +135,69 @@ test("adding review comments preserves the exact conversation draft and refuses 
   await workspace.selectConversation({ hostId: "mini", threadId: "other" });
   expect(() => workspace.appendReviewComment(address, "Wrong destination")).toThrow("reviewed conversation");
   expect(workspace.draft.text).not.toContain("Wrong destination");
+});
+
+test("turn reads keep their scope so the review can name later turns, commands and omitted agents", () => {
+  const read = decodeChangeRead(
+    {
+      status: "ready",
+      turn: { id: "turn-9", startedAtMs: 1_767_225_600_000, running: false, latest: false },
+      files: [{ ...file, root: "/repo" }],
+      unlistedFiles: 2,
+      commands: 3,
+      omittedAgents: 1,
+      complete: true,
+      capturedAtMs: 1_767_225_660_000,
+    },
+    "Last Turn",
+  );
+  if (read.status !== "ready") throw new Error("Expected a ready read");
+  expect(read.scope).toEqual({
+    kind: "conversation",
+    window: { kind: "turn", id: "turn-9", startedAtMs: 1_767_225_600_000, running: false, latest: false },
+    commands: 3,
+    omittedAgents: 1,
+  });
+  expect(changeNotices(read)).toEqual([
+    "Later turns made no edits.",
+    "Also ran 3 commands; files they changed aren’t listed.",
+    "Edits by 1 agent aren’t included.",
+    "2 more files aren’t shown.",
+  ]);
+  const branch = decodeChangeRead(
+    {
+      ...ready,
+      snapshot: { ...ready.snapshot, source: "branch", branch: "feat", base: "main", capturedAtMs: 0 },
+    },
+    "Branch",
+  );
+  if (branch.status !== "ready") throw new Error("Expected a ready read");
+  expect(changeDetail(branch, (path) => path)?.startsWith("feat against main · /repo · ")).toBe(true);
+  expect(decodeChangeRead({ status: "anchorMissing", complete: true }, "Since")).toEqual({
+    status: "anchorMissing",
+    complete: true,
+  });
+});
+
+test("Start From lists the six latest distinct prompts by their first line", () => {
+  const messages = Array.from({ length: 8 }, (_, index) => ({
+    turnId: `turn-${index}`,
+    text: `\n  Prompt ${index}  \nsecond line`,
+    atMs: index,
+  }));
+  const points = changesStartPoints([
+    ...messages,
+    { turnId: "turn-7", text: "repeat", atMs: 9 },
+    { turnId: "submission-1", text: "unsent", atMs: 10 },
+  ]);
+  expect(points.map((point) => point.turnId)).toEqual([
+    "turn-7",
+    "turn-6",
+    "turn-5",
+    "turn-4",
+    "turn-3",
+    "turn-2",
+  ]);
+  expect(points[1]?.preview).toBe("Prompt 6");
+  expect(changesStartPoints([{ turnId: "t", text: "x".repeat(90) }])[0]?.preview).toBe(`${"x".repeat(80)}…`);
 });

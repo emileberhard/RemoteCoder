@@ -2,15 +2,22 @@ import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { addressKey, object } from "../../../protocol/boundary";
 import {
   type ChangeFile,
+  changeDetail,
+  changeNotices,
+  changesPillLabel,
+  changesStartPoints,
   type DiffLine,
   diffLines,
+  formatSinceTime,
   readChangeSummary,
   readConversationChanges,
   readNewestTurnId,
   reviewComment,
 } from "../../../workspace/conversation-changes";
 import type { ChangesView } from "../../../workspace/conversation-marks";
-import type { Conversation } from "../../../workspace/conversation-session";
+import type { Conversation, Row } from "../../../workspace/conversation-session";
+import { userMessageText } from "../../../workspace/user-message-text";
+import { condensedPath } from "../../../workspace/working-directory-path";
 import { Dialog } from "../../design-system/dialog";
 import { ReadStatus, useRead } from "../../remote-operations";
 import { useRun, useWorkspace } from "../../workspace-context";
@@ -85,6 +92,14 @@ export const ChangesReview = memo(function ChangesReview({
   const lines = useMemo(() => (file ? diffLines(file.patch) : []), [file]);
   const [lineLimit, setLineLimit] = useState(2000);
   const mode = view?.kind === "git" ? view.source : (view?.kind ?? "branch");
+  const rows = conversation.rows;
+  const startPoints = useMemo(() => changesStartPoints(rows.flatMap(promptMessage)), [rows]);
+  const since =
+    result?.scope?.kind === "conversation" && result.scope.window.kind === "since"
+      ? { atMs: result.scope.window.atMs ?? null }
+      : undefined;
+  const home = workspace.homePath(address.hostId);
+  const displayPath = (path: string) => condensedPath(path, home);
   const select = (view: ChangesView | null) => {
     if (supportsViews) run(() => workspace.selectChangesView(address, view));
     else setLocalView(view);
@@ -111,6 +126,8 @@ export const ChangesReview = memo(function ChangesReview({
                 if (mode === "branch") select(null);
                 else if (mode === "lastTurn") select({ kind: "lastTurn" });
                 else if (mode === "now") startNow();
+                else if (mode.startsWith("start:"))
+                  select({ kind: "since", turnId: mode.slice("start:".length), boundary: "start" });
                 else if (mode === "uncommitted" || mode === "staged" || mode === "unstaged")
                   select({ kind: "git", source: mode });
               }}
@@ -122,8 +139,17 @@ export const ChangesReview = memo(function ChangesReview({
               {supportsViews && (
                 <>
                   <option value="lastTurn">Last Turn</option>
-                  {view?.kind === "since" && <option value="since">Since selected turn</option>}
-                  <option value="now">Start From Now</option>
+                  {view?.kind === "since" && <option value="since">{changesPillLabel(view, since)}</option>}
+                  <optgroup label="Start From">
+                    <option value="now">Now</option>
+                    {startPoints.map((point) => (
+                      <option key={point.turnId} value={`start:${point.turnId}`}>
+                        {point.atMs === undefined
+                          ? point.preview
+                          : `${point.preview} · ${formatSinceTime(point.atMs)}`}
+                      </option>
+                    ))}
+                  </optgroup>
                 </>
               )}
             </select>
@@ -154,14 +180,28 @@ export const ChangesReview = memo(function ChangesReview({
         {inventory.error && <p className="subtle">Checkout inventory unavailable: {inventory.error}</p>}
         {inventory.value?.complete === false && <p className="subtle">Some checkouts could not be read.</p>}
         {read.value?.status === "unavailable" && (
-          <p role="status">
-            {{
-              notRepository: "This folder is not a Git repository.",
-              missingDirectory: "The folder is unavailable.",
-              noBaseBranch: "No base branch is available.",
-              noMergeBase: "The branches have no common base.",
-            }[read.value.reason] ?? read.value.reason}
-          </p>
+          <div className="changes-message" role="status">
+            {unavailable(read.value.reason, displayPath(directory))}
+          </div>
+        )}
+        {read.value?.status === "noRecentEdits" && (
+          <div className="changes-message" role="status">
+            <h3>No Recent Edits</h3>
+            {!read.value.complete && <p>Some history couldn’t be read, so edits may be missing.</p>}
+          </div>
+        )}
+        {read.value?.status === "anchorMissing" && (
+          <div className="changes-message" role="status">
+            <h3>Start Point Not Found</h3>
+            <p>
+              {read.value.complete
+                ? "That turn is no longer in this conversation."
+                : "That turn is further back than the history this can read."}
+            </p>
+            <button type="button" onClick={() => select(null)}>
+              Show Branch Changes
+            </button>
+          </div>
         )}
         {result && (
           <>
@@ -171,11 +211,7 @@ export const ChangesReview = memo(function ChangesReview({
                 : result.complete
                   ? "No changes"
                   : "Change coverage is incomplete"}
-              {result.unlisted > 0 && ` · ${result.unlisted} additional files not listed`}
             </p>
-            {!result.complete && result.files.length > 0 && (
-              <p className="subtle">Some changes are unavailable.</p>
-            )}
             {result.files.length > 0 && (
               <label className="panel-fields changes-file">
                 File
@@ -258,6 +294,14 @@ export const ChangesReview = memo(function ChangesReview({
                 Show more lines
               </button>
             )}
+            <div className="changes-notices">
+              {changeNotices(result).map((notice) => (
+                <p key={notice}>{notice}</p>
+              ))}
+              {changeDetail(result, displayPath) && (
+                <p className="subtle">{changeDetail(result, displayPath)}</p>
+              )}
+            </div>
           </>
         )}
         {annotation && (
@@ -301,3 +345,33 @@ export const ChangesReview = memo(function ChangesReview({
     </Dialog>
   );
 });
+
+function promptMessage(row: Row) {
+  const item = row.entry.item;
+  if (item.type !== "userMessage" || row.steer) return [];
+  const text = item.content
+    .map((input) => {
+      if (input.type !== "text") return "";
+      const message = userMessageText(input.text);
+      return message.inline
+        ? message.inline.map((run) => (run.type === "text" ? run.text : run.entry.text)).join("")
+        : message.body;
+    })
+    .join("\n");
+  return [{ turnId: row.entry.turnId, text, atMs: row.entry.startedAtMs }];
+}
+
+function unavailable(reason: string, folder: string) {
+  const [title, description] = {
+    missingDirectory: ["Folder Not Found", `${folder} doesn’t exist on this host.`],
+    notRepository: ["Not a Git Repository", `${folder} isn’t inside a Git repository.`],
+    noBaseBranch: ["No Base Branch", "There’s no main or master branch to compare with."],
+    noMergeBase: ["No Shared History", "This branch has no commit in common with its base."],
+  }[reason] ?? ["Couldn’t Read Changes", reason];
+  return (
+    <>
+      <h3>{title}</h3>
+      <p>{description}</p>
+    </>
+  );
+}
