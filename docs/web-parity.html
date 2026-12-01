@@ -386,9 +386,9 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 <p class="impact">History and restore preview show raw JSON with no diff or attribution.</p>
 <dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/UI/Automations/AutomationHistoryView.swift#L68-L183">RemoteCoder/UI/Automations/AutomationHistoryView.swift:68-183</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/automations/automations-panel.tsx#L264-L473">web-client/src/ui/automations/automations-panel.tsx:264-473</a></dd><dt>Gateway</dt><dd>On the wire: <code>automations/history|restore</code>.</dd><dt>Done when</dt><dd>History shows field and prompt line diffs with actor and reason; restore opens an editable preview.</dd></dl>
 
-</article><article id="WP-055" data-status="in-progress" data-area="settings" data-size="large" data-gateway="ready">
-<header><span class="id"><a href="#WP-055">WP-055</a></span><h3>Automations: structured editor for every field</h3><span class="badge in-progress">in-progress</span></header>
-<p class="meta"><span>claimed: lane C, tracker #1393</span><span>settings</span><span>large</span><span class="gw ready">Gateway ready</span></p>
+</article><article id="WP-055" data-status="shipped" data-area="settings" data-size="large" data-gateway="ready">
+<header><span class="id"><a href="#WP-055">WP-055</a></span><h3>Automations: structured editor for every field</h3><span class="badge shipped">shipped</span></header>
+<p class="meta"><span>settings</span><span>large</span><span class="gw ready">Gateway ready</span></p>
 <p class="impact">Anything beyond one trigger and a plain agent action requires hand-edited JSON.</p>
 <dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/UI/Automations/AutomationEditorView.swift#L24-L364">RemoteCoder/UI/Automations/AutomationEditorView.swift:24-364</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/automations/automations-panel.tsx#L534-L972">web-client/src/ui/automations/automations-panel.tsx:534-972</a></dd><dt>Gateway</dt><dd>On the wire: <code>automations/set</code>.</dd><dt>Done when</dt><dd>The editor covers multiple triggers, match filters, command and agent actions, timeout, expiry, tags and reason, with a conflict diff and rebase.</dd></dl>
 

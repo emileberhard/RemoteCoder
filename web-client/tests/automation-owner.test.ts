@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { chooseAction, triggerList, withTriggerKind } from "../src/ui/automations/automation-editor-fields";
 import { compareAutomations, mergeRuns, newAutomation } from "../src/ui/automations/automations-panel";
 import {
   automationExecutionHost,
@@ -96,4 +97,27 @@ test("revision comparison lists changed fields and compares the prompt by line",
   expect(comparison.fields).toEqual([{ path: "when.every", before: '"1h"', after: '"2h"' }]);
   expect(comparison.promptChanges).toEqual([{ path: "Line 2", before: "two", after: "three" }]);
   expect(compareAutomations(before, before).promptChanged).toBe(false);
+});
+
+test("structured editor operations keep only the fields valid for the chosen trigger and action", () => {
+  expect(
+    withTriggerKind({ event: "push", source: "github", match: { "/data/a": 1 }, timezone: "UTC" }, "cron"),
+  ).toEqual({
+    cron: "",
+    timezone: "UTC",
+  });
+  expect(withTriggerKind({ event: "push", match: { "/data/a": 1 } }, "imessage")).toEqual({
+    imessage: "",
+    match: { "/data/a": 1 },
+  });
+  const command = chooseAction(
+    { id: "daily", run: { agent: { prompt: "hi" }, finding_exit_codes: [1] } },
+    "command",
+    "mini",
+  );
+  expect(command.run).toEqual({ command: [""], finding_exit_codes: [1] });
+  expect(chooseAction(command, "agent", "mini").run).toMatchObject({
+    agent: { provider: "codex", gateway_host: "mini" },
+  });
+  expect(triggerList({ when: { every: "1h" } })).toEqual([{ every: "1h" }]);
 });

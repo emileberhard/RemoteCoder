@@ -11,10 +11,17 @@ import {
   type PanelProps,
   ReadStatus,
   revision,
+  ServiceRejection,
   unique,
   useMutation,
   useRead,
 } from "../remote-operations";
+import {
+  ActionFields,
+  type AutomationExecution,
+  ConditionFields,
+  TriggerFields,
+} from "./automation-editor-fields";
 
 const record = (value: unknown) =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -51,7 +58,6 @@ export function newAutomation(defaults: AutomationDefaults): Record<string, unkn
     },
   };
 }
-type Conversation = (host: string, threadId: string) => (() => void) | undefined;
 const activeRun = (state: string) => ["queued", "running", "uncertain"].includes(state);
 function usePolling(active: boolean, loading: boolean, refresh: () => void, interval: number) {
   useEffect(() => {
@@ -112,8 +118,8 @@ function retainDraft(key: string, draft: Draft) {
 export function AutomationsPanel({
   transport,
   defaults,
-  conversation,
-}: PanelProps & { defaults: AutomationDefaults; conversation: Conversation }) {
+  execution,
+}: PanelProps & { defaults: AutomationDefaults; execution: AutomationExecution }) {
   const [filter, setFilter] = useState("active");
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
@@ -263,6 +269,7 @@ export function AutomationsPanel({
       </div>
       {creating && (
         <AutomationEditor
+          execution={execution}
           key={`${transport.hostId}:new`}
           transport={transport}
           initial={{ definition: newAutomation(defaults), revision: 0 }}
@@ -278,7 +285,7 @@ export function AutomationsPanel({
           id={selected}
           available={available}
           saved={inventory.refresh}
-          conversation={conversation}
+          execution={execution}
         />
       )}
     </>
@@ -289,8 +296,8 @@ function AutomationDetail({
   id,
   available,
   saved,
-  conversation,
-}: PanelProps & { id: string; available: boolean; saved(): void; conversation: Conversation }) {
+  execution,
+}: PanelProps & { id: string; available: boolean; saved(): void; execution: AutomationExecution }) {
   const detail = useRead(`${transport.hostId}:automation:${id}`, async (signal) =>
     parseAutomationDetail(
       await transport.request("automations/show", { id, limit: 50, offset: 0 }, { signal }),
@@ -502,6 +509,7 @@ function AutomationDetail({
           )}
           {editing && (
             <AutomationEditor
+              execution={execution}
               transport={transport}
               initial={{ definition: detail.value.definition, revision: detail.value.revision }}
               scope={id}
@@ -542,6 +550,7 @@ function AutomationDetail({
           )}
           {historyVisible && (
             <AutomationHistory
+              execution={execution}
               transport={transport}
               id={id}
               current={{ definition: detail.value.definition, revision: detail.value.revision }}
@@ -561,7 +570,7 @@ function AutomationDetail({
             .catch((error) => setError(failure(error)));
         }}
       />
-      {runId && <AutomationRun key={runId} transport={transport} id={runId} conversation={conversation} />}
+      {runId && <AutomationRun key={runId} transport={transport} id={runId} execution={execution} />}
     </section>
   );
 }
@@ -570,6 +579,7 @@ function AutomationEditor({
   initial,
   scope,
   restoreRevision,
+  execution,
   close,
   saved,
 }: {
@@ -577,6 +587,7 @@ function AutomationEditor({
   initial: Draft;
   scope: string;
   restoreRevision?: number;
+  execution: AutomationExecution;
   close(): void;
   saved(): void;
 }) {
@@ -598,13 +609,9 @@ function AutomationEditor({
     }
   }
   const definition = draft.definition;
-  const agent = record(record(definition.run).agent);
-  const triggers = Array.isArray(definition.when) ? definition.when : [definition.when];
-  const trigger = record(triggers[0]);
-  const schedule = ["every", "cron", "at", "event"].find((key) => typeof trigger[key] === "string");
-  function setTrigger(next: Record<string, unknown>) {
-    change({ ...definition, when: Array.isArray(definition.when) ? [next, ...triggers.slice(1)] : next });
-  }
+  const id = typeof definition.id === "string" ? definition.id : "";
+  const [reason, setReason] = useState("");
+  const [conflict, setConflict] = useState<Draft>();
   function field(path: string[], value: unknown) {
     change(setDefinitionField(definition, path, value));
   }
@@ -619,12 +626,26 @@ function AutomationEditor({
         requestId: crypto.randomUUID(),
         expectedRevision: draft.revision,
         ...(restoreRevision === undefined ? {} : { targetRevision: restoreRevision }),
+        ...(reason.trim() ? { reason: reason.trim() } : {}),
       });
       drafts.delete(key);
       saved();
       close();
     } catch (error) {
       setError(failure(error));
+      if (error instanceof ServiceRejection && error.code === "conflict")
+        try {
+          const current = parseAutomationDetail(
+            await transport.request("automations/show", {
+              id: identifier(definition.id),
+              limit: 1,
+              offset: 0,
+            }),
+          );
+          setConflict({ definition: current.definition, revision: current.revision });
+        } catch (reason) {
+          setError(`${failure(error)}\nCould not load current revision: ${failure(reason)}`);
+        }
     }
   }
   return (
@@ -635,7 +656,13 @@ function AutomationEditor({
         void save();
       }}
     >
-      <h3>{draft.revision === 0 ? "New automation" : "Edit automation"}</h3>
+      <h3>
+        {restoreRevision !== undefined
+          ? "Restore preview"
+          : draft.revision === 0
+            ? "New automation"
+            : "Edit automation"}
+      </h3>
       <fieldset disabled={Boolean(mutation.pending)} className="panel-fields">
         <label>
           Identifier
@@ -672,92 +699,25 @@ function AutomationEditor({
             maxLength={4096}
           />
         </label>
-        {schedule ? (
-          <>
-            <label>
-              First trigger
-              <select
-                value={schedule}
-                onChange={(event) => {
-                  const next = { ...trigger };
-                  for (const key of ["every", "cron", "at", "event"]) delete next[key];
-                  next[event.target.value] = event.target.value === "every" ? "1h" : "";
-                  setTrigger(next);
-                }}
-              >
-                <option value="every">Interval</option>
-                <option value="cron">Cron</option>
-                <option value="at">Once</option>
-                <option value="event">Event</option>
-              </select>
-            </label>
-            <label>
-              {schedule === "every"
-                ? "Interval (for example 1h)"
-                : schedule === "cron"
-                  ? "Cron expression"
-                  : schedule === "at"
-                    ? "Date and time"
-                    : "Event name"}
-              <input
-                value={string(trigger[schedule])}
-                onChange={(event) => setTrigger({ ...trigger, [schedule]: event.target.value })}
-                required
-                maxLength={1024}
-              />
-            </label>
-            <label>
-              Timezone
-              <input
-                value={typeof trigger.timezone === "string" ? trigger.timezone : ""}
-                onChange={(event) => setTrigger({ ...trigger, timezone: event.target.value })}
-                maxLength={128}
-              />
-            </label>
-            {triggers.length > 1 && (
-              <p className="panel-muted">
-                The other {triggers.length - 1} triggers are preserved. Edit them in the full definition.
-              </p>
-            )}
-          </>
-        ) : (
-          <p className="panel-muted">This trigger is configured through the full definition editor.</p>
-        )}
-        {Object.keys(agent).length > 0 ? (
-          <>
-            <label>
-              Provider
-              <select
-                value={typeof agent.provider === "string" ? agent.provider : ""}
-                onChange={(event) => {
-                  let next = setDefinitionField(definition, ["run", "agent", "provider"], event.target.value);
-                  if (event.target.value === "claude")
-                    next = setDefinitionField(next, ["run", "agent", "account"], undefined);
-                  change(next);
-                }}
-              >
-                {!["codex", "claude"].includes(String(agent.provider)) && (
-                  <option value={String(agent.provider)}>{String(agent.provider)}</option>
-                )}
-                <option value="codex">Codex</option>
-                <option value="claude">Claude</option>
-              </select>
-            </label>
-            <label>
-              Prompt
-              <textarea
-                value={typeof agent.prompt === "string" ? agent.prompt : ""}
-                onChange={(event) => field(["run", "agent", "prompt"], event.target.value)}
-                rows={6}
-                required
-                maxLength={131072}
-              />
-            </label>
-          </>
-        ) : (
+        <label>
+          Timeout (seconds)
+          <input
+            type="number"
+            min={1}
+            value={typeof definition.timeout === "number" ? definition.timeout : ""}
+            onChange={(event) => field(["timeout"], Number(event.target.value))}
+          />
+        </label>
+        {id.startsWith("source/") ? (
           <p className="panel-muted">
-            This automation runs a command or another action. Its complete action can be edited below.
+            This definition configures an event source. Its configuration is available in the full definition.
           </p>
+        ) : (
+          <>
+            <TriggerFields definition={definition} change={change} />
+            <ActionFields definition={definition} change={change} execution={execution} />
+            <ConditionFields definition={definition} change={change} />
+          </>
         )}
         <details>
           <summary>Full definition</summary>
@@ -804,9 +764,55 @@ function AutomationEditor({
             </>
           )}
         </details>
+        <label>
+          Reason (optional)
+          <textarea
+            value={reason}
+            rows={2}
+            maxLength={2000}
+            onChange={(event) => setReason(event.target.value)}
+          />
+        </label>
+        {conflict && (
+          <div className="panel-notice">
+            <p>
+              Revision {conflict.revision} is current. Your draft is kept. Review differences before choosing
+              how to continue.
+            </p>
+            <RevisionChanges comparison={compareAutomations(conflict.definition, definition)} />
+            <div className="panel-actions">
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft({ ...conflict, definition: structuredClone(conflict.definition) });
+                  drafts.delete(key);
+                  setConflict(undefined);
+                  setError(undefined);
+                }}
+              >
+                Load current revision
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = { ...draft, revision: conflict.revision };
+                  retainDraft(key, next);
+                  setDraft(next);
+                  setConflict(undefined);
+                  setError(undefined);
+                }}
+              >
+                Keep draft against revision {conflict.revision}
+              </button>
+            </div>
+            <p className="panel-muted">
+              Keeping the draft allows an explicit save that replaces the current definition with your draft.
+            </p>
+          </div>
+        )}
         <div className="panel-actions">
-          <button type="submit" disabled={advanced !== undefined}>
-            Save automation
+          <button type="submit" disabled={advanced !== undefined || conflict !== undefined}>
+            {restoreRevision !== undefined ? "Restore as new revision" : "Save automation"}
           </button>
           <button type="button" onClick={close} disabled={advanced !== undefined}>
             Keep draft
@@ -849,11 +855,13 @@ function AutomationHistory({
   current,
   writable,
   saved,
+  execution,
 }: {
   transport: PanelProps["transport"];
   id: string;
   current: Draft;
   writable: boolean;
+  execution: AutomationExecution;
   saved(): void;
 }) {
   const [offset, setOffset] = useState(0);
@@ -931,6 +939,7 @@ function AutomationHistory({
       </div>
       {selected !== undefined && (
         <RevisionDetail
+          execution={execution}
           key={selected.revision}
           transport={transport}
           id={id}
@@ -1002,6 +1011,37 @@ export function compareAutomations(before: Record<string, unknown>, after: Recor
     promptChanges,
   };
 }
+function RevisionChanges({ comparison }: { comparison: ReturnType<typeof compareAutomations> }) {
+  return (
+    <>
+      {comparison.fields.map((change) => (
+        <div key={change.path} className="revision-change">
+          <strong>{change.path}</strong>
+          <pre className="revision-before">Before: {change.before}</pre>
+          <pre>After: {change.after}</pre>
+        </div>
+      ))}
+      {comparison.promptChanged && (
+        <details>
+          <summary>Prompt changes (by line)</summary>
+          {comparison.promptChanges.map((change) => (
+            <div key={change.path} className="revision-change">
+              <strong>{change.path}</strong>
+              <pre className="revision-before">− {change.before}</pre>
+              <pre>+ {change.after}</pre>
+            </div>
+          ))}
+          <p className="panel-muted">
+            Line comparison shows the first 2,000 lines. Complete prompt text is in the saved definition.
+          </p>
+        </details>
+      )}
+      {comparison.fields.length === 0 && !comparison.promptChanged && (
+        <p className="panel-muted">No definition changes</p>
+      )}
+    </>
+  );
+}
 function RevisionDetail({
   transport,
   id,
@@ -1009,12 +1049,14 @@ function RevisionDetail({
   current,
   writable,
   saved,
+  execution,
 }: {
   transport: PanelProps["transport"];
   id: string;
   metadata: Revision;
   current: Draft;
   writable: boolean;
+  execution: AutomationExecution;
   saved(): void;
 }) {
   const snapshot = useRead(`${transport.hostId}:${id}:revision:${metadata.revision}`, async (signal) =>
@@ -1043,37 +1085,14 @@ function RevisionDetail({
       {comparison && snapshot.value && (
         <>
           <h4>Changes from this revision to current</h4>
-          {comparison.fields.map((change) => (
-            <div key={change.path} className="revision-change">
-              <strong>{change.path}</strong>
-              <pre className="revision-before">Before: {change.before}</pre>
-              <pre>After: {change.after}</pre>
-            </div>
-          ))}
-          {comparison.promptChanged && (
-            <details>
-              <summary>Prompt changes (by line)</summary>
-              {comparison.promptChanges.map((change) => (
-                <div key={change.path} className="revision-change">
-                  <strong>{change.path}</strong>
-                  <pre className="revision-before">− {change.before}</pre>
-                  <pre>+ {change.after}</pre>
-                </div>
-              ))}
-              <p className="panel-muted">
-                Line comparison shows the first 2,000 lines. Complete prompt text is in the saved definition.
-              </p>
-            </details>
-          )}
-          {comparison.fields.length === 0 && !comparison.promptChanged && (
-            <p className="panel-muted">No definition changes</p>
-          )}
+          <RevisionChanges comparison={comparison} />
           <details>
             <summary>Complete saved definition</summary>
             <pre>{JSON.stringify(snapshot.value.definition, null, 2)}</pre>
           </details>
           {restoring ? (
             <AutomationEditor
+              execution={execution}
               transport={transport}
               initial={{
                 definition: { ...snapshot.value.definition, enabled: false },
@@ -1102,11 +1121,11 @@ const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(
 function AutomationRun({
   transport,
   id,
-  conversation,
+  execution,
 }: {
   transport: PanelProps["transport"];
   id: string;
-  conversation: Conversation;
+  execution: AutomationExecution;
 }) {
   const [offset, setOffset] = useState<number>();
   const [error, setError] = useState<string>();
@@ -1132,7 +1151,7 @@ function AutomationRun({
   usePolling(active, run.loading, run.refresh, 3000);
   const open =
     run.value?.threadId && run.value.executionHost
-      ? conversation(run.value.executionHost, run.value.threadId)
+      ? execution.conversation(run.value.executionHost, run.value.threadId)
       : undefined;
   const mutation = useMutation(transport, `run:${id}`);
   const coverage = record(run.value?.coverage);

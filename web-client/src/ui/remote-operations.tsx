@@ -33,7 +33,14 @@ export function date(value: unknown): string {
   const timestamp = new Date(number(value) * 1000);
   return Number.isFinite(timestamp.getTime()) ? timestamp.toLocaleString() : "Unknown";
 }
-export class ServiceRejection extends Error {}
+export class ServiceRejection extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+  }
+}
 export function automationResult(value: unknown): unknown {
   const envelope = object(value);
   if (envelope.ok === false) {
@@ -47,6 +54,7 @@ export function automationResult(value: unknown): unknown {
           });
     throw new ServiceRejection(
       [string(error.message), optionalText(error.hint), ...fields].filter(Boolean).join("\n"),
+      optionalText(error.code),
     );
   }
   if (envelope.ok !== true) throw new Error("The automation service returned an invalid response");

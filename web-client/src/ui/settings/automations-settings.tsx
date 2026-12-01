@@ -1,4 +1,5 @@
 import { identifier, object, string } from "../../protocol/boundary";
+import type { AutomationExecution } from "../automations/automation-editor-fields";
 import { AutomationsPanel } from "../automations/automations-panel";
 import { ReadStatus, useRead } from "../remote-operations";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
@@ -65,28 +66,38 @@ export function AutomationsSettings({ close }: { close(): void }) {
       </p>
     );
   const reports = owner.value.reports;
-  const conversation = (name: string, threadId: string) => {
-    const match = automationExecutionHost(
-      name,
-      hosts.flatMap((state) => {
-        const hostname = reports.find((report) => report.hostId === state.host.id)?.info.hostname;
-        return hostname ? [{ state, url: state.host.url, hostname }] : [];
-      }),
-    );
-    return (
-      match &&
-      (() =>
-        run(async () => {
-          await workspace.selectConversation({ ...match.state.target, threadId });
-          close();
-        }))
-    );
+  const candidates = hosts.flatMap((state) => {
+    const hostname = reports.find((report) => report.hostId === state.host.id)?.info.hostname;
+    return hostname ? [{ state, url: state.host.url, hostname }] : [];
+  });
+  const execution: AutomationExecution = {
+    hostnames: candidates.map((candidate) => candidate.hostname),
+    available: (name) => automationExecutionHost(name, candidates) !== undefined,
+    models(name, provider) {
+      const choices = automationExecutionHost(name, candidates)?.state.choices;
+      return choices?.status === "ready"
+        ? choices.value.filter(
+            (choice) => choice.provider === provider && (provider !== "claude" || !choice.modelProvider),
+          )
+        : [];
+    },
+    conversation(name, threadId) {
+      const match = automationExecutionHost(name, candidates);
+      return (
+        match &&
+        (() =>
+          run(async () => {
+            await workspace.selectConversation({ ...match.state.target, threadId });
+            close();
+          }))
+      );
+    },
   };
   return (
     <AutomationsPanel
       transport={owner.value.owner.transport}
       defaults={owner.value.owner.info}
-      conversation={conversation}
+      execution={execution}
     />
   );
 }
