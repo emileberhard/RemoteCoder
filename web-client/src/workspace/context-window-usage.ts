@@ -50,3 +50,56 @@ export function threadTokenUsage(value: unknown): ConversationTokenUsage {
     modelContextWindow: window == null ? null : Number(window),
   };
 }
+
+type TokenUsageRecord = Readonly<{ turnId: string; usage: ConversationTokenUsage }>;
+const maximumTokenUsageRecords = 64;
+const tokenUsageStorageKey = "remotecoder.tokenUsage.v1";
+
+export class TokenUsageRecords {
+  private records: Map<string, TokenUsageRecord>;
+  private persistence?: ReturnType<typeof setTimeout>;
+
+  constructor(private readonly storage: Storage | undefined) {
+    this.records = this.restore();
+  }
+
+  record(conversationKey: string, turnId: string, usage: ConversationTokenUsage) {
+    this.records.delete(conversationKey);
+    this.records.set(conversationKey, { turnId, usage });
+    for (const oldest of this.records.keys()) {
+      if (this.records.size <= maximumTokenUsageRecords) break;
+      this.records.delete(oldest);
+    }
+    clearTimeout(this.persistence);
+    this.persistence = setTimeout(() => this.flush(), 1000);
+  }
+  restored(conversationKey: string, newestTurnId: string | undefined) {
+    const record = this.records.get(conversationKey);
+    return record && newestTurnId === record.turnId ? record.usage : undefined;
+  }
+  flush() {
+    clearTimeout(this.persistence);
+    this.persistence = undefined;
+    try {
+      this.storage?.setItem(tokenUsageStorageKey, JSON.stringify([...this.records]));
+    } catch {
+      return;
+    }
+  }
+
+  private restore() {
+    const records = new Map<string, TokenUsageRecord>();
+    try {
+      const saved = JSON.parse(this.storage?.getItem(tokenUsageStorageKey) ?? "[]");
+      if (!Array.isArray(saved)) return records;
+      for (const entry of saved.slice(-maximumTokenUsageRecords)) {
+        if (!Array.isArray(entry) || typeof entry[0] !== "string" || typeof entry[1]?.turnId !== "string")
+          continue;
+        records.set(entry[0], { turnId: entry[1].turnId, usage: threadTokenUsage(entry[1].usage) });
+      }
+    } catch {
+      return new Map<string, TokenUsageRecord>();
+    }
+    return records;
+  }
+}

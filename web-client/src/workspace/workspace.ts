@@ -51,7 +51,7 @@ import {
   type Draft,
   maximumDraftCount,
 } from "./composer-draft-store";
-import { contextWindowUsage } from "./context-window-usage";
+import { contextWindowUsage, TokenUsageRecords, threadTokenUsage } from "./context-window-usage";
 import { dispatchBlock, externalActivityState } from "./conversation-activity";
 import type { ReviewNote } from "./conversation-changes";
 import {
@@ -174,6 +174,7 @@ export class Workspace {
   private readonly directoryOwners = new Map<string, { host: HostState; directories: HostDirectories }>();
   private picker?: DirectoryPickerModel;
   private readonly storage: Storage | undefined;
+  private readonly tokenUsage: TokenUsageRecords;
   private readonly uploads: AttachmentUploads;
   constructor(
     rpcFactory?: RpcFactory,
@@ -184,6 +185,7 @@ export class Workspace {
     this.storage = storage;
     this.cluster = new ClusterModel(storage, () => this.publish());
     this.shortcuts = new KeyboardShortcuts(storage, () => this.publish());
+    this.tokenUsage = new TokenUsageRecords(storage);
     this.hosts = new HostServices(rpcFactory, accountReader, {
       event: (target, frame) => this.event(target, frame),
       disconnected: (host) => {
@@ -872,6 +874,7 @@ export class Workspace {
   }
   flushDrafts() {
     this.drafts.flush();
+    this.tokenUsage.flush();
   }
   prepareForReload() {
     this.drafts.flushRequired();
@@ -1520,7 +1523,13 @@ export class Workspace {
       });
   }
   get contextWindowUsage() {
-    return contextWindowUsage(this.selectedConversation?.usage);
+    const conversation = this.selectedConversation;
+    if (!conversation || conversation.usage) return contextWindowUsage(conversation?.usage);
+    if (conversation.status !== "ready" || conversation.newer !== null || conversation.activeTurnId !== null)
+      return undefined;
+    const newest = conversation.rows.findLast((row) => row.entry.turnId !== undefined && !row.delivery)?.entry
+      .turnId;
+    return contextWindowUsage(this.tokenUsage.restored(addressKey(conversation.address), newest));
   }
   get accountUsage() {
     const usage = this.accountUsageStore.snapshot(Math.floor(Date.now() / 1000), this.state.selectedTarget);
@@ -1756,8 +1765,12 @@ export class Workspace {
         this.preferences.receive(preferenceDocument(params));
         return;
       }
-      if (typeof params.threadId === "string")
-        this.dispatcher.observe(conversationAddress(target, params.threadId), notification.method, params);
+      if (typeof params.threadId === "string") {
+        const address = conversationAddress(target, params.threadId);
+        this.dispatcher.observe(address, notification.method, params);
+        if (notification.method === "thread/tokenUsage/updated" && typeof params.turnId === "string")
+          this.tokenUsage.record(addressKey(address), params.turnId, threadTokenUsage(params.tokenUsage));
+      }
       this.sessions.ingest(target, notification);
     } catch (error) {
       this.report(error);
@@ -1777,6 +1790,7 @@ export class Workspace {
     clearTimeout(this.timer);
     clearTimeout(this.geminiResetTimer);
     this.drafts.flush();
+    this.tokenUsage.flush();
     this.hosts.dispose();
     this.sessions.dispose();
     this.listeners.clear();
