@@ -40,7 +40,6 @@ export type ModelChoice = {
   upstreamDefault?: boolean;
   modelProvider?: string;
   summary?: string;
-}
   daybreakBlue?: boolean;
 };
 type HostContext = {

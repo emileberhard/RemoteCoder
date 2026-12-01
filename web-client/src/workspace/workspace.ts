@@ -89,6 +89,7 @@ import { HostDirectories } from "./host-directories";
 import { HostServices, type HostState, type ModelChoice, type RpcFactory } from "./host-services";
 import { KeyboardShortcuts, type ShortcutOverrides, type StoredShortcut } from "./keyboard-shortcuts";
 import { failure } from "./load-state";
+import { modelImpaired } from "./provider-health";
 import type { RouterRoute, RouterSelection } from "./router-routes";
 import { SyncedPreferenceExchange } from "./synced-preference-exchange";
 import { TurnDispatcher } from "./turn-dispatcher";

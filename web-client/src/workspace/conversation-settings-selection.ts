@@ -362,7 +362,12 @@ export class ConversationSettingsSelection {
     const preferred = this.newChatDefaults.model ? canonicalModelID(this.newChatDefaults.model) : undefined;
     const catalog = this.modelVisibilityChoices();
     const preferredProvider = catalog.find((choice) => choice.id === preferred)?.provider;
-    const { provider, choice } = this.newChatDefaultAmong(catalog, preferred, preferredProvider, agentProviders);
+    const { provider, choice } = this.newChatDefaultAmong(
+      catalog,
+      preferred,
+      preferredProvider,
+      agentProviders,
+    );
     const efforts =
       choice?.efforts.filter((effort) => this.preferences.visibleEfforts(provider).has(effort)) ?? [];
     return { provider, choice, efforts };

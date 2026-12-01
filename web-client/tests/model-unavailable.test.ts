@@ -1,16 +1,22 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanupWorkspaces, header, model, setup } from "./fixtures/workspace";
+import { Workspace } from "../src/workspace/workspace";
+import { cleanupWorkspaces, Harness, header, host, model, setup, workspaces } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
 
 test("a failed model list says why and Retry reloads the catalog", async () => {
-  const { workspace, harness } = await setup();
-  harness.handler = (method) => {
-    if (method === "model/list") throw new Error("Gateway timed out");
-  };
-  const host = workspace.selectedHost;
-  if (!host) throw new Error("Missing host");
-  await workspace.retryModelSettings();
+  let harness: Harness | undefined;
+  const workspace = new Workspace((_host, event) => {
+    harness = new Harness(event);
+    harness.handler = (method) => {
+      if (method === "model/list") throw new Error("Gateway timed out");
+    };
+    return harness;
+  });
+  workspaces.push(workspace);
+  workspace.configureHosts([host("mini")]);
+  await workspace.refreshHost("mini");
+  if (!harness) throw new Error("Missing harness");
   expect(workspace.modelUnavailable(undefined)).toEqual({
     reason: "Codex models couldn't load: Gateway timed out",
     retry: "catalog",

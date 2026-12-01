@@ -11,8 +11,8 @@ import {
   type VoiceHistoryItem,
   type VoiceState,
 } from "../../platform";
-import { effectiveVoice, voiceTitle } from "../../platform/voice";
 import { LevelMeter } from "../../platform/level-meter";
+import { effectiveVoice, voiceTitle } from "../../platform/voice";
 import { type Address, addressKey } from "../../protocol/boundary";
 import { defaultTranscriptionModel } from "../../transcription-settings";
 import type { Conversation } from "../../workspace/conversation-session";
