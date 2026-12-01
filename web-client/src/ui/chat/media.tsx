@@ -698,7 +698,7 @@ export function VoicePanel() {
           Voice
           <select
             value={voice.voice}
-            disabled={Boolean(voice.call) && state.status !== "idle"}
+            disabled={!voice.voices.length || (Boolean(voice.call) && state.status !== "idle")}
             onChange={(event) => voice.chooseVoice(event.target.value)}
           >
             {voice.voices.map((name) => (

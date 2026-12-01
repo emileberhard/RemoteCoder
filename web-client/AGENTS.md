@@ -35,7 +35,7 @@ All paths below are under `src/workspace/`.
 | `composer-draft-store.ts` | Draft revisions, retention and browser persistence | `ComposerDraftStore` |
 | `drawer-undo.ts` | Single-use action undo and its five-second deadline | `DrawerUndo`; web owns the deadline with the action |
 | `turn-dispatcher.ts` | Send/preparation admission, captured dispatch, durable receipts and steer recovery | `TurnDispatcher.Submission` and session delivery state |
-| `attachment-uploads.ts` | Pending composer uploads per captured draft: four concurrent with a waiting queue, per-file progress, failure/Retry, eight attachments including pending, abort on removal/dispose | `FileAttachmentImports`, `UploadStaging` |
+| `attachment-uploads.ts` | Pending composer uploads per captured draft: four concurrent with a waiting queue, resumable 60 MiB parts with progress, automatic pause/backoff/resume on interruption, failure/Retry, abort and gateway discard on removal/dispose | `FileAttachmentImports`, `UploadStaging` |
 | `conversation-metadata.ts` | Per-context acknowledged `conversation/metadata` map, a browser-persisted outbox of picker edits (200 bound), conflicts kept until Keep local/Use saved, and the sync error behind Retry | `ConversationMetadataService` |
 | `provider-health.ts` | Per-host provider health decoding (absent stays unknown), impaired models, composer warning copy and working providers for new-chat defaults | `ProviderHealth` |
 | `turn-stops.ts` | Per-conversation Stopping state, reopen after a still-running refresh, and one dismissible stop failure | `TurnStops` |
