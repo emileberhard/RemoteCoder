@@ -196,8 +196,11 @@ receipt protection and release their counted bytes when removed.
 
 `conversation-changes.ts` owns native changes decoding, patch positions and
 review-comment formatting. Changes views use the existing schema-4 marks
-owner; older hosts retain local Git comparisons. The review mounts one file,
-starts at 2,000 lines and caps its preview at 20,000, with full patch copying.
+owner; older hosts retain local Git comparisons. The review lists every file,
+foldable. `changes.worker.ts` prepares its rows off the main thread with
+`change-review-preparation.ts` (status, hunk gaps, highlighting from
+`highlighting.ts`, word emphasis) for at most 10,000 patch lines; later files
+show a budget notice. Rendering starts at 2,000 rows and grows by 2,000.
 Comments append to the captured conversation's existing draft and never send.
 
 File previews share the workspace's bounded queue. Text preview is capped at

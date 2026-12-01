@@ -9,6 +9,7 @@ const result = await Bun.build({
   entrypoints: [
     join(root, "src/main.tsx"),
     join(root, "src/markdown.worker.ts"),
+    join(root, "src/changes.worker.ts"),
     join(root, "src/platform/diagrams.ts"),
   ],
   outdir: join(root, "dist"),

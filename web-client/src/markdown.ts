@@ -1,47 +1,7 @@
-import hljs from "highlight.js/lib/core";
-import bash from "highlight.js/lib/languages/bash";
-import csharp from "highlight.js/lib/languages/csharp";
-import css from "highlight.js/lib/languages/css";
-import diff from "highlight.js/lib/languages/diff";
-import go from "highlight.js/lib/languages/go";
-import java from "highlight.js/lib/languages/java";
-import json from "highlight.js/lib/languages/json";
-import kotlin from "highlight.js/lib/languages/kotlin";
-import python from "highlight.js/lib/languages/python";
-import rust from "highlight.js/lib/languages/rust";
-import sql from "highlight.js/lib/languages/sql";
-import swift from "highlight.js/lib/languages/swift";
-import typescript from "highlight.js/lib/languages/typescript";
-import xml from "highlight.js/lib/languages/xml";
-import yaml from "highlight.js/lib/languages/yaml";
 import { Marked, Renderer, type TokensList } from "marked";
+import { escapeHtml, highlightedHTML, highlightLanguage } from "./highlighting";
 import { hostFileReference } from "./platform/host-file-reference";
 
-for (const [name, grammar] of Object.entries({
-  typescript,
-  swift,
-  python,
-  bash,
-  json,
-  diff,
-  rust,
-  csharp,
-  go,
-  sql,
-  xml,
-  css,
-  yaml,
-  kotlin,
-  java,
-}))
-  hljs.registerLanguage(name, grammar);
-export const escapeHtml = (text: string) =>
-  text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 export function safeLink(value: string): string | undefined {
   const file = hostFileReference(value);
   if (file) return file.path;
@@ -83,19 +43,7 @@ renderer.code = ({ text, lang, raw }) => {
   const requested = lang?.split(/\s/)[0]?.toLowerCase() ?? "";
   if (requested === "mermaid")
     return `<div class="code-block mermaid-diagram" data-mermaid-source="${escapeHtml(text)}" data-mermaid-complete="${closedCodeFence(raw)}"><div class="code-toolbar"><span>Diagram</span><button type="button" data-copy-code="true">Copy source</button><button type="button" data-retry-diagram="true" hidden>Try again</button></div><div class="diagram-preview"></div><p class="diagram-status" role="status"></p><details class="diagram-source" open><summary>View source</summary><pre><code>${escapeHtml(text)}</code></pre></details></div>`;
-  const language =
-    (
-      {
-        ts: "typescript",
-        tsx: "typescript",
-        js: "typescript",
-        javascript: "typescript",
-        sh: "bash",
-        shell: "bash",
-        py: "python",
-      } as Record<string, string>
-    )[requested] ?? requested;
-  const content = hljs.getLanguage(language) ? hljs.highlight(text, { language }).value : escapeHtml(text);
+  const content = highlightedHTML(text, highlightLanguage(requested));
   return `<div class="code-block"><div class="code-toolbar"><span>${escapeHtml(requested || "Code")}</span><button type="button" data-copy-code="true">Copy</button></div><pre><code>${content}</code></pre></div>`;
 };
 const parser = new Marked({ renderer, gfm: true, breaks: false });

@@ -26,7 +26,7 @@
   },
   "overrides": [
     {
-      "includes": ["src/ui/chat/transcript/markdown-block.tsx"],
+      "includes": ["src/ui/chat/transcript/markdown-block.tsx", "src/ui/chat/changes/changes-review.tsx"],
       "linter": { "rules": { "security": { "noDangerouslySetInnerHtml": "off" } } }
     },
     {

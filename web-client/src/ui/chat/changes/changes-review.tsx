@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { ChevronRight, Copy, FileText, Link, MessageSquare, MoreHorizontal } from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { addressKey, object } from "../../../protocol/boundary";
 import {
   type ChangeFile,
@@ -7,7 +8,6 @@ import {
   changesPillLabel,
   changesStartPoints,
   type DiffLine,
-  diffLines,
   formatSinceTime,
   readChangeSummary,
   readConversationChanges,
@@ -18,9 +18,14 @@ import type { ChangesView } from "../../../workspace/conversation-marks";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
 import { userMessageText } from "../../../workspace/user-message-text";
 import { condensedPath } from "../../../workspace/working-directory-path";
+import { ContextMenu, useContextMenu } from "../../design-system/context-menu";
 import { Dialog } from "../../design-system/dialog";
+import { Menu, MenuItem } from "../../design-system/menu";
 import { ReadStatus, useRead } from "../../remote-operations";
 import { useRun, useWorkspace } from "../../workspace-context";
+import type { PreparedFile, PreparedRow } from "./change-review-preparation";
+
+const lineStep = 2_000;
 
 export const ChangesReview = memo(function ChangesReview({
   conversation,
@@ -81,16 +86,18 @@ export const ChangesReview = memo(function ChangesReview({
       clearTimeout(timer);
     };
   }, [transport, address.threadId, inventory.refresh, read.refresh]);
-  const [selectedFile, setSelectedFile] = useState<string>();
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [annotation, setAnnotation] = useState<{ file: ChangeFile; line: DiffLine; comparison: string }>();
-  const [comment, setComment] = useState("");
+  const [commentText, setCommentText] = useState("");
   const result = read.value?.status === "ready" ? read.value : undefined;
-  const fileKey = (file: ChangeFile, index: number) => JSON.stringify([file.root, file.path, index]);
-  const selectedIndex = result?.files.findIndex((file, index) => fileKey(file, index) === selectedFile) ?? -1;
-  const index = Math.max(0, selectedIndex);
-  const file = result?.files[index];
-  const lines = useMemo(() => (file ? diffLines(file.patch) : []), [file]);
-  const [lineLimit, setLineLimit] = useState(2000);
+  const prepared = usePreparedFiles(result?.files);
+  const lineMenu = useContextMenu<{ file: ChangeFile; line: DiffLine }>();
+  const [lineLimit, setLineLimit] = useState(lineStep);
+  const comment = (file: ChangeFile, line: DiffLine) => {
+    if (getSelection()?.toString() || !result || !commentable(file, line)) return;
+    setAnnotation({ file, line, comparison: result.comparison });
+    setCommentText("");
+  };
   const mode = view?.kind === "git" ? view.source : (view?.kind ?? "branch");
   const rows = conversation.rows;
   const startPoints = useMemo(() => changesStartPoints(rows.flatMap(promptMessage)), [rows]);
@@ -212,88 +219,117 @@ export const ChangesReview = memo(function ChangesReview({
                   ? "No changes"
                   : "Change coverage is incomplete"}
             </p>
-            {result.files.length > 0 && (
-              <label className="panel-fields changes-file">
-                File
-                <select
-                  value={file ? fileKey(file, index) : ""}
-                  onChange={(event) => {
-                    setSelectedFile(event.target.value);
-                    setLineLimit(2000);
-                  }}
+            {result.files.length > 1 && (
+              <div className="changes-fold">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCollapsed(new Set(result.files.map((file, index) => fileKey(file, index))))
+                  }
                 >
-                  {result.files.map((file, index) => (
-                    <option key={fileKey(file, index)} value={fileKey(file, index)}>
-                      {file.path ?? "Path unavailable"} ·{" "}
-                      {file.hasLineCounts
-                        ? `+${file.additions} −${file.deletions}`
-                        : "Line counts unavailable"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {file?.omitted && (
-              <p className="subtle">
-                Patch omitted:{" "}
-                {{
-                  fileTooLarge: "file exceeds preview capacity",
-                  responseBudget: "response capacity reached",
-                }[file.omitted] ?? file.omitted}
-                .
-              </p>
-            )}
-            {file?.replacedInvalidUtf8 && <p className="subtle">Invalid UTF-8 was replaced in this patch.</p>}
-            {file && (
-              <div className="change-lines">
-                {lines.slice(0, lineLimit).map((line) => (
-                  <button
-                    type="button"
-                    key={line.offset}
-                    className={`change-line ${line.kind}`}
-                    disabled={
-                      read.loading ||
-                      !file.path ||
-                      (line.kind === "deletion" ? line.oldNumber : line.newNumber) === undefined
-                    }
-                    title="Comment on this line"
-                    onClick={() => {
-                      if (getSelection()?.toString()) return;
-                      setAnnotation({ file, line, comparison: result.comparison });
-                      setComment("");
-                    }}
-                  >
-                    <span>{line.oldNumber}</span>
-                    <span>{line.newNumber}</span>
-                    <code>
-                      {line.kind === "addition"
-                        ? "+"
-                        : line.kind === "deletion"
-                          ? "-"
-                          : line.kind === "context"
-                            ? " "
-                            : ""}
-                      {line.text}
-                    </code>
-                  </button>
-                ))}
+                  Collapse All
+                </button>
+                <button type="button" onClick={() => setCollapsed(new Set())}>
+                  Expand All
+                </button>
               </div>
             )}
-            {file && (
-              <button type="button" onClick={() => run(() => navigator.clipboard.writeText(file.patch))}>
-                Copy patch
-              </button>
+            {prepared.error && <p className="inline-error">{prepared.error}</p>}
+            {result.files.length > 0 && (
+              <div className="change-files">
+                {(() => {
+                  let remaining = lineLimit;
+                  let hidden = 0;
+                  const roots = new Set(result.files.map((file) => file.root));
+                  const sections = result.files.map((file, index) => {
+                    const key = fileKey(file, index);
+                    const preparation = prepared.files?.[index];
+                    const folded = collapsed.has(key);
+                    const rows = folded || !preparation ? 0 : preparation.rows.length;
+                    const shown = Math.max(0, Math.min(rows, remaining));
+                    remaining -= shown;
+                    hidden += rows - shown;
+                    return (
+                      <ChangeFileSection
+                        key={key}
+                        file={file}
+                        preparation={preparation}
+                        rootLabel={
+                          roots.size > 1 && result.files[index - 1]?.root !== file.root
+                            ? displayPath(file.root)
+                            : undefined
+                        }
+                        collapsed={folded}
+                        shownRows={shown}
+                        toggle={() =>
+                          setCollapsed((previous) => {
+                            const next = new Set(previous);
+                            if (!next.delete(key)) next.add(key);
+                            return next;
+                          })
+                        }
+                        comment={comment}
+                        lineTriggers={lineMenu.triggerProps}
+                        consumeHold={lineMenu.consumeHold}
+                      />
+                    );
+                  });
+                  return (
+                    <>
+                      {sections}
+                      {hidden > 0 && (
+                        <button
+                          type="button"
+                          className="change-more"
+                          onClick={() => setLineLimit((limit) => limit + lineStep)}
+                        >
+                          Show {Math.min(hidden, lineStep).toLocaleString()} more lines
+                        </button>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
             )}
-            {lineLimit === 20000 && lines.length > lineLimit && (
-              <p className="subtle">
-                The preview reached its line limit. Copy the patch to read the remaining lines.
-              </p>
-            )}
-            {lines.length > lineLimit && lineLimit < 20000 && (
-              <button type="button" onClick={() => setLineLimit(Math.min(20000, lineLimit + 2000))}>
-                Show more lines
-              </button>
-            )}
+            <ContextMenu surface={lineMenu.surface}>
+              {lineMenu.subject && (
+                <>
+                  {commentable(lineMenu.subject.file, lineMenu.subject.line) && (
+                    <MenuItem
+                      icon={<MessageSquare size={16} />}
+                      onSelect={() =>
+                        lineMenu.subject && comment(lineMenu.subject.file, lineMenu.subject.line)
+                      }
+                    >
+                      Comment
+                    </MenuItem>
+                  )}
+                  <MenuItem
+                    icon={<Copy size={16} />}
+                    onSelect={() => {
+                      const text = lineMenu.subject?.line.text;
+                      if (text !== undefined) run(() => navigator.clipboard.writeText(text));
+                    }}
+                  >
+                    Copy Line
+                  </MenuItem>
+                  {lineNumber(lineMenu.subject.line) !== undefined && lineMenu.subject.file.path && (
+                    <MenuItem
+                      icon={<Link size={16} />}
+                      onSelect={() => {
+                        const subject = lineMenu.subject;
+                        if (subject?.file.path)
+                          run(() =>
+                            navigator.clipboard.writeText(`${subject.file.path}:${lineNumber(subject.line)}`),
+                          );
+                      }}
+                    >
+                      Copy Location
+                    </MenuItem>
+                  )}
+                </>
+              )}
+            </ContextMenu>
             <div className="changes-notices">
               {changeNotices(result).map((notice) => (
                 <p key={notice}>{notice}</p>
@@ -312,10 +348,10 @@ export const ChangesReview = memo(function ChangesReview({
               run(() => {
                 workspace.appendReviewComment(
                   address,
-                  reviewComment(annotation.file, annotation.line, annotation.comparison, comment),
+                  reviewComment(annotation.file, annotation.line, annotation.comparison, commentText),
                 );
                 setAnnotation(undefined);
-                setComment("");
+                setCommentText("");
               });
             }}
           >
@@ -325,14 +361,14 @@ export const ChangesReview = memo(function ChangesReview({
             <label>
               Review comment
               <textarea
-                value={comment}
+                value={commentText}
                 maxLength={8192}
-                onChange={(event) => setComment(event.target.value)}
+                onChange={(event) => setCommentText(event.target.value)}
                 autoFocus
               />
             </label>
             <div className="panel-actions">
-              <button type="submit" disabled={!comment.trim()}>
+              <button type="submit" disabled={!commentText.trim()}>
                 Add to message
               </button>
               <button type="button" onClick={() => setAnnotation(undefined)}>
@@ -374,4 +410,233 @@ function unavailable(reason: string, folder: string) {
       <p>{description}</p>
     </>
   );
+}
+
+const fileKey = (file: ChangeFile, index: number) => JSON.stringify([file.root, file.path, index]);
+const lineNumber = (line: DiffLine) => (line.kind === "deletion" ? line.oldNumber : line.newNumber);
+const commentable = (file: ChangeFile, line: DiffLine) =>
+  Boolean(file.path) && line.kind !== "header" && lineNumber(line) !== undefined;
+
+function usePreparedFiles(files: readonly ChangeFile[] | undefined) {
+  const worker = useRef<Worker>(undefined);
+  const sequence = useRef(0);
+  const [state, setState] = useState<{
+    source?: readonly ChangeFile[];
+    files?: PreparedFile[];
+    error?: string;
+  }>({});
+  useEffect(() => {
+    const created = new Worker(new URL("/changes.worker.js", location.href), { type: "module" });
+    worker.current = created;
+    return () => {
+      created.terminate();
+      worker.current = undefined;
+    };
+  }, []);
+  useEffect(() => {
+    const current = worker.current;
+    if (!current || !files) return;
+    const id = ++sequence.current;
+    const receive = ({ data }: MessageEvent<{ id: number; files?: PreparedFile[]; error?: string }>) => {
+      if (data.id !== id) return;
+      setState(data.error ? { source: files, error: data.error } : { source: files, files: data.files });
+    };
+    current.addEventListener("message", receive);
+    current.postMessage({ id, files: files.map((file) => ({ patch: file.patch, path: file.path })) });
+    return () => current.removeEventListener("message", receive);
+  }, [files]);
+  return state.source === files ? state : {};
+}
+
+const statusBadges = {
+  added: ["A", "added"],
+  deleted: ["D", "deleted"],
+  modified: ["M", "modified"],
+  renamed: ["R", "renamed"],
+  copied: ["C", "copied"],
+} as const;
+
+const ChangeFileSection = memo(function ChangeFileSection({
+  file,
+  preparation,
+  rootLabel,
+  collapsed,
+  shownRows,
+  toggle,
+  comment,
+  lineTriggers,
+  consumeHold,
+}: {
+  file: ChangeFile;
+  preparation: PreparedFile | undefined;
+  rootLabel: string | undefined;
+  collapsed: boolean;
+  shownRows: number;
+  toggle(): void;
+  comment(file: ChangeFile, line: DiffLine): void;
+  lineTriggers: ReturnType<typeof useContextMenu<{ file: ChangeFile; line: DiffLine }>>["triggerProps"];
+  consumeHold(): boolean;
+}) {
+  const run = useRun();
+  const path = file.path ?? "Path unavailable";
+  const slash = path.lastIndexOf("/");
+  const status = preparation?.status;
+  const [letter, description] = preparation?.conflict
+    ? ["!", "conflict"]
+    : status
+      ? statusBadges[status.kind]
+      : ["", ""];
+  const rows = preparation?.rows.slice(0, shownRows) ?? [];
+  const digits = String(
+    Math.max(0, ...rows.map((row) => (row.kind === "line" ? (lineNumber(row.line) ?? 0) : 0))),
+  ).length;
+  return (
+    <section className="change-file">
+      {rootLabel && <p className="change-root">{rootLabel}</p>}
+      <header className="change-file-header">
+        <button
+          type="button"
+          className="change-file-toggle"
+          aria-expanded={!collapsed}
+          title={status && "from" in status ? `${description} from ${status.from}` : description}
+          onClick={toggle}
+        >
+          <ChevronRight size={14} className="change-chevron" />
+          {letter && (
+            <span className={`change-status ${preparation?.conflict ? "conflict" : status?.kind}`}>
+              {letter}
+            </span>
+          )}
+          <span className="change-path">
+            {slash >= 0 && <span>{path.slice(0, slash + 1)}</span>}
+            <strong>{path.slice(slash + 1)}</strong>
+          </span>
+          {file.hasLineCounts && (
+            <span className="change-counts">
+              <span className="added">+{file.additions}</span>{" "}
+              <span className="removed">−{file.deletions}</span>
+            </span>
+          )}
+        </button>
+        <Menu label="File actions" icon={<MoreHorizontal size={16} />}>
+          {file.path && (
+            <MenuItem
+              icon={<Copy size={16} />}
+              onSelect={() => file.path && run(() => navigator.clipboard.writeText(file.path ?? ""))}
+            >
+              Copy Path
+            </MenuItem>
+          )}
+          <MenuItem
+            icon={<FileText size={16} />}
+            onSelect={() => run(() => navigator.clipboard.writeText(file.patch))}
+          >
+            Copy Patch
+          </MenuItem>
+          <MenuItem icon={<ChevronRight size={16} />} onSelect={toggle}>
+            {collapsed ? "Expand" : "Collapse"}
+          </MenuItem>
+        </Menu>
+      </header>
+      {!collapsed &&
+        (!preparation ? (
+          <p className="change-notice">Preparing…</p>
+        ) : !preparation.rows.length ? (
+          <p className="change-notice">{fileNotice(file, preparation)}</p>
+        ) : (
+          <div
+            className="change-rows"
+            style={{ "--gutter": `${Math.max(digits, 1)}ch` } as React.CSSProperties}
+          >
+            {rows.map((row) => (
+              <ChangeRow
+                key={row.key}
+                file={file}
+                row={row}
+                comment={comment}
+                triggers={lineTriggers}
+                consumeHold={consumeHold}
+              />
+            ))}
+            {file.replacedInvalidUtf8 && (
+              <p className="change-notice">Some bytes aren’t valid UTF-8 and show as �.</p>
+            )}
+          </div>
+        ))}
+    </section>
+  );
+});
+
+function ChangeRow({
+  file,
+  row,
+  comment,
+  triggers,
+  consumeHold,
+}: {
+  file: ChangeFile;
+  row: PreparedRow;
+  comment(file: ChangeFile, line: DiffLine): void;
+  triggers: ReturnType<typeof useContextMenu<{ file: ChangeFile; line: DiffLine }>>["triggerProps"];
+  consumeHold(): boolean;
+}) {
+  if (row.kind === "gap")
+    return (
+      <div className="change-gap">
+        <MoreHorizontal size={13} />
+        {row.hidden !== undefined && (
+          <span>
+            {row.hidden === 1 ? "1 unchanged line" : `${row.hidden.toLocaleString()} unchanged lines`}
+          </span>
+        )}
+        {row.section && <code>{row.section}</code>}
+      </div>
+    );
+  const { line } = row;
+  return (
+    <button
+      type="button"
+      className={`change-line ${line.kind}`}
+      title={commentable(file, line) ? "Comment on this line" : undefined}
+      {...triggers({ file, line })}
+      onClick={() => {
+        if (!consumeHold()) comment(file, line);
+      }}
+    >
+      <span className="change-number">{lineNumber(line)}</span>
+      <span className="change-marker">
+        {line.kind === "addition" ? "+" : line.kind === "deletion" ? "−" : " "}
+      </span>
+      <span className="change-text">
+        <code dangerouslySetInnerHTML={{ __html: row.html }} />
+        {row.hiddenCharacters > 0 && (
+          <small> … {row.hiddenCharacters.toLocaleString()} more characters</small>
+        )}
+        {row.lacksFinalNewline && <small className="change-eof">No newline at end of file</small>}
+      </span>
+    </button>
+  );
+}
+
+function fileNotice(file: ChangeFile, preparation: PreparedFile) {
+  if (file.omitted === "fileTooLarge") return "This diff is too large to show.";
+  if (file.omitted || preparation.overBudget)
+    return "Not shown: the other files already fill this comparison.";
+  if (preparation.binary) return "Binary file not shown.";
+  if (preparation.conflict) return "Unresolved conflict. Resolve it to see its changes.";
+  if (preparation.modeChange)
+    return `File mode changed from ${preparation.modeChange.old} to ${preparation.modeChange.new}.`;
+  const status = preparation.status;
+  switch (status.kind) {
+    case "renamed":
+      return `Renamed from ${status.from} without changes.`;
+    case "copied":
+      return `Copied from ${status.from} without changes.`;
+    case "added":
+      return "Empty file.";
+    case "deleted":
+      return "Empty file deleted.";
+    default:
+      return "No content changes.";
+  }
 }

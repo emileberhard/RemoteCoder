@@ -3889,50 +3889,195 @@ details.automation-group {
   max-width: 100%;
   color: var(--foreground);
 }
-.change-lines {
+.changes-fold {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.change-files {
   overflow: auto;
-  max-height: 55dvh;
-  margin: 12px 0;
+  max-height: 60dvh;
   border: 1px solid var(--line);
   border-radius: 8px;
+}
+.change-root {
+  margin: 0;
+  padding: 12px 12px 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.change-file-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 4px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-solid);
+}
+.change-file-toggle {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 0;
+  padding: 8px 12px;
+  background: transparent;
+  text-align: left;
+}
+.change-chevron {
+  flex: none;
+  color: var(--muted);
+  transition: rotate 0.15s;
+}
+.change-file-toggle[aria-expanded="true"] .change-chevron {
+  rotate: 90deg;
+}
+.change-status {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  font:
+    700 11px ui-monospace,
+    monospace;
+  --status: #3e63dd;
+  color: var(--status);
+  background: color-mix(in srgb, var(--status) 15%, transparent);
+}
+.change-status.added {
+  --status: #30a46c;
+}
+.change-status.deleted {
+  --status: #e5484d;
+}
+.change-status.renamed,
+.change-status.copied {
+  --status: #8e4ec6;
+}
+.change-status.conflict {
+  --status: #f76b15;
+}
+.change-path {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  font-size: 13px;
+}
+.change-path span {
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+}
+.change-path strong {
+  flex: none;
+  white-space: nowrap;
+}
+.change-counts {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.change-counts .added {
+  color: #30a46c;
+}
+.change-counts .removed {
+  color: #e5484d;
+}
+.change-notice {
+  margin: 0;
+  padding: 10px 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.change-rows {
+  min-width: max-content;
+}
+.change-gap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  background: color-mix(in srgb, var(--muted) 6%, transparent);
+}
+.change-gap code {
+  font-size: 12px;
 }
 .change-line {
   display: flex;
   width: 100%;
-  min-width: max-content;
   border: 0;
   border-radius: 0;
-  padding: 0 8px;
+  padding: 0;
   text-align: left;
   font:
-    12px / 1.7 ui-monospace,
+    12px / 1.6 ui-monospace,
     monospace;
   white-space: pre;
   user-select: text;
   background: transparent;
 }
-.change-line:disabled {
-  opacity: 1;
-  cursor: text;
-}
-.change-line span {
-  display: inline-block;
-  flex: 0 0 4em;
+.change-number {
+  flex: none;
+  box-sizing: content-box;
+  width: var(--gutter);
+  padding: 0 6px 0 10px;
   text-align: right;
   color: var(--muted);
-  padding-right: 1em;
 }
-.change-line code {
+.change-marker {
+  flex: none;
+  width: 1ch;
+  padding: 0 4px;
+  color: var(--muted);
+}
+.change-text {
+  padding-right: 12px;
+}
+.change-text code {
   font: inherit;
+}
+.change-text small {
+  color: var(--muted);
+  font: inherit;
+}
+.change-eof {
+  display: block;
 }
 .change-line.addition {
   background: color-mix(in srgb, #30a46c 14%, transparent);
 }
+.change-line.addition .change-marker {
+  color: #30a46c;
+}
 .change-line.deletion {
   background: color-mix(in srgb, #e5484d 14%, transparent);
 }
-.change-line.header {
-  color: var(--muted);
+.change-line.deletion .change-marker {
+  color: #e5484d;
+}
+.change-line.addition mark {
+  background: color-mix(in srgb, #30a46c 35%, transparent);
+  color: inherit;
+}
+.change-line.deletion mark {
+  background: color-mix(in srgb, #e5484d 35%, transparent);
+  color: inherit;
+}
+.change-more {
+  margin: 8px 12px;
 }
 .review-comment {
   margin-top: 16px;
