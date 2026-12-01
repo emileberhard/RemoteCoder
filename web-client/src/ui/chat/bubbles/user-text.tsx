@@ -2,12 +2,14 @@ import { AlignLeft } from "lucide-react";
 import { useMemo, useState } from "react";
 import { pastedTextTitle } from "../../../workspace/inline-pasted-text";
 import { firstLine, lineCountLabel, userMessageText } from "../../../workspace/user-message-text";
+import { pinCount, useOpenVisual } from "../visual/visual-viewer";
 import { HostAttachment } from "./host-attachment";
 import { PastedTextViewer } from "./pasted-text-viewer";
 
 export function UserText({ text, hostId, cwd }: { text: string; hostId: string; cwd: string }) {
   const message = useMemo(() => userMessageText(text), [text]);
   const [viewing, setViewing] = useState<string>();
+  const openVisual = useOpenVisual();
   return (
     <div>
       {message.questionReplies ? (
@@ -39,11 +41,23 @@ export function UserText({ text, hostId, cwd }: { text: string; hostId: string; 
       ) : (
         message.body && <p>{message.body}</p>
       )}
-      {message.visualContexts.map((visual, index) => (
-        <span className="attachment-link" key={index}>
-          {visual.title}
-        </span>
-      ))}
+      {message.visualContexts.map((visual, index) => {
+        const label = visual.pins.length ? `${visual.title} · ${pinCount(visual.pins.length)}` : visual.title;
+        return openVisual ? (
+          <button
+            type="button"
+            className="attachment-link"
+            key={index}
+            onClick={() => openVisual(visual.title, visual.version)}
+          >
+            {label}
+          </button>
+        ) : (
+          <span className="attachment-link" key={index}>
+            {label}
+          </span>
+        );
+      })}
       {!message.inline &&
         message.pasted.map((entry) => (
           <button

@@ -201,6 +201,10 @@ describe("visual page requests", () => {
     });
     expect(visualRequest({ id: 4, kind: "pin", label: "x" })).toEqual({
       id: 4,
+      error: "pin requires an element selector.",
+    });
+    expect(visualRequest({ id: 6, kind: "teleport" })).toEqual({
+      id: 6,
       error: "Unauthorized visual message.",
     });
     expect(visualRequest({ id: 5, kind: "save", json: "x".repeat(262_145) })).toEqual({

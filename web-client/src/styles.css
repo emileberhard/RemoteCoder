@@ -5102,3 +5102,110 @@ details.automation-group {
   margin-top: 10px;
   font-size: 11px;
 }
+.visual-caption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 -8px;
+}
+.visual-caption-title,
+.visual-open-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.visual-caption-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.visual-caption-fix {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface-solid);
+  color: var(--danger);
+  font-size: 12px;
+}
+.visual-open-row {
+  justify-content: space-between;
+  width: 100%;
+  margin: 14px 0;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--surface-solid);
+  color: var(--foreground);
+  font-size: 14px;
+}
+.visual-viewer {
+  display: grid;
+  gap: 12px;
+}
+.visual-viewer-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.visual-viewer-controls button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.visual-viewer-controls button.selected {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.visual-viewer-stage {
+  height: 70dvh;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--system-bg);
+}
+.visual-viewer-stage.pointing {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.visual-viewer-stage .html-visual-frame {
+  height: 100%;
+}
+.visual-viewer-pins,
+.visual-pin-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.visual-pin,
+.visual-pin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 6px 4px 4px;
+  border-radius: 999px;
+  background: var(--surface-solid);
+  font-size: 12px;
+}
+.visual-pin-number {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.visual-pin-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.visual-pin-chips {
+  padding: 0 4px 6px;
+}

@@ -1,13 +1,13 @@
 import { ArrowUpRight, SquareStack } from "lucide-react";
 import type { RefObject } from "react";
 import { publishedVisual } from "../../../protocol/boundary";
-import type { Row } from "../../../workspace/conversation-session";
+import type { Conversation, Row } from "../../../workspace/conversation-session";
 
 export type VisualCatalogEntry = {
   title: string;
-  latestItemId: string;
   latestDigest: string;
   versionCount: number;
+  versions: string[];
 };
 
 export type VisualCatalog = {
@@ -15,21 +15,31 @@ export type VisualCatalog = {
   isComplete: boolean;
 };
 
+export const visualCatalogComplete = (conversation: Conversation) =>
+  conversation.older === null &&
+  !conversation.historyReloadRequired &&
+  !conversation.historyError &&
+  conversation.newer === null &&
+  conversation.status === "ready";
+
 export function buildVisualCatalog(rows: readonly Row[], isComplete: boolean): VisualCatalog {
   const counts = new Map<string, number>();
-  const latest = new Map<string, { itemId: string; digest: string }>();
+  const versions = new Map<string, string[]>();
+  const latest = new Map<string, { digest: string }>();
   for (const row of rows) {
     const visual = publishedVisual(row.entry.item);
     if (!visual) continue;
     counts.set(visual.title, (counts.get(visual.title) ?? 0) + 1);
+    const known = (versions.get(visual.title) ?? []).filter((digest) => digest !== visual.digest);
+    versions.set(visual.title, [...known, visual.digest]);
     latest.delete(visual.title);
-    latest.set(visual.title, { itemId: row.entry.item.id, digest: visual.digest });
+    latest.set(visual.title, { digest: visual.digest });
   }
   const visuals = [...latest.entries()].reverse().map(([title, info]) => ({
     title,
-    latestItemId: info.itemId,
     latestDigest: info.digest,
     versionCount: counts.get(title) ?? 1,
+    versions: versions.get(title) ?? [info.digest],
   }));
   return { visuals, isComplete };
 }
@@ -73,13 +83,7 @@ export function VisualsPill({
   );
 }
 
-export function VisualList({
-  catalog,
-  onSelect,
-}: {
-  catalog: VisualCatalog;
-  onSelect(itemId: string): void;
-}) {
+export function VisualList({ catalog, onSelect }: { catalog: VisualCatalog; onSelect(title: string): void }) {
   return (
     <>
       {catalog.visuals.map((visual) => (
@@ -87,7 +91,7 @@ export function VisualList({
           key={visual.title}
           type="button"
           className="visual-row"
-          onClick={() => onSelect(visual.latestItemId)}
+          onClick={() => onSelect(visual.title)}
         >
           <SquareStack size={16} className="visual-row-icon" aria-hidden="true" />
           <span className="visual-row-body">

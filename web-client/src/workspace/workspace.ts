@@ -299,6 +299,16 @@ export class Workspace {
         },
         isRetired: () => this.disposed,
         claudeQueue: (hostId) => this.claudeQueue(hostId),
+        visualPinContexts: (pins) => {
+          const address = this.selectedConversation?.address;
+          if (!address || this.hostDirectories(address.hostId).visualState !== true)
+            throw new Error("This host no longer accepts visual pins. Remove them to send.");
+          return this.visualPages.pinContexts(address, pins);
+        },
+        sentVisualPins: (pins) => {
+          const address = this.selectedConversation?.address;
+          if (address) this.visualPages.sentPins(address, pins);
+        },
         publish: () => this.publish(),
         report: (error) => this.report(error),
       },
@@ -890,6 +900,14 @@ export class Workspace {
   }
   openVisualPage(visual: VisualIdentity, deliver: (json: string | null) => void) {
     return this.visualPages.open(visual, deliver);
+  }
+
+  watchVisualErrors(address: Address, title: string, listener: (errors: readonly string[]) => void) {
+    return this.visualPages.watchErrors(address, title, listener);
+  }
+
+  storesVisualState(hostId: string) {
+    return this.hostDirectories(hostId).resolveVisualState();
   }
   interrupt() {
     return this.dispatcher.interrupt();

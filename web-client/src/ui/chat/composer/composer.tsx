@@ -10,6 +10,7 @@ import { effortLabel, inputText } from "../../formatting";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { DictationControl } from "../media";
 import { PendingQuestionBar } from "../questions/pending-question-bar";
+import { VisualPinChips } from "../visual/visual-viewer";
 import { ContextWindowGauge } from "./context-window-gauge";
 import { ForkDraftLink } from "./fork-draft-link";
 import { ReasoningGauge } from "./reasoning-gauge";
@@ -129,6 +130,7 @@ export function Composer({
         )}
         <PendingQuestionBar conversation={conversation} />
         <ForkDraftLink draft={draft} target={workspace.selectedHost?.target} />
+        <VisualPinChips />
         {draft.uncertain && (
           <div className="uncertain-draft">
             <AlertCircle size={16} />

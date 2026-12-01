@@ -28,6 +28,7 @@ import { MarkdownBlock } from "../transcript/markdown-block";
 import { PublishedVisual } from "../transcript/published-visual";
 import { timelineEvent } from "../transcript/timeline-event";
 import { TimelineEventRow } from "../transcript/timeline-event-row";
+import { VisualCaption } from "../visual/visual-viewer";
 import { CopyButton } from "./copy-button";
 import { Diff } from "./diff";
 import { ForkReply } from "./fork-reply";
@@ -85,7 +86,15 @@ export const MessageRow = memo(function MessageRow({
     workspace.selectChangesView(address, { kind: "since", turnId: row.entry.turnId, boundary: "end" });
   if (visual)
     return visual.earlier ? (
-      <p className="agent-label">{visual.title} · earlier version</p>
+      <div className="agent-row">
+        <VisualCaption
+          address={address}
+          title={visual.title}
+          digest={visual.digest}
+          selection={visual.digest}
+          earlier
+        />
+      </div>
     ) : (
       <PublishedVisual visual={visual} address={address} />
     );

@@ -1,5 +1,6 @@
 import type { Host, Provider } from "../protocol/boundary";
 import { array, object } from "../protocol/boundary";
+import type { VisualPin } from "./visual-context";
 export type Attachment = {
   id: string;
   name: string;
@@ -21,6 +22,7 @@ export type Draft = {
   cwd: string;
   uncertain?: string;
   forkPoint?: Readonly<{ threadId: string; lastTurnId: string }>;
+  visualPins?: VisualPin[];
 };
 export const blank = (host?: Host): Draft => ({
   revision: 0,

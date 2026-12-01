@@ -7,7 +7,10 @@ export type VisualPageHandler = Readonly<{
   save(json: string): Promise<void>;
   run(command: Readonly<{ argv: readonly string[]; cwd?: string; timeoutMs: number }>): Promise<unknown>;
   reportError(message: string): void;
+  pin?(label: string, selector: string): void;
+  unpin?(selector: string): void;
 }>;
+export type VisualPointState = Readonly<{ point: boolean; pins: readonly { n: number; selector: string }[] }>;
 type Bridge = { port: MessagePort; running: number; sending: boolean };
 type Visual = {
   block: HTMLElement;
@@ -18,6 +21,8 @@ type Visual = {
   near: boolean;
   onscreen: boolean;
   page: VisualPageHandler;
+  tall?: () => void;
+  pointState?: VisualPointState;
   frame?: HTMLIFrameElement;
   handshake?: "awaiting" | "done";
   bridge?: Bridge;
@@ -25,9 +30,13 @@ type Visual = {
 type Watch = { root: Element | null; near: IntersectionObserver; onscreen: IntersectionObserver };
 
 const liveLimit = 8;
+const tallShare = 0.85;
+const tallMemory = 256;
 
 export class BrowserVisualFrames {
   private readonly visuals = new Set<Visual>();
+  private readonly viewers = new Set<Visual>();
+  private readonly tallVisuals = new Set<string>();
   private watch?: Watch;
   private theme: VisualTheme = {};
   private listening = false;
@@ -38,9 +47,10 @@ export class BrowserVisualFrames {
     url: string,
     title: string,
     page: VisualPageHandler,
+    tall: () => void,
   ): { dispose(): void; deliverState(json: string | null): void } {
     const root = block.closest(".transcript");
-    const visual: Visual = { block, root, url, title, height: 160, near: false, onscreen: false, page };
+    const visual: Visual = { block, root, url, title, height: 160, near: false, onscreen: false, page, tall };
     this.visuals.add(visual);
     block.style.height = `${visual.height}px`;
     const watch = this.observe(root);
@@ -65,9 +75,44 @@ export class BrowserVisualFrames {
     };
   }
 
+  present(
+    block: HTMLElement,
+    url: string,
+    title: string,
+    page: VisualPageHandler,
+  ): { dispose(): void; deliverState(json: string | null): void; point(state: VisualPointState): void } {
+    const visual: Visual = { block, root: null, url, title, height: 0, near: true, onscreen: true, page };
+    this.viewers.add(visual);
+    this.listen();
+    this.create(visual);
+    return {
+      dispose: () => {
+        if (!this.viewers.delete(visual)) return;
+        this.release(visual);
+        block.style.height = "";
+      },
+      deliverState: (json) => visual.bridge?.port.postMessage({ state: json }),
+      point: (state) => {
+        visual.pointState = state;
+        visual.bridge?.port.postMessage(state);
+      },
+    };
+  }
+
+  isTall(url: string): boolean {
+    return this.tallVisuals.has(url);
+  }
+
+  exportURL(url: string): string {
+    const source = new URL(url, location.href);
+    source.searchParams.set("export", "1");
+    source.searchParams.set("theme", JSON.stringify(this.theme));
+    return `${source.pathname}${source.search}`;
+  }
+
   setTheme(theme: VisualTheme): void {
     this.theme = theme;
-    for (const visual of this.visuals) {
+    for (const visual of [...this.visuals, ...this.viewers]) {
       if (!visual.frame) continue;
       visual.frame.style.colorScheme = theme["--rc-color-scheme"] ?? "light";
       visual.frame.contentWindow?.postMessage({ rcVisualTheme: theme }, "*");
@@ -117,7 +162,7 @@ export class BrowserVisualFrames {
     frame.className = "html-visual-frame";
     frame.title = visual.title;
     frame.referrerPolicy = "no-referrer";
-    frame.style.height = `${visual.height}px`;
+    if (visual.height) frame.style.height = `${visual.height}px`;
     frame.style.colorScheme = this.theme["--rc-color-scheme"] ?? "light";
     frame.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox");
     const source = new URL(visual.url, location.href);
@@ -136,26 +181,38 @@ export class BrowserVisualFrames {
     visual.handshake = undefined;
     visual.frame = undefined;
     visual.block.replaceChildren();
-    visual.block.style.height = `${visual.height}px`;
+    if (visual.height) visual.block.style.height = `${visual.height}px`;
   }
 
   private listen(): void {
     if (this.listening) return;
     this.listening = true;
     addEventListener("message", (event) => {
-      for (const visual of this.visuals) {
+      for (const visual of [...this.visuals, ...this.viewers]) {
         if (!visual.frame || visual.frame.contentWindow !== event.source) continue;
         if (event.data?.rcVisualReady === true) {
           if (event.origin === "null") this.connect(visual, visual.frame);
           return;
         }
         const height = Number(event.data?.rcVisualHeight);
-        if (!Number.isFinite(height)) return;
+        if (!Number.isFinite(height) || this.viewers.has(visual)) return;
         visual.height = Math.min(Math.max(Math.ceil(height), 24), 20000);
         visual.frame.style.height = `${visual.height}px`;
+        this.measure(visual);
         return;
       }
     });
+  }
+
+  private measure(visual: Visual): void {
+    const available = visual.root?.clientHeight ?? 0;
+    if (!available || visual.height <= available * tallShare || this.tallVisuals.has(visual.url)) return;
+    this.tallVisuals.add(visual.url);
+    for (const url of this.tallVisuals) {
+      if (this.tallVisuals.size <= tallMemory) break;
+      this.tallVisuals.delete(url);
+    }
+    visual.tall?.();
   }
 
   private connect(visual: Visual, frame: HTMLIFrameElement): void {
@@ -176,6 +233,7 @@ export class BrowserVisualFrames {
       );
     };
     frame.contentWindow.postMessage({ rcVisualBridge: true }, "*", [channel.port2]);
+    if (visual.pointState) bridge.port.postMessage(visual.pointState);
   }
 
   private async answer(page: VisualPageHandler, bridge: Bridge, request: VisualRequest): Promise<unknown> {
@@ -203,6 +261,12 @@ export class BrowserVisualFrames {
         }
       case "error":
         return page.reportError(request.message);
+      case "pin":
+        if (!page.pin) throw new Error("Unauthorized visual message.");
+        return page.pin(request.label, request.selector);
+      case "unpin":
+        if (!page.unpin) throw new Error("Unauthorized visual message.");
+        return page.unpin(request.selector);
     }
   }
 }

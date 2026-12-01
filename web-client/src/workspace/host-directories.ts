@@ -70,6 +70,9 @@ export class HostDirectories {
   get claudeQueue() {
     return this.queuesClaude;
   }
+  get visualState() {
+    return this.storesVisualState;
+  }
   get favoritesState() {
     return this.syncState;
   }

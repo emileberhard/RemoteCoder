@@ -34,7 +34,13 @@ import { ContextMenu, useContextMenu } from "../../design-system/context-menu";
 import { MenuChoice, MenuItem } from "../../design-system/menu";
 import { type FeatureTransport, useRead } from "../../remote-operations";
 import { useRun, useWorkspace } from "../../workspace-context";
-import { buildVisualCatalog, type VisualCatalog, VisualList, VisualsPill } from "../visual/visual-list";
+import {
+  buildVisualCatalog,
+  type VisualCatalog,
+  VisualList,
+  VisualsPill,
+  visualCatalogComplete,
+} from "../visual/visual-list";
 
 type StatusPanel = "agents" | "visuals";
 export type StatusPillsHandle = Readonly<{ hasAgents(): boolean; toggleAgents(): void }>;
@@ -44,13 +50,13 @@ export function ConversationStatusPills({
   conversation,
   visible,
   onReviewChanges,
-  onScrollToVisual,
+  onOpenVisual,
 }: {
   ref?: Ref<StatusPillsHandle>;
   conversation: Conversation;
   visible: boolean;
   onReviewChanges(): void;
-  onScrollToVisual(itemId: string): void;
+  onOpenVisual(title: string): void;
 }) {
   const workspace = useWorkspace();
   const address = conversation.address;
@@ -212,12 +218,7 @@ export function ConversationStatusPills({
     () => (agentsRead.value ? buildAgentRoster(agentsRead.value.agents) : undefined),
     [agentsRead.value],
   );
-  const visualsComplete =
-    conversation.older === null &&
-    !conversation.historyReloadRequired &&
-    !conversation.historyError &&
-    conversation.newer === null &&
-    conversation.status === "ready";
+  const visualsComplete = visualCatalogComplete(conversation);
   const visuals = useMemo(
     () => buildVisualCatalog(conversation.rows, visualsComplete),
     [conversation.rows, visualsComplete],
@@ -278,7 +279,7 @@ export function ConversationStatusPills({
             onToggle={(open) =>
               setOpenPanel((current) => (open ? "visuals" : current === "visuals" ? null : current))
             }
-            onScrollToVisual={onScrollToVisual}
+            onOpenVisual={onOpenVisual}
           />
         )}
       </section>
@@ -476,13 +477,13 @@ function VisualsPillControl({
   barRef,
   expanded,
   onToggle,
-  onScrollToVisual,
+  onOpenVisual,
 }: {
   catalog: VisualCatalog;
   barRef: RefObject<HTMLDivElement | null>;
   expanded: boolean;
   onToggle(open: boolean): void;
-  onScrollToVisual(itemId: string): void;
+  onOpenVisual(title: string): void;
 }) {
   const popover = useAnchoredPopover("center", {
     placement: "above",
@@ -507,9 +508,9 @@ function VisualsPillControl({
       >
         <VisualList
           catalog={catalog}
-          onSelect={(itemId) => {
+          onSelect={(title) => {
             popover.surface.current?.hidePopover();
-            onScrollToVisual(itemId);
+            onOpenVisual(title);
           }}
         />
       </div>

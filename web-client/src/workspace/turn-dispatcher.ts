@@ -33,13 +33,15 @@ import { conversationHeader } from "./conversation-header";
 import type { Conversation, Row } from "./conversation-session";
 import type { ConversationSessions } from "./conversation-sessions";
 import type { HostServices, HostState, ModelChoice } from "./host-services";
+import { encodeInlinePrompt } from "./inline-pasted-text";
 import { failure } from "./load-state";
+import type { VisualPin } from "./visual-context";
 export type SubmissionReceipt = {
   address: Address;
   draftKey: string;
   revision: number;
   destinationRevision: number;
-  steer?: { entry: Entry; input: Pick<Draft, "text" | "attachments">; acknowledged: boolean };
+  steer?: { entry: Entry; input: Pick<Draft, "text" | "attachments" | "visualPins">; acknowledged: boolean };
 };
 
 export class TurnDispatcher {
@@ -64,6 +66,8 @@ export class TurnDispatcher {
       selectStarted(address: Address, fence: number): void;
       isRetired(): boolean;
       claudeQueue(hostId: string): boolean;
+      visualPinContexts(pins: readonly VisualPin[]): string;
+      sentVisualPins(pins: readonly VisualPin[]): void;
       publish(): void;
       report(error: unknown): void;
     },
@@ -146,8 +150,12 @@ export class TurnDispatcher {
   }
   private inputs(draft: Draft): UserInput[] {
     const files = draft.attachments;
+    const body = draft.text.trim();
+    const context = draft.visualPins?.length ? this.actions.visualPinContexts(draft.visualPins) : "";
     const text = appendAttachedFiles(
-      draft.text.trim(),
+      context
+        ? [body && encodeInlinePrompt([{ type: "text", text: body }]), context].filter(Boolean).join("\n\n")
+        : body,
       files.map((file) => file.path),
     );
     if (!text) throw new Error("Write a message or attach a file first");
@@ -361,7 +369,10 @@ export class TurnDispatcher {
     const host = this.current().host;
     if (!host) throw new Error("Choose a configured host first");
     const draftKey = this.current().draftKey;
-    const draft = { ...this.current().draft, ...(override ? { text: override, attachments: [] } : {}) };
+    const draft = {
+      ...this.current().draft,
+      ...(override ? { text: override, attachments: [], visualPins: undefined } : {}),
+    };
     if (mode === "queue" && draft.provider === "claude" && !this.actions.claudeQueue(host.host.id))
       throw new Error("This host does not support queued Claude messages.");
     if (mode === "queue" && draft.provider === "antigravity")
@@ -475,7 +486,11 @@ export class TurnDispatcher {
           ? {
               steer: {
                 entry: optimistic,
-                input: structuredClone({ text: draft.text, attachments: draft.attachments }),
+                input: structuredClone({
+                  text: draft.text,
+                  attachments: draft.attachments,
+                  ...(draft.visualPins?.length ? { visualPins: draft.visualPins } : {}),
+                }),
                 acknowledged: false,
               },
             }
@@ -548,12 +563,19 @@ export class TurnDispatcher {
       }
       if (!override) {
         if (this.drafts.snapshot.get(draftKey)?.revision === draft.revision)
-          this.drafts.update({ text: "", attachments: [], uncertain: undefined }, draftKey);
+          this.drafts.update(
+            { text: "", attachments: [], visualPins: undefined, uncertain: undefined },
+            draftKey,
+          );
         if (
           destinationKey !== draftKey &&
           this.drafts.snapshot.get(destinationKey)?.revision === destinationRevision
         )
-          this.drafts.update({ text: "", attachments: [], uncertain: undefined }, destinationKey);
+          this.drafts.update(
+            { text: "", attachments: [], visualPins: undefined, uncertain: undefined },
+            destinationKey,
+          );
+        if (draft.visualPins?.length) this.actions.sentVisualPins(draft.visualPins);
       }
       if (mode === "queue") {
         session.removeSubmission(clientId);
@@ -600,7 +622,7 @@ export class TurnDispatcher {
               uncertain: undefined,
               ...(draft.revision ===
               (key === receipt.draftKey ? receipt.revision : receipt.destinationRevision)
-                ? { text: "", attachments: [] }
+                ? { text: "", attachments: [], visualPins: undefined }
                 : {}),
             },
             key,
@@ -642,6 +664,9 @@ export class TurnDispatcher {
       {
         text,
         attachments: [...attachments.values()],
+        ...(!alreadyInDraft && input.visualPins?.length && !draft.visualPins?.length
+          ? { visualPins: input.visualPins }
+          : {}),
         ...(draft.uncertain === clientId ? { uncertain: undefined } : {}),
       },
       key,

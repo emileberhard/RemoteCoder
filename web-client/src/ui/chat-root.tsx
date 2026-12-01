@@ -248,7 +248,7 @@ export function ChatRoot() {
               conversation={conversation}
               visible={!transcriptCovered}
               onReviewChanges={chatWindow.openChanges}
-              onScrollToVisual={(itemId) => transcript.current?.scrollToVisual(itemId)}
+              onOpenVisual={(title) => transcript.current?.openVisual(title)}
             />
           )}
           {conversation && !acceptsDirectInput(conversation.header) ? (

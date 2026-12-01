@@ -5,6 +5,8 @@ import { HostRegistry, readCredential } from "./config";
 import { FixtureConnection, fixtureHosts, fixturePDF } from "./fixture";
 import { matchesSecret, Sessions, sameOrigin, validateBrowserAccess } from "./security";
 import {
+  exportedVisual,
+  exportedVisualHeaders,
   hostDocument,
   hostDocumentHeaders,
   hostDocumentPattern,
@@ -533,9 +535,12 @@ const server = Bun.serve<BridgeData>({
                 { status: upstream.status === 404 ? 404 : 502, headers: unavailableVisualHeaders },
               );
             }
-            return new Response(visualDocument(await verifiedVisual(upstream, visualDigest)), {
-              headers: visualHeaders,
-            });
+            const html = await verifiedVisual(upstream, visualDigest);
+            if (url.searchParams.has("export"))
+              return new Response(exportedVisual(html, url.searchParams.get("theme")), {
+                headers: exportedVisualHeaders,
+              });
+            return new Response(visualDocument(html), { headers: visualHeaders });
           } catch {
             return new Response(unavailableVisual("This visual is unavailable."), {
               status: 502,

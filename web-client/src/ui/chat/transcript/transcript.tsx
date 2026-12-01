@@ -17,6 +17,13 @@ import { useRun, useWorkspace } from "../../workspace-context";
 import { MessageRow } from "../bubbles/message-row";
 import { ApprovalCard } from "../questions/approval-card";
 import { questionDeliveries } from "../questions/question-flow";
+import { buildVisualCatalog, visualCatalogComplete } from "../visual/visual-list";
+import {
+  type OpenVisual,
+  type VisualSelection,
+  VisualViewer,
+  VisualViewerContext,
+} from "../visual/visual-viewer";
 import { compactionPhase } from "./compaction";
 import { FindBar } from "./find-bar";
 import { editBases } from "./fork-points";
@@ -28,7 +35,7 @@ import { type TurnOutcome, turnOutcomes } from "./turn-outcomes";
 import { ViewedMedia } from "./viewed-media";
 
 export type TranscriptHandle = {
-  scrollToVisual(itemId: string): void;
+  openVisual(title: string): void;
   revealItem(itemId: string): boolean;
   find(command: "open" | "next" | "previous"): void;
   hasFindMatches(): boolean;
@@ -72,6 +79,12 @@ export function Transcript({
   const previous = useRef<string | undefined>(undefined);
   const [file, setFile] = useState<{ path: string; line?: number }>();
   const closeFile = useCallback(() => setFile(undefined), []);
+  const [viewer, setViewer] = useState<{ title: string; selection: VisualSelection }>();
+  const openVisual = useCallback<OpenVisual>(
+    (title, selection = "latest") => setViewer({ title, selection }),
+    [],
+  );
+  const closeViewer = useCallback(() => setViewer(undefined), []);
   const [away, setAway] = useState(false);
   const [finding, setFinding] = useState<{ query: string; focus: number }>();
   const [searched, setSearched] = useState("");
@@ -126,11 +139,7 @@ export function Transcript({
   useImperativeHandle(
     handleRef,
     () => ({
-      scrollToVisual(itemId: string) {
-        const container = ref.current;
-        const target = container && anchorNode(container, `visual-${itemId}`);
-        if (container && target) scrollToAnchor(container, target, 80);
-      },
+      openVisual: (title: string) => setViewer({ title, selection: "latest" }),
       revealItem(itemId: string) {
         const container = ref.current;
         if (!container) return false;
@@ -169,6 +178,7 @@ export function Transcript({
       edge.current = undefined;
       anchor.current = undefined;
       setFile(undefined);
+      setViewer(undefined);
       anchored.current = true;
       setAway(false);
       if (ref.current) {
@@ -393,163 +403,195 @@ export function Transcript({
     element.addEventListener("click", handler);
     return () => element.removeEventListener("click", handler);
   }, [actions, workspace]);
-  return (
-    <div className="transcript-shell">
-      {finding && (
-        <FindBar
-          find={{ ...finding, count: matches.length, index: matchIndex }}
-          setQuery={(query) => setFinding((current) => current && { ...current, query })}
-          move={moveMatch}
-          close={closeFind}
-        />
-      )}
-      {file && (
-        <FilePreview
-          key={`${hostId}:${file.path}`}
-          path={file.path}
-          hostId={hostId}
-          cwd={conversation.header.cwd}
-          line={file.line}
-          close={closeFile}
-        />
-      )}
-      <div
-        ref={ref}
-        className="transcript"
-        onScroll={() => {
-          const element = ref.current;
-          if (!element) return;
-          if (element.scrollTop !== lastTop.current)
-            edge.current = element.scrollTop < lastTop.current ? "older" : "newer";
-          lastTop.current = element.scrollTop;
-          anchored.current =
-            !conversation.newer && element.scrollHeight - element.scrollTop - element.clientHeight < 90;
-          setAway(!anchored.current || Boolean(conversation.newer));
-          demand();
-        }}
-      >
-        <div className="transcript-content">
-          {(conversation.older || conversation.historyReloadRequired) && (
-            <button
-              type="button"
-              className="older-button"
-              disabled={Boolean(conversation.historyLoading)}
-              onClick={() => page("older")}
-            >
-              {conversation.historyLoading === "older"
-                ? "Loading earlier messages…"
-                : "Load earlier messages"}
-            </button>
-          )}
-          {conversation.historyError && (
-            <div className="inline-error">
-              <AlertCircle size={17} />
-              <span>{conversation.historyError}</span>
-              <button
-                type="button"
-                onClick={() => run(() => workspace.loadConversation(conversation.address))}
-              >
-                Refresh history
-              </button>
-            </div>
-          )}
-          {conversation.status === "loading" && <p className="subtle loading">Reading this conversation…</p>}
-          {conversation.error && (
-            <div className="inline-error">
-              <AlertCircle size={17} />
-              <span>{conversation.error}</span>
-              <button
-                type="button"
-                onClick={() => run(() => workspace.loadConversation(conversation.address))}
-              >
-                Refresh
-              </button>
-            </div>
-          )}
-          {segments.flatMap((segment, index) => {
-            const turnId = segmentTurn(segment);
-            const outcome = turnId && lastSegment.get(turnId) === index ? outcomes.get(turnId) : undefined;
-            return [
-              segment.kind === "timeline" ? (
-                <div
-                  key={segment.rows[0]?.entry.item.id ?? "live"}
-                  data-transcript-anchor={segment.rows[0]?.entry.item.id}
-                >
-                  <Timeline rows={segment.rows} live={segment.live} renderRow={renderRow} />
-                </div>
-              ) : segment.kind === "media" ? (
-                <div
-                  key={`media-${segment.row.entry.item.id}`}
-                  data-transcript-anchor={`media-${segment.row.entry.item.id}`}
-                >
-                  {segment.media.map((media) => (
-                    <ViewedMedia
-                      key={media.path}
-                      media={media}
-                      hostId={hostId}
-                      cwd={conversation.header.cwd}
-                    />
-                  ))}
-                </div>
-              ) : (
-                renderRow(segment.row, segment.reply, segment.visual)
-              ),
-              ...(outcome && turnId ? [<TurnOutcomeRow key={`outcome-${turnId}`} outcome={outcome} />] : []),
-            ];
-          })}
-          {conversation.requests.map((request) => (
-            <ApprovalCard key={request.id} request={request} />
-          ))}
-          {conversation.activeTurnId === undefined && conversation.status === "ready" && (
-            <div className="subtle activity-unknown">
-              Turn status unavailable{" "}
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => run(() => workspace.loadConversation(conversation.address))}
-              >
-                Refresh
-              </button>
-            </div>
-          )}
-          {conversation.newer && (
-            <button
-              type="button"
-              className="older-button"
-              disabled={Boolean(conversation.historyLoading)}
-              onClick={() => page("newer")}
-            >
-              {conversation.historyLoading === "newer" ? "Loading newer messages…" : "Load newer messages"}
-            </button>
-          )}
-          <div className="transcript-bottom" />
-        </div>
-      </div>
-      {(away || conversation.newer) && (
-        <button
-          type="button"
-          className="jump-latest"
-          onClick={() =>
-            run(async () => {
-              edge.current = undefined;
-              anchor.current = undefined;
-              if (conversation.newer || conversation.historyReloadRequired)
-                await workspace.loadConversation(conversation.address);
-              if (previous.current !== identity) return;
-              anchored.current = true;
-              setAway(false);
-              ref.current?.scrollTo({
-                top: ref.current.scrollHeight,
-                behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-              });
-            })
+  const visualCatalog = useMemo(
+    () => (viewer ? buildVisualCatalog(conversation.rows, visualCatalogComplete(conversation)) : undefined),
+    [viewer, conversation],
+  );
+  const viewerEntry =
+    viewer &&
+    (visualCatalog?.visuals.find((visual) => visual.title === viewer.title) ??
+      (viewer.selection !== "latest"
+        ? {
+            title: viewer.title,
+            latestDigest: viewer.selection,
+            versionCount: 1,
+            versions: [viewer.selection],
           }
+        : undefined));
+  return (
+    <VisualViewerContext.Provider value={openVisual}>
+      <div className="transcript-shell">
+        {viewer && viewerEntry && (
+          <VisualViewer
+            key={`${identity}:${viewer.title}`}
+            address={conversation.address}
+            entry={viewerEntry}
+            complete={visualCatalog?.isComplete ?? false}
+            selection={viewer.selection}
+            select={(selection) => setViewer({ title: viewer.title, selection })}
+            close={closeViewer}
+          />
+        )}
+        {finding && (
+          <FindBar
+            find={{ ...finding, count: matches.length, index: matchIndex }}
+            setQuery={(query) => setFinding((current) => current && { ...current, query })}
+            move={moveMatch}
+            close={closeFind}
+          />
+        )}
+        {file && (
+          <FilePreview
+            key={`${hostId}:${file.path}`}
+            path={file.path}
+            hostId={hostId}
+            cwd={conversation.header.cwd}
+            line={file.line}
+            close={closeFile}
+          />
+        )}
+        <div
+          ref={ref}
+          className="transcript"
+          onScroll={() => {
+            const element = ref.current;
+            if (!element) return;
+            if (element.scrollTop !== lastTop.current)
+              edge.current = element.scrollTop < lastTop.current ? "older" : "newer";
+            lastTop.current = element.scrollTop;
+            anchored.current =
+              !conversation.newer && element.scrollHeight - element.scrollTop - element.clientHeight < 90;
+            setAway(!anchored.current || Boolean(conversation.newer));
+            demand();
+          }}
         >
-          <ArrowDown size={16} />
-          Latest
-        </button>
-      )}
-    </div>
+          <div className="transcript-content">
+            {(conversation.older || conversation.historyReloadRequired) && (
+              <button
+                type="button"
+                className="older-button"
+                disabled={Boolean(conversation.historyLoading)}
+                onClick={() => page("older")}
+              >
+                {conversation.historyLoading === "older"
+                  ? "Loading earlier messages…"
+                  : "Load earlier messages"}
+              </button>
+            )}
+            {conversation.historyError && (
+              <div className="inline-error">
+                <AlertCircle size={17} />
+                <span>{conversation.historyError}</span>
+                <button
+                  type="button"
+                  onClick={() => run(() => workspace.loadConversation(conversation.address))}
+                >
+                  Refresh history
+                </button>
+              </div>
+            )}
+            {conversation.status === "loading" && (
+              <p className="subtle loading">Reading this conversation…</p>
+            )}
+            {conversation.error && (
+              <div className="inline-error">
+                <AlertCircle size={17} />
+                <span>{conversation.error}</span>
+                <button
+                  type="button"
+                  onClick={() => run(() => workspace.loadConversation(conversation.address))}
+                >
+                  Refresh
+                </button>
+              </div>
+            )}
+            {segments.flatMap((segment, index) => {
+              const turnId = segmentTurn(segment);
+              const outcome = turnId && lastSegment.get(turnId) === index ? outcomes.get(turnId) : undefined;
+              return [
+                segment.kind === "timeline" ? (
+                  <div
+                    key={segment.rows[0]?.entry.item.id ?? "live"}
+                    data-transcript-anchor={segment.rows[0]?.entry.item.id}
+                  >
+                    <Timeline rows={segment.rows} live={segment.live} renderRow={renderRow} />
+                  </div>
+                ) : segment.kind === "media" ? (
+                  <div
+                    key={`media-${segment.row.entry.item.id}`}
+                    data-transcript-anchor={`media-${segment.row.entry.item.id}`}
+                  >
+                    {segment.media.map((media) => (
+                      <ViewedMedia
+                        key={media.path}
+                        media={media}
+                        hostId={hostId}
+                        cwd={conversation.header.cwd}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  renderRow(segment.row, segment.reply, segment.visual)
+                ),
+                ...(outcome && turnId
+                  ? [<TurnOutcomeRow key={`outcome-${turnId}`} outcome={outcome} />]
+                  : []),
+              ];
+            })}
+            {conversation.requests.map((request) => (
+              <ApprovalCard key={request.id} request={request} />
+            ))}
+            {conversation.activeTurnId === undefined && conversation.status === "ready" && (
+              <div className="subtle activity-unknown">
+                Turn status unavailable{" "}
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => run(() => workspace.loadConversation(conversation.address))}
+                >
+                  Refresh
+                </button>
+              </div>
+            )}
+            {conversation.newer && (
+              <button
+                type="button"
+                className="older-button"
+                disabled={Boolean(conversation.historyLoading)}
+                onClick={() => page("newer")}
+              >
+                {conversation.historyLoading === "newer" ? "Loading newer messages…" : "Load newer messages"}
+              </button>
+            )}
+            <div className="transcript-bottom" />
+          </div>
+        </div>
+        {(away || conversation.newer) && (
+          <button
+            type="button"
+            className="jump-latest"
+            onClick={() =>
+              run(async () => {
+                edge.current = undefined;
+                anchor.current = undefined;
+                if (conversation.newer || conversation.historyReloadRequired)
+                  await workspace.loadConversation(conversation.address);
+                if (previous.current !== identity) return;
+                anchored.current = true;
+                setAway(false);
+                ref.current?.scrollTo({
+                  top: ref.current.scrollHeight,
+                  behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+                });
+              })
+            }
+          >
+            <ArrowDown size={16} />
+            Latest
+          </button>
+        )}
+      </div>
+    </VisualViewerContext.Provider>
   );
 }
 

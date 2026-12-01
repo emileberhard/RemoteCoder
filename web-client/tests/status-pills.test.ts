@@ -119,8 +119,8 @@ describe("visual catalog projection", () => {
     const catalog = buildVisualCatalog(rows, true);
     expect(catalog.isComplete).toBe(true);
     expect(catalog.visuals).toEqual([
-      { title: "Plan", latestItemId: "v3", latestDigest: digest3, versionCount: 2 },
-      { title: "Metrics", latestItemId: "v2", latestDigest: digest2, versionCount: 1 },
+      { title: "Plan", latestDigest: digest3, versionCount: 2, versions: [digest, digest3] },
+      { title: "Metrics", latestDigest: digest2, versionCount: 1, versions: [digest2] },
     ]);
   });
 

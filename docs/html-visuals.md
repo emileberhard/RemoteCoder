@@ -73,11 +73,18 @@ older pins. A new publication leaves the existing pins on the draft. A row's
 error control can send a fix request with script error context. Share exports
 standalone HTML with the app's base style and current theme.
 
-The web client folds publications and displays context chips. Its sandboxed
-visual iframe gets the same page API through a `MessageChannel` port that the
-prelude receives once per frame from its parent; the parent accepts the ready
-message only from that frame's window with an opaque origin, and sends only
-while the browser reports transient user activation.
+The web client folds publications, opens a viewer dialog from the caption,
+earlier-version rows, context chips and the Visuals list, and folds a card
+taller than 85% of the transcript into an open row. The viewer has a version
+menu, Point, Ask to fix and Export HTML; pins appear as chips above the
+composer instead of a floating composer. Its sandboxed visual iframe gets the
+same page API through a `MessageChannel` port that the prelude receives once
+per frame from its parent; the parent accepts the ready message only from that
+frame's window with an opaque origin, and sends only while the browser reports
+transient user activation. Point runs inside the frame: it captures trusted
+clicks, builds the selector and label there and reports `pin`/`unpin` over the
+port, which only the viewer's frame accepts while Point is on for the shown
+version; the parent never evaluates a selector.
 
 ### Visuals list
 

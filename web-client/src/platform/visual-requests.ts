@@ -4,6 +4,8 @@ export type VisualRequest = Readonly<
   | { kind: "save"; json: string }
   | { kind: "run"; argv: string[]; cwd?: string; timeoutMs: number }
   | { kind: "error"; message: string }
+  | { kind: "pin"; label: string; selector: string }
+  | { kind: "unpin"; selector: string }
 >;
 export type ParsedVisualRequest = Readonly<{ id: number } & ({ request: VisualRequest } | { error: string })>;
 
@@ -12,6 +14,7 @@ const maximumSendBytes = 16 * 1024;
 const maximumStateBytes = 256 * 1024;
 const maximumErrorBytes = 500;
 const maximumTimeout = 120_000;
+const maximumSelectorBytes = 2048;
 
 export function visualRequest(value: unknown): ParsedVisualRequest | undefined {
   if (!value || typeof value !== "object") return;
@@ -56,6 +59,16 @@ function request(message: Record<string, unknown>): VisualRequest | string {
     }
     case "error":
       return { kind: "error", message: truncated(String(message.message ?? "")) };
+    case "pin":
+    case "unpin": {
+      const selector = message.selector;
+      if (typeof selector !== "string" || !selector || encoder.encode(selector).length > maximumSelectorBytes)
+        return `${message.kind} requires an element selector.`;
+      if (message.kind === "unpin") return { kind: "unpin", selector };
+      const label = message.label;
+      if (typeof label !== "string") return "pin requires a label.";
+      return { kind: "pin", label: [...label].slice(0, 80).join(""), selector };
+    }
     default:
       return "Unauthorized visual message.";
   }

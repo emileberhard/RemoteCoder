@@ -18,7 +18,10 @@ export const visualHeaders = {
   "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 };
 
-const prelude = `<style>:root{color-scheme:var(--rc-color-scheme,light);font-family:var(--rc-font-family,system-ui,sans-serif);font-size:var(--rc-font-size,16px);color:var(--rc-text,CanvasText);-webkit-text-size-adjust:100%}html,body{margin:0;background:transparent}*,*::before,*::after{box-sizing:border-box}button,input,select,textarea{font:inherit;accent-color:var(--rc-accent)}img,video,svg,canvas{max-width:100%}</style><script>(()=>{const root=document.documentElement;const themeStyle=document.createElement("style");document.head.append(themeStyle);const variables={};const apply=(theme)=>{if(!theme||typeof theme!=="object")return;for(const[name,value]of Object.entries(theme))if(/^--rc-[a-z-]+$/.test(name)&&typeof value==="string"&&!/[;{}<>\\\\]/.test(value))variables[name]=value;themeStyle.textContent=":root{"+Object.entries(variables).map(([name,value])=>name+":"+value).join(";")+"}"};try{apply(JSON.parse(new URLSearchParams(location.search).get("theme")??"{}"))}catch{}addEventListener("message",(event)=>{if(event.source===parent)apply(event.data?.rcVisualTheme)});let last=0;const report=()=>{const height=Math.ceil(Math.max(root.getBoundingClientRect().height,document.body?.scrollHeight??0));if(height!==last){last=height;parent.postMessage({rcVisualHeight:height},"*")}};const resize=new ResizeObserver(report);resize.observe(root);document.addEventListener("DOMContentLoaded",()=>{if(document.body)resize.observe(document.body);report()});addEventListener("load",report);document.addEventListener("click",(event)=>{const link=event.target instanceof Element?event.target.closest("a[href]"):null;if(!link||event.defaultPrevented)return;const href=link.getAttribute("href")??"";if(href.startsWith("#"))return;let url;try{url=new URL(href,location.href)}catch{return}if(!["https:","http:","mailto:"].includes(url.protocol))return;event.preventDefault();open(url.href,"_blank","noopener,noreferrer")})})();</script>`;
+const themeName = /^--rc-[a-z-]+$/;
+const themeValueForbidden = /[;{}<>\\]/;
+const baseStyle = `<style>:root{color-scheme:var(--rc-color-scheme,light);font-family:var(--rc-font-family,system-ui,sans-serif);font-size:var(--rc-font-size,16px);color:var(--rc-text,CanvasText);-webkit-text-size-adjust:100%}html,body{margin:0;background:transparent}*,*::before,*::after{box-sizing:border-box}button,input,select,textarea{font:inherit;accent-color:var(--rc-accent)}img,video,svg,canvas{max-width:100%}</style>`;
+const prelude = `${baseStyle}<script>(()=>{const root=document.documentElement;const themeStyle=document.createElement("style");document.head.append(themeStyle);const variables={};const apply=(theme)=>{if(!theme||typeof theme!=="object")return;for(const[name,value]of Object.entries(theme))if(${themeName}.test(name)&&typeof value==="string"&&!${themeValueForbidden}.test(value))variables[name]=value;themeStyle.textContent=":root{"+Object.entries(variables).map(([name,value])=>name+":"+value).join(";")+"}"};try{apply(JSON.parse(new URLSearchParams(location.search).get("theme")??"{}"))}catch{}addEventListener("message",(event)=>{if(event.source===parent)apply(event.data?.rcVisualTheme)});let last=0;const report=()=>{const height=Math.ceil(Math.max(root.getBoundingClientRect().height,document.body?.scrollHeight??0));if(height!==last){last=height;parent.postMessage({rcVisualHeight:height},"*")}};const resize=new ResizeObserver(report);resize.observe(root);document.addEventListener("DOMContentLoaded",()=>{if(document.body)resize.observe(document.body);report()});addEventListener("load",report);document.addEventListener("click",(event)=>{const link=event.target instanceof Element?event.target.closest("a[href]"):null;if(!link||event.defaultPrevented)return;const href=link.getAttribute("href")??"";if(href.startsWith("#"))return;let url;try{url=new URL(href,location.href)}catch{return}if(!["https:","http:","mailto:"].includes(url.protocol))return;event.preventDefault();open(url.href,"_blank","noopener,noreferrer")})})();</script>`;
 
 const bridge = `<script>(()=>{
 let port,sequence=0,gesture=-Infinity,sending=false,saveTimer,nextSave,lastPost=-Infinity,loading,running=0;
@@ -26,7 +29,7 @@ const pending=new Map(),queued=[],encoder=new TextEncoder();
 const activates={pointerdown:(event)=>event.pointerType==="mouse",click:()=>true,keydown:(event)=>event.key!=="Escape"};
 for(const[type,counts]of Object.entries(activates))addEventListener(type,(event)=>{if(event.isTrusted&&counts(event))gesture=performance.now()},true);
 const request=(kind,fields={})=>new Promise((resolve,reject)=>{const id=++sequence;pending.set(id,{resolve,reject});const message={id,kind,...fields};if(port)port.postMessage(message);else queued.push(message)});
-const receive=(event)=>{const data=event.data;if(data&&typeof data==="object"&&"state"in data){let detail=null;try{detail=data.state===null?null:JSON.parse(data.state)}catch{return}dispatchEvent(new CustomEvent("remotecoderstate",{detail}));return}const waiter=pending.get(data?.id);if(!waiter)return;pending.delete(data.id);if(data.error)waiter.reject(new Error(data.error));else waiter.resolve(data.value)};
+const receive=(event)=>{const data=event.data;if(data&&typeof data==="object"&&"point"in data){point=data.point===true;pins=Array.isArray(data.pins)?data.pins:[];document.documentElement.style.cursor=point?"crosshair":"";draw();return}if(data&&typeof data==="object"&&"state"in data){let detail=null;try{detail=data.state===null?null:JSON.parse(data.state)}catch{return}dispatchEvent(new CustomEvent("remotecoderstate",{detail}));return}const waiter=pending.get(data?.id);if(!waiter)return;pending.delete(data.id);if(data.error)waiter.reject(new Error(data.error));else waiter.resolve(data.value)};
 addEventListener("message",(event)=>{if(port||event.source!==parent||event.data?.rcVisualBridge!==true||!event.ports[0])return;event.stopImmediatePropagation();port=event.ports[0];port.onmessage=receive;for(const message of queued.splice(0))port.postMessage(message)},true);
 parent.postMessage({rcVisualReady:true},"*");
 const post=()=>{clearTimeout(saveTimer);const save=nextSave;if(!save)return;nextSave=undefined;lastPost=performance.now();request("save",{json:save.json}).then(()=>save.waiters.forEach((waiter)=>waiter.resolve()),(error)=>save.waiters.forEach((waiter)=>waiter.reject(error)))};
@@ -43,10 +46,43 @@ const reported=new Set();
 const reportError=(raw)=>{if(reported.size>=5)return;const bytes=new Uint8Array(500);const{written}=encoder.encodeInto(String(raw).slice(0,500),bytes);const message=new TextDecoder().decode(bytes.subarray(0,written));if(reported.has(message))return;reported.add(message);request("error",{message}).catch(()=>{})};
 addEventListener("error",(event)=>{if(event.message)reportError(event.message)});
 addEventListener("unhandledrejection",(event)=>reportError(event.reason));
+let point=false,pins=[];const layer=document.createElement("div");layer.style.cssText="position:absolute;left:0;top:0;width:0;height:0;z-index:2147483647";
+const draw=()=>{layer.replaceChildren();if(!point||!pins.length){layer.remove();return}if(!layer.isConnected)(document.body??document.documentElement).append(layer);for(const pin of pins){if(!pin||typeof pin.selector!=="string"||!Number.isInteger(pin.n))continue;let target=null;try{target=document.querySelector(pin.selector)}catch{}if(!target||layer.contains(target))continue;const bounds=target.getBoundingClientRect();const marker=document.createElement("button");marker.type="button";marker.dataset.rcPin=pin.selector;marker.textContent=String(pin.n);marker.setAttribute("aria-label","Remove pin "+pin.n);marker.style.cssText="position:absolute;width:24px;height:24px;margin:-12px 0 0 -12px;padding:0;border:2px solid var(--rc-background,#fff);border-radius:12px;background:var(--rc-accent,#0a84ff);color:#fff;font:600 12px/20px system-ui,sans-serif;text-align:center;cursor:pointer;box-shadow:0 1px 4px rgb(0 0 0/.35)";marker.style.left=Math.round(bounds.left+scrollX+Math.min(bounds.width/2,24))+"px";marker.style.top=Math.round(bounds.top+scrollY+Math.min(bounds.height/2,24))+"px";layer.append(marker)}};
+new ResizeObserver(()=>{if(point)draw()}).observe(document.documentElement);
+const selectorFor=(element)=>{const parts=[];for(let node=element;node&&node!==document.documentElement;node=node.parentElement){if(node.id&&document.querySelectorAll("#"+CSS.escape(node.id)).length===1){parts.unshift("#"+CSS.escape(node.id));return parts.join(" > ")}let index=1;for(let sibling=node.previousElementSibling;sibling;sibling=sibling.previousElementSibling)if(sibling.localName===node.localName)index++;parts.unshift(node.localName+":nth-of-type("+index+")")}return ":root > "+parts.join(" > ")};
+const labelFor=(element)=>[...(element.closest("[data-rc-label]")?.getAttribute("data-rc-label")||element.getAttribute("aria-label")||element.textContent||element.localName).replace(/\\s+/g," ").trim()].slice(0,80).join("")||element.localName;
+const capture=(event)=>{if(!point||!event.isTrusted||!(event.target instanceof Element))return;event.preventDefault();event.stopImmediatePropagation();if(event.type!=="click")return;const marker=event.target.closest("[data-rc-pin]");if(marker&&layer.contains(marker)){request("unpin",{selector:marker.dataset.rcPin}).catch(()=>{});return}if(event.target===document.documentElement||event.target===document.body)return;request("pin",{label:labelFor(event.target),selector:selectorFor(event.target)}).catch(()=>{})};
+for(const type of["click","pointerdown","mousedown","pointerup","mouseup","dblclick","auxclick","contextmenu"])addEventListener(type,capture,true);
 })();</script>`;
 
 export function visualDocument(html: string): string {
   return `<!doctype html>${prelude}${bridge}${html}`;
+}
+
+export const exportedVisualHeaders = {
+  ...visualHeaders,
+  "Cache-Control": "no-store",
+  "Content-Disposition": "attachment",
+};
+
+export function exportedVisual(html: string, theme: string | null): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(theme ?? "{}");
+  } catch {
+    parsed = {};
+  }
+  const variables =
+    parsed && typeof parsed === "object"
+      ? Object.entries(parsed).filter(
+          ([name, value]) =>
+            themeName.test(name) && typeof value === "string" && !themeValueForbidden.test(value),
+        )
+      : [];
+  const themeStyle = variables.length
+    ? `<style>:root{${variables.map(([name, value]) => `${name}:${value}`).join(";")}}body{background:var(--rc-background,Canvas)}</style>`
+    : "";
+  return `<!doctype html><meta charset="utf-8">${baseStyle}${themeStyle}${html}`;
 }
 
 export const unavailableVisualHeaders = { ...visualHeaders, "Cache-Control": "no-store" };

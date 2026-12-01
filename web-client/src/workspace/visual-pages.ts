@@ -3,7 +3,7 @@ import { RpcError } from "../gateway";
 import { type Address, addressKey, object, string } from "../protocol/boundary";
 import type { HostState } from "./host-services";
 import { encodeInlinePrompt } from "./inline-pasted-text";
-import { encodeVisualContext } from "./visual-context";
+import { encodeVisualContext, pinContexts, type VisualFacts, type VisualPin } from "./visual-context";
 
 export type VisualIdentity = Readonly<{ address: Address; title: string; digest: string }>;
 export type VisualCommand = Readonly<{ argv: readonly string[]; cwd?: string; timeoutMs: number }>;
@@ -14,6 +14,7 @@ export type VisualPage = Readonly<{
   save(json: string): Promise<void>;
   run(command: VisualCommand): Promise<VisualCommandResult>;
   reportError(message: string): void;
+  fix(): Promise<void>;
   dispose(): void;
 }>;
 export type VisualPageOwner = Readonly<{
@@ -30,6 +31,7 @@ type Entry = {
   readonly address: Address;
   readonly title: string;
   readonly listeners: Map<object, StateDelivery>;
+  readonly errorListeners: Set<(errors: readonly string[]) => void>;
   known?: Known;
   stale: boolean;
   announced: number;
@@ -58,19 +60,54 @@ export class VisualPages {
     const token = {};
     entry.listeners.set(token, deliver);
     return {
-      send: (text) => this.send(visual, entry, text),
+      send: (text) => this.send(visual, entry, text, false),
+      fix: () => this.send(visual, entry, `Fix the error in “${visual.title}”.`, true),
       load: () => this.load(entry),
       save: (json) => this.save(entry, json, token),
       run: (command) => this.run(visual.address, command),
       reportError: (message) => {
-        if (entry.errors.length < maximumErrors && !entry.errors.includes(message))
-          entry.errors.push(message);
+        if (entry.errors.length >= maximumErrors || entry.errors.includes(message)) return;
+        entry.errors = [...entry.errors, message];
+        this.announceErrors(entry);
       },
       dispose: () => {
         entry.listeners.delete(token);
         this.trim();
       },
     };
+  }
+
+  watchErrors(address: Address, title: string, listener: (errors: readonly string[]) => void): () => void {
+    const entry = this.entry(address, title);
+    entry.errorListeners.add(listener);
+    listener(entry.errors);
+    return () => {
+      entry.errorListeners.delete(listener);
+      this.trim();
+    };
+  }
+
+  facts(address: Address, title: string): VisualFacts {
+    const entry = this.entries.get(key(address, title));
+    if (!entry) return { errors: [] };
+    const state = this.current(entry);
+    return {
+      errors: entry.errors,
+      ...(state && state.json !== null ? { state: { revision: state.revision, path: state.path } } : {}),
+    };
+  }
+
+  pinContexts(address: Address, pins: readonly VisualPin[]): string {
+    return pinContexts(pins, (title) => this.facts(address, title));
+  }
+
+  sentPins(address: Address, pins: readonly VisualPin[]) {
+    for (const title of new Set(pins.map((pin) => pin.title))) {
+      const entry = this.entries.get(key(address, title));
+      if (!entry?.errors.length) continue;
+      entry.errors = [];
+      this.announceErrors(entry);
+    }
   }
 
   changed(target: ExecutionTarget, params: Record<string, unknown>) {
@@ -109,6 +146,7 @@ export class VisualPages {
       address,
       title,
       listeners: new Map(),
+      errorListeners: new Set(),
       stale: false,
       announced: 0,
       generation: 0,
@@ -125,7 +163,7 @@ export class VisualPages {
   private trim() {
     for (const [id, entry] of this.entries) {
       if (this.entries.size <= cacheLimit) return;
-      if (!entry.listeners.size && !entry.saving) this.entries.delete(id);
+      if (!entry.listeners.size && !entry.errorListeners.size && !entry.saving) this.entries.delete(id);
     }
   }
 
@@ -234,10 +272,15 @@ export class VisualPages {
     return write;
   }
 
-  private async send(visual: VisualIdentity, entry: Entry, text: string) {
+  private announceErrors(entry: Entry) {
+    for (const listener of entry.errorListeners) listener(entry.errors);
+  }
+
+  private async send(visual: VisualIdentity, entry: Entry, text: string, fixing: boolean) {
     const supported = (await this.owner.supportsState(visual.address.hostId)) === true;
     if (supported) await entry.writes.catch(() => undefined);
     if (!this.owner.acceptsSend(visual.address)) throw new Error(unavailable);
+    if (fixing && !supported) throw new Error(unavailable);
     const state = this.current(entry);
     const errors = entry.errors;
     const context = supported
@@ -245,7 +288,7 @@ export class VisualPages {
           title: visual.title,
           version: visual.digest,
           open: false,
-          sent: true,
+          sent: !fixing,
           pins: [],
           errors,
           ...(state && state.json !== null ? { state: { revision: state.revision, path: state.path } } : {}),
@@ -254,6 +297,7 @@ export class VisualPages {
     const body = encodeInlinePrompt([{ type: "text", text }]);
     await this.owner.send(context ? `${body}\n\n${context}` : body);
     entry.errors = entry.errors.filter((error) => !errors.includes(error));
+    if (errors.length) this.announceErrors(entry);
   }
 
   private async run(address: Address, command: VisualCommand): Promise<VisualCommandResult> {

@@ -101,6 +101,7 @@ export class Harness implements Rpc {
   favoritePaths: string[] = [];
   favoriteRevision = 0;
   claudeQueue = true;
+  visualState = true;
   calls: { method: string; params: Record<string, unknown> }[] = [];
   handler?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown;
   constructor(readonly event: (frame: Frame) => void) {}
@@ -140,7 +141,8 @@ export class Harness implements Rpc {
             : [...this.favoritePaths.filter((entry) => entry !== path), path];
       return { revision: ++this.favoriteRevision, paths: this.favoritePaths };
     }
-    if (method === "host/info") return { homeDirectory: "/home/fixture", claudeQueue: this.claudeQueue };
+    if (method === "host/info")
+      return { homeDirectory: "/home/fixture", claudeQueue: this.claudeQueue, visualState: this.visualState };
     if (method === "conversation/projects/resolve")
       return {
         projects: (params.directories as string[]).map((cwd) => ({
