@@ -29,7 +29,8 @@ test("raw HTML and unsafe links cannot execute in transcript markup", () => {
   );
   expect(html).not.toContain("<img src=x");
   expect(html).not.toContain('href="javascript:');
-  expect(html).toContain("&lt;script&gt;");
+  expect(html).not.toContain("<script");
+  expect(html).toContain('&lt;<span class="hljs-name">script</span>&gt;');
   expect(html).toContain('rel="noopener noreferrer"');
 });
 test("streaming settles old blocks without changing their markup", () => {
@@ -69,4 +70,27 @@ test("local file URLs retain host paths, escaped filenames, line targets and ima
   expect(html).toContain('data-host-image="/tmp/screen shot.png"');
   expect(html).not.toContain('data-host-path="/tmp/private.txt"');
   expect(html).not.toContain('src="file:');
+});
+
+test("common languages and their fence aliases are highlighted", () => {
+  const code = 'fn main() { let x = "a"; }';
+  const markup = '<div class="a">x</div>';
+  for (const [fence, sample] of Object.entries({
+    rust: code,
+    rs: code,
+    csharp: code,
+    cs: code,
+    go: code,
+    golang: code,
+    sql: "SELECT 'a' FROM t;",
+    html: markup,
+    xml: markup,
+    css: ".a { color: red; }",
+    yaml: "key: 'a'",
+    yml: "key: 'a'",
+    kotlin: code,
+    java: code,
+  }))
+    expect(renderMarkdown(`\`\`\`${fence}\n${sample}\n\`\`\``), fence).toContain("hljs-");
+  expect(renderMarkdown("```cobol\nDISPLAY 'x'.\n```")).not.toContain("hljs-");
 });
