@@ -1,6 +1,6 @@
 import type { UsageRow } from "../../workspace/account-usage-store";
 
-const kindOrder: Record<UsageRow["kind"], number> = { fiveHour: 0, weekly: 1, fable: 2, other: 3 };
+const kindOrder: Record<UsageRow["kind"], number> = { fiveHour: 0, weekly: 1, other: 2 };
 const resetFormat = new Intl.DateTimeFormat(undefined, {
   hour: "2-digit",
   minute: "2-digit",

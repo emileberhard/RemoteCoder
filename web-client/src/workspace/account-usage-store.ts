@@ -13,7 +13,8 @@ import { failure, type Load } from "./load-state";
 export type UsageRow = Readonly<{
   id: string;
   title: string;
-  kind: "fiveHour" | "weekly" | "fable" | "other";
+  kind: "fiveHour" | "weekly" | "other";
+  model?: string;
   remainingPercent: number;
   stale: boolean;
   resetsAt?: number;
@@ -50,6 +51,7 @@ export type AccountUsageSnapshot = Readonly<{
     Readonly<{
       automatic?: string;
       preference?: string | null;
+      models?: readonly ClaudeModelAutomaticChoice[];
       selecting: boolean;
       canSelect: boolean;
     }>;
@@ -75,10 +77,16 @@ export type ClaudeUsageSample = Sample & {
   models?: string[];
   cyberVerified: boolean;
 };
+export type ClaudeModelAutomaticChoice = Readonly<{
+  model: string;
+  automatic?: string;
+  availableAt?: number;
+}>;
 export type ClaudeUsageDirectory = {
   accounts: ClaudeUsageSample[];
   automatic: string;
   preference: string | null;
+  models?: ClaudeModelAutomaticChoice[];
 };
 type HostRead = {
   host: HostState;
@@ -190,24 +198,59 @@ export function parseClaudeUsageDirectory(value: unknown): ClaudeUsageDirectory 
   const preference = directory.preference == null ? null : identifier(directory.preference);
   if (!seen.has(automatic) || (preference !== null && !seen.has(preference)))
     throw new Error("Claude routing refers to an unavailable account");
-  return { accounts, automatic, preference };
+  const models = directory.models == null ? undefined : modelAutomaticChoices(directory.models, seen);
+  return { accounts, automatic, preference, models };
 }
-export function usageRows(sample: Sample, provider: Provider, stale: boolean, now: number): UsageRow[] {
+function modelAutomaticChoices(value: unknown, accounts: ReadonlySet<string>): ClaudeModelAutomaticChoice[] {
+  const seen = new Set<string>();
+  return array(value, 32).map((value) => {
+    const choice = object(value);
+    const model = string(choice.model);
+    const automatic = choice.automatic == null ? undefined : identifier(choice.automatic);
+    const availableAt = optionalNumber(choice.availableAt);
+    if (
+      !model ||
+      seen.has(model) ||
+      (automatic !== undefined && (!accounts.has(automatic) || availableAt !== undefined))
+    )
+      throw new Error("Invalid Claude model routing");
+    seen.add(model);
+    return { model, automatic, availableAt };
+  });
+}
+export function claudeFamilyTitle(model: string): string {
+  return model.charAt(0).toUpperCase() + model.slice(1);
+}
+export function claudeAutomaticMarks(
+  usage: Pick<AccountUsageSnapshot["claude"], "automatic" | "models">,
+  accountId: string,
+): string[] {
+  const choices = usage.models ?? [];
+  if (!choices.some((choice) => choice.automatic !== usage.automatic))
+    return accountId === usage.automatic ? ["Automatic"] : [];
+  return [
+    ...(accountId === usage.automatic ? ["Others"] : []),
+    ...choices
+      .filter((choice) => choice.automatic === accountId)
+      .map((choice) => choice.model)
+      .sort()
+      .map(claudeFamilyTitle),
+  ];
+}
+export function usageRows(
+  sample: Sample,
+  isStale: (window: UsageWindow) => boolean,
+  now: number,
+): UsageRow[] {
   return sample.windows.map((window) => {
     const kind: UsageRow["kind"] =
-      provider === "claude"
-        ? window.durationMinutes === 300
+      window.model !== undefined
+        ? "other"
+        : window.durationMinutes === 300
           ? "fiveHour"
-          : "weekly"
-        : window.model?.toLowerCase().includes("fable")
-          ? "fable"
-          : window.model !== undefined
-            ? "other"
-            : window.durationMinutes === 300
-              ? "fiveHour"
-              : window.durationMinutes === 10080
-                ? "weekly"
-                : "other";
+          : window.durationMinutes === 10080
+            ? "weekly"
+            : "other";
     let runOutWarning: UsageRow["runOutWarning"];
     if (
       kind === "fiveHour" &&
@@ -227,17 +270,11 @@ export function usageRows(sample: Sample, provider: Provider, stale: boolean, no
     }
     return {
       id: window.id,
-      title:
-        kind === "fiveHour"
-          ? "5-hour"
-          : kind === "weekly"
-            ? "Weekly"
-            : kind === "fable"
-              ? "Fable weekly"
-              : window.label,
+      title: kind === "fiveHour" ? "5-hour" : kind === "weekly" ? "Weekly" : window.label,
       kind,
+      model: window.model,
       remainingPercent: Math.round(100 - window.usedPercent),
-      stale,
+      stale: isStale(window),
       resetsAt: window.resetsAt,
       runOutWarning,
     };
@@ -393,7 +430,7 @@ export class AccountUsageStore {
         title: sample.choice.identity?.email ?? sample.choice.label,
         plan: sample.plan,
         targets: group.members.map((member) => member.choice.target),
-        rows: usageRows(sample, "codex", stale, now),
+        rows: usageRows(sample, () => stale, now),
         notice:
           sample.choice.state !== "ready"
             ? stateTitles[sample.choice.state]
@@ -417,11 +454,12 @@ export class AccountUsageStore {
       .filter((state) => state.error)
       .map((state) => `${state.host.host.name}: ${state.error}`);
     const claudeAccounts = (this.claude?.accounts ?? []).map((sample): UsageAccount => {
-      const stale =
+      const isStale = (observedAt: number | undefined) =>
         Boolean(this.claudeError) ||
         sample.credential !== "ready" ||
-        sample.observedAt === undefined ||
-        now - sample.observedAt > 900;
+        observedAt === undefined ||
+        now - observedAt > 900;
+      const stale = isStale(sample.observedAt);
       return {
         id: sample.id,
         title: sample.label,
@@ -430,7 +468,7 @@ export class AccountUsageStore {
         credential: sample.credential,
         observedAt: sample.observedAt,
         targets: [],
-        rows: usageRows(sample, "claude", stale, now),
+        rows: usageRows(sample, (window) => isStale(window.observedAt ?? sample.observedAt), now),
         availability: sample.availability,
         availableAt: sample.availableAt,
         cyberVerified: sample.cyberVerified,
@@ -470,6 +508,7 @@ export class AccountUsageStore {
         ),
         automatic: this.claude?.automatic,
         preference: this.claude?.preference,
+        models: this.claude?.models,
         selecting: Boolean(this.claudeOperation?.selecting),
         canSelect: Boolean(this.claudeHost && !this.claudeOperation?.selecting),
       },

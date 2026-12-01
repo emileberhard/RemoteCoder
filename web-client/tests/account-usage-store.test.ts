@@ -1,6 +1,7 @@
 import { expect, jest, test } from "bun:test";
 import {
   AccountUsageStore,
+  claudeAutomaticMarks,
   parseClaudeUsageDirectory,
   parseCodexUsageDirectory,
 } from "../src/workspace/account-usage-store";
@@ -86,7 +87,8 @@ test("native weekly and projected five-hour rings keep model limits separate", a
   await store.refresh("codex");
   const usage = store.snapshot(now, { hostId: "mini" }).codex;
   expect(usage.weekly?.remainingPercent).toBe(80);
-  expect(usage.account?.rows.find((row) => row.kind === "fable")?.remainingPercent).toBe(1);
+  const fable = usage.account?.rows.find((row) => row.model === "Fable");
+  expect([fable?.kind, fable?.title, fable?.remainingPercent]).toEqual(["other", "Limit", 1]);
   expect(usage.innerRing?.remainingPercent).toBe(30);
   expect(usage.innerRing?.runOutWarning?.leadSeconds).toBeCloseTo(7714.285714);
   expect(usage.innerRing?.runOutWarning?.severity).toBe(1);
@@ -193,6 +195,63 @@ test("Claude inventories are shared and staleness follows the native 900-second 
   expect(store.snapshot(now + 901, { hostId: "mini" }).claude.weekly?.stale).toBe(true);
   store.dispose();
   services.dispose();
+});
+
+test("Claude model limits keep their own rows and only the overall 7-day window drives Week", async () => {
+  const services = hosts();
+  const windows = [
+    window(10080, 90, { id: "fable-weekly", label: "Fable weekly", model: "fable", observedAt: now - 1000 }),
+    window(1440, 10, { id: "daily", label: "Daily" }),
+    window(10080, 50, { id: "weekly", label: "Seven days" }),
+    window(300, 20, { id: "five-hour", label: "Five hours" }),
+  ];
+  const store = new AccountUsageStore(
+    () => services.snapshot,
+    () => {},
+    async () => router({ accounts: router().accounts.map((account) => ({ ...account, windows })) }),
+  );
+  await store.refresh("claude", false);
+  const usage = store.snapshot(now, { hostId: "mini" }).claude;
+  expect(usage.weekly?.remainingPercent).toBe(50);
+  expect(usage.fiveHour?.remainingPercent).toBe(80);
+  expect(usage.account?.rows.map((row) => [row.title, row.kind, row.model, row.stale] as const)).toEqual([
+    ["Fable weekly", "other", "fable", true],
+    ["Daily", "other", undefined, false],
+    ["Weekly", "weekly", undefined, false],
+    ["5-hour", "fiveHour", undefined, false],
+  ]);
+  store.dispose();
+  services.dispose();
+});
+
+test("Claude per-model automatic routing marks native accounts and rejects inconsistent choices", () => {
+  const parsed = parseClaudeUsageDirectory(
+    router({
+      models: [
+        { model: "sonnet", automatic: "first", availableAt: null },
+        { model: "fable", automatic: "second", availableAt: null },
+        { model: "opus", automatic: null, availableAt: now + 60 },
+      ],
+    }),
+  );
+  expect(claudeAutomaticMarks(parsed, "first")).toEqual(["Others", "Sonnet"]);
+  expect(claudeAutomaticMarks(parsed, "second")).toEqual(["Fable"]);
+  const uniform = parseClaudeUsageDirectory(
+    router({ models: [{ model: "fable", automatic: "first", availableAt: null }] }),
+  );
+  expect(claudeAutomaticMarks(uniform, "first")).toEqual(["Automatic"]);
+  expect(claudeAutomaticMarks(uniform, "second")).toEqual([]);
+  expect(parseClaudeUsageDirectory(router()).models).toBeUndefined();
+  for (const models of [
+    [{ model: "fable", automatic: "retired", availableAt: null }],
+    [{ model: "fable", automatic: "first", availableAt: now }],
+    [
+      { model: "fable", automatic: "first", availableAt: null },
+      { model: "fable", automatic: "second", availableAt: null },
+    ],
+    [{ model: "", automatic: null, availableAt: null }],
+  ])
+    expect(() => parseClaudeUsageDirectory(router({ models }))).toThrow("model routing");
 });
 
 test("uncertain Claude preference writes read back without resubmitting through another host", async () => {

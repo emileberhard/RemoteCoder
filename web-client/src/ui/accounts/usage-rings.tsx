@@ -7,6 +7,7 @@ import { useAnchoredPopover } from "../design-system/anchored-popover";
 import { Menu, MenuChoice, MenuItem } from "../design-system/menu";
 import { ProviderMark } from "../design-system/provider-mark";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
+import { ClaudeAutomaticUsage } from "./claude-automatic-usage";
 import { remainingColor, UsageDetailsContent } from "./usage-details";
 
 type Hsb = readonly [hue: number, saturation: number, brightness: number];
@@ -79,11 +80,13 @@ function UsageDetails({
   provider,
   usage,
   header,
+  content,
   showAccounts,
 }: {
   provider: Provider;
   usage: ProviderUsage;
   header?: ReactNode;
+  content?: ReactNode;
   showAccounts(): void;
 }) {
   const account = usage.account;
@@ -101,7 +104,9 @@ function UsageDetails({
         </button>
       )}
       {usage.error && <p className="error">{usage.error}</p>}
-      <UsageDetailsContent rows={account?.rows ?? []} notice={account?.notice} loading={usage.loading} />
+      {content ?? (
+        <UsageDetailsContent rows={account?.rows ?? []} notice={account?.notice} loading={usage.loading} />
+      )}
     </div>
   );
 }
@@ -224,6 +229,11 @@ function ClaudeUsageDetails({
             All Accounts
           </MenuItem>
         </Menu>
+      }
+      content={
+        usage.accounts.length > 1 && usage.preference == null && usage.models !== undefined ? (
+          <ClaudeAutomaticUsage usage={usage} />
+        ) : undefined
       }
       showAccounts={showAccounts}
     />

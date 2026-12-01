@@ -78,13 +78,14 @@ export function geminiUsage(hosts: readonly HostState[], now: number): ProviderU
       window.observedAt === undefined ? [] : [window.observedAt],
     );
     const observedAt = observed.length ? Math.max(...observed) : undefined;
+    const stale = status.quota.error !== null;
     return [
       {
         id: host.host.id,
         title: host.host.name,
         plan: status.plan ?? undefined,
         targets: [host.target],
-        rows: usageRows({ windows, observedAt }, "antigravity", status.quota.error !== null, now),
+        rows: usageRows({ windows, observedAt }, () => stale, now),
         observedAt,
         notice: notice(status),
       },
