@@ -40,6 +40,7 @@ import {
 } from "./account-usage-store";
 import { geminiUsage } from "./antigravity-status";
 import { hostCoverage } from "./cluster-coverage";
+import { type ClusterHost, ClusterModel, type ClusterSnapshot } from "./cluster-model";
 import {
   blank,
   ComposerDraftStore,
@@ -100,6 +101,7 @@ export type Snapshot = {
   search: ConversationSearchSnapshot;
   reveal?: TranscriptReveal;
   resetRedemptions: ReadonlyMap<string, ResetRedemption>;
+  cluster: ClusterSnapshot;
 };
 export type TranscriptReveal = Readonly<{ address: Address; rowId: string; id: number }>;
 const searchRevealPageLimit = 20;
@@ -150,6 +152,7 @@ export class Workspace {
   private readonly accountUsageStore: AccountUsageStore;
   private namedUsage?: { usage: AccountUsageSnapshot; key: string; value: AccountUsageSnapshot };
   private readonly resets: ResetRedemptions;
+  private readonly cluster: ClusterModel;
   private readonly lifecycle = new AbortController();
   private readonly directoryOwners = new Map<string, { host: HostState; directories: HostDirectories }>();
   private picker?: DirectoryPickerModel;
@@ -160,6 +163,7 @@ export class Workspace {
     accountReader?: (hostId: string) => Promise<unknown>,
   ) {
     this.storage = storage;
+    this.cluster = new ClusterModel(storage, () => this.publish());
     this.hosts = new HostServices(rpcFactory, accountReader, {
       event: (target, frame) => this.event(target, frame),
       disconnected: (host) => {
@@ -318,6 +322,7 @@ export class Workspace {
       alert: this.alerts.current,
       search: this.search.snapshot,
       resetRedemptions: this.resets.snapshot,
+      cluster: this.cluster.snapshot,
     };
   }
   subscribe = (listener: () => void) => {
@@ -430,6 +435,41 @@ export class Workspace {
         ? this.draft.cwd
         : host.host.cwd,
     );
+  }
+  private clusterHosts(): ClusterHost[] {
+    return this.hosts.snapshot
+      .filter((state) => state.status === "connected")
+      .map((state) => ({
+        id: state.host.id,
+        name: state.host.name,
+        call: (method, params) =>
+          state.rpc.call(method, params, { signal: state.controller.signal, timeout: 10000 }),
+      }));
+  }
+  get clusterAnchor() {
+    const id = this.state.selectedHostId;
+    return id ? this.cluster.gatewayId(id) : undefined;
+  }
+  clusterGatewayId(hostId: string) {
+    return this.cluster.gatewayId(hostId);
+  }
+  isClusterMember(gatewayId: string, anchor: string) {
+    return this.cluster.isMember(gatewayId, anchor);
+  }
+  refreshCluster() {
+    return this.cluster.refresh(this.clusterHosts());
+  }
+  joinCluster(gatewayId: string) {
+    const anchor = this.clusterAnchor;
+    if (!anchor) throw new Error("Select a host with a verified gateway identity first");
+    return this.cluster.join(gatewayId, anchor, this.clusterHosts());
+  }
+  removeFromCluster(gatewayId: string) {
+    return this.cluster.remove(gatewayId, this.clusterHosts());
+  }
+  async retryCluster(membership: string) {
+    await this.cluster.retry(membership, this.clusterHosts());
+    await this.refreshCluster();
   }
   async deleteHost(id: string) {
     await api(`/api/hosts?id=${encodeURIComponent(id)}`, { method: "DELETE" });

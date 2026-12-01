@@ -5,6 +5,7 @@ import type { Host } from "../../protocol/boundary";
 import type { HostState } from "../../workspace/host-services";
 import { Menu, MenuItem } from "../design-system/menu";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
+import { ClusterSettings } from "./cluster-settings";
 
 export function HostsSettings() {
   const workspace = useWorkspace();
@@ -87,6 +88,7 @@ export function HostsSettings() {
           )}
         </div>
       </section>
+      <ClusterSettings />
       <section className="settings-section host-setup">
         <h3>Add a host</h3>
         <pre>
