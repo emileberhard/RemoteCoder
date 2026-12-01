@@ -176,7 +176,10 @@ export class HostServices {
       capabilities.antigravity === true && params.antigravity != null
         ? antigravityStatus(params.antigravity)
         : undefined;
-    this.mutable(host).antigravity = status;
+    const context = this.mutable(host);
+    const gained = status?.enabled === true && !context.antigravity?.enabled;
+    context.antigravity = status;
+    if (gained && context.history !== "unread") void this.refresh(host.target);
   }
   applyAntigravityStatus(host: HostState, value: unknown) {
     const status = antigravityStatus(value);

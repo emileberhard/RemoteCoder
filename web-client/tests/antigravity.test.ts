@@ -94,3 +94,35 @@ test("Ultrafast is chosen explicitly and reaches the new thread until Standard c
   expect(workspace.draft).toMatchObject({ fast: false });
   expect(workspace.draft.serviceTier ?? null).toBeNull();
 });
+
+test("Gemini history reaches the drawer when the gateway reports Gemini after the first history read began", async () => {
+  let gateway: Harness | undefined;
+  const workspace = new Workspace((_host, event) => (gateway = new Harness(event)), new MemoryStorage());
+  workspaces.push(workspace);
+  workspace.configureHosts([host("mini")]);
+  if (!gateway) throw new Error("Missing gateway");
+  const harness = gateway;
+  harness.handler = (method, params) => {
+    if (method === "antigravity/thread/list")
+      return { data: [header("antigravity_recent")], nextCursor: null };
+    if (method === "conversation/agents/classify") {
+      const ids = params.threadIds as string[];
+      if (ids.some((id) => id.startsWith("antigravity_")))
+        throw new Error("conversation/agents/classify is not available in Antigravity conversations");
+      return { relations: {}, knownRoots: ids, warnings: [] };
+    }
+  };
+  const reading = workspace.refreshHost("mini");
+  harness.emit("daemon/ready", { capabilities: { antigravity: true }, antigravity: status });
+  await reading;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  workspace.setSettledFolded(false);
+  workspace.openDrawer();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const rows = workspace.conversationDrawer.sections.flatMap((section) =>
+    section.rows.map((row) => row.address.threadId),
+  );
+  expect(rows).toContain("antigravity_recent");
+  expect(rows).toContain("shared");
+  expect(workspace.conversationDrawer.hostStates.flatMap((state) => state.errors)).toEqual([]);
+});

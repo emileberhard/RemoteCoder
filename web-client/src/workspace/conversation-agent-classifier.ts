@@ -1,4 +1,5 @@
 import type { Rpc } from "../gateway";
+import { providerTraits } from "../protocol/agent-provider";
 import { array, identifier, object, string } from "../protocol/boundary";
 import {
   agentRelation,
@@ -31,10 +32,13 @@ export class ConversationAgentClassifier {
   private async run() {
     while (this.requested && !this.signal.aborted) {
       this.requested = false;
-      const pending = this.current().filter(
-        (header) => !isNativeAgent(header) && header.agentClassification.kind === "unresolved",
-      );
       const classifications = new Map<string, ConversationAgentClassification>();
+      const pending = this.current().filter((header) => {
+        if (isNativeAgent(header) || header.agentClassification.kind !== "unresolved") return false;
+        if (providerTraits(header.provider).managesAgents) return true;
+        classifications.set(header.id, { kind: "root" });
+        return false;
+      });
       const warnings = new Set<string>();
       for (let offset = 0; offset < pending.length; offset += 200) {
         const batch = pending.slice(offset, offset + 200);
