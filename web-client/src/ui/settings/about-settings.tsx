@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { webBuild } from "../../gateway";
 import type { HostState } from "../../workspace/host-services";
 import { Menu, MenuItem } from "../design-system/menu";
+import { saveBlob } from "../files/download";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 
 const gatewayText = (state: HostState) =>
@@ -59,14 +60,10 @@ export function AboutSettings() {
         gateway: state.version.status === "ready" ? state.version.value : { status: state.version.status },
       })),
     };
-    const url = URL.createObjectURL(
+    saveBlob(
       new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }),
+      `remotecoder-web-${new Date().toISOString().replaceAll(":", "-")}.json`,
     );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `remotecoder-web-${new Date().toISOString().replaceAll(":", "-")}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
   };
   return (
     <>
