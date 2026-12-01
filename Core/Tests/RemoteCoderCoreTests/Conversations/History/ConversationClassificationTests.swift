@@ -43,23 +43,6 @@ struct ConversationClassificationTests {
         #expect(!AgentProvider.provider(forThreadID: header.id).managesAgents)
     }
 
-    @Test func legacyGeminiRootsAreReclassifiedWhileVerifiedRootsSurviveReload() async throws {
-        let gateway = ClassificationGateway()
-        let gemini = ConversationHeader.historyFixture(id: "antigravity_child")
-        let service = GatewayHistoryService(gateway: gateway)
-        let verifiedRoot = try #require(await service.classifyAgents([gemini]).threads.first)
-        #expect(verifiedRoot.agentClassification == .root)
-        let encoded = try JSONEncoder().encode(verifiedRoot)
-        #expect(try JSONDecoder().decode(ConversationHeader.self, from: encoded).agentClassification == .root)
-        var legacy = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        legacy.removeValue(forKey: "antigravityRootVerified")
-        let restored = try JSONDecoder().decode(ConversationHeader.self, from: JSONSerialization.data(withJSONObject: legacy))
-        #expect(restored.agentClassification == .unresolved)
-        await gateway.setChild(gemini.id)
-        let reclassified = await GatewayHistoryService(gateway: gateway).classifyRetainedAgents([restored])
-        #expect(reclassified.threads.first?.agentParentThreadID == "parent")
-    }
-
     @Test(arguments: [false, true])
     func freshHeadersKeepRetainedNativeAncestryWithoutLauncherClassification(_ onlySpawnEvidence: Bool) async throws {
         var fields: [String: Any] = ["id": "native", "preview": "Native child", "modelProvider": "openai",

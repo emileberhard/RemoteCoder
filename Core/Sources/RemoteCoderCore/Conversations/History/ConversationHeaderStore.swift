@@ -2,7 +2,7 @@ import Foundation
 import OSLog
 
 actor ConversationHeaderStore {
-    private static let formatVersion = 4
+    private static let formatVersion = 5
     private static let pendingHistoryGrace: TimeInterval = 5 * 60
     private static let writeInterval = Duration.seconds(30)
 
