@@ -13,6 +13,13 @@ import {
 } from "./composer-draft-store";
 import type { Conversation } from "./conversation-session";
 import type { HostServices, HostState, ModelChoice } from "./host-services";
+import {
+  agentProviders,
+  providerSwitchNotice,
+  providerWarning,
+  runsOnNotice,
+  workingProviders,
+} from "./provider-health";
 import type { SyncedPreferenceExchange } from "./synced-preference-exchange";
 
 type PickerSettings = Pick<Draft, "model" | "provider" | "effort" | "fast" | "serviceTier">;
@@ -62,37 +69,66 @@ export class ConversationSettingsSelection {
   }
   seedNewDraft() {
     const current = this.current();
-    if (
-      current.selected ||
-      this.drafts.get(current.draftKey)?.model ||
-      current.host?.choices.status !== "ready" ||
-      this.preferences.waitingForInitial(this.hosts.get(current.host.host.id))
-    )
-      return;
-    const defaults = this.newChatDefaults;
-    const { provider, choice, efforts: availableEfforts } = this.newChatDefaultModel();
-    const speed = defaults.speed;
-    this.drafts.update({
-      provider,
-      model: choice?.id ?? "",
-      effort: clampedEffort(reasoningEffort(defaults.reasoning) ?? "high", availableEfforts),
-      fast: speed === "ultrafast" ? choice?.ultrafast === true : choice?.fast === true && speed === "fast",
-      serviceTier:
-        speed === "ultrafast" && choice?.ultrafast
-          ? "ultrafast"
-          : speed === "fast" && choice?.fast
-            ? "fast"
-            : null,
-    });
+    if (current.selected || this.drafts.get(current.draftKey)?.model || !this.canSeed(current.host)) return;
+    this.applyNewChatDefault(current.draftKey);
   }
-  newChatDefaultModel() {
-    const defaults = this.newChatDefaults;
-    const preferred = defaults.model ? canonicalModelID(defaults.model) : undefined;
-    const provider =
-      this.modelVisibilityChoices().find((choice) => choice.id === preferred)?.provider ?? "codex";
-    const visible = this.modelVisibilityChoices().filter(
-      (choice) => choice.visible && choice.provider === provider,
+  providerHealthChanged() {
+    const current = this.current();
+    const draft = this.drafts.get(current.draftKey);
+    if (current.selected || !draft || !this.canSeed(current.host) || !this.resolvedDefaultDraft(current.draftKey))
+      return;
+    const next = this.newChatDefault();
+    if (next.provider !== draft.provider || (next.choice?.id ?? "") !== draft.model)
+      this.applyNewChatDefault(current.draftKey);
+  }
+  providerNotice(choice: ModelChoice | undefined) {
+    const current = this.current();
+    if (current.selected && choice?.modelProvider) return runsOnNotice(choice.modelProvider);
+    const health = current.host?.providerHealth;
+    if (!health || !choice) return undefined;
+    if (current.selected) return providerWarning(health, choice, false);
+    if (this.resolvedDefaultDraft(current.draftKey)) {
+      const preferred = this.newChatDefaults.model ? canonicalModelID(this.newChatDefaults.model) : undefined;
+      const preferredProvider =
+        this.modelVisibilityChoices().find((entry) => entry.id === preferred)?.provider ?? "codex";
+      const notice = providerSwitchNotice(health, preferredProvider, choice.provider);
+      if (notice) return notice;
+    }
+    return providerWarning(health, choice, true);
+  }
+  private resolvedDefaultDraft(draftKey: string) {
+    const draft = this.drafts.get(draftKey);
+    return (
+      draft !== undefined &&
+      this.seeded?.draftKey === draftKey &&
+      this.seeded.provider === draft.provider &&
+      this.seeded.model === draft.model
     );
+  }
+  private seeded?: { draftKey: string; provider: Provider; model: string };
+  private canSeed(host: HostState | undefined) {
+    return host?.choices.status === "ready" && !this.preferences.waitingForInitial(this.hosts.get(host.host.id));
+  }
+  private newChatDefault() {
+    const preferred = this.newChatDefaults.model ? canonicalModelID(this.newChatDefaults.model) : undefined;
+    const catalog = this.modelVisibilityChoices();
+    const preferredChoice = catalog.find((choice) => choice.id === preferred);
+    const working = workingProviders(this.current().host?.providerHealth);
+    if (!preferredChoice?.modelProvider && working.length < agentProviders.length) {
+      const fallback = this.newChatDefaultAmong(catalog, preferred, preferredChoice?.provider, working);
+      if (fallback.choice) return fallback;
+    }
+    return this.newChatDefaultAmong(catalog, preferred, preferredChoice?.provider, agentProviders);
+  }
+  private newChatDefaultAmong(
+    catalog: ReturnType<ConversationSettingsSelection["modelVisibilityChoices"]>,
+    preferred: string | undefined,
+    preferredProvider: Provider | undefined,
+    providers: readonly Provider[],
+  ) {
+    const wanted = preferredProvider ?? "codex";
+    const provider = providers.includes(wanted) ? wanted : (providers[0] ?? wanted);
+    const visible = catalog.filter((choice) => choice.visible && choice.provider === provider);
     const choice =
       visible.find((choice) => choice.id === preferred) ??
       (provider === "codex"
@@ -100,6 +136,37 @@ export class ConversationSettingsSelection {
           visible.find((choice) => choice.upstreamDefault))
         : undefined) ??
       visible[0];
+    return { provider, choice };
+  }
+  private applyNewChatDefault(draftKey: string) {
+    const defaults = this.newChatDefaults;
+    const { provider, choice } = this.newChatDefault();
+    const availableEfforts =
+      choice?.efforts.filter((effort) => this.preferences.visibleEfforts(provider).has(effort)) ?? [];
+    const speed = defaults.speed;
+    const model = choice?.id ?? "";
+    this.drafts.update(
+      {
+        provider,
+        model,
+        effort: clampedEffort(reasoningEffort(defaults.reasoning) ?? "high", availableEfforts),
+        fast: speed === "ultrafast" ? choice?.ultrafast === true : choice?.fast === true && speed === "fast",
+        serviceTier:
+          speed === "ultrafast" && choice?.ultrafast
+            ? "ultrafast"
+            : speed === "fast" && choice?.fast
+              ? "fast"
+              : null,
+      },
+      draftKey,
+    );
+    this.seeded = { draftKey, provider, model };
+  }
+  newChatDefaultModel() {
+    const preferred = this.newChatDefaults.model ? canonicalModelID(this.newChatDefaults.model) : undefined;
+    const catalog = this.modelVisibilityChoices();
+    const preferredProvider = catalog.find((choice) => choice.id === preferred)?.provider;
+    const { provider, choice } = this.newChatDefaultAmong(catalog, preferred, preferredProvider, agentProviders);
     const efforts =
       choice?.efforts.filter((effort) => this.preferences.visibleEfforts(provider).has(effort)) ?? [];
     return { provider, choice, efforts };

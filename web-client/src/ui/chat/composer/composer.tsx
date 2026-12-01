@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowUp,
   AudioLines,
   ChevronDown,
@@ -69,6 +70,7 @@ export function Composer({
     [choices, provider],
   );
   const choice = available.find((choice) => choice.id === draft.model && choice.provider === draft.provider);
+  const providerNotice = workspace.providerNotice(choice);
   const contextUsage = workspace.contextWindowUsage;
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -370,7 +372,7 @@ export function Composer({
                         <optgroup key={group} label={providerNames[group]}>
                           {options.map((choice) => (
                             <option key={choice.id} value={`${choice.provider}:${choice.id}`}>
-                              {choice.name}
+                              {workspace.modelImpaired(choice) ? `⚠︎ ${choice.name}` : choice.name}
                             </option>
                           ))}
                         </optgroup>
@@ -401,6 +403,12 @@ export function Composer({
               </div>
               <SpeedControl choice={choice} />
             </div>
+            {providerNotice && (
+              <p className="provider-notice">
+                <AlertTriangle size={13} aria-hidden="true" />
+                {providerNotice}
+              </p>
+            )}
             <div className="composer-input">
               <IconButton
                 label="Attach files"

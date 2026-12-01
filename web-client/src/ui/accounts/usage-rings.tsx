@@ -1,9 +1,10 @@
-import { ChevronsUpDown, Users } from "lucide-react";
+import { ChevronsUpDown, AlertTriangle, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { providerNames } from "../../protocol/agent-provider";
 import type { Provider } from "../../protocol/boundary";
 import type { AccountUsageSnapshot, ProviderUsage, UsageRow } from "../../workspace/account-usage-store";
 import { type ClaudeChoice, copilotMenuTitle, routeTitle } from "../../workspace/router-routes";
+import { providerReason } from "../../workspace/provider-health";
 import { useAnchoredPopover } from "../design-system/anchored-popover";
 import { Menu, MenuChoice, MenuItem } from "../design-system/menu";
 import { ProviderMark } from "../design-system/provider-mark";
@@ -48,7 +49,7 @@ function Ring({ row, color, radius }: { row?: UsageRow; color: string; radius: n
   );
 }
 
-function UsageRings({ provider, usage }: { provider: Provider; usage: ProviderUsage }) {
+function UsageRings({ provider, usage, broken }: { provider: Provider; usage: ProviderUsage; broken: boolean }) {
   const { weekly, innerRing } = usage;
   const warning = innerRing?.runOutWarning;
   return (
@@ -63,9 +64,14 @@ function UsageRings({ provider, usage }: { provider: Provider; usage: ProviderUs
           />
         )}
       </svg>
-      <span className="usage-ring-mark" style={{ opacity: weekly && !weekly.stale ? 1 : 0.5 }}>
+      <span className="usage-ring-mark" style={{ opacity: broken ? 0.3 : weekly && !weekly.stale ? 1 : 0.5 }}>
         <ProviderMark provider={provider} />
       </span>
+      {broken && (
+        <span className="usage-ring-badge">
+          <AlertTriangle />
+        </span>
+      )}
     </span>
   );
 }
@@ -127,6 +133,7 @@ function UsageRingButton({
   const run = useRun();
   const { id, trigger, surface } = useAnchoredPopover("center");
   const name = providerNames[provider];
+  const brokenReason = providerReason(workspace.selectedHost?.providerHealth?.get(provider));
   const refresh = () =>
     run(() =>
       provider === "antigravity"
@@ -141,7 +148,7 @@ function UsageRingButton({
         className="usage-ring-button"
         title={`Show ${name} usage`}
         aria-label={`${name} usage, ${usage.account?.title ?? "no account selected"}`}
-        aria-description={ringAccessibilityValue(usage)}
+        aria-description={[brokenReason, ringAccessibilityValue(usage)].filter(Boolean).join(". ")}
         popoverTarget={id}
         onClick={refresh}
         onContextMenu={(event) => {
@@ -149,7 +156,7 @@ function UsageRingButton({
           refresh();
         }}
       >
-        <UsageRings provider={provider} usage={usage} />
+        <UsageRings provider={provider} usage={usage} broken={brokenReason !== undefined} />
       </button>
       <div
         ref={surface}
@@ -159,6 +166,7 @@ function UsageRingButton({
         role="dialog"
         aria-label={`${name} usage`}
       >
+        {brokenReason && <p className="provider-health-reason">{brokenReason}</p>}
         {provider === "claude" ? (
           <ClaudeUsageDetails
             usage={workspace.accountUsage.claude}

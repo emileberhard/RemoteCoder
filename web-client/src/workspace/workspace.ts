@@ -43,6 +43,7 @@ import { geminiUsage } from "./antigravity-status";
 import { AttachmentUploads, type UploadFile, uploadThroughBridge } from "./attachment-uploads";
 import { hostCoverage } from "./cluster-coverage";
 import { type ClusterHost, ClusterModel, type ClusterSnapshot } from "./cluster-model";
+import { modelImpaired } from "./provider-health";
 import {
   blank,
   ComposerDraftStore,
@@ -922,6 +923,12 @@ export class Workspace {
   storesVisualState(hostId: string) {
     return this.hostDirectories(hostId).resolveVisualState();
   }
+  providerNotice(choice: ModelChoice | undefined) {
+    return this.settings.providerNotice(choice);
+  }
+  modelImpaired(choice: ModelChoice) {
+    return modelImpaired(this.selectedHost?.providerHealth, choice);
+  }
   get pendingUploads() {
     return this.uploads.pending(this.draftKey);
   }
@@ -1718,6 +1725,13 @@ export class Workspace {
         this.sidebar.changedQuestions(host, params);
       if (notification.method === "daemon/ready") {
         this.hosts.applyReady(host, params);
+        this.settings.providerHealthChanged();
+        this.publish();
+        return;
+      }
+      if (notification.method === "gateway/providerHealth") {
+        this.hosts.applyProviderHealth(host, params);
+        this.settings.providerHealthChanged();
         this.publish();
         return;
       }

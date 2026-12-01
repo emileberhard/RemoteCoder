@@ -5458,3 +5458,33 @@ details.automation-group {
   font-size: 10px;
   color: var(--muted);
 }
+.provider-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0 12px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.provider-notice > svg {
+  flex: none;
+}
+.usage-ring-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  display: flex;
+  width: 12px;
+  height: 12px;
+  color: var(--accent);
+}
+.usage-ring-badge > svg {
+  width: 100%;
+  height: 100%;
+}
+.provider-health-reason {
+  margin: 0 0 10px;
+  color: var(--accent);
+  font-size: 13px;
+}

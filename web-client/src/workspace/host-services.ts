@@ -25,6 +25,7 @@ import { type AntigravityStatus, antigravityStatus, replacesAntigravityStatus } 
 import { ConversationAgentClassifier } from "./conversation-agent-classifier";
 import { type ConversationHeader, conversationHeader, retainHeaderKnowledge } from "./conversation-header";
 import { type GatewayVersion, HostVersions } from "./host-versions";
+import { type ProviderHealth, providerHealth } from "./provider-health";
 import { failure, type Load } from "./load-state";
 export type ModelChoice = {
   id: string;
@@ -64,6 +65,7 @@ type HostContext = {
   catalogError?: string;
   catalogRefreshing: boolean;
   antigravity?: AntigravityStatus;
+  providerHealth?: ProviderHealth;
   version: Load<GatewayVersion>;
   rpc: Rpc;
   connection?: GatewayConnection;
@@ -185,7 +187,11 @@ export class HostServices {
     const context = this.mutable(host);
     const gained = status?.enabled === true && !context.antigravity?.enabled;
     context.antigravity = status;
+    context.providerHealth = providerHealth(params.providers);
     if (gained && context.history !== "unread") void this.refresh(host.target);
+  }
+  applyProviderHealth(host: HostState, params: Record<string, unknown>) {
+    this.mutable(host).providerHealth = providerHealth(params.providers);
   }
   applyAntigravityStatus(host: HostState, value: unknown) {
     const status = antigravityStatus(value);
@@ -323,6 +329,7 @@ export class HostServices {
               state.preferences = { status: "unread" };
             }
             state.antigravity = undefined;
+            state.providerHealth = undefined;
             this.actions.disconnected(state);
           }
           this.actions.publish();
