@@ -7,6 +7,7 @@ import {
 } from "../execution-context";
 import { api } from "../gateway";
 import { array, identifier, object, type Provider, string } from "../protocol/boundary";
+import { type AccountResets, parseResets } from "./account-resets";
 import type { HostState } from "./host-services";
 import { failure, type Load } from "./load-state";
 
@@ -33,6 +34,8 @@ export type UsageAccount = Readonly<{
   credential?: "ready" | "rejected";
   observedAt?: number;
   cyberVerified?: boolean;
+  resets?: AccountResets;
+  redeemable?: boolean;
 }>;
 export type ProviderUsage = Readonly<{
   provider: Provider;
@@ -65,7 +68,7 @@ export type UsageWindow = {
   model?: string;
   observedAt?: number;
 };
-type Sample = { windows: UsageWindow[]; observedAt?: number; plan?: string };
+type Sample = { windows: UsageWindow[]; observedAt?: number; plan?: string; resets?: AccountResets };
 export type CodexUsageSample = Sample & { choice: CodexChoice; stale: boolean };
 export type ClaudeUsageSample = Sample & {
   id: string;
@@ -158,6 +161,7 @@ function accountUsageDirectory(
       observedAt: optionalNumber(account.observedAt),
       stale: flag(account.stale),
       plan: optionalText(account.plan),
+      resets: parseResets(account.resets),
     };
   });
   return { catalog, accounts };
@@ -192,6 +196,7 @@ export function parseClaudeUsageDirectory(value: unknown): ClaudeUsageDirectory 
       windows: usageWindows(account.windows),
       models: account.models == null ? undefined : array(account.models).map((model) => string(model)),
       cyberVerified: flag(account.cyberVerified ?? false),
+      resets: parseResets(account.resets),
     };
   });
   const automatic = identifier(directory.automatic);
@@ -431,6 +436,8 @@ export class AccountUsageStore {
         plan: sample.plan,
         targets: group.members.map((member) => member.choice.target),
         rows: usageRows(sample, () => stale, now),
+        resets: sample.resets,
+        redeemable: sample.choice.isDefault,
         notice:
           sample.choice.state !== "ready"
             ? stateTitles[sample.choice.state]
@@ -472,6 +479,8 @@ export class AccountUsageStore {
         availability: sample.availability,
         availableAt: sample.availableAt,
         cyberVerified: sample.cyberVerified,
+        resets: sample.resets,
+        redeemable: true,
         notice:
           sample.credential === "rejected"
             ? "Credential rejected"

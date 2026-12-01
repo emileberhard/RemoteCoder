@@ -3,6 +3,7 @@ import { useCallback, useEffect } from "react";
 import type { UsageAccount } from "../../workspace/account-usage-store";
 import { IconButton } from "../design-system/icon-button";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
+import { AccountResetOffers, OrphanedAccountResets } from "./account-resets";
 import { remainingColor, UsageDetailsContent } from "./usage-details";
 
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -43,6 +44,7 @@ function CodexAccount({ account }: { account: UsageAccount }) {
         })}
       </div>
       {account.notice && <small className="subtle">{account.notice}</small>}
+      <AccountResetOffers provider="codex" account={account} />
     </div>
   );
 }
@@ -109,6 +111,7 @@ export function AccountsOverview() {
                     .join(" · ")}
                 </small>
                 <UsageDetailsContent rows={account.rows} notice={account.notice} loading={claude.loading} />
+                <AccountResetOffers provider="claude" account={account} />
               </div>
             </div>
           ))}
@@ -125,6 +128,12 @@ export function AccountsOverview() {
           ))}
         </section>
       )}
+      <OrphanedAccountResets
+        accounts={[
+          ...claude.accounts.map((account) => ({ provider: "claude" as const, id: account.id })),
+          ...codex.accounts.map((account) => ({ provider: "codex" as const, id: account.id })),
+        ]}
+      />
       {geminiUsage && (
         <section className="settings-section account-section">
           <h3>Gemini</h3>

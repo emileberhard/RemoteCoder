@@ -1893,6 +1893,52 @@ button.primary:hover:not(:disabled) {
   border-radius: 14px;
   background: var(--row);
 }
+.account-resets {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.account-reset-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-weight: 500;
+}
+.account-reset-count.stale {
+  color: var(--muted);
+}
+.account-reset-attempt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.text-button.destructive {
+  color: var(--danger);
+}
+.account-reset-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  align-self: stretch;
+}
+.account-reset-offer > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.account-reset-offer > button {
+  padding: 4px 14px;
+  border-radius: 999px;
+}
+.account-reset-offer > button:disabled {
+  opacity: 0.45;
+}
 .account-choice {
   display: flex;
   align-items: center;

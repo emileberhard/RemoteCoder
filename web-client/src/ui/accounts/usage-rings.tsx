@@ -7,6 +7,7 @@ import { useAnchoredPopover } from "../design-system/anchored-popover";
 import { Menu, MenuChoice, MenuItem } from "../design-system/menu";
 import { ProviderMark } from "../design-system/provider-mark";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
+import { AccountResetCount } from "./account-resets";
 import { ClaudeAutomaticUsage } from "./claude-automatic-usage";
 import { remainingColor, UsageDetailsContent } from "./usage-details";
 
@@ -107,6 +108,7 @@ function UsageDetails({
       {content ?? (
         <UsageDetailsContent rows={account?.rows ?? []} notice={account?.notice} loading={usage.loading} />
       )}
+      {provider !== "antigravity" && <AccountResetCount resets={account?.resets} />}
     </div>
   );
 }

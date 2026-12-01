@@ -30,7 +30,13 @@ import {
   string,
 } from "../protocol/boundary";
 import type { MarkdownBlocks } from "../rendering";
-import type { AccountUsageSnapshot, AccountUsageStore, ProviderUsage } from "./account-usage-store";
+import { type ResetOffer, type ResetRedemption, ResetRedemptions } from "./account-resets";
+import type {
+  AccountUsageSnapshot,
+  AccountUsageStore,
+  ProviderUsage,
+  UsageAccount,
+} from "./account-usage-store";
 import { geminiUsage } from "./antigravity-status";
 import { hostCoverage } from "./cluster-coverage";
 import {
@@ -91,9 +97,18 @@ export type Snapshot = {
   alert?: ForegroundAlert;
   search: ConversationSearchSnapshot;
   reveal?: TranscriptReveal;
+  resetRedemptions: ReadonlyMap<string, ResetRedemption>;
 };
 export type TranscriptReveal = Readonly<{ address: Address; rowId: string; id: number }>;
 const searchRevealPageLimit = 20;
+async function sendReset(hostId: string, path: string, body: unknown) {
+  const response = await fetch(`/api/hosts/${encodeURIComponent(hostId)}/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return { status: response.status, body: await response.json().catch(() => undefined) };
+}
 
 export class Workspace {
   readonly filePreviews = new HostFilePreviews();
@@ -131,6 +146,7 @@ export class Workspace {
   );
   private readonly drawerPreferences: ConversationDrawerPreferences;
   private readonly accountUsageStore: AccountUsageStore;
+  private readonly resets: ResetRedemptions;
   private readonly lifecycle = new AbortController();
   private readonly directoryOwners = new Map<string, { host: HostState; directories: HostDirectories }>();
   private picker?: DirectoryPickerModel;
@@ -183,6 +199,14 @@ export class Workspace {
       (host, threadId, records) => this.alertQuestions(host, threadId, records),
     );
     this.accountUsageStore = this.hosts.accountUsage;
+    this.resets = new ResetRedemptions(
+      storage,
+      (provider, accountId) => this.resetGateways(provider, accountId),
+      (hostId) => this.hosts.snapshot.some((host) => host.host.id === hostId && host.status === "connected"),
+      sendReset,
+      () => this.publish(),
+      (provider) => void this.accountUsageStore.refresh(provider).catch(() => undefined),
+    );
     this.drafts = new ComposerDraftStore(
       storage,
       () => ({ key: this.draftKey, host: this.selectedHost?.host }),
@@ -290,6 +314,7 @@ export class Workspace {
       favoriteFolders: this.favoriteFolders,
       alert: this.alerts.current,
       search: this.search.snapshot,
+      resetRedemptions: this.resets.snapshot,
     };
   }
   subscribe = (listener: () => void) => {
@@ -903,6 +928,26 @@ export class Workspace {
     if (this.state.reveal?.id !== id) return;
     this.state.reveal = undefined;
     this.publish();
+  }
+  private resetGateways(provider: Provider, accountId: string) {
+    if (provider === "claude") return this.hosts.snapshot.map((host) => host.host.id);
+    const account = this.accountUsageStore
+      .snapshot(Math.floor(Date.now() / 1000), this.state.selectedTarget)
+      .codex.accounts.find((entry) => entry.id === accountId);
+    return (account?.targets ?? []).filter((target) => !target.enrollment).map((target) => target.hostId);
+  }
+  redeemReset(provider: Provider, account: UsageAccount, offer: ResetOffer) {
+    const gateways = this.resetGateways(provider, account.id);
+    const selected = this.state.selectedHostId;
+    const hostId = selected && gateways.includes(selected) ? selected : gateways[0];
+    if (!hostId) throw new Error("No gateway is available. Try again shortly.");
+    return this.resets.use(provider, account.id, account.title, offer, hostId);
+  }
+  retryReset(provider: Provider, accountId: string) {
+    return this.resets.retry(provider, accountId);
+  }
+  forgetReset(provider: Provider, accountId: string) {
+    this.resets.forget(provider, accountId);
   }
   get agentCoverage() {
     return hostCoverage(this.hosts.snapshot);
