@@ -1328,6 +1328,9 @@ entrypoint linked above.
   and lists `antigravity/thread/list` only while `daemon/ready` advertises
   `capabilities.antigravity`. Sends use the standard attachment, pin and visual
   context path. Opened turns replay from gateway history as Claude's do.
+  History classifies Antigravity IDs in separate requests, and a Gemini job
+  with verified ancestry uses the ordinary subagent header and Back action.
+  Antigravity conversations have no roster of their own.
   When the host advertises `steersRunningTurns` in its Antigravity status,
   Composer Send steers the matching active turn through `turn/steer`, including
   when the conversation belongs to a job. The Neon row ignores Codex model and effort visibility; `ModelPickerPreferences`

@@ -335,7 +335,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         questions.changed(change)
     }
 
-    func agents(threadID: String) -> ConversationAgentsModel {
+    func agents(threadID: String) -> ConversationAgentsModel? {
+        guard AgentProvider.provider(forThreadID: threadID).managesAgents else { return nil }
         let agents = agentsModel(threadID: threadID)
         recentConversations.record(agents)
         return agents
@@ -1138,7 +1139,9 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
                 let top = unsettled.prefix(2).map(\.id).filter(self.recentConversations.admitsWarmed)
                 let hot = top.filter { self.turns.turn(forThread: $0) == nil }
                 let candidates = unsettled.filter(self.conversationWarmer.needsWarm)
-                let agentCandidates = top.filter { self.recentConversations.agents(threadID: $0) == nil }
+                let agentCandidates = top.filter {
+                    AgentProvider.provider(forThreadID: $0).managesAgents && self.recentConversations.agents(threadID: $0) == nil
+                }
                 guard !candidates.isEmpty || !agentCandidates.isEmpty else { continue }
                 let ranks = unsettled.prefix(5).enumerated().map { "\($0.offset + 1):\($0.element.id)" }.joined(separator: ",")
                 self.logger.notice("warm selection ranked=\(unsettled.count) candidates=\(candidates.count) ranks=\(ranks)")
@@ -1966,7 +1969,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     /// returned exact thread.
     func conversationHeader(threadID: String) async throws -> ConversationHeader {
         if let known = await conversationList.knownThread(id: threadID) { return known }
-        return try await ConversationHeader.prepare(gateway.readThread(threadID: threadID, includeTurns: false).thread)
+        return try await historyService.readHeader(threadID: threadID)
     }
 
     // MARK: - Disconnect Recovery

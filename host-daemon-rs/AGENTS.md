@@ -2093,8 +2093,11 @@ carries a pinned `agy`; other hosts leave the variable unset.
   `thread/resume`, `thread/read`, `thread/items/list`, `thread/turns/list`,
   `conversation/settings/update`, `thread/name/set`, `turn/start` and
   `turn/interrupt` route here only for an `antigravity_<uuid>` thread id; `antigravity/status`,
-  `antigravity/quota/refresh` and `antigravity/thread/list` take no thread. Any other method that names an
-  Antigravity thread in a `*ThreadId(s)` parameter is refused. Visual state
+  `antigravity/quota/refresh` and `antigravity/thread/list` take no thread.
+  `conversation/agents/classify` accepts Antigravity IDs in `threadIds`
+  and routes to the shared agent classifier under the same opt-in gate. Other
+  methods that name an Antigravity thread in a `*ThreadId(s)` parameter are
+  refused unless explicitly allowed. Visual state
   reads and writes use the gateway's shared visual state owner with the same
   opt-in gate. Codex and Claude never receive an Antigravity thread id. `daemon/replayNotifications` stays neutral.
 - **Model identity.** Clients see the model as `antigravity/gemini-4-neon`,

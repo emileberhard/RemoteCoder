@@ -53,7 +53,10 @@ reads at most 256 jobs per root, deduplicates agents and reports omitted pages.
 Exact canonical origins are checked before provider ancestry; historical
 uncertainty about an exact thread cannot silently become root. Classification
 reads the in-process job owner and provider headers, never an external launcher
-or a second cache of launcher projections. The whole list shares a two-second
+or a second cache of launcher projections. An opted-in client can classify
+Antigravity threads. A delegated Gemini job reports its recorded parent and
+stable `job:<id>`, while a standalone thread verified by the provider reports
+as a known root. The whole list shares a two-second
 deadline; already collected native headers survive optional execution-enrichment
 failure, with unfinished state reported as unknown. A missing agent in an
 incomplete list returns retryable `agentDiscoveryIncomplete`, not proof that it
@@ -119,7 +122,9 @@ invalidation. Each refresh also discovers at most 200 retained unresolved rows
 with a rotating scan. Definitive ancestry skips further RPCs; unchanged unknown
 rows retry at doubling intervals from 30 seconds to ten minutes. A changed
 unresolved header retries immediately. Metadata failures retain known
-relationships and leave unclassified rows visible. An in-flight
+relationships and leave unclassified rows visible. Clients batch Antigravity
+IDs separately so a gateway that refuses that read preserves classification
+for Codex and Claude. An in-flight
 refresh cannot overwrite a local create/remove/completion.
 
 Titles use the provider name, then preview text; gateways below marks schema 5
@@ -128,8 +133,9 @@ Native v2 `subAgentActivity` records and single-receiver collaboration calls
 preserve the child identity in the parent's timeline, and tapping one opens the
 child's conversation. The roster lists the conversation's direct agents, newest
 first, under Active (working, waiting or unknown) and Done (completed,
-interrupted or failed), each with its status and model. Each agent's own agents
-appear in its own conversation's roster. A row's context menu moves the agent or stops it.
+interrupted or failed), each with its status and model. A Gemini child opens
+from its parent's roster and has no roster of its own. A row's context menu
+moves the agent or stops it.
 
 `daemon/activeTurns` retains detailed execution inventory and adds `agentOwners`
 for same-account root activity grouping. Each completed ownership observation

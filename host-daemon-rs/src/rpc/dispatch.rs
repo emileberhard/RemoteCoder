@@ -932,6 +932,7 @@ pub(crate) enum AntigravityMethod {
     Rename,
     VisualStateRead,
     VisualStateWrite,
+    ClassifyAgents,
 }
 
 const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
@@ -1010,6 +1011,11 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
         AntigravityMethod::VisualStateWrite,
         RequestLifetime::Command,
     ),
+    (
+        "conversation/agents/classify",
+        AntigravityMethod::ClassifyAgents,
+        RequestLifetime::Query,
+    ),
 ];
 
 const ANTIGRAVITY_NEUTRAL_METHODS: &[&str] = &["daemon/replayNotifications"];
@@ -1026,16 +1032,22 @@ fn antigravity_route(
     };
     let thread = field("threadId").filter(|thread| is_antigravity_thread_id(thread));
     let requested = field("provider") == Some("antigravity");
+    let entry = ANTIGRAVITY_METHODS
+        .iter()
+        .find(|(name, _, _)| *name == method);
+    let classifies_agents = matches!(entry, Some((_, AntigravityMethod::ClassifyAgents, _)));
     let elsewhere = params.is_some_and(|params| {
         params.iter().any(|(key, value)| {
             key != "threadId"
+                && !(classifies_agents && key == "threadIds")
                 && (key.ends_with("hreadId") || key.ends_with("hreadIds"))
                 && mentions_antigravity(value)
         })
     });
-    let entry = ANTIGRAVITY_METHODS
-        .iter()
-        .find(|(name, _, _)| *name == method);
+    let classify_antigravity = classifies_agents
+        && params
+            .and_then(|params| params.get("threadIds"))
+            .is_some_and(mentions_antigravity);
     let unscoped = |target: &AntigravityMethod| {
         matches!(
             target,
@@ -1048,6 +1060,7 @@ fn antigravity_route(
         && thread.is_none()
         && !requested
         && !elsewhere
+        && !classify_antigravity
     {
         return None;
     }
@@ -1058,6 +1071,9 @@ fn antigravity_route(
     let addressed = match entry {
         Some((_, target, _)) if unscoped(target) => !elsewhere && thread.is_none(),
         Some((_, AntigravityMethod::ThreadStart, _)) => requested && thread.is_none() && !elsewhere,
+        Some((_, AntigravityMethod::ClassifyAgents, _)) => {
+            classify_antigravity && thread.is_none() && !requested && !elsewhere
+        }
         Some(_) => thread.is_some() && !requested && !elsewhere,
         None => false,
     };
@@ -1355,6 +1371,25 @@ mod tests {
         assert!(target("daemon/replayNotifications", json!({"threadId": thread})).is_none());
         assert!(target("turn/start", json!({"threadId": "019a"})).is_none());
         assert!(target("thread/start", json!({"provider": "claude"})).is_none());
+    }
+
+    #[test]
+    fn antigravity_thread_ids_are_admitted_only_for_agent_classification() {
+        let params = json!({"threadIds": ["antigravity_0b7d4a4e-7c52-4c35-9d55-0e4f7f3a9f10"]});
+        let dispatch = |method| {
+            DispatchPlan::parse(&json!({"id": 1, "method": method, "params": params}).to_string())
+        };
+        assert!(matches!(
+            request(dispatch("conversation/agents/classify")).owned,
+            Some(OwnedRequest {
+                target: OwnedTarget::Antigravity(AntigravityMethod::ClassifyAgents),
+                lifetime: RequestLifetime::Query,
+            })
+        ));
+        assert_eq!(
+            refusal(dispatch("conversation/agents/list")).1.code,
+            RpcCode::InvalidRequest
+        );
     }
 
     #[test]

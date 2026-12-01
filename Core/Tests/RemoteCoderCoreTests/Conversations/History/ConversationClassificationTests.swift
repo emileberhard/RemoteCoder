@@ -5,6 +5,45 @@ import Testing
 
 struct ConversationClassificationTests {
     @Test(arguments: [false, true])
+    func geminiClassificationPreservesOtherProvidersDuringRollout(_ legacyGateway: Bool) async {
+        let gateway = ClassificationGateway()
+        let gemini = ConversationHeader.historyFixture(id: "antigravity_child")
+        let codex = ConversationHeader.historyFixture(id: "codex-root")
+        let claude = ConversationHeader.historyFixture(id: "claude_child")
+        await gateway.setChild(claude.id)
+        await gateway.setChild(gemini.id)
+        if legacyGateway { await gateway.refuseAntigravityClassification() }
+        let service = GatewayHistoryService(gateway: gateway)
+        let classified = await service.classifyRetainedAgents([gemini, codex, claude])
+        #expect(await gateway.classified == [[codex.id, claude.id], [gemini.id]])
+        #expect(classified.threads.count == 3)
+        #expect(classified.threads.first { $0.id == codex.id }?.agentClassification == .root)
+        #expect(classified.threads.first { $0.id == claude.id }?.isDelegatedAgent == true)
+        let classifiedGemini = classified.threads.first { $0.id == gemini.id }
+        if legacyGateway {
+            #expect(classifiedGemini?.agentClassification == .unresolved)
+            #expect(classifiedGemini?.isDelegatedAgent == false)
+            #expect(classified.warnings == ["Agent relationships unavailable; unclassified conversations remain visible."])
+        } else {
+            #expect(classifiedGemini?.isDelegatedAgent == true)
+            #expect(classifiedGemini?.agentParentThreadID == "parent")
+            #expect(classified.warnings.isEmpty)
+        }
+    }
+
+    @Test func aColdOpenOfAGeminiJobResolvesItsParentWithoutReadingARoster() async throws {
+        let gateway = ClassificationGateway()
+        let threadID = "antigravity_child"
+        await gateway.setChild(threadID)
+        let header = try await GatewayHistoryService(gateway: gateway).readHeader(threadID: threadID)
+        let hostID = UUID()
+        #expect(header.isDelegatedAgent)
+        #expect(header.agentParentAddress(localHostID: hostID) == ConversationAddress(hostID: hostID, threadID: "parent"))
+        #expect(header.acceptsDirectInput)
+        #expect(!AgentProvider.provider(forThreadID: header.id).managesAgents)
+    }
+
+    @Test(arguments: [false, true])
     func freshHeadersKeepRetainedNativeAncestryWithoutLauncherClassification(_ onlySpawnEvidence: Bool) async throws {
         var fields: [String: Any] = ["id": "native", "preview": "Native child", "modelProvider": "openai",
             "createdAt": 1, "updatedAt": 2, "cwd": "/repo", "cliVersion": "test", "source": "cli"]
@@ -258,6 +297,7 @@ private actor ClassificationGateway: CodexHistoryGateway {
     private var children: Set<String> = []
     private var unknown: Set<String> = []
     private var rootCoverage = true
+    private var refusesAntigravity = false
     private var holdsNextClassification = false
     private var heldClassification: (Data, CheckedContinuation<Data, Never>)?
     private var arrival: CheckedContinuation<Void, Never>?
@@ -268,6 +308,7 @@ private actor ClassificationGateway: CodexHistoryGateway {
     func setChild(_ id: String) { children.insert(id); unknown.remove(id) }
     func setUnknown(_ id: String) { unknown.insert(id); children.remove(id) }
     func omitRootCoverage() { rootCoverage = false }
+    func refuseAntigravityClassification() { refusesAntigravity = true }
     func holdNextClassification() { holdsNextClassification = true }
     func waitForHeldClassification() async {
         if heldClassification == nil { await withCheckedContinuation { arrival = $0 } }
@@ -297,6 +338,9 @@ private actor ClassificationGateway: CodexHistoryGateway {
         guard method == "conversation/agents/classify" else { throw GatewayClient.ClientError.invalidMessage }
         let ids = params.objectValue?["threadIds"]?.arrayValue?.compactMap(\.stringValue) ?? []
         classified.append(ids)
+        if refusesAntigravity, ids.contains(where: { $0.hasPrefix("antigravity_") }) {
+            throw GatewayClient.ClientError.invalidMessage
+        }
         let relations = Dictionary(uniqueKeysWithValues: ids.filter { children.contains($0) }.map {
             ($0, ["parentThreadId": "parent", "agentId": "launcher:\($0)"])
         })
