@@ -147,6 +147,7 @@ test("Claude history uses its scoped content route, reads its gateway queue and 
   expect(workspace.selectedConversation?.questions.status).toBe("failed");
   expect(harness.calls.map((call) => call.method)).toEqual([
     "conversation/subscriptions/set",
+    "thread/turns/list",
     "thread/items/list",
     "daemon/activeTurns",
     "claude/thread/liveCheckpoint",

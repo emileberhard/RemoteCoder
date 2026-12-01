@@ -4863,6 +4863,7 @@ details.automation-group {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
 .find-bar {
   position: absolute;
   top: 8px;
