@@ -288,6 +288,12 @@ async fn antigravity_rpc(
 ) -> RpcResult {
     let field = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
     match method {
+        AntigravityMethod::ClassifyAgents => {
+            gateway
+                .agent_service()
+                .agents_rpc("conversation/agents/classify", params.clone())
+                .await
+        }
         AntigravityMethod::VisualStateRead => {
             gateway
                 .visual_state_rpc("visual/state/read", params.clone())

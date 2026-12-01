@@ -495,7 +495,7 @@ fn seed_origin(
     conversation: crate::agents::jobs::model::ConversationIdentity,
     origin: crate::agents::jobs::model::Origin,
     index: usize,
-) {
+) -> crate::agents::jobs::model::JobId {
     use crate::agents::jobs::model::*;
     use crate::storage::private_state;
     let job_id = JobId::for_mutation(conversation.provider, &format!("fixture-{index}")).unwrap();
@@ -566,6 +566,7 @@ fn seed_origin(
         &serde_json::to_vec(&agent).unwrap(),
     )
     .unwrap();
+    job_id
 }
 
 #[tokio::test]
@@ -1518,7 +1519,7 @@ async fn claude_ancestry_needs_a_transcript_and_rejects_recorded_job_sessions() 
 }
 
 #[tokio::test]
-async fn an_antigravity_child_lists_without_codex_subtree_reads() {
+async fn an_antigravity_child_lists_and_classifies_without_codex_subtree_reads() {
     use crate::agents::jobs::model::*;
     let directory = tempfile::tempdir().unwrap();
     let gateway = crate::test_support::TestGateway::with_codex(
@@ -1540,13 +1541,42 @@ async fn an_antigravity_child_lists_without_codex_subtree_reads() {
         .unwrap();
     let root = "8c43d12f-8038-5d28-be95-ef14cc47faf3";
     let child = "antigravity_00000000-0000-4000-8000-000000000001";
-    seed_origin(
+    let job = seed_origin(
         &directory.path().join("agent-jobs/v1"),
         gateway.agent_conversation(child).unwrap(),
         Origin::Parent {
             conversation: gateway.agent_conversation(root).unwrap(),
         },
         1,
+    );
+    let gemini_root = gateway
+        .antigravity()
+        .unwrap()
+        .start_thread(&json!({"cwd": directory.path()}))
+        .await
+        .unwrap()["thread"]["id"]
+        .clone();
+    let classified = gateway
+        .cluster_agents_rpc(
+            "conversation/agents/classify",
+            json!({"threadIds": [child, gemini_root]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        classified,
+        json!({
+            "relations": {
+                (child): {
+                    "parentThreadId": root,
+                    "parentHostID": gateway.host_identity().await.unwrap().host_id,
+                    "parentAccountId": null,
+                    "agentId": format!("job:{}", job.as_str()),
+                },
+            },
+            "knownRoots": [gemini_root],
+            "warnings": [],
+        })
     );
     let mut control = crate::test_support::FakeControl::attach(&gateway, 32)
         .await
