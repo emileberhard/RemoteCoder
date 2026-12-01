@@ -5,7 +5,7 @@ import type { ConversationHeader } from "./conversation-header";
 import { isDelegatedAgent } from "./conversation-header";
 import type { ConversationMarks } from "./conversation-marks";
 import { conversationTitle } from "./conversation-sidebar-projection";
-import type { GatewayIdentities, GatewayIdentity } from "./gateway-identity";
+import type { GatewayCapabilities, GatewayIdentities } from "./gateway-identity";
 import type { HostState } from "./host-services";
 import { failure } from "./load-state";
 
@@ -486,9 +486,10 @@ export class ConversationSearch {
       pending.add(meaning);
       requests.push(
         (async () => {
-          let identity: GatewayIdentity;
+          let identity: GatewayCapabilities;
+          const gatewayId = this.gateways.gatewayId(host.state).catch(() => undefined);
           try {
-            identity = await this.gateways.read(host.state);
+            identity = await this.gateways.capabilities(host.state);
           } catch {
             if (!this.current(generation)) return;
             add(this.status.unansweredHosts, name);
@@ -496,8 +497,9 @@ export class ConversationSearch {
             settle(keyword);
             return;
           }
+          const resolved = await gatewayId;
           if (!this.current(generation)) return;
-          identities.set(host.state.host.id, identity.gatewayId);
+          if (resolved) identities.set(host.state.host.id, resolved);
           if (!identity.conversationSearchByMeaning) pending.delete(meaning);
           await Promise.all([
             (async () => {

@@ -198,6 +198,7 @@ export class Workspace {
     this.hosts = new HostServices(rpcFactory, accountReader, {
       event: (target, frame) => this.event(target, frame),
       disconnected: (host) => {
+        this.gateways.invalidate(host);
         if (host.status !== "connecting") this.preferences.invalidate(host);
         this.directoryOwners.get(host.host.id)?.directories.connectionChanged();
         this.visualPages.disconnected(host.host.id);
@@ -1358,16 +1359,15 @@ export class Workspace {
     const parentOwner = parent ? this.hosts.allContexts.get(targetKey(parent)) : undefined;
     if (parent && !parentOwner) throw new Error("The new parent's host isn't available");
     const [agentGateway, parentGateway] = await Promise.all([
-      this.gateways.read(owner),
-      parentOwner ? this.gateways.read(parentOwner) : undefined,
+      this.gateways.gatewayId(owner),
+      parentOwner ? this.gateways.gatewayId(parentOwner) : undefined,
     ]);
     await owner.rpc.call(
       "agent/parent/set",
       {
         protocol: 1,
-        agent: { hostId: agentGateway.gatewayId, threadId: agent.threadId },
-        parent:
-          parent && parentGateway ? { hostId: parentGateway.gatewayId, threadId: parent.threadId } : null,
+        agent: { hostId: agentGateway, threadId: agent.threadId },
+        parent: parent && parentGateway ? { hostId: parentGateway, threadId: parent.threadId } : null,
       },
       { signal: owner.controller.signal, timeout: 10000 },
     );
