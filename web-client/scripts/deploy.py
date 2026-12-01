@@ -109,11 +109,11 @@ def release_identity(revision, bun_version, bun_hash, service_bytes):
     return hashlib.sha256(inputs + service_bytes).hexdigest()
 
 
-def copy_runtime(source, destination, expected, lock):
+def copy_runtime(source, destination, lock):
     shutil.copy2(source, destination)
     version = run(destination, "--version", capture_output=True, text=True, timeout=5, pass_fds=(lock.fileno(),)).stdout.strip()
-    if version != expected:
-        raise RuntimeError(f"Expected Bun {expected}, found {version}")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise RuntimeError(f"Bun reported an invalid version: {version!r}")
     return version, digest(destination)
 
 
@@ -167,7 +167,9 @@ def snapshot_legacy(release, lock):
         built = Path(temporary) / "release"
         shutil.copytree(release, built)
         copied_bun = built / "bun"
-        _, bun_hash = copy_runtime(bun, copied_bun, metadata["bun"], lock)
+        version, bun_hash = copy_runtime(bun, copied_bun, lock)
+        if version != metadata["bun"]:
+            raise RuntimeError(f"Expected Bun {metadata['bun']}, found {version}")
         identity = hashlib.sha256((release.name + bun_hash).encode() + (release / "service.plist").read_bytes()).hexdigest()
         snapshot = RELEASES / identity
         if not snapshot.exists():
@@ -288,9 +290,8 @@ def main():
     if socket.gethostname().split(".")[0] != WEB["host"]:
         raise RuntimeError(f"Run this installer on the configured web host: {WEB['host']}")
     bun_path = WEB.get("bunPath")
-    bun_version = WEB.get("bunVersion")
-    if not isinstance(bun_path, str) or not Path(bun_path).expanduser().is_absolute() or not isinstance(bun_version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", bun_version):
-        raise RuntimeError("Configure an absolute bunPath and exact bunVersion in web maintainer configuration")
+    if not isinstance(bun_path, str) or not Path(bun_path).expanduser().is_absolute():
+        raise RuntimeError("Configure the fleet-selected Bun as an absolute bunPath in web maintainer configuration")
     bun = Path(bun_path).expanduser().resolve(strict=True)
     service_bytes = SERVICE_PLIST.read_bytes()
     repository = Path(__file__).resolve().parents[2]
@@ -319,7 +320,7 @@ def main():
             staging = Path(temporary)
             check_budget(bun.stat().st_size)
             staged_bun = staging / "bun"
-            actual_version, bun_hash = copy_runtime(bun, staged_bun, bun_version, lock)
+            actual_version, bun_hash = copy_runtime(bun, staged_bun, lock)
             identity = release_identity(revision, actual_version, bun_hash, service_bytes)
             release = RELEASES / identity
             if not release.exists():

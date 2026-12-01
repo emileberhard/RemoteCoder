@@ -49,7 +49,7 @@ class ReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "do not match"):
                     deploy.runtime(retained)
 
-    def test_version_is_verified_on_copied_runtime(self):
+    def test_version_is_read_from_copied_runtime(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "source"
@@ -60,8 +60,8 @@ class ReleaseTests(unittest.TestCase):
                 original(src, destination)
                 Path(destination).write_text("#!/bin/sh\necho 1.4.5\n")
             with patch.object(deploy.shutil, "copy2", side_effect=replace_on_copy), tempfile.TemporaryFile() as lock:
-                with self.assertRaisesRegex(RuntimeError, "Expected Bun 1.4.4, found 1.4.5"):
-                    deploy.copy_runtime(source, root / "copy", "1.4.4", lock)
+                version, _ = deploy.copy_runtime(source, root / "copy", lock)
+            self.assertEqual(version, "1.4.5")
 
     def test_release_identity_changes_with_runtime_and_service_inputs(self):
         identity = deploy.release_identity("commit", "1.4.4", "bytes", b"service")
@@ -113,7 +113,7 @@ else:
             (root / "current").symlink_to(current)
             service = base / "service.plist"
             service.write_bytes(plistlib.dumps({"EnvironmentVariables": {}}))
-            settings = {"host": "fixture-host", "bunPath": str(bun), "bunVersion": "1.4.4"}
+            settings = {"host": "fixture-host", "bunPath": str(bun)}
             output = io.StringIO()
             with patch.object(deploy, "ROOT", root), patch.object(deploy, "RELEASES", releases), patch.object(deploy, "WEB", settings), patch.object(deploy, "SERVICE_PLIST", service), patch.object(deploy, "__file__", str(scripts / "deploy.py")), patch.object(deploy.socket, "gethostname", return_value="fixture-host"), patch.object(deploy, "candidate") as smoke, patch.dict(os.environ, {"STAGE_TEST_LOG": str(log)}), patch.object(sys, "argv", ["deploy.py", "stage"]), redirect_stdout(output):
                 exit_code = deploy.main()
