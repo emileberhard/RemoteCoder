@@ -23,8 +23,9 @@ Only surfaces the browser cannot have (Live Activities, widgets, system calls,
 haptics, the share extension, Live Navigation, Mac menu bar and Dock) are
 exempt. A gateway capability that native clients opt into, such as a provider,
 must reach the browser bridge too. When a web counterpart genuinely cannot
-land with the change, track it as a tracker issue linked from the work and say
-so in the result; never leave it silent.
+land with the change, add it to [`docs/web-parity.html`](docs/web-parity.html)
+and say so in the result; never leave it silent. That file ranks the known
+gaps: work from its top open item and update its status in the same change.
 
 ## Instruction files
 
