@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { commandShortcut, conflictingCommand } from "../src/ui/chat/chat-commands";
+import {
+  commandShortcut,
+  conflictingCommand,
+  recordedKey,
+  shortcutMatches,
+} from "../src/ui/chat/chat-commands";
 import { KeyboardShortcuts } from "../src/workspace/keyboard-shortcuts";
 import { MemoryStorage } from "./fixtures/workspace";
 
@@ -28,4 +33,18 @@ test("undecodable saved shortcuts surface a restore error and start from default
   const shortcuts = new KeyboardShortcuts(storage, () => {});
   expect(shortcuts.restoreError).toBe("Invalid saved shortcut key");
   expect(shortcuts.overrides).toEqual({});
+});
+
+test("a recorded shortcut matches the same key event, including shifted and option digits", () => {
+  for (const event of [
+    { key: "!", code: "Digit1", metaKey: true, ctrlKey: true, altKey: false, shiftKey: true },
+    { key: "¡", code: "Digit1", metaKey: true, ctrlKey: true, altKey: true, shiftKey: false },
+    { key: "π", code: "KeyP", metaKey: true, ctrlKey: true, altKey: true, shiftKey: false },
+    { key: "Enter", code: "Enter", metaKey: true, ctrlKey: true, altKey: false, shiftKey: false },
+  ]) {
+    const recorded = recordedKey(event);
+    if (!recorded || !("shortcut" in recorded)) throw new Error(`Not recorded: ${event.key}`);
+    expect(shortcutMatches(event, recorded.shortcut)).toBe(true);
+    expect(shortcutMatches({ ...event, shiftKey: !event.shiftKey }, recorded.shortcut)).toBe(false);
+  }
 });

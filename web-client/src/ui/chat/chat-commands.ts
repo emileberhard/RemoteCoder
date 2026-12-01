@@ -243,16 +243,9 @@ export function recordedKey(
   if (!primary && !event.altKey && (event.key === "Backspace" || event.key === "Delete"))
     return { clear: true };
   if (!primary) return { invalid: true };
-  const key = /^Key[A-Z]$/.test(event.code)
-    ? event.code.slice(3).toLowerCase()
-    : /^Digit[0-9]$/.test(event.code)
-      ? event.code.slice(5)
-      : event.key.length === 1
-        ? event.key.toLowerCase()
-        : event.key;
   return {
     shortcut: {
-      key,
+      key: eventKey(event),
       ...(mac && event.ctrlKey ? { control: true as const } : {}),
       ...(event.altKey ? { option: true as const } : {}),
       ...(event.shiftKey ? { shift: true as const } : {}),
@@ -260,7 +253,16 @@ export function recordedKey(
   };
 }
 
-function matches(event: KeyboardEvent, shortcut: Shortcut): boolean {
+function eventKey(event: Pick<KeyboardEvent, "key" | "code">) {
+  if (/^[a-z0-9]$/i.test(event.key)) return event.key.toLowerCase();
+  const code = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(event.code);
+  if (code) return (code[1] ?? code[2] ?? "").toLowerCase();
+  return event.key.length === 1 ? event.key.toLowerCase() : event.key;
+}
+export function shortcutMatches(
+  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+  shortcut: Shortcut,
+): boolean {
   const primary = mac ? event.metaKey : event.ctrlKey;
   const extra = mac
     ? event.ctrlKey === Boolean(shortcut.control) && event.altKey === Boolean(shortcut.option)
@@ -269,8 +271,7 @@ function matches(event: KeyboardEvent, shortcut: Shortcut): boolean {
     primary &&
     extra &&
     event.shiftKey === Boolean(shortcut.shift) &&
-    (event.key.toLowerCase() === shortcut.key.toLowerCase() ||
-      (event.altKey && /^[a-z]$/.test(shortcut.key) && event.code === `Key${shortcut.key.toUpperCase()}`))
+    eventKey(event) === (shortcut.key.length === 1 ? shortcut.key.toLowerCase() : shortcut.key)
   );
 }
 
@@ -279,7 +280,7 @@ export function useCommandShortcuts(actions: ChatWindowActions, overrides: Short
     const listener = (event: KeyboardEvent) => {
       for (const command of Object.keys(chatCommands) as ChatCommand[]) {
         const shortcut = commandShortcut(command, overrides);
-        if (!shortcut || !matches(event, shortcut)) continue;
+        if (!shortcut || !shortcutMatches(event, shortcut)) continue;
         if (event.defaultPrevented) return;
         event.preventDefault();
         if (event.repeat && !repeatable.has(command)) return;

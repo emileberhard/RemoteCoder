@@ -37,7 +37,8 @@ export function KeyboardSettings() {
                   className={`shortcut-recorder ${active ? "recording" : ""}`}
                   aria-label={`${title} shortcut`}
                   aria-pressed={active}
-                  onClick={() => {
+                  onClick={(event) => {
+                    event.currentTarget.focus();
                     setRecording(active ? undefined : command);
                     setPrompt(undefined);
                   }}
