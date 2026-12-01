@@ -16,6 +16,7 @@ import { FilePreview, filePreviewKind } from "../../files/preview";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { MessageRow } from "../bubbles/message-row";
 import { ApprovalCard } from "../questions/approval-card";
+import { compactionPhase } from "./compaction";
 import { Timeline } from "./timeline";
 import { type Segment, timelineSegments } from "./timeline-segments";
 import { type TurnOutcome, turnOutcomes } from "./turn-outcomes";
@@ -253,6 +254,9 @@ export function Transcript({
       <MessageRow
         key={visual ? `published-visual-${row.entry.item.id}` : row.entry.item.id}
         row={row}
+        compaction={
+          row.entry.item.type === "contextCompaction" ? compactionPhase(row, conversation) : undefined
+        }
         reply={
           reply &&
           traits.forksConversations &&

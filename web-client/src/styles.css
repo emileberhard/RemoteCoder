@@ -1074,16 +1074,41 @@ button.primary:hover:not(:disabled) {
 }
 .compaction {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
+  text-align: center;
   margin: 24px 0;
 }
-.compaction span {
+.compaction-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.compaction-title > span:first-child,
+.compaction-title > span:last-child {
   height: 1px;
   flex: 1;
   background: var(--line);
+}
+.compaction-title strong {
+  font-weight: 500;
+}
+.compaction p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.compaction.failed p {
+  color: var(--danger);
+}
+.compaction button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
 }
 .working-dot {
   width: 5px;

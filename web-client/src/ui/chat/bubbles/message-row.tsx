@@ -9,7 +9,6 @@ import {
   GitCompareArrows,
   Globe,
   MessageCircle,
-  RefreshCw,
   Search,
   Terminal,
 } from "lucide-react";
@@ -22,6 +21,8 @@ import { basename } from "../../formatting";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { SpeakButton } from "../media";
 import { QuestionCard } from "../questions/question-card";
+import type { CompactionPhase } from "../transcript/compaction";
+import { CompactionDivider } from "../transcript/compaction-divider";
 import { MarkdownBlock } from "../transcript/markdown-block";
 import { PublishedVisual } from "../transcript/published-visual";
 import { CopyButton } from "./copy-button";
@@ -40,8 +41,10 @@ export const MessageRow = memo(function MessageRow({
   question,
   questionReady,
   visual,
+  compaction,
 }: {
   row: Row;
+  compaction?: CompactionPhase;
   reply: boolean;
   countChanges: boolean;
   address: Address;
@@ -284,14 +287,7 @@ export const MessageRow = memo(function MessageRow({
       </details>
     );
   if (item.type === "contextCompaction")
-    return (
-      <div className="compaction">
-        <span />
-        <RefreshCw size={12} />
-        Context compacted
-        <span />
-      </div>
-    );
+    return <CompactionDivider phase={compaction ?? { kind: "completed" }} address={address} />;
   if (item.type === "webSearch")
     return (
       <details className="tool-row">
