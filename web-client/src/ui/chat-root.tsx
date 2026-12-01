@@ -133,6 +133,7 @@ export function ChatRoot() {
       sidebarOpen,
       inspectorOpen: inspector,
       composer,
+      transcript,
       toggleSidebar: () => (compact ? setDrawer((value) => !value) : setSidebarHidden((value) => !value)),
       toggleInspector: () => setInspector((value) => !value),
       changesOpen: modal?.kind === "changes",

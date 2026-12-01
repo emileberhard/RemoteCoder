@@ -63,6 +63,9 @@ export type ChatCommand =
   | "nextConversation"
   | "nextNeedingAttention"
   | "returnToParent"
+  | "findInConversation"
+  | "findNext"
+  | "findPrevious"
   | "settings"
   | "send"
   | "showAgents"
@@ -162,6 +165,19 @@ export const chatCommands: Record<ChatCommand, Definition> = {
     Icon: ChevronLeft,
     shortcut: { key: "[" },
     inPalette: true,
+  },
+  findInConversation: {
+    title: "Find in Conversation…",
+    Icon: Search,
+    shortcut: { key: "f" },
+    inPalette: true,
+  },
+  findNext: { title: "Find Next", Icon: ChevronDown, shortcut: { key: "g" }, inPalette: false },
+  findPrevious: {
+    title: "Find Previous",
+    Icon: ChevronUp,
+    shortcut: { key: "g", shift: true },
+    inPalette: false,
   },
   settings: { title: "Settings…", Icon: Settings, shortcut: { key: "," }, inPalette: true },
   ...conversationPositions(),

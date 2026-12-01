@@ -12,11 +12,13 @@ import {
 } from "./chat-commands";
 import type { ComposerHandle } from "./composer/composer";
 import type { StatusPillsHandle } from "./transcript/status-pills";
+import type { TranscriptHandle } from "./transcript/transcript";
 
 export type ChatWindow = Readonly<{
   sidebarOpen: boolean;
   inspectorOpen: boolean;
   composer: RefObject<ComposerHandle | null>;
+  transcript: RefObject<TranscriptHandle | null>;
   toggleSidebar(): void;
   toggleInspector(): void;
   changesOpen: boolean;
@@ -92,6 +94,11 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
           }
           case "showAgents":
             return chatWindow.statusPills.current?.hasAgents() === true;
+          case "findInConversation":
+            return Boolean(conversation);
+          case "findNext":
+          case "findPrevious":
+            return Boolean(conversation) && chatWindow.transcript.current?.hasFindMatches() === true;
           case "returnToParent":
             return (
               address !== undefined &&
@@ -194,6 +201,12 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
             return go(nextNeedingAttention(selected, workspace.unfoldedConversationRows()));
           case "returnToParent":
             return run(() => workspace.returnToAgentParent());
+          case "findInConversation":
+            return chatWindow.transcript.current?.find("open");
+          case "findNext":
+            return chatWindow.transcript.current?.find("next");
+          case "findPrevious":
+            return chatWindow.transcript.current?.find("previous");
           case "settings":
             return chatWindow.openSettings();
           case "send":

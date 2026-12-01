@@ -5,6 +5,7 @@ import {
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -17,12 +18,19 @@ import { useRun, useWorkspace } from "../../workspace-context";
 import { MessageRow } from "../bubbles/message-row";
 import { ApprovalCard } from "../questions/approval-card";
 import { compactionPhase } from "./compaction";
+import { FindBar } from "./find-bar";
 import { Timeline } from "./timeline";
 import { type Segment, timelineSegments } from "./timeline-segments";
+import { transcriptMatches } from "./transcript-find";
 import { type TurnOutcome, turnOutcomes } from "./turn-outcomes";
 import { ViewedMedia } from "./viewed-media";
 
-export type TranscriptHandle = { scrollToVisual(itemId: string): void; revealItem(itemId: string): boolean };
+export type TranscriptHandle = {
+  scrollToVisual(itemId: string): void;
+  revealItem(itemId: string): boolean;
+  find(command: "open" | "next" | "previous"): void;
+  hasFindMatches(): boolean;
+};
 
 function anchorNode(container: HTMLElement, anchor: string) {
   return [...container.querySelectorAll<HTMLElement>("[data-transcript-anchor]")].find(
@@ -65,6 +73,56 @@ export function Transcript({
   >(undefined);
   const closeFile = useCallback(() => setFile(undefined), []);
   const [away, setAway] = useState(false);
+  const [finding, setFinding] = useState<{ query: string; focus: number }>();
+  const [searched, setSearched] = useState("");
+  const [currentMatch, setCurrentMatch] = useState<string>();
+  const reveal = useCallback((anchorId: string) => {
+    const container = ref.current;
+    const target = container && anchorNode(container, anchorId);
+    if (container && target) scrollToAnchor(container, target, 80);
+  }, []);
+  const identity = addressKey(conversation.address);
+  const findOpen = finding !== undefined;
+  const findQuery = finding?.query;
+  const latestRows = useRef(conversation.rows);
+  latestRows.current = conversation.rows;
+  const matches = useMemo(
+    () => (findOpen ? transcriptMatches(searched, conversation.rows) : []),
+    [findOpen, searched, conversation.rows],
+  );
+  const matchIndex = matches.length
+    ? currentMatch !== undefined && matches.includes(currentMatch)
+      ? matches.indexOf(currentMatch)
+      : matches.length - 1
+    : undefined;
+  useEffect(() => {
+    if (findQuery === undefined || !identity) return;
+    const timer = setTimeout(
+      () => {
+        setSearched(findQuery);
+        const last = transcriptMatches(findQuery, latestRows.current).at(-1);
+        setCurrentMatch(last);
+        if (last) reveal(last);
+      },
+      findQuery.trim() ? 120 : 0,
+    );
+    return () => clearTimeout(timer);
+  }, [findQuery, identity, reveal]);
+  const moveMatch = useCallback(
+    (direction: "next" | "previous") => {
+      if (matchIndex === undefined) return;
+      const next = matches[(matchIndex + (direction === "next" ? 1 : -1) + matches.length) % matches.length];
+      if (next === undefined) return;
+      setCurrentMatch(next);
+      reveal(next);
+    },
+    [matchIndex, matches, reveal],
+  );
+  const closeFind = useCallback(() => {
+    setFinding(undefined);
+    setSearched("");
+    setCurrentMatch(undefined);
+  }, []);
   useImperativeHandle(
     handleRef,
     () => ({
@@ -95,10 +153,15 @@ export function Transcript({
         });
         return true;
       },
+      find(command) {
+        if (command === "open")
+          setFinding((current) => ({ query: current?.query ?? "", focus: (current?.focus ?? 0) + 1 }));
+        else moveMatch(command);
+      },
+      hasFindMatches: () => matches.length > 0,
     }),
-    [],
+    [moveMatch, matches],
   );
-  const identity = addressKey(conversation.address);
   const windowKey = conversation.rows.map((row) => row.entry.item.id).join("\0");
   useLayoutEffect(() => {
     if (previous.current !== identity) {
@@ -250,6 +313,11 @@ export function Transcript({
     <div
       key={visual ? `published-visual-${row.entry.item.id}` : row.entry.item.id}
       data-transcript-anchor={visual ? `visual-${row.entry.item.id}` : row.entry.item.id}
+      className={
+        !visual && matchIndex !== undefined && matches[matchIndex] === row.entry.item.id
+          ? "find-current"
+          : undefined
+      }
     >
       <MessageRow
         key={visual ? `published-visual-${row.entry.item.id}` : row.entry.item.id}
@@ -329,6 +397,14 @@ export function Transcript({
   }, [actions, workspace]);
   return (
     <div className="transcript-shell">
+      {finding && (
+        <FindBar
+          find={{ ...finding, count: matches.length, index: matchIndex }}
+          setQuery={(query) => setFinding((current) => current && { ...current, query })}
+          move={moveMatch}
+          close={closeFind}
+        />
+      )}
       {file && (
         <FilePreview
           key={`${hostId}:${file.path}`}

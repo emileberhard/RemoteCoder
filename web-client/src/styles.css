@@ -4525,4 +4525,49 @@ details.automation-group {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+.find-bar {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px 3px 12px;
+  border-radius: 18px;
+  background: var(--surface-solid);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  color: var(--muted);
+}
+.find-bar input {
+  width: 200px;
+  margin-left: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13px;
+  outline: none;
+}
+.find-status {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding: 0 4px;
+}
+.find-current {
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+@media (max-width: 760px) {
+  .find-bar {
+    left: 8px;
+    right: 8px;
+  }
+  .find-bar input {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
 }
