@@ -2,7 +2,7 @@ import { memo, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { browserDiagrams } from "../../../platform/diagrams";
 import { DiagramThemeContext } from "../../design-system/appearance";
-import { imageMimeType } from "../../files/preview";
+import { imageMimeType } from "../../files/file-kind";
 import { HostImagePreview } from "./viewed-media";
 
 export const MarkdownBlock = memo(function MarkdownBlock({
@@ -103,3 +103,22 @@ export const MarkdownBlock = memo(function MarkdownBlock({
     </>
   );
 });
+
+export async function copyCode(target: HTMLElement) {
+  const copy = target.closest<HTMLButtonElement>("[data-copy-code]");
+  const code = copy?.closest(".code-block")?.querySelector("code")?.textContent;
+  if (!copy || !code) return;
+  await navigator.clipboard.writeText(code);
+  copy.textContent = "Copied";
+  setTimeout(() => {
+    if (copy.isConnected) copy.textContent = "Copy";
+  }, 1500);
+}
+
+export function hostLink(target: HTMLElement): { path: string; line?: number } | undefined {
+  const link = target.closest<HTMLAnchorElement>("[data-host-path]");
+  const path = link?.dataset.hostPath;
+  if (!path) return;
+  const line = Number(link.dataset.hostLine);
+  return { path, ...(Number.isSafeInteger(line) && line > 0 ? { line } : {}) };
+}

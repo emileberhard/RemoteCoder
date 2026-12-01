@@ -3797,6 +3797,43 @@ details.automation-group {
   height: 65dvh;
   border: 0;
 }
+.file-html {
+  position: relative;
+}
+.file-html iframe {
+  display: block;
+  width: 100%;
+  height: 65dvh;
+  border: 0;
+  border-radius: 10px;
+  background: #fff;
+}
+.file-html [role="status"] {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+}
+.file-markdown {
+  max-height: 65dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.file-details {
+  display: grid;
+  gap: 12px;
+}
+.file-details h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.file-details p {
+  margin: 0;
+}
 .file-text {
   position: relative;
   max-height: 65dvh;

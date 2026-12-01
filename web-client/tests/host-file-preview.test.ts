@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { HostFilePreviews } from "../src/platform/host-file-previews";
 import { readHostFile } from "../src/platform/host-files";
+import { byteCount, filePreviewKind } from "../src/ui/files/file-kind";
 
 const originalFetch = globalThis.fetch;
 afterEach(() => {
@@ -105,4 +106,55 @@ test("oversized previews cancel the file stream with or without an advertised le
     );
     expect(canceled).toBe(true);
   }
+});
+
+test("file details come from the metadata header without reading the body", async () => {
+  let canceled = false;
+  const metadata = {
+    path: "/work/archive.zip",
+    name: "archive.zip",
+    bytes: 2_400_000,
+    modifiedAt: 0,
+    revision: "r",
+  };
+  Object.defineProperty(globalThis, "fetch", {
+    configurable: true,
+    writable: true,
+    value: async () =>
+      new Response(
+        new ReadableStream({
+          cancel() {
+            canceled = true;
+          },
+        }),
+        {
+          headers: {
+            "X-RemoteCoder-File-Metadata": Buffer.from(JSON.stringify(metadata)).toString("base64"),
+          },
+        },
+      ),
+  });
+  const owner = new HostFilePreviews();
+  try {
+    expect(await owner.metadata("one", "archive.zip", "/work", new AbortController().signal)).toEqual({
+      path: "/work/archive.zip",
+      name: "archive.zip",
+      bytes: 2_400_000,
+    });
+    expect(canceled).toBe(true);
+  } finally {
+    owner.dispose();
+  }
+});
+
+test("file kinds pick the viewer native uses", () => {
+  expect(["a.md", "b.HTML", "c.ts", "d.pdf", "e.png", "f.zip"].map(filePreviewKind)).toEqual([
+    "markdown",
+    "html",
+    "text",
+    "pdf",
+    "image",
+    "file",
+  ]);
+  expect([999, 1000, 2_400_000, 12_000_000].map(byteCount)).toEqual(["999 bytes", "1 kB", "2.4 MB", "12 MB"]);
 });

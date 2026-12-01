@@ -12,8 +12,7 @@ import {
 import { providerTraits } from "../../../protocol/agent-provider";
 import { addressKey, type VisualPublication } from "../../../protocol/boundary";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
-import { downloadFile } from "../../files/download";
-import { FilePreview, filePreviewKind } from "../../files/preview";
+import { FilePreview } from "../../files/preview";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { MessageRow } from "../bubbles/message-row";
 import { ApprovalCard } from "../questions/approval-card";
@@ -21,6 +20,7 @@ import { questionDeliveries } from "../questions/question-flow";
 import { compactionPhase } from "./compaction";
 import { FindBar } from "./find-bar";
 import { editBases } from "./fork-points";
+import { copyCode, hostLink } from "./markdown-block";
 import { Timeline } from "./timeline";
 import { type Segment, timelineSegments } from "./timeline-segments";
 import { transcriptMatches } from "./transcript-find";
@@ -70,9 +70,7 @@ export function Transcript({
   const lastTop = useRef(0);
   const touchY = useRef<number | undefined>(undefined);
   const previous = useRef<string | undefined>(undefined);
-  const [file, setFile] = useState<
-    { path: string; kind: "image" | "pdf" | "text"; line?: number } | undefined
-  >(undefined);
+  const [file, setFile] = useState<{ path: string; line?: number }>();
   const closeFile = useCallback(() => setFile(undefined), []);
   const [away, setAway] = useState(false);
   const [finding, setFinding] = useState<{ query: string; focus: number }>();
@@ -376,35 +374,15 @@ export function Transcript({
       </div>
     );
   };
-  const actions = useCallback(
-    async (event: { target: EventTarget | null; preventDefault(): void }) => {
-      const target = event.target as HTMLElement;
-      const copy = target.closest<HTMLButtonElement>("[data-copy-code]");
-      if (copy) {
-        const code = copy.closest(".code-block")?.querySelector("code")?.textContent;
-        if (code) {
-          await navigator.clipboard.writeText(code);
-          copy.textContent = "Copied";
-          setTimeout(() => {
-            if (copy.isConnected) copy.textContent = "Copy";
-          }, 1500);
-        }
-      }
-      const link = target.closest<HTMLAnchorElement>("[data-host-path]");
-      if (link?.dataset.hostPath) {
-        event.preventDefault();
-        const kind = filePreviewKind(link.dataset.hostPath);
-        if (kind)
-          setFile({
-            path: link.dataset.hostPath,
-            kind,
-            line: link.dataset.hostLine ? Number(link.dataset.hostLine) : undefined,
-          });
-        else await downloadFile(hostId, link.dataset.hostPath, conversation.header.cwd);
-      }
-    },
-    [hostId, conversation.header.cwd],
-  );
+  const actions = useCallback(async (event: { target: EventTarget | null; preventDefault(): void }) => {
+    const target = event.target as HTMLElement;
+    await copyCode(target);
+    const link = hostLink(target);
+    if (link) {
+      event.preventDefault();
+      setFile(link);
+    }
+  }, []);
   useEffect(() => {
     const element = ref.current;
     if (!element) return;
@@ -430,7 +408,6 @@ export function Transcript({
           path={file.path}
           hostId={hostId}
           cwd={conversation.header.cwd}
-          kind={file.kind}
           line={file.line}
           close={closeFile}
         />

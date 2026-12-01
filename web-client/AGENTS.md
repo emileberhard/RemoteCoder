@@ -201,7 +201,10 @@ starts at 2,000 lines and caps its preview at 20,000, with full patch copying.
 Comments append to the captured conversation's existing draft and never send.
 
 File previews share the workspace's bounded queue. Text preview is capped at
-512 KiB; images and PDFs at 32 MiB. The mounted preview owns cancellation and
+512 KiB, Markdown at 2 MiB (rendered by a worker the mounted preview owns, with
+a Source toggle); images and PDFs at 32 MiB. HTML loads only through the
+bridge's sandboxed `files/html` document; other files read the gateway's
+metadata header and cancel the body. The mounted preview owns cancellation and
 blob URLs. Markdown host images admit only in completed content, at most 16 per
 block, through the same image owner. File links preserve the exact host and
 optional line target. Dialogs use the shared body portal. Browser PDF embedding

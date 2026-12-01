@@ -1,10 +1,9 @@
-import { HostFileBusy, readHostFile } from "./host-files";
+import { HostFileBusy, type HostFileMetadata, readHostFile, readHostFileMetadata } from "./host-files";
 
 type Preview = {
-  path: string;
-  cwd: string;
+  operation(signal: AbortSignal): Promise<unknown>;
   signal: AbortSignal;
-  resolve(blob: Blob): void;
+  resolve(value: unknown): void;
   reject(error: unknown): void;
   cleanup(): void;
 };
@@ -15,6 +14,16 @@ export class HostFilePreviews {
   private readonly lifetime = new AbortController();
 
   read(hostId: string, path: string, cwd: string, signal: AbortSignal): Promise<Blob> {
+    return this.enqueue(hostId, signal, (combined) =>
+      readHostFile(hostId, path, cwd, combined, 32 * 1024 * 1024),
+    );
+  }
+
+  metadata(hostId: string, path: string, cwd: string, signal: AbortSignal): Promise<HostFileMetadata> {
+    return this.enqueue(hostId, signal, (combined) => readHostFileMetadata(hostId, path, cwd, combined));
+  }
+
+  private enqueue<T>(hostId: string, signal: AbortSignal, operation: (signal: AbortSignal) => Promise<T>) {
     const combined = AbortSignal.any([signal, this.lifetime.signal]);
     combined.throwIfAborted();
     let queue = this.queues.get(hostId);
@@ -25,7 +34,7 @@ export class HostFilePreviews {
     }
     if (queue.pending.length >= 24) return Promise.reject(new Error("Too many pending file previews"));
     const owner = queue;
-    return new Promise((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const cancel = () => {
         const index = owner.pending.indexOf(preview);
         if (index >= 0) owner.pending.splice(index, 1);
@@ -34,10 +43,9 @@ export class HostFilePreviews {
         if (!owner.running && !owner.pending.length) this.queues.delete(hostId);
       };
       const preview: Preview = {
-        path,
-        cwd,
+        operation,
         signal: combined,
-        resolve,
+        resolve: (value) => resolve(value as T),
         reject,
         cleanup: () => combined.removeEventListener("abort", cancel),
       };
@@ -56,7 +64,7 @@ export class HostFilePreviews {
     }
     preview.cleanup();
     queue.running = true;
-    void this.load(hostId, preview)
+    void this.load(preview)
       .then(preview.resolve, preview.reject)
       .finally(() => {
         queue.running = false;
@@ -64,13 +72,13 @@ export class HostFilePreviews {
       });
   }
 
-  private async load(hostId: string, preview: Preview): Promise<Blob> {
+  private async load(preview: Preview): Promise<unknown> {
     for (let attempt = 0; ; attempt++) {
       preview.signal.throwIfAborted();
       try {
-        const blob = await readHostFile(hostId, preview.path, preview.cwd, preview.signal, 32 * 1024 * 1024);
+        const value = await preview.operation(preview.signal);
         preview.signal.throwIfAborted();
-        return blob;
+        return value;
       } catch (error) {
         if (!(error instanceof HostFileBusy) || attempt >= 3) throw error;
         const delay = error.retryAfterMs ?? 500 * 2 ** attempt * (1 + Math.random() / 4);

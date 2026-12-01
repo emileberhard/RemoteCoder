@@ -57,11 +57,32 @@ export function unavailableVisual(reason: string): string {
   );
 }
 
+export const hostDocumentHeaders = {
+  ...visualHeaders,
+  "Cache-Control": "no-store",
+  "Content-Security-Policy": visualHeaders["Content-Security-Policy"].replace(
+    "sandbox allow-scripts",
+    "sandbox allow-scripts allow-modals",
+  ),
+};
+export const hostDocumentPattern = /^\/[^\0]*\.(html?|xhtml)$/i;
+
 export async function verifiedVisual(response: Response, digest: string): Promise<string> {
+  const bytes = await cappedBytes(response, "Visual");
+  if (new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== digest)
+    throw new Error("Visual does not match its reference");
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
+export async function hostDocument(response: Response): Promise<string> {
+  return new TextDecoder().decode(await cappedBytes(response, "This HTML file"));
+}
+
+async function cappedBytes(response: Response, subject: string) {
   const declared = Number(response.headers.get("content-length") ?? 0);
-  if (declared > maximumVisualBytes) throw new Error("Visual exceeds 2 MiB");
+  if (declared > maximumVisualBytes) throw new Error(`${subject} exceeds 2 MiB`);
   const reader = response.body?.getReader();
-  if (!reader) throw new Error("Visual has no content");
+  if (!reader) throw new Error(`${subject} has no content`);
   const chunks: Uint8Array[] = [];
   let length = 0;
   for (;;) {
@@ -70,7 +91,7 @@ export async function verifiedVisual(response: Response, digest: string): Promis
     length += chunk.value.byteLength;
     if (length > maximumVisualBytes) {
       await reader.cancel();
-      throw new Error("Visual exceeds 2 MiB");
+      throw new Error(`${subject} exceeds 2 MiB`);
     }
     chunks.push(chunk.value);
   }
@@ -80,7 +101,5 @@ export async function verifiedVisual(response: Response, digest: string): Promis
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  if (new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== digest)
-    throw new Error("Visual does not match its reference");
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  return bytes;
 }

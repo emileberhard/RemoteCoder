@@ -7,18 +7,47 @@ export class HostFileBusy extends Error {
   }
 }
 
-export async function readHostFile(
-  hostId: string,
-  path: string,
-  cwd: string,
-  signal: AbortSignal,
-  maximumBytes: number,
-) {
-  const resolved = path.startsWith("/") ? path : `${cwd.replace(/\/$/, "")}/${path}`;
+export type HostFileMetadata = Readonly<{ path: string; name: string; bytes: number; modifiedAt?: number }>;
+
+export function resolvedHostPath(path: string, cwd: string) {
+  return path.startsWith("/") ? path : `${cwd.replace(/\/$/, "")}/${path}`;
+}
+
+export async function readHostFileMetadata(hostId: string, path: string, cwd: string, signal: AbortSignal) {
+  const response = await download(hostId, path, cwd, signal);
+  await response.body?.cancel();
+  const metadata = decodeMetadata(response.headers.get("X-RemoteCoder-File-Metadata"));
+  if (!metadata) throw new Error("The host returned no file details");
+  return metadata;
+}
+
+function decodeMetadata(header: string | null): HostFileMetadata | undefined {
+  if (!header || header.length > 32_768) return;
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(header), (code) => code.charCodeAt(0))));
+  } catch {
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  const { path, name, bytes, modifiedAt } = value as Record<string, unknown>;
+  if (typeof path !== "string" || typeof name !== "string") return;
+  if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0) return;
+  return {
+    path,
+    name,
+    bytes,
+    ...(typeof modifiedAt === "number" && Number.isFinite(modifiedAt) && modifiedAt > 0
+      ? { modifiedAt }
+      : {}),
+  };
+}
+
+async function download(hostId: string, path: string, cwd: string, signal: AbortSignal) {
   const response = await fetch(`/api/hosts/${encodeURIComponent(hostId)}/download`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path: resolved }),
+    body: JSON.stringify({ path: resolvedHostPath(path, cwd) }),
     signal,
   });
   if (!response.ok) {
@@ -38,6 +67,17 @@ export async function readHostFile(
     }
     throw new Error(value.error ?? "The host file could not be downloaded");
   }
+  return response;
+}
+
+export async function readHostFile(
+  hostId: string,
+  path: string,
+  cwd: string,
+  signal: AbortSignal,
+  maximumBytes: number,
+) {
+  const response = await download(hostId, path, cwd, signal);
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   let bytes = 0;
   const reader = response.body?.getReader();
