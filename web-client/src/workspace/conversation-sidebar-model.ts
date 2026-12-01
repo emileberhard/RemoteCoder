@@ -1,6 +1,12 @@
 import { type ExecutionTarget, targetKey } from "../execution-context";
 import { providerForThread } from "../protocol/agent-provider";
-import { type Address, addressKey, type Questions, questions } from "../protocol/boundary";
+import {
+  type Address,
+  addressKey,
+  type QuestionRecord,
+  type Questions,
+  questions,
+} from "../protocol/boundary";
 import type { Draft } from "./composer-draft-store";
 import type { ConversationActivityState } from "./conversation-activity";
 import { type ConversationActivity, conversationActivity } from "./conversation-activity";
@@ -62,7 +68,11 @@ export class ConversationSidebarModel {
     private readonly storage: Storage | undefined,
     private readonly publish: () => void,
     private readonly report: (error: unknown) => void,
+    private readonly questionsAsked: (host: HostState, threadId: string, records: QuestionRecord[]) => void,
   ) {}
+  isMuted(target: ExecutionTarget, threadId: string): boolean {
+    return this.state(this.hosts.get(target)).marks.marks?.threads[threadId]?.muted === true;
+  }
   reconcile() {
     for (const [key, state] of this.states)
       if (!this.hosts.present(state.host)) {
@@ -164,6 +174,12 @@ export class ConversationSidebarModel {
     entries.set(threadId, askTimes);
     while (entries.size > 32) entries.delete(entries.keys().next().value as string);
     state.questions = entries;
+    if (inventory.coverage !== "ready") return;
+    const asked = inventory.records.filter(
+      (record) =>
+        pending.has(record.itemId) && record.askedAtMs != null && record.askedAtMs >= host.observedSince,
+    );
+    if (asked.length) this.questionsAsked(host, threadId, asked);
   }
   private requestQuestions(state: HostInputState, ids: readonly string[]) {
     for (const id of ids) if (providerForThread(id) === "codex") state.questionRequested.add(id);

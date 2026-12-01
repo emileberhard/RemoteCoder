@@ -18,6 +18,7 @@ import { useCommandShortcuts } from "./chat/chat-commands";
 import { ChatHeader } from "./chat/chat-header";
 import { type ChatWindow, useChatWindowActions } from "./chat/chat-window-actions";
 import { CommandPalette } from "./chat/command-palette";
+import { CompletionBanner } from "./chat/completion-banner";
 import { Composer, type ComposerHandle } from "./chat/composer/composer";
 import { EmptyConversation } from "./chat/empty-conversation";
 import { HostAvailabilityLines } from "./chat/host-availability-lines";
@@ -180,6 +181,13 @@ export function ChatRoot() {
         <main className="main">
           <ChatHeader host={host} compact={compact} actions={actions} />
           <DeploymentUpdate />
+          {snapshot.alert && (
+            <CompletionBanner
+              key={snapshot.alert.id}
+              alert={snapshot.alert}
+              onOpen={() => setDrawer(false)}
+            />
+          )}
           {(snapshot.error || (host && isHostUnavailable(host))) && (
             <div className="banners">
               {snapshot.error && (

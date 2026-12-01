@@ -3981,3 +3981,68 @@ li.selected .directory-name > svg:first-child,
   margin: 0;
   overflow-wrap: anywhere;
 }
+.completion-banner {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  z-index: 40;
+  transform: translateX(-50%);
+  width: min(440px, calc(100vw - 24px));
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 8px;
+  border-radius: 24px;
+  border: 1px solid var(--glass-stroke);
+  background: color-mix(in srgb, var(--system-bg) 82%, transparent);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.16);
+}
+.completion-banner-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 6px 12px 14px;
+  text-align: left;
+}
+.completion-banner-open > span {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.completion-banner-open small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.completion-banner-open > span > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.completion-banner-open > svg:last-child {
+  color: var(--tertiary);
+  flex: none;
+}
+.completion-banner.success .completion-banner-open > svg:first-child {
+  color: var(--green);
+}
+.completion-banner.failure .completion-banner-open > svg:first-child {
+  color: var(--danger);
+}
+.completion-banner.question .completion-banner-open > svg:first-child {
+  color: var(--usage-low);
+}
+.completion-banner .icon-button {
+  width: 28px;
+  height: 28px;
+  flex: none;
+}

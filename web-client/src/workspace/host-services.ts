@@ -51,6 +51,7 @@ type HostContext = {
   status: ConnectionState;
   error?: string;
   lastSeen?: number;
+  observedSince: number;
   threads: ConversationHeader[];
   history: "unread" | "loading" | "ready" | "failed";
   cursors: Partial<Record<Provider, string | null>>;
@@ -276,6 +277,7 @@ export class HostServices {
       restoreRead: 0,
       host: configuration,
       status: "disconnected",
+      observedSince: Date.now(),
       threads: [],
       history: "unread",
       cursors: {},
@@ -304,6 +306,7 @@ export class HostServices {
         },
         (status, error) => {
           if (state.status === "connected" && status !== "connected") state.lastSeen = Date.now();
+          if (state.status !== "connected" && status === "connected") state.observedSince = Date.now();
           state.status = status;
           state.error = error;
           if (status !== "connected") {

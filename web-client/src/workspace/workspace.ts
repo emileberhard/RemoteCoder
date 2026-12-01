@@ -13,18 +13,21 @@ import {
   type PreferenceValues,
   preferenceDocument,
 } from "../preferences";
-import { providerForThread } from "../protocol/agent-provider";
+import { providerForThread, providerNames } from "../protocol/agent-provider";
 import {
   type Address,
   addressKey,
   array,
+  entry,
   type Frame,
   type Host,
+  identifier,
   object,
   optionalString,
   type Provider,
   type QuestionRecord,
   questionEnvelope,
+  string,
 } from "../protocol/boundary";
 import type { MarkdownBlocks } from "../rendering";
 import type { AccountUsageSnapshot, AccountUsageStore, ProviderUsage } from "./account-usage-store";
@@ -41,7 +44,7 @@ import {
   type ConversationDrawerMode,
   ConversationDrawerPreferences,
 } from "./conversation-drawer-preferences";
-import { conversationHeader } from "./conversation-header";
+import { conversationHeader, isDelegatedAgent } from "./conversation-header";
 import type { ChangesView } from "./conversation-marks";
 import { isPinned } from "./conversation-marks";
 import type { Conversation, Renderer, RequestCard } from "./conversation-session";
@@ -52,6 +55,7 @@ import type { ConversationSidebarSnapshot } from "./conversation-sidebar-project
 import { DirectoryPickerModel } from "./directory-picker-model";
 import { drawerUndo } from "./drawer-undo";
 import { type FavoriteFolder, favoriteFolders } from "./favorite-folder";
+import { type ForegroundAlert, ForegroundAlerts } from "./foreground-alerts";
 import { HostDirectories } from "./host-directories";
 import { HostServices, type HostState, type ModelChoice, type RpcFactory } from "./host-services";
 import { failure } from "./load-state";
@@ -74,6 +78,7 @@ export type Snapshot = {
   geminiUsage?: ProviderUsage;
   directoryPicker?: DirectoryPickerModel;
   favoriteFolders: readonly FavoriteFolder[];
+  alert?: ForegroundAlert;
 };
 
 export class Workspace {
@@ -96,6 +101,7 @@ export class Workspace {
   private readonly settings: ConversationSettingsSelection;
   private readonly dispatcher: TurnDispatcher;
   private readonly sidebar: ConversationSidebarModel;
+  private readonly alerts = new ForegroundAlerts(() => this.publish());
   private readonly drawerPreferences: ConversationDrawerPreferences;
   private readonly accountUsageStore: AccountUsageStore;
   private readonly lifecycle = new AbortController();
@@ -147,6 +153,7 @@ export class Workspace {
       storage,
       () => this.publish(),
       (error) => this.report(error),
+      (host, threadId, records) => this.alertQuestions(host, threadId, records),
     );
     this.accountUsageStore = this.hosts.accountUsage;
     this.drafts = new ComposerDraftStore(
@@ -254,6 +261,7 @@ export class Workspace {
       geminiUsage: geminiUsage(this.hosts.snapshot, Date.now() / 1000),
       directoryPicker: this.picker,
       favoriteFolders: this.favoriteFolders,
+      alert: this.alerts.current,
     };
   }
   subscribe = (listener: () => void) => {
@@ -552,6 +560,7 @@ export class Workspace {
       this.seenCompletion = undefined;
     this.state.selected = address;
     this.state.agentNavigation = navigation;
+    this.alerts.dismissConversation(address);
     this.closeDirectoryPicker();
     this.publish();
   }
@@ -1109,12 +1118,78 @@ export class Workspace {
   restoreSteer(address: Address, clientId: string) {
     this.dispatcher.restoreSteer(address, clientId);
   }
+  dismissAlert(id: string) {
+    this.alerts.dismiss(id);
+  }
+  async openAlert(id: string) {
+    const alert = this.alerts.current;
+    if (alert?.id !== id) return;
+    this.alerts.dismiss(id);
+    await this.selectConversation(alert.address);
+  }
+  private isOpenConversation(address: Address) {
+    return this.state.selected !== undefined && addressKey(this.state.selected) === addressKey(address);
+  }
+  private silencesAlert(host: HostState, address: Address) {
+    if (this.isOpenConversation(address)) return true;
+    const header = host.threads.find((thread) => thread.id === address.threadId);
+    return (
+      (header !== undefined && isDelegatedAgent(header)) ||
+      this.sidebar.isMuted(host.target, address.threadId)
+    );
+  }
+  private alertQuestions(host: HostState, threadId: string, records: readonly QuestionRecord[]) {
+    const address = conversationAddress(host.target, threadId);
+    if (this.isOpenConversation(address)) return;
+    for (const record of records)
+      this.alerts.present(`question:${record.itemId}`, {
+        address,
+        outcome: "question",
+        title: `${providerNames[providerForThread(threadId)]} has a question`,
+        body: record.questions[0]?.title ?? "",
+      });
+  }
+  private async lastReplyPreview(host: HostState, threadId: string) {
+    const page = object(
+      await host.rpc.call(
+        "thread/items/list",
+        { threadId, sortDirection: "desc", limit: 10 },
+        { signal: AbortSignal.any([host.controller.signal, AbortSignal.timeout(3000)]) },
+      ),
+    );
+    const reply = array(page.data, 100)
+      .map((value) => entry(value).item)
+      .find((item) => item.type === "agentMessage");
+    const text = reply?.type === "agentMessage" ? reply.text.replace(/\s+/g, " ").trim() : "";
+    return text.length > 240 ? `${text.slice(0, 239)}…` : text;
+  }
+  private async alertCompletion(host: HostState, params: Record<string, unknown>) {
+    const threadId = identifier(params.threadId);
+    const turn = object(params.turn);
+    const status = string(turn.status);
+    if (status !== "completed" && status !== "failed" && status !== "interrupted") return;
+    const event = `turn:${identifier(turn.id)}`;
+    const address = conversationAddress(host.target, threadId);
+    if (!this.alerts.admits(event, address) || this.silencesAlert(host, address)) return;
+    const label = providerNames[providerForThread(threadId)];
+    const preview = await this.lastReplyPreview(host, threadId).catch(() => undefined);
+    const body = preview || (status === "completed" ? "Task finished." : `Turn ended: ${status}`);
+    if (this.disposed || !this.hosts.present(host) || this.silencesAlert(host, address)) return;
+    this.alerts.present(event, {
+      address,
+      outcome: status === "completed" ? "success" : "failure",
+      title: `${label} ${status === "completed" ? "finished" : "ended"}`,
+      body,
+    });
+  }
   event(target: ExecutionTarget, notification: Frame) {
     this.hosts.notifyFeatures(target, notification);
     try {
       if (!notification.method) return;
       const params = object(notification.params ?? {});
       const host = this.hosts.get(target);
+      if (notification.method === "turn/completed")
+        void this.alertCompletion(host, params).catch((error) => this.report(error));
       if (notification.method === "conversation/marks/changed") {
         this.sidebar.marks(target).receive(params);
         return;
