@@ -1,4 +1,4 @@
-import { AudioLines, Mic, MicOff, Play, Square, Volume2, X } from "lucide-react";
+import { AudioLines, Check, Mic, MicOff, Play, Square, Volume2, X } from "lucide-react";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   BrowserDictation,
@@ -336,7 +336,7 @@ export function DictationControl() {
           }
         }}
       >
-        {state.status === "recording" ? <Square size={16} /> : <Mic size={18} />}
+        {state.status === "recording" ? <Check size={18} /> : <Mic size={18} />}
       </button>
       {(state.status === "recording" || busy) && (
         <button
