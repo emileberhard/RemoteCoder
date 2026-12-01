@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { modelImpaired, providerHealth, providerWarning } from "../src/workspace/provider-health";
-import { cleanupWorkspaces, setup } from "./fixtures/workspace";
+import { cleanupWorkspaces, header, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
 
@@ -44,5 +44,20 @@ test("a model the user chose stays when health changes", async () => {
   await workspace.chooseModel(codex);
   harness.emit("gateway/providerHealth", { providers: unavailable });
   expect(workspace.draft.provider).toBe("codex");
+  expect(workspace.providerNotice(codex)).toBe("Codex app-server is not running");
+});
+
+test("a conversation on its native route still shows its provider's health warning", async () => {
+  const { workspace, harness } = await setup();
+  const thread = { ...header("shared"), modelProvider: "openai" };
+  harness.handler = (method) => {
+    if (method === "thread/list") return { data: [thread], nextCursor: null };
+    if (method === "thread/subscribe" || method === "thread/read") return { thread };
+  };
+  await workspace.refreshHost("mini");
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  expect(workspace.selectedConversation?.header.modelProvider).toBe("openai");
+  harness.emit("gateway/providerHealth", { providers: unavailable });
+  const codex = workspace.choices().find((entry) => entry.provider === "codex");
   expect(workspace.providerNotice(codex)).toBe("Codex app-server is not running");
 });
