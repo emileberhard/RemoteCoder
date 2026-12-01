@@ -377,7 +377,7 @@ describe("browser speech service ownership", () => {
     service.dispose();
   });
 
-  test("finish reports delivery, including a result whose own voice was filtered out", async () => {
+  test("finish reports only the user's own words while filtered results still reach the draft", async () => {
     const delivered: [string, string | undefined][] = [];
     const dictation = (reply: Record<string, unknown>) =>
       new BrowserDictation(
@@ -398,7 +398,7 @@ describe("browser speech service ownership", () => {
       );
     const filtered = dictation({ text: "", everyone: "only the others", model: "batch" });
     await filtered.start();
-    expect(await filtered.finish()).toBe(true);
+    expect(await filtered.finish()).toBe(false);
     expect(delivered).toEqual([["", "only the others"]]);
     filtered.dispose();
     const silent = dictation({ text: "", model: "batch" });

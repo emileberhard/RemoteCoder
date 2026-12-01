@@ -244,13 +244,12 @@ export class BrowserDictation {
         );
       }
       if (generation !== this.generation || this.retired) return false;
-      const delivered = Boolean(text || everyone);
-      if (delivered) await this.onTranscript(text, everyone);
-      if (generation !== this.generation || this.retired) return delivered;
+      if (text || everyone) await this.onTranscript(text, everyone);
+      if (generation !== this.generation || this.retired) return Boolean(text);
       await this.store.remove(recording.id);
       if (this.unsaved?.id === recording.id) this.unsaved = undefined;
       if (generation === this.generation && !this.retired) this.publish({ status: "idle" });
-      return delivered;
+      return Boolean(text);
     } finally {
       if (this.transcription === controller) this.transcription = undefined;
     }
