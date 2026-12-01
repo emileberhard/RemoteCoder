@@ -93,3 +93,67 @@ test("a known reset outcome completes and malformed reset documents read as unav
   });
   expect(parseResets(null)).toBeUndefined();
 });
+
+test("a 2xx reply without a known outcome stays unconfirmed and refreshes the account", async () => {
+  for (const body of ["Reset used", { outcome: "accepted" }, null]) {
+    const { redemptions, settled } = owner(new MemoryStorage(), async () => ({ status: 200, body }));
+    await redemptions.use("codex", "default", "Codex", offer, "mini");
+    expect(redemptions.snapshot.get(redemptionKey("codex", "default"))).toMatchObject({
+      phase: "unconfirmed",
+      message: unconfirmedMessage,
+    });
+    expect(settled).toEqual(["codex"]);
+  }
+});
+
+test("an attempt is sent only after it is saved, and a full ledger refuses before sending", async () => {
+  const sends: unknown[] = [];
+  const send: ResetSend = async (_hostId, _path, body) => {
+    sends.push(body);
+    return { status: 502, body: {} };
+  };
+  const failing = new MemoryStorage();
+  failing.setItem = () => {
+    throw new Error("Quota exceeded");
+  };
+  const unsaved = owner(failing, send);
+  await unsaved.redemptions.use("claude", "acct", "Work", offer, "mini");
+  expect(unsaved.redemptions.snapshot.get(redemptionKey("claude", "acct"))).toEqual({
+    phase: "failed",
+    message: "Could not save reset attempt: Quota exceeded",
+  });
+
+  const storage = new MemoryStorage();
+  const full = owner(storage, send);
+  for (let index = 0; index < 128; index++)
+    await full.redemptions.use("claude", `acct-${index}`, "Work", offer, "mini");
+  expect(sends).toHaveLength(128);
+  await full.redemptions.use("claude", "acct-128", "Work", offer, "mini");
+  expect(sends).toHaveLength(128);
+  expect(full.redemptions.snapshot.get(redemptionKey("claude", "acct-128"))).toEqual({
+    phase: "failed",
+    message: "Could not save reset attempt: Too many unconfirmed resets.",
+  });
+  expect(JSON.parse(storage.getItem("remotecoder.resetRedemptions.v1") ?? "[]")).toHaveLength(128);
+});
+
+test("Forget applies only to a refused retry, never to an unconfirmed or in-flight attempt", async () => {
+  const storage = new MemoryStorage();
+  let release: (value: { status: number; body: unknown }) => void = () => {};
+  const { redemptions } = owner(storage, () => new Promise((resolve) => (release = resolve)));
+  const using = redemptions.use("codex", "default", "Codex", offer, "mini");
+  redemptions.forget("codex", "default");
+  expect(redemptions.snapshot.get(redemptionKey("codex", "default"))?.phase).toBe("submitting");
+  release({ status: 502, body: {} });
+  await using;
+  redemptions.forget("codex", "default");
+  expect(redemptions.snapshot.get(redemptionKey("codex", "default"))?.phase).toBe("unconfirmed");
+  const retrying = redemptions.retry("codex", "default");
+  redemptions.forget("codex", "default");
+  expect(redemptions.snapshot.get(redemptionKey("codex", "default"))?.phase).toBe("retrying");
+  release({ status: 200, body: { outcome: "refused" } });
+  await retrying;
+  redemptions.forget("codex", "default");
+  expect(redemptions.snapshot.get(redemptionKey("codex", "default"))?.phase).toBe("failed");
+  expect(storage.getItem("remotecoder.resetRedemptions.v1")).toBe("[]");
+});

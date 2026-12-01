@@ -151,11 +151,21 @@ export function submissionCertainty(status: number, code: string | undefined): C
   return "unconfirmed";
 }
 
-const outcomeMessages: Record<string, string> = {
+const outcomeMessages: Readonly<Record<string, string>> = {
   reset: "Reset used",
   alreadyRedeemed: "Reset already used",
   notNeeded: "No reset needed",
 };
+const failure = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function redemptionOutcome(body: unknown) {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
+  const { outcome, reason } = body as { outcome?: unknown; reason?: unknown };
+  if (outcome === "refused") return { refused: true, message: resetRefusalMessage(text(reason)) };
+  return typeof outcome === "string" && Object.hasOwn(outcomeMessages, outcome)
+    ? { refused: false, message: outcomeMessages[outcome] as string }
+    : undefined;
+}
 
 function decodeAttempt(value: unknown): ResetAttempt | undefined {
   try {
@@ -213,34 +223,71 @@ export class ResetRedemptions {
       hostId,
       createdAt: Date.now(),
     };
-    this.set(id, { phase: "submitting", attempt });
+    if (!this.admit(id, { phase: "submitting", attempt })) return;
     await this.submit(id, attempt, false);
   }
   async retry(provider: Provider, accountId: string) {
     const id = redemptionKey(provider, accountId);
     const state = this.states.get(id);
     if (state?.phase !== "unconfirmed" && state?.phase !== "retryRefused") return;
-    this.set(id, { phase: "retrying", attempt: state.attempt });
+    if (!this.admit(id, { phase: "retrying", attempt: state.attempt })) return;
     await this.submit(id, state.attempt, true);
   }
   forget(provider: Provider, accountId: string) {
     const id = redemptionKey(provider, accountId);
-    if (!this.attempt(id)) return;
-    this.set(id, { phase: "failed", message: "Reset forgotten. Its outcome is still unknown." });
+    const state = this.states.get(id);
+    if (state?.phase !== "retryRefused") return;
+    const error = this.write(id, {
+      phase: "failed",
+      message: "Reset forgotten. Its outcome is still unknown.",
+    });
+    if (error) this.commit(id, { ...state, message: `Could not forget reset: ${error}` });
   }
   private attempt(id: string) {
     const state = this.states.get(id);
     return state && "attempt" in state ? state.attempt : undefined;
   }
+  private admit(id: string, state: ResetRedemption & { attempt: ResetAttempt }) {
+    const error = this.write(id, state);
+    if (!error) return true;
+    const message = `Could not save reset attempt: ${error}`;
+    this.commit(
+      id,
+      state.phase === "retrying"
+        ? { phase: "retryRefused", attempt: state.attempt, message: message + unknownOutcome }
+        : { phase: "failed", message },
+    );
+    return false;
+  }
+  private resolve(id: string, attempt: ResetAttempt, state: ResetRedemption) {
+    const error = this.write(id, state);
+    if (error)
+      this.commit(id, {
+        phase: "unconfirmed",
+        attempt,
+        message: `Could not save the reset result: ${error}`,
+      });
+  }
   private set(id: string, state: ResetRedemption) {
+    const error = this.write(id, state);
+    if (error) this.commit(id, state);
+  }
+  private write(id: string, state: ResetRedemption) {
+    const next = new Map(this.states).set(id, state);
+    const attempts = [...next.values()].flatMap((entry) => ("attempt" in entry ? [entry.attempt] : []));
+    try {
+      if (attempts.length > ledgerLimit) throw new Error("Too many unconfirmed resets.");
+      if (!this.storage) throw new Error("Browser storage is unavailable.");
+      this.storage.setItem(ledgerKey, JSON.stringify(attempts));
+    } catch (error) {
+      return failure(error);
+    }
+    this.commit(id, state);
+    return undefined;
+  }
+  private commit(id: string, state: ResetRedemption) {
     this.states.set(id, state);
     this.value = new Map(this.states);
-    const attempts = [...this.states.values()].flatMap((entry) =>
-      "attempt" in entry ? [entry.attempt] : [],
-    );
-    try {
-      this.storage?.setItem(ledgerKey, JSON.stringify(attempts.slice(-ledgerLimit)));
-    } catch {}
     this.publish();
   }
   private async submit(id: string, attempt: ResetAttempt, retrying: boolean) {
@@ -259,13 +306,19 @@ export class ResetRedemptions {
       return;
     }
     if (result.status >= 200 && result.status < 300) {
-      const value = object(result.body);
-      const outcome = String(value.outcome);
-      const message = outcomeMessages[outcome] ?? resetRefusalMessage(text(value.reason));
-      if (outcome === "refused" && retrying)
-        this.set(id, { phase: "retryRefused", attempt, message: message + unknownOutcome });
-      else this.set(id, { phase: outcome === "refused" ? "failed" : "completed", message });
-      if (outcome !== "refused") this.settled(attempt.provider);
+      const outcome = redemptionOutcome(result.body);
+      if (!outcome) {
+        this.set(id, { phase: "unconfirmed", attempt, message: unconfirmedMessage });
+        this.settled(attempt.provider);
+      } else if (outcome.refused && retrying)
+        this.set(id, { phase: "retryRefused", attempt, message: outcome.message + unknownOutcome });
+      else {
+        this.resolve(id, attempt, {
+          phase: outcome.refused ? "failed" : "completed",
+          message: outcome.message,
+        });
+        if (!outcome.refused) this.settled(attempt.provider);
+      }
       return;
     }
     const error =
@@ -278,7 +331,7 @@ export class ResetRedemptions {
       return;
     }
     const message = resetRefusalMessage(code);
-    if (!retrying) return this.set(id, { phase: "failed", message });
+    if (!retrying) return this.resolve(id, attempt, { phase: "failed", message });
     this.set(
       id,
       certainty === "refused"
