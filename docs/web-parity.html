@@ -37,7 +37,7 @@ article:target{outline:2px solid var(--accent)}
 <h1>Web client parity</h1>
 <p class="lead">Every known gap between the browser client (<code>web-client/</code>) and the native iOS/macOS app, ranked by how much it annoys a daily user of rc.esmadil.se.</p>
 <div class="links"><span>2026-12-01</span><a href="https://github.com/emileberhard/tracker/issues/1393">tracker #1393</a><a href="https://github.com/emileberhard/RemoteCoder/blob/main/AGENTS.md">AGENTS.md “Client parity” rule</a></div>
-<p><span class="badge open" data-count="open">open 59</span> <span class="badge in-progress" data-count="in-progress">in-progress 0</span> <span class="badge shipped" data-count="shipped">shipped 8</span> <span class="lead">of 67</span></p>
+<p><span class="badge open" data-count="open">open 59</span> <span class="badge in-progress" data-count="in-progress">in-progress 0</span> <span class="badge shipped" data-count="shipped">shipped 10</span> <span class="lead">of 69</span></p>
 <section class="agents"><h2>For agents</h2><ol>
 <li>Take the highest-ranked <code>open</code> item (lowest WP number) that nobody has claimed.</li>
 <li>Implement it in <code>web-client/</code>, mirroring the named native owner and contract; keep the AGENTS.md invariants.</li>
@@ -448,6 +448,18 @@ article:target{outline:2px solid var(--accent)}
 <p class="impact">Future native changes ship in the web client in the same piece of work.</p>
 <dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/AGENTS.md">AGENTS.md</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/AGENTS.md">AGENTS.md</a></dd><dt>Gateway</dt><dd>n/a</dd><dt>Shipped</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/commit/f1fd053a">f1fd053a</a></dd><dt>Done when</dt><dd>Done: the rule is in the root AGENTS.md; this file is its backlog.</dd></dl>
 
+</article><article id="WP-068" data-status="shipped" data-area="drawer" data-size="medium" data-gateway="ready">
+<header><span class="id"><a href="#WP-068">WP-068</a></span><h3>Gemini subagents nest under their parent in history</h3><span class="badge shipped">shipped</span></header>
+<p class="meta"><span>drawer</span><span>medium</span><span class="gw ready">Gateway ready</span></p>
+<p class="impact">Gemini subagent jobs no longer appear as separate top-level chats in the browser drawer.</p>
+<dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/docs/conversation-agents.md">docs/conversation-agents.md</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/workspace/conversation-agent-classifier.ts">web-client/src/workspace/conversation-agent-classifier.ts</a></dd><dt>Gateway</dt><dd>Gateway classification of Gemini subagents (95f32b1a).</dd><dt>Shipped</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/commit/117e6302">117e6302</a></dd><dt>Done when</dt><dd>Gemini subagents classify through the gateway and nest under their parent, as on native.</dd></dl>
+<details><summary>Detail</summary><p>Shipped with the native ancestry change in 4.44.0, so parity held in the same piece of work.</p></details>
+</article><article id="WP-069" data-status="shipped" data-area="accounts" data-size="small" data-gateway="ready">
+<header><span class="id"><a href="#WP-069">WP-069</a></span><h3>Gemini quota settles at its reset; reset labels match native</h3><span class="badge shipped">shipped</span></header>
+<p class="meta"><span>accounts</span><span>small</span><span class="gw ready">Gateway ready</span></p>
+<p class="impact">A passed Gemini window kept its old percentage and reset time, and a reset a week away read as today’s weekday.</p>
+<dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/docs/usage-status.md">docs/usage-status.md</a> <a href="https://github.com/emileberhard/RemoteCoder/blob/main/Core/Sources/RemoteCoderCore/Usage/AccountUsagePresentation.swift">Core/Sources/RemoteCoderCore/Usage/AccountUsagePresentation.swift</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/workspace/antigravity-status.ts">web-client/src/workspace/antigravity-status.ts</a> <a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/workspace/workspace.ts">web-client/src/workspace/workspace.ts</a> <a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/accounts/usage-details.tsx">web-client/src/ui/accounts/usage-details.tsx</a></dd><dt>Gateway</dt><dd>n/a</dd><dt>Shipped</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/commit/ec2f92aa">ec2f92aa</a></dd><dt>Done when</dt><dd>A passed window reads full with no reset and the workspace republishes at the next reset; resets read as a time today, a weekday within six days, otherwise a date.</dd></dl>
+<details><summary>Detail</summary><p>Shipped in 4.44.2 beside the native fix 55538eae, whose explicit TimelineView schedule had settled the active 5-hour window on first render.</p></details>
 </article>
 </main>
 <script>
