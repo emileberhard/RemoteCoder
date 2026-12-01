@@ -70,7 +70,7 @@ struct ConversationHeaderRetentionTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let headers = try (0..<1_100).map { try ThreadFixture.basic("thread-\($0)", updatedAt: Int64($0)) }
         struct UnboundedEnvelope: Encodable {
-            let version = 4
+            let version = 5
             let updatedAt = Date(timeIntervalSince1970: 100)
             let threads: [ConversationHeader]
         }

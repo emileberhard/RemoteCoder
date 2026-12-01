@@ -141,7 +141,7 @@ struct HistoryRefreshTests {
             #expect(try Data(contentsOf: file) != before)
             #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber != fileNumber)
             let envelope = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-            #expect(envelope["version"] as? Int == 4)
+            #expect(envelope["version"] as? Int == 5)
         }
     }
 
