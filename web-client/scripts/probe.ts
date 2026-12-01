@@ -1,6 +1,6 @@
 import { accountCatalog, type ExecutionTarget, gatewayPath } from "../src/execution-context";
 import { array, object, string } from "../src/protocol/boundary";
-import { parseAgents } from "../src/ui/agents/agents-panel";
+import { parseAgents } from "../src/ui/agents/agent-roster";
 import { automationValue } from "../src/ui/remote-operations";
 import { parseClaudeUsageDirectory, parseCodexUsageDirectory } from "../src/workspace/account-usage-store";
 

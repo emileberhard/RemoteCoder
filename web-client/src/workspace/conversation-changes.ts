@@ -1,4 +1,4 @@
-import { array, object, optionalString, string } from "../protocol/boundary";
+import { array, identifier, object, optionalString, string } from "../protocol/boundary";
 import type { ChangesView } from "./conversation-marks";
 
 export type ChangeFile = {
@@ -10,6 +10,24 @@ export type ChangeFile = {
   deletions: number;
   omitted?: string;
   replacedInvalidUtf8: boolean;
+};
+export type ChangeLineTotals = { additions: number; deletions: number };
+export type ChangeTotals = { files: number; lines?: ChangeLineTotals };
+export type ChangesPillCount =
+  | { kind: "known"; totals: ChangeTotals }
+  | { kind: "unknown" }
+  | { kind: "startMissing" };
+export type ChangesPillContent = {
+  view?: ChangesView;
+  label?: string;
+  count: ChangesPillCount;
+};
+export type ChangeSummary = {
+  roots: string[];
+  sources: Record<string, string | undefined>;
+  primary?: string;
+  complete: boolean;
+  totals: ChangeTotals;
 };
 export type ChangeRead =
   | {
@@ -32,7 +50,7 @@ type Reader = {
   request(
     method: string,
     params: Record<string, unknown>,
-    options: { signal: AbortSignal },
+    options?: { signal?: AbortSignal },
   ): Promise<unknown>;
 };
 const count = (value: unknown): number => {
@@ -246,17 +264,86 @@ export function reviewComment(file: ChangeFile, line: DiffLine, comparison: stri
   return `Review comments on ${comparison} in ${file.root}:\n\n${file.path}:${number}${line.kind === "deletion" ? " (removed line)" : ""}\n> ${marker} ${line.text.slice(0, 200)}${line.text.length > 200 ? "…" : ""}\n${comment.trim()}`;
 }
 
-export function changeDirectories(value: unknown) {
+export function changeTotals(
+  listed: readonly Pick<ChangeFile, "hasLineCounts" | "additions" | "deletions">[],
+  unlisted: number,
+  complete: boolean,
+): ChangeTotals {
+  let additions = 0;
+  let deletions = 0;
+  let knowsEveryCount = complete && unlisted === 0;
+  for (const file of listed) {
+    if (file.hasLineCounts) {
+      additions += file.additions;
+      deletions += file.deletions;
+    } else knowsEveryCount = false;
+  }
+  return {
+    files: listed.length + unlisted,
+    ...(knowsEveryCount ? { lines: { additions, deletions } } : {}),
+  };
+}
+export function sumChangeTotals(entries: readonly (ChangeTotals | undefined)[]): ChangeTotals {
+  let totalFiles = 0;
+  let additions = 0;
+  let deletions = 0;
+  let knowsEveryCount = true;
+  for (const entry of entries) {
+    totalFiles += entry?.files ?? 0;
+    if (entry?.lines) {
+      additions += entry.lines.additions;
+      deletions += entry.lines.deletions;
+    } else knowsEveryCount = false;
+  }
+  return {
+    files: totalFiles,
+    ...(knowsEveryCount ? { lines: { additions, deletions } } : {}),
+  };
+}
+function formatSinceTime(timestampMs: number, now: Date) {
+  const date = new Date(timestampMs);
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  return new Intl.DateTimeFormat(
+    undefined,
+    sameDay ? { timeStyle: "short" } : { dateStyle: "medium", timeStyle: "short" },
+  ).format(date);
+}
+export function changesPillLabel(
+  view: ChangesView | undefined,
+  since?: { atMs?: number | null },
+  now = new Date(),
+): string | undefined {
+  if (!view) return undefined;
+  if (view.kind === "git") return changesLabel(view);
+  if (view.kind === "lastTurn") return "Last Turn";
+  if (typeof since?.atMs === "number" && Number.isFinite(since.atMs))
+    return `Since ${formatSinceTime(since.atMs, now)}`;
+  if (since !== undefined && view.boundary === "end") return "Since Now";
+  return "Since";
+}
+export function isChangesPillVisible(content: ChangesPillContent): boolean {
+  if (content.view !== undefined) return true;
+  return content.count.kind === "known" && content.count.totals.files > 0;
+}
+export function decodeChangeSummary(value: unknown): ChangeSummary {
   const result = object(value);
   const worked = array(result.workedIn, 64).map((value) => {
     const checkout = object(value);
     const root = string(checkout.root);
     if (!["ready", "unavailable", "failed"].includes(String(checkout.status)))
       throw new Error("Invalid checkout coverage");
+    if (checkout.status !== "ready") return { root, source: undefined, totals: undefined, changed: false };
+    const snapshot = object(checkout.snapshot);
+    const parsedFiles = files(snapshot.files, optionalString(snapshot.root) ?? root);
+    const totals = changeTotals(parsedFiles, count(snapshot.unlistedFiles), flag(snapshot.complete));
     return {
       root,
-      source: checkout.status === "ready" ? string(object(checkout.snapshot).source) : undefined,
-      changed: checkout.status === "ready" && array(object(checkout.snapshot).files, 2000).length > 0,
+      source: string(snapshot.source),
+      totals,
+      changed: totals.files > 0,
     };
   });
   return {
@@ -269,5 +356,89 @@ export function changeDirectories(value: unknown) {
     sources: Object.fromEntries(worked.map((checkout) => [checkout.root, checkout.source])),
     primary: worked.find((value) => value.changed)?.root ?? worked[0]?.root,
     complete: flag(result.complete),
+    totals: sumChangeTotals(worked.map((checkout) => checkout.totals)),
   };
+}
+export function changeDirectories(value: unknown) {
+  return decodeChangeSummary(value);
+}
+export async function readChangeSummary(
+  reader: Reader,
+  threadId: string,
+  directory: string,
+  source: "uncommitted" | "staged" | "unstaged" | undefined,
+  signal: AbortSignal,
+): Promise<ChangeSummary> {
+  return decodeChangeSummary(
+    await reader.request(
+      "changes/summary",
+      { threadId, directory, ...(source ? { source } : {}) },
+      { signal },
+    ),
+  );
+}
+export function decodeTurnChangesPill(
+  value: unknown,
+  view: Extract<ChangesView, { kind: "lastTurn" | "since" }>,
+  now = new Date(),
+): ChangesPillContent {
+  const result = object(value);
+  if (result.status === "anchorMissing")
+    return { view, label: changesPillLabel(view, undefined, now), count: { kind: "startMissing" } };
+  if (result.status === "noRecentEdits")
+    return {
+      view,
+      label: changesPillLabel(view, undefined, now),
+      count: flag(result.complete)
+        ? { kind: "known", totals: { files: 0, lines: { additions: 0, deletions: 0 } } }
+        : { kind: "unknown" },
+    };
+  const read = decodeChangeRead(value, changesLabel(view));
+  if (read.status !== "ready") throw new Error("Invalid turn changes response");
+  const since = result.since ? object(result.since) : undefined;
+  const atMs = since && typeof since.atMs === "number" ? since.atMs : null;
+  return {
+    view,
+    label: changesPillLabel(view, since ? { atMs } : undefined, now),
+    count: { kind: "known", totals: changeTotals(read.files, read.unlisted, read.complete) },
+  };
+}
+export async function readChangesPillContent(
+  reader: Reader,
+  threadId: string,
+  directory: string,
+  view: ChangesView | undefined,
+  signal: AbortSignal,
+  now = new Date(),
+): Promise<ChangesPillContent | undefined> {
+  if (view?.kind === "lastTurn" || view?.kind === "since")
+    return decodeTurnChangesPill(
+      await reader.request(
+        "changes/turn",
+        {
+          threadId,
+          ...(view.kind === "since" ? { since: { turnId: view.turnId, boundary: view.boundary } } : {}),
+        },
+        { signal },
+      ),
+      view,
+      now,
+    );
+  if (!directory) return undefined;
+  const summary = await readChangeSummary(reader, threadId, directory, view?.source, signal);
+  return {
+    view,
+    label: changesPillLabel(view, undefined, now),
+    count: { kind: "known", totals: summary.totals },
+  };
+}
+export async function readNewestTurnId(reader: Reader, threadId: string, signal?: AbortSignal) {
+  const response = await reader.request(
+    "thread/turns/list",
+    { threadId, sortDirection: "desc", itemsView: "notLoaded", limit: 1 },
+    signal ? { signal } : undefined,
+  );
+  const turn = array(object(response).data, 1)[0];
+  if (!turn) throw new Error("This conversation has no turn to start from.");
+  return identifier(object(turn).id);
 }

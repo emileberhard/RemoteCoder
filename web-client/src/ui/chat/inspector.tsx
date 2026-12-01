@@ -3,11 +3,9 @@ import { useState } from "react";
 import { addressKey } from "../../protocol/boundary";
 import type { Conversation } from "../../workspace/conversation-session";
 import { condensedPath } from "../../workspace/working-directory-path";
-import { AgentsPanel } from "../agents/agents-panel";
 import { IconButton } from "../design-system/icon-button";
 import { effortLabel } from "../formatting";
 import { useWorkspace } from "../workspace-context";
-import { Diff } from "./bubbles/diff";
 import { contextTokensText } from "./composer/context-window-gauge";
 
 export function Inspector({ conversation, close }: { conversation?: Conversation; close(): void }) {
@@ -70,16 +68,6 @@ function ConversationDetails({ conversation }: { conversation: Conversation }) {
           </ol>
         </section>
       ) : null}
-      {conversation.diff ? (
-        <section className="inspector-section">
-          <h3>Changes</h3>
-          <Diff text={conversation.diff} />
-        </section>
-      ) : null}
-      <section className="inspector-section">
-        <h3>Agents</h3>
-        <AgentsPanel transport={transport} />
-      </section>
     </>
   );
 }

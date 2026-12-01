@@ -21,7 +21,8 @@ import { Composer, type ComposerHandle } from "./chat/composer/composer";
 import { EmptyConversation } from "./chat/empty-conversation";
 import { Inspector } from "./chat/inspector";
 import { MediaProvider, VoiceDialog } from "./chat/media";
-import { Transcript } from "./chat/transcript/transcript";
+import { ConversationStatusPills } from "./chat/transcript/status-pills";
+import { Transcript, type TranscriptHandle } from "./chat/transcript/transcript";
 import { type ChatRename, ChatRenameDialog } from "./conversations/chat-rename-dialog";
 import { HistorySidebar } from "./conversations/history-sidebar";
 import { DeploymentUpdate } from "./deployment-update";
@@ -106,6 +107,7 @@ export function ChatRoot() {
   const conversation = workspace.selectedConversation;
   const host = workspace.selectedHost;
   const composer = useRef<ComposerHandle>(null);
+  const transcript = useRef<TranscriptHandle>(null);
   const sidebarOpen = compact ? drawer : !sidebarHidden;
   const chatWindow = useMemo<ChatWindow>(
     () => ({
@@ -197,12 +199,21 @@ export function ChatRoot() {
           )}
           {conversation ? (
             <DiagramThemeContext.Provider value={dark}>
-              <Transcript conversation={conversation} />
+              <Transcript ref={transcript} conversation={conversation} />
             </DiagramThemeContext.Provider>
           ) : (
             <EmptyConversation
               hasHost={Boolean(host)}
               setUpHost={() => setModal({ kind: "settings", tab: "hosts" })}
+            />
+          )}
+          {conversation?.status === "ready" && (
+            <ConversationStatusPills
+              key={addressKey(conversation.address)}
+              conversation={conversation}
+              visible={!transcriptCovered}
+              onReviewChanges={chatWindow.openChanges}
+              onScrollToVisual={(itemId) => transcript.current?.scrollToVisual(itemId)}
             />
           )}
           <Composer
