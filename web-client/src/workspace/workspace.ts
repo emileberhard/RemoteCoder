@@ -76,6 +76,7 @@ import { type ForegroundAlert, ForegroundAlerts } from "./foreground-alerts";
 import { GatewayIdentities } from "./gateway-identity";
 import { HostDirectories } from "./host-directories";
 import { HostServices, type HostState, type ModelChoice, type RpcFactory } from "./host-services";
+import { KeyboardShortcuts, type ShortcutOverrides, type StoredShortcut } from "./keyboard-shortcuts";
 import { failure } from "./load-state";
 import type { RouterRoute, RouterSelection } from "./router-routes";
 import { SyncedPreferenceExchange } from "./synced-preference-exchange";
@@ -102,6 +103,7 @@ export type Snapshot = {
   reveal?: TranscriptReveal;
   resetRedemptions: ReadonlyMap<string, ResetRedemption>;
   cluster: ClusterSnapshot;
+  shortcutOverrides: ShortcutOverrides;
 };
 export type TranscriptReveal = Readonly<{ address: Address; rowId: string; id: number }>;
 const searchRevealPageLimit = 20;
@@ -153,6 +155,7 @@ export class Workspace {
   private namedUsage?: { usage: AccountUsageSnapshot; key: string; value: AccountUsageSnapshot };
   private readonly resets: ResetRedemptions;
   private readonly cluster: ClusterModel;
+  private readonly shortcuts: KeyboardShortcuts;
   private readonly lifecycle = new AbortController();
   private readonly directoryOwners = new Map<string, { host: HostState; directories: HostDirectories }>();
   private picker?: DirectoryPickerModel;
@@ -164,6 +167,7 @@ export class Workspace {
   ) {
     this.storage = storage;
     this.cluster = new ClusterModel(storage, () => this.publish());
+    this.shortcuts = new KeyboardShortcuts(storage, () => this.publish());
     this.hosts = new HostServices(rpcFactory, accountReader, {
       event: (target, frame) => this.event(target, frame),
       disconnected: (host) => {
@@ -323,6 +327,7 @@ export class Workspace {
       search: this.search.snapshot,
       resetRedemptions: this.resets.snapshot,
       cluster: this.cluster.snapshot,
+      shortcutOverrides: this.shortcuts.overrides,
     };
   }
   subscribe = (listener: () => void) => {
@@ -470,6 +475,15 @@ export class Workspace {
   async retryCluster(membership: string) {
     await this.cluster.retry(membership, this.clusterHosts());
     await this.refreshCluster();
+  }
+  setShortcut(command: string, shortcut: StoredShortcut | null) {
+    this.shortcuts.set(command, shortcut);
+  }
+  resetShortcuts() {
+    this.shortcuts.reset();
+  }
+  get shortcutRestoreError() {
+    return this.shortcuts.restoreError;
   }
   async deleteHost(id: string) {
     await api(`/api/hosts?id=${encodeURIComponent(id)}`, { method: "DELETE" });

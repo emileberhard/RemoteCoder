@@ -392,9 +392,9 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 <p class="impact">Anything beyond one trigger and a plain agent action requires hand-edited JSON.</p>
 <dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/UI/Automations/AutomationEditorView.swift#L24-L364">RemoteCoder/UI/Automations/AutomationEditorView.swift:24-364</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/automations/automations-panel.tsx#L534-L972">web-client/src/ui/automations/automations-panel.tsx:534-972</a></dd><dt>Gateway</dt><dd>On the wire: <code>automations/set</code>.</dd><dt>Done when</dt><dd>The editor covers multiple triggers, match filters, command and agent actions, timeout, expiry, tags and reason, with a conflict diff and rebase.</dd></dl>
 
-</article><article id="WP-058" data-status="in-progress" data-area="settings" data-size="medium" data-gateway="ready">
-<header><span class="id"><a href="#WP-058">WP-058</a></span><h3>Settings: customizable keyboard shortcuts</h3><span class="badge in-progress">in-progress</span></header>
-<p class="meta"><span>claimed: lane C, tracker #1393</span><span>settings</span><span>medium</span><span class="gw ready">Gateway ready</span></p>
+</article><article id="WP-058" data-status="shipped" data-area="settings" data-size="medium" data-gateway="ready">
+<header><span class="id"><a href="#WP-058">WP-058</a></span><h3>Settings: customizable keyboard shortcuts</h3><span class="badge shipped">shipped</span></header>
+<p class="meta"><span>settings</span><span>medium</span><span class="gw ready">Gateway ready</span></p>
 <p class="impact">Shortcuts are hardcoded; nothing can be rebound.</p>
 <dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/Platform/macOS/KeyboardShortcutsSettings.swift#L5-L81">RemoteCoder/Platform/macOS/KeyboardShortcutsSettings.swift:5-81</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/chat/chat-commands.ts#L32-L132">web-client/src/ui/chat/chat-commands.ts:32-132</a> <a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/settings/settings-dialog.tsx#L9-L15">web-client/src/ui/settings/settings-dialog.tsx:9-15</a></dd><dt>Gateway</dt><dd>Client-local.</dd><dt>Done when</dt><dd>A Keyboard tab records, clears, conflict-checks and resets bindings per command.</dd></dl>
 <details><summary>Detail</summary><p>Do after the missing-commands item.</p></details>

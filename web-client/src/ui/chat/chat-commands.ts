@@ -32,6 +32,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useEffect } from "react";
+import type { ShortcutOverrides, StoredShortcut } from "../../workspace/keyboard-shortcuts";
 
 export type ChatCommand =
   | "newChat"
@@ -68,7 +69,7 @@ export type ChatCommand =
   | ConversationPositionCommand;
 export type ConversationPositionCommand = `conversation${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 
-type Shortcut = { key: string; control?: true; option?: true; shift?: true; label: string };
+type Shortcut = StoredShortcut;
 type Definition = { title: string; Icon: LucideIcon; shortcut?: Shortcut; inPalette: boolean };
 
 export const chatCommands: Record<ChatCommand, Definition> = {
@@ -76,49 +77,49 @@ export const chatCommands: Record<ChatCommand, Definition> = {
   newChatInHomeFolder: {
     title: "New Chat in Home Folder",
     Icon: SquarePen,
-    shortcut: { key: "n", option: true, label: "⌥⌘N" },
+    shortcut: { key: "n", option: true },
     inPalette: true,
   },
   fork: { title: "Fork Conversation", Icon: GitBranch, inPalette: true },
   changes: {
     title: "Review Changes",
     Icon: GitCompareArrows,
-    shortcut: { key: "d", shift: true, label: "⇧⌘D" },
+    shortcut: { key: "d", shift: true },
     inPalette: true,
   },
   chooseFolder: {
     title: "Choose Folder…",
     Icon: Folder,
-    shortcut: { key: "o", label: "⌘O" },
+    shortcut: { key: "o" },
     inPalette: true,
   },
   searchConversations: {
     title: "Search Conversations…",
     Icon: Search,
-    shortcut: { key: "f", shift: true, label: "⇧⌘F" },
+    shortcut: { key: "f", shift: true },
     inPalette: true,
   },
   commandPalette: {
     title: "Command Palette…",
     Icon: Command,
-    shortcut: { key: "k", label: "⌘K" },
+    shortcut: { key: "k" },
     inPalette: false,
   },
   toggleSidebar: {
     title: "Show Sidebar",
     Icon: PanelLeft,
-    shortcut: { key: "b", label: "⌘B" },
+    shortcut: { key: "b" },
     inPalette: true,
   },
   toggleInspector: {
     title: "Show Inspector",
     Icon: PanelRight,
-    shortcut: { key: "b", option: true, label: "⌥⌘B" },
+    shortcut: { key: "b", option: true },
     inPalette: true,
   },
   refresh: { title: "Refresh", Icon: RotateCw, inPalette: true },
-  send: { title: "Send", Icon: ArrowUp, shortcut: { key: "Enter", label: "⌘↩" }, inPalette: true },
-  stop: { title: "Stop", Icon: Square, shortcut: { key: ".", label: "⌘." }, inPalette: true },
+  send: { title: "Send", Icon: ArrowUp, shortcut: { key: "Enter" }, inPalette: true },
+  stop: { title: "Stop", Icon: Square, shortcut: { key: "." }, inPalette: true },
   focusComposer: { title: "Focus Composer", Icon: TextCursorInput, inPalette: true },
   attachFile: { title: "Attach File…", Icon: Paperclip, inPalette: true },
   toggleFastMode: { title: "Fast Mode", Icon: Zap, inPalette: true },
@@ -130,7 +131,7 @@ export const chatCommands: Record<ChatCommand, Definition> = {
   settle: {
     title: "Settle Conversation",
     Icon: CircleCheck,
-    shortcut: { key: "s", shift: true, label: "⇧⌘S" },
+    shortcut: { key: "s", shift: true },
     inPalette: true,
   },
   markUnread: { title: "Mark as Unread", Icon: Mail, inPalette: true },
@@ -141,28 +142,28 @@ export const chatCommands: Record<ChatCommand, Definition> = {
   previousConversation: {
     title: "Previous Conversation",
     Icon: ChevronUp,
-    shortcut: { key: "ArrowUp", option: true, label: "⌥⌘↑" },
+    shortcut: { key: "ArrowUp", option: true },
     inPalette: true,
   },
   nextConversation: {
     title: "Next Conversation",
     Icon: ChevronDown,
-    shortcut: { key: "ArrowDown", option: true, label: "⌥⌘↓" },
+    shortcut: { key: "ArrowDown", option: true },
     inPalette: true,
   },
   nextNeedingAttention: {
     title: "Next Needing Attention",
     Icon: BellDot,
-    shortcut: { key: "u", shift: true, label: "⇧⌘U" },
+    shortcut: { key: "u", shift: true },
     inPalette: true,
   },
   returnToParent: {
     title: "Back to Parent Conversation",
     Icon: ChevronLeft,
-    shortcut: { key: "[", label: "⌘[" },
+    shortcut: { key: "[" },
     inPalette: true,
   },
-  settings: { title: "Settings…", Icon: Settings, shortcut: { key: ",", label: "⌘," }, inPalette: true },
+  settings: { title: "Settings…", Icon: Settings, shortcut: { key: "," }, inPalette: true },
   ...conversationPositions(),
 };
 
@@ -173,7 +174,7 @@ function conversationPositions() {
       {
         title: `Conversation ${position}`,
         Icon: MessageSquare,
-        shortcut: { key: String(position), control: true, label: `⌃⌘${position}` },
+        shortcut: { key: String(position), control: true },
         inPalette: false,
       },
     ]),
@@ -194,6 +195,71 @@ export type ChatWindowActions = {
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const repeatable = new Set<ChatCommand>(["previousConversation", "nextConversation"]);
 
+const shortcutTitles: Partial<Record<ChatCommand, string>> = {
+  toggleSidebar: "Toggle Left Sidebar",
+  toggleInspector: "Toggle Right Sidebar",
+  togglePin: "Pin or Unpin Conversation",
+  settle: "Settle or Unsettle Conversation",
+};
+export const shortcutTitle = (command: ChatCommand) => shortcutTitles[command] ?? chatCommands[command].title;
+export const commandShortcut = (command: ChatCommand, overrides: ShortcutOverrides) =>
+  command in overrides ? (overrides[command] ?? undefined) : chatCommands[command].shortcut;
+const keySymbols: Record<string, string> = {
+  Enter: "↩",
+  ArrowUp: "↑",
+  ArrowDown: "↓",
+  ArrowLeft: "←",
+  ArrowRight: "→",
+  Backspace: "⌫",
+  " ": "Space",
+};
+export function shortcutLabel(shortcut: Shortcut) {
+  const key =
+    keySymbols[shortcut.key] ?? (shortcut.key.length === 1 ? shortcut.key.toUpperCase() : shortcut.key);
+  if (mac)
+    return `${shortcut.control ? "⌃" : ""}${shortcut.option ? "⌥" : ""}${shortcut.shift ? "⇧" : ""}⌘${key}`;
+  return ["Ctrl", shortcut.control || shortcut.option ? "Alt" : "", shortcut.shift ? "Shift" : "", key]
+    .filter(Boolean)
+    .join("+");
+}
+export function conflictingCommand(shortcut: Shortcut, command: ChatCommand, overrides: ShortcutOverrides) {
+  return (Object.keys(chatCommands) as ChatCommand[]).find((candidate) => {
+    const binding = candidate !== command && commandShortcut(candidate, overrides);
+    return binding && shortcutLabel(binding) === shortcutLabel(shortcut);
+  });
+}
+export type RecordedKey =
+  | { shortcut: Shortcut }
+  | { clear: true }
+  | { cancel: true }
+  | { invalid: true }
+  | undefined;
+export function recordedKey(
+  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+): RecordedKey {
+  if (["Meta", "Control", "Alt", "Shift", "CapsLock"].includes(event.key)) return undefined;
+  if (event.key === "Escape") return { cancel: true };
+  const primary = mac ? event.metaKey : event.ctrlKey;
+  if (!primary && !event.altKey && (event.key === "Backspace" || event.key === "Delete"))
+    return { clear: true };
+  if (!primary) return { invalid: true };
+  const key = /^Key[A-Z]$/.test(event.code)
+    ? event.code.slice(3).toLowerCase()
+    : /^Digit[0-9]$/.test(event.code)
+      ? event.code.slice(5)
+      : event.key.length === 1
+        ? event.key.toLowerCase()
+        : event.key;
+  return {
+    shortcut: {
+      key,
+      ...(mac && event.ctrlKey ? { control: true as const } : {}),
+      ...(event.altKey ? { option: true as const } : {}),
+      ...(event.shiftKey ? { shift: true as const } : {}),
+    },
+  };
+}
+
 function matches(event: KeyboardEvent, shortcut: Shortcut): boolean {
   const primary = mac ? event.metaKey : event.ctrlKey;
   const extra = mac
@@ -208,11 +274,12 @@ function matches(event: KeyboardEvent, shortcut: Shortcut): boolean {
   );
 }
 
-export function useCommandShortcuts(actions: ChatWindowActions) {
+export function useCommandShortcuts(actions: ChatWindowActions, overrides: ShortcutOverrides) {
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      for (const [command, definition] of Object.entries(chatCommands) as [ChatCommand, Definition][]) {
-        if (!definition.shortcut || !matches(event, definition.shortcut)) continue;
+      for (const command of Object.keys(chatCommands) as ChatCommand[]) {
+        const shortcut = commandShortcut(command, overrides);
+        if (!shortcut || !matches(event, shortcut)) continue;
         if (event.defaultPrevented) return;
         event.preventDefault();
         if (event.repeat && !repeatable.has(command)) return;
@@ -229,5 +296,5 @@ export function useCommandShortcuts(actions: ChatWindowActions) {
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [actions]);
+  }, [actions, overrides]);
 }

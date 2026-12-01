@@ -2700,6 +2700,20 @@ details.automation-group {
 .cluster-row .cluster-pending {
   color: var(--accent);
 }
+.shortcut-recorder {
+  min-width: 124px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+}
+.shortcut-recorder.recording {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .about-row {
   display: flex;
   align-items: center;

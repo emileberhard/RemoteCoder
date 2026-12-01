@@ -3,6 +3,7 @@ import {
   CircleUserRound,
   History,
   Info,
+  Keyboard,
   type LucideIcon,
   MessageSquareText,
   Server,
@@ -14,15 +15,17 @@ import { AccountsSettings } from "./accounts-settings";
 import { AutomationsSettings } from "./automations-settings";
 import { ChatSettings } from "./chat-settings";
 import { HostsSettings } from "./hosts-settings";
+import { KeyboardSettings } from "./keyboard-settings";
 import { VoiceSettings } from "./voice-settings";
 
-export type SettingsTab = "chat" | "accounts" | "hosts" | "automations" | "voice" | "about";
+export type SettingsTab = "chat" | "accounts" | "hosts" | "automations" | "voice" | "keyboard" | "about";
 const tabs: readonly { id: SettingsTab; title: string; Icon: LucideIcon }[] = [
   { id: "chat", title: "Chat", Icon: MessageSquareText },
   { id: "accounts", title: "Accounts", Icon: CircleUserRound },
   { id: "hosts", title: "Hosts", Icon: Server },
   { id: "automations", title: "Automations", Icon: History },
   { id: "voice", title: "Voice", Icon: AudioLines },
+  { id: "keyboard", title: "Keyboard", Icon: Keyboard },
   { id: "about", title: "About", Icon: Info },
 ];
 
@@ -76,6 +79,7 @@ export function SettingsDialog({ initialTab, close }: { initialTab: SettingsTab;
         {tab === "hosts" && <HostsSettings />}
         {tab === "automations" && <AutomationsSettings close={close} />}
         {tab === "voice" && <VoiceSettings />}
+        {tab === "keyboard" && <KeyboardSettings />}
         {tab === "about" && <AboutSettings />}
       </div>
       <p>

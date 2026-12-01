@@ -3,8 +3,14 @@ import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "rea
 import { providerForThread } from "../../protocol/agent-provider";
 import { commandPaletteResults } from "../../workspace/command-palette-search";
 import { ProviderMark } from "../design-system/provider-mark";
-import { useRun, useWorkspace } from "../workspace-context";
-import { type ChatCommand, type ChatWindowActions, chatCommands } from "./chat-commands";
+import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
+import {
+  type ChatCommand,
+  type ChatWindowActions,
+  chatCommands,
+  commandShortcut,
+  shortcutLabel,
+} from "./chat-commands";
 
 type Entry = {
   key: string;
@@ -21,6 +27,7 @@ const resultLimit = 50;
 export function CommandPalette({ actions, close }: { actions: ChatWindowActions; close(): void }) {
   const workspace = useWorkspace();
   const run = useRun();
+  const { shortcutOverrides } = useSnapshot();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -71,14 +78,15 @@ export function CommandPalette({ actions, close }: { actions: ChatWindowActions;
     const commands = (Object.keys(chatCommands) as ChatCommand[])
       .filter((command) => chatCommands[command].inPalette && actions.isEnabled(command))
       .map((command) => {
-        const { Icon, shortcut } = chatCommands[command];
+        const { Icon } = chatCommands[command];
+        const shortcut = commandShortcut(command, shortcutOverrides);
         return {
           key: `command:${command}`,
           icon: <Icon size={16} />,
           title: actions.title(command),
           detail: "Command",
           current: actions.isOn(command),
-          shortcut: shortcut?.label,
+          shortcut: shortcut && shortcutLabel(shortcut),
           run: () => actions.run(command),
         };
       });

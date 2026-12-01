@@ -167,7 +167,7 @@ export function ChatRoot() {
     document.addEventListener("visibilitychange", publish);
     return () => document.removeEventListener("visibilitychange", publish);
   }, [workspace, run, seenKey, completedAt, transcriptCovered]);
-  useCommandShortcuts(actions);
+  useCommandShortcuts(actions, snapshot.shortcutOverrides);
   if (session !== "ready")
     return (
       <UnlockScreen

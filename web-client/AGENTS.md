@@ -14,6 +14,7 @@ All paths below are under `src/workspace/`.
 | `host-services.ts` | Exact execution contexts, connection lifetime, history/catalog/account reads and feature transport | `ExecutionTargetRegistry`, `ChatTargetModel`, `HostServices`/`HostDirectories` |
 | `host-presentation.ts` | Host problem lines with last-seen time and the drawer's unavailable predicate | `HostPresentation` |
 | `cluster-model.ts` | Cluster listings per host, persisted join/remove pairs (256) and their retry | `ClusterModel` |
+| `keyboard-shortcuts.ts` | Device-local command shortcut overrides (cleared or rebound), validated on restore | `ChatKeyboardShortcuts` |
 | `host-versions.ts` | Independent physical-host version reads, three concurrent reads, retirement fencing | Gateway version refresh |
 | `account-usage-store.ts` | One acknowledged account document for catalogs/rings, foreground refresh, Claude inventory and routing | `AccountDirectory`, `AccountUsagePresentation`, `ClaudeRouterAccounts` |
 | `conversation-marks.ts`, `conversation-marks-store.ts` | Native predicates and exact-target durable marks replicas | `ConversationMarks`, `ConversationMarksReplica`/`Store` |
