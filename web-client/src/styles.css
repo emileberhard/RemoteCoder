@@ -4103,3 +4103,32 @@ li.selected .directory-name > svg:first-child,
     animation-duration: 0.01s;
   }
 }
+.cluster-coverage {
+  display: flex;
+  gap: 12px;
+  margin: 0;
+  padding: 4px 0;
+  overflow-x: auto;
+  list-style: none;
+  scrollbar-width: none;
+}
+.cluster-coverage li {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.cluster-coverage li.degraded {
+  color: var(--usage-low);
+}
+.agent-placement {
+  display: grid;
+  gap: 8px;
+}
+.agent-placement-list {
+  display: grid;
+  max-height: min(420px, 60dvh);
+  overflow-y: auto;
+}

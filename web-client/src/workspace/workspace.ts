@@ -32,6 +32,7 @@ import {
 import type { MarkdownBlocks } from "../rendering";
 import type { AccountUsageSnapshot, AccountUsageStore, ProviderUsage } from "./account-usage-store";
 import { geminiUsage } from "./antigravity-status";
+import { hostCoverage } from "./cluster-coverage";
 import {
   blank,
   ComposerDraftStore,
@@ -59,11 +60,12 @@ import type { Conversation, Renderer, RequestCard } from "./conversation-session
 import { ConversationSessions } from "./conversation-sessions";
 import { ConversationSettingsSelection } from "./conversation-settings-selection";
 import { ConversationSidebarModel } from "./conversation-sidebar-model";
-import type { ConversationSidebarSnapshot } from "./conversation-sidebar-projection";
+import { type ConversationSidebarSnapshot, conversationTitle } from "./conversation-sidebar-projection";
 import { DirectoryPickerModel } from "./directory-picker-model";
 import { drawerUndo } from "./drawer-undo";
 import { type FavoriteFolder, favoriteFolders } from "./favorite-folder";
 import { type ForegroundAlert, ForegroundAlerts } from "./foreground-alerts";
+import { GatewayIdentities } from "./gateway-identity";
 import { HostDirectories } from "./host-directories";
 import { HostServices, type HostState, type ModelChoice, type RpcFactory } from "./host-services";
 import { failure } from "./load-state";
@@ -121,8 +123,10 @@ export class Workspace {
   private readonly dispatcher: TurnDispatcher;
   private readonly sidebar: ConversationSidebarModel;
   private readonly alerts = new ForegroundAlerts(() => this.publish());
+  private readonly gateways = new GatewayIdentities();
   private readonly search = new ConversationSearch(
     () => this.hosts.snapshot.map((state) => ({ state, marks: this.sidebar.marks(state.target).marks })),
+    this.gateways,
     () => this.publish(),
   );
   private readonly drawerPreferences: ConversationDrawerPreferences;
@@ -899,6 +903,54 @@ export class Workspace {
     if (this.state.reveal?.id !== id) return;
     this.state.reveal = undefined;
     this.publish();
+  }
+  get agentCoverage() {
+    return hostCoverage(this.hosts.snapshot);
+  }
+  agentParentCandidates(excluding: Address, query: string) {
+    const needle = query.trim().toLowerCase();
+    return this.hosts.snapshot.flatMap((state) =>
+      state.threads.flatMap((header) => {
+        const address = conversationAddress(state.target, header.id);
+        if (addressKey(address) === addressKey(excluding)) return [];
+        const title = conversationTitle(
+          header,
+          this.sidebar.marks(state.target).marks?.threads[header.id]?.pinName,
+        );
+        if (
+          needle &&
+          !title.toLowerCase().includes(needle) &&
+          !state.host.name.toLowerCase().includes(needle)
+        )
+          return [];
+        return [{ address, title, hostName: state.host.name }];
+      }),
+    );
+  }
+  async moveAgent(agent: Address, parent: Address | null) {
+    const owner = this.hosts.allContexts.get(targetKey(agent));
+    if (!owner || !this.hosts.present(owner)) throw new Error("That host isn't available");
+    const parentOwner = parent ? this.hosts.allContexts.get(targetKey(parent)) : undefined;
+    if (parent && !parentOwner) throw new Error("The new parent's host isn't available");
+    const [agentGateway, parentGateway] = await Promise.all([
+      this.gateways.read(owner),
+      parentOwner ? this.gateways.read(parentOwner) : undefined,
+    ]);
+    await owner.rpc.call(
+      "agent/parent/set",
+      {
+        protocol: 1,
+        agent: { hostId: agentGateway.gatewayId, threadId: agent.threadId },
+        parent:
+          parent && parentGateway ? { hostId: parentGateway.gatewayId, threadId: parent.threadId } : null,
+      },
+      { signal: owner.controller.signal, timeout: 10000 },
+    );
+    await Promise.allSettled(
+      [owner, ...(parentOwner && parentOwner !== owner ? [parentOwner] : [])].map((state) =>
+        this.refreshHost(state.target),
+      ),
+    );
   }
   async askAgentToSearch(query: string) {
     this.newConversation();

@@ -18,6 +18,7 @@ import type {
   UnsentDraftRow,
 } from "../../workspace/conversation-sidebar-projection";
 import { UsageRingsControl } from "../accounts/usage-rings";
+import { AgentPlacementDialog } from "../agents/agent-placement-dialog";
 import { HostAvailabilityLines } from "../chat/host-availability-lines";
 import { ContextMenu, useContextMenu } from "../design-system/context-menu";
 import { IconButton } from "../design-system/icon-button";
@@ -57,6 +58,7 @@ export function HistorySidebar({
   const [selection, setSelection] = useState<ReadonlySet<string>>();
   const [undo, setUndo] = useState<Undo>();
   const [draftsRevealed, setDraftsRevealed] = useState(false);
+  const [placement, setPlacement] = useState<Address>();
   useEffect(() => {
     if (hidden) return;
     workspace.openDrawer();
@@ -305,9 +307,11 @@ export function HistorySidebar({
             open={open}
             renameChat={renameChat}
             settle={(row) => settle([row])}
+            moveUnder={setPlacement}
           />
         )}
       </ContextMenu>
+      {placement && <AgentPlacementDialog agent={placement} close={() => setPlacement(undefined)} />}
       <ContextMenu surface={draftMenu.surface}>
         {draftMenu.subject && (
           <MenuItem

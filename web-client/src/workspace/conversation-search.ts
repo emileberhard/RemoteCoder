@@ -5,6 +5,7 @@ import type { ConversationHeader } from "./conversation-header";
 import { isDelegatedAgent } from "./conversation-header";
 import type { ConversationMarks } from "./conversation-marks";
 import { conversationTitle } from "./conversation-sidebar-projection";
+import type { GatewayIdentities, GatewayIdentity } from "./gateway-identity";
 import type { HostState } from "./host-services";
 import { failure } from "./load-state";
 
@@ -65,7 +66,6 @@ export type ConversationSearchHost = Readonly<{
 }>;
 export type SearchQuery = Readonly<{ terms: readonly string[]; text: string; meaningText: string }>;
 type Candidate = Readonly<{ row: ConversationSearchRow; titleMatch: boolean; recency?: number }>;
-type Identity = Readonly<{ gatewayId: string; keyword: boolean; meaning: boolean }>;
 type MutableStatus = {
   searching: boolean;
   unansweredHosts: string[];
@@ -384,7 +384,6 @@ export class ConversationSearch {
   private generation = 0;
   private controller?: AbortController;
   private timer?: ReturnType<typeof setTimeout>;
-  private readonly identities = new WeakMap<HostState, Promise<Identity>>();
   private readonly revealed = new Set<SearchSectionKind>();
   private results?: Results;
   private status: MutableStatus = emptyStatus();
@@ -392,6 +391,7 @@ export class ConversationSearch {
   private value: ConversationSearchSnapshot = idle;
   constructor(
     private readonly hosts: () => readonly ConversationSearchHost[],
+    private readonly gateways: GatewayIdentities,
     private readonly publish: () => void,
   ) {}
   get snapshot() {
@@ -432,25 +432,6 @@ export class ConversationSearch {
   }
   private current(generation: number) {
     return generation === this.generation;
-  }
-  private identity(state: HostState): Promise<Identity> {
-    let identity = this.identities.get(state);
-    if (!identity) {
-      identity = Promise.all([
-        state.rpc.call("host/info", {}, { signal: state.controller.signal }),
-        state.rpc.call("cluster/list", { protocol: 1 }, { signal: state.controller.signal }),
-      ]).then(([info, cluster]) => {
-        const capabilities = object(info);
-        return {
-          gatewayId: identifier(object(object(cluster).self).hostId),
-          keyword: capabilities.conversationSearch === true,
-          meaning: capabilities.conversationSearchByMeaning === true,
-        };
-      });
-      identity.catch(() => this.identities.delete(state));
-      this.identities.set(state, identity);
-    }
-    return identity;
   }
   private commit() {
     const results = this.results;
@@ -505,9 +486,9 @@ export class ConversationSearch {
       pending.add(meaning);
       requests.push(
         (async () => {
-          let identity: Identity;
+          let identity: GatewayIdentity;
           try {
-            identity = await this.identity(host.state);
+            identity = await this.gateways.read(host.state);
           } catch {
             if (!this.current(generation)) return;
             add(this.status.unansweredHosts, name);
@@ -517,10 +498,10 @@ export class ConversationSearch {
           }
           if (!this.current(generation)) return;
           identities.set(host.state.host.id, identity.gatewayId);
-          if (!identity.meaning) pending.delete(meaning);
+          if (!identity.conversationSearchByMeaning) pending.delete(meaning);
           await Promise.all([
             (async () => {
-              if (!identity.keyword) {
+              if (!identity.conversationSearch) {
                 add(this.status.unsupportedHosts, name);
                 settle(keyword);
                 return;
@@ -542,7 +523,7 @@ export class ConversationSearch {
               }
             })(),
             (async () => {
-              if (!identity.meaning) return;
+              if (!identity.conversationSearchByMeaning) return;
               await new Promise((resolve) => setTimeout(resolve, meaningDebounceMs - debounceMs));
               if (!this.current(generation)) return;
               try {

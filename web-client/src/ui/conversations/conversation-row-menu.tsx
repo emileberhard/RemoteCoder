@@ -12,6 +12,7 @@ import {
   Pin,
   PinOff,
   Undo2,
+  Users,
   WandSparkles,
 } from "lucide-react";
 import { providerForThread, providerTraits } from "../../protocol/agent-provider";
@@ -27,9 +28,11 @@ export function ConversationRowMenu({
   open,
   renameChat,
   settle,
+  moveUnder,
 }: {
   row: ConversationSidebarRow;
   open(address: Address): void;
+  moveUnder(address: Address): void;
   renameChat(rename: ChatRename): void;
   settle(row: ConversationSidebarRow): void;
 }) {
@@ -72,6 +75,9 @@ export function ConversationRowMenu({
           Regenerate Name
         </MenuItem>
       )}
+      <MenuItem icon={<Users size={16} />} onSelect={() => moveUnder(address)}>
+        Move under…
+      </MenuItem>
       {row.isUnread ? (
         <MenuItem
           icon={<MailOpen size={16} />}

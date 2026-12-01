@@ -1,7 +1,10 @@
-import { AlertTriangle, ChevronRight, CircleStop, Users } from "lucide-react";
+import { AlertTriangle, ChevronRight, CircleStop, PanelLeft, Users } from "lucide-react";
 import { type RefObject, useState } from "react";
-import { array, identifier, object, string } from "../../protocol/boundary";
+import { type Address, array, identifier, object, string } from "../../protocol/boundary";
+import { type ClusterCoverage, parseCoverage } from "../../workspace/cluster-coverage";
+import { ContextMenu, useContextMenu } from "../design-system/context-menu";
 import { IconButton } from "../design-system/icon-button";
+import { MenuItem } from "../design-system/menu";
 import { age } from "../formatting";
 import {
   boolean,
@@ -14,6 +17,8 @@ import {
   useMutation,
 } from "../remote-operations";
 import { useRun, useWorkspace } from "../workspace-context";
+import { AgentPlacementDialog } from "./agent-placement-dialog";
+import { ClusterCoverageStrip } from "./cluster-coverage-strip";
 
 const knownStates = new Set(["working", "waiting", "completed", "interrupted", "failed", "removed"]);
 export type AgentState =
@@ -30,6 +35,7 @@ export function parseAgents(value: unknown) {
   identifier(page.revision);
   return {
     warnings: array(page.warnings, 100).map((value) => string(value)),
+    coverage: parseCoverage(page.coverage),
     agents: unique(
       array(page.agents, 512).map((value) => {
         const agent = object(value);
@@ -180,6 +186,7 @@ export function AgentRoster({
   transport,
   threadId,
   warnings,
+  coverage,
   error,
   onRefreshed,
   onClose,
@@ -188,11 +195,16 @@ export function AgentRoster({
   transport: FeatureTransport;
   threadId: string;
   warnings: readonly string[];
+  coverage: readonly ClusterCoverage[];
   error?: string;
   onRefreshed(): void;
   onClose(): void;
 }) {
   const workspace = useWorkspace();
+  const run = useRun();
+  const menu = useContextMenu<Address>();
+  const [placement, setPlacement] = useState<Address>();
+  const menuAgent = menu.subject;
   const [actionError, setActionError] = useState<string>();
   const choices = workspace.choices();
   const modelName = (modelId?: string) => {
@@ -217,6 +229,9 @@ export function AgentRoster({
             onError={setActionError}
             onRefreshed={onRefreshed}
             onClose={onClose}
+            menuTrigger={
+              agent.threadId ? menu.triggerProps({ ...transport.target, threadId: agent.threadId }) : {}
+            }
           />
         ))}
       </div>
@@ -224,6 +239,7 @@ export function AgentRoster({
   };
   return (
     <>
+      <ClusterCoverageStrip coverage={coverage} />
       {renderSection("Active", roster.active)}
       {renderSection("Done", roster.done)}
       {notes.length > 0 && (
@@ -235,6 +251,36 @@ export function AgentRoster({
             </p>
           ))}
         </div>
+      )}
+      <ContextMenu surface={menu.surface}>
+        {menuAgent && (
+          <>
+            <MenuItem
+              icon={<PanelLeft size={16} />}
+              onSelect={() =>
+                run(async () => {
+                  setActionError(undefined);
+                  await workspace.moveAgent(menuAgent, null);
+                  onRefreshed();
+                })
+              }
+            >
+              Move to Sidebar
+            </MenuItem>
+            <MenuItem icon={<Users size={16} />} onSelect={() => setPlacement(menuAgent)}>
+              Move Under…
+            </MenuItem>
+          </>
+        )}
+      </ContextMenu>
+      {placement && (
+        <AgentPlacementDialog
+          agent={placement}
+          close={() => {
+            setPlacement(undefined);
+            onRefreshed();
+          }}
+        />
       )}
     </>
   );
@@ -248,6 +294,7 @@ function AgentRosterRow({
   onError,
   onRefreshed,
   onClose,
+  menuTrigger,
 }: {
   agent: Agent;
   modelName?: string;
@@ -256,6 +303,7 @@ function AgentRosterRow({
   onError(message?: string): void;
   onRefreshed(): void;
   onClose(): void;
+  menuTrigger: object;
 }) {
   const workspace = useWorkspace();
   const run = useRun();
@@ -297,7 +345,7 @@ function AgentRosterRow({
   }
   return (
     <div className="roster-row-wrap">
-      <div className="roster-row">
+      <div className="roster-row" {...menuTrigger}>
         <button
           type="button"
           className="roster-row-open"

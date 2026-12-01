@@ -13,6 +13,7 @@ import {
 import { RpcError } from "../../../gateway";
 import { providerTraits } from "../../../protocol/agent-provider";
 import { addressKey, object } from "../../../protocol/boundary";
+import type { ClusterCoverage } from "../../../workspace/cluster-coverage";
 import {
   type ChangesPillContent,
   isChangesPillVisible,
@@ -162,11 +163,12 @@ export function ConversationStatusPills({
 
   const managesAgents = traits.managesAgents;
   const agentsRead = useRead(`${transport.hostId}:${threadId}:agents`, async (signal) => {
-    if (!managesAgents) return { warnings: [], agents: [] };
+    if (!managesAgents) return { warnings: [], agents: [], coverage: [] };
     try {
       return parseAgents(await transport.request("conversation/agents/list", { threadId }, { signal }));
     } catch (error) {
-      if (error instanceof RpcError && error.code === -32601) return { warnings: [], agents: [] };
+      if (error instanceof RpcError && error.code === -32601)
+        return { warnings: [], agents: [], coverage: [] };
       throw error;
     }
   });
@@ -257,6 +259,7 @@ export function ConversationStatusPills({
             transport={transport}
             threadId={threadId}
             warnings={agentsRead.value?.warnings ?? []}
+            coverage={agentsRead.value?.coverage ?? []}
             error={agentsRead.error}
             barRef={barRef}
             expanded={openPanel === "agents"}
@@ -407,6 +410,7 @@ function SubagentsPillControl({
   transport,
   threadId,
   warnings,
+  coverage,
   error,
   barRef,
   expanded,
@@ -417,6 +421,7 @@ function SubagentsPillControl({
   transport: FeatureTransport;
   threadId: string;
   warnings: readonly string[];
+  coverage: readonly ClusterCoverage[];
   error?: string;
   barRef: RefObject<HTMLDivElement | null>;
   expanded: boolean;
@@ -428,6 +433,13 @@ function SubagentsPillControl({
     anchor: barRef,
     onToggle,
   });
+  useEffect(() => {
+    const surface = popover.surface.current;
+    if (!surface) return;
+    const open = surface.matches(":popover-open");
+    if (expanded && !open) surface.showPopover();
+    else if (!expanded && open) surface.hidePopover();
+  }, [expanded, popover.surface]);
   return (
     <>
       <SubagentsPill
@@ -449,6 +461,7 @@ function SubagentsPillControl({
           transport={transport}
           threadId={threadId}
           warnings={warnings}
+          coverage={coverage}
           error={error}
           onRefreshed={onRefreshed}
           onClose={() => popover.surface.current?.hidePopover()}
