@@ -925,14 +925,32 @@ export class Workspace {
     if (!address) return;
     return this.forkThrough(address, null);
   }
-  forkFrom(address: Address, turnId: string) {
-    return this.forkThrough(address, turnId);
+  forkFrom(address: Address, turnId: string, itemId?: string) {
+    return this.forkThrough(address, turnId, itemId);
   }
-  private async forkThrough(address: Address, lastTurnId: string | null) {
+  editAsFork(address: Address, text: string, lastTurnId: string | null) {
+    const conversation = this.selectedConversation;
+    if (!conversation || addressKey(conversation.address) !== addressKey(address))
+      throw new Error("Open the conversation before editing its message");
+    const { model, provider, effort, fast, serviceTier } = this.draft;
+    this.newConversation();
+    this.updateDraft({
+      text,
+      attachments: [],
+      cwd: conversation.header.cwd,
+      model,
+      provider,
+      effort,
+      fast,
+      serviceTier,
+      ...(lastTurnId ? { forkPoint: { threadId: address.threadId, lastTurnId } } : {}),
+    });
+  }
+  private async forkThrough(address: Address, lastTurnId: string | null, lastItemId?: string) {
     const host = this.hosts.get(address);
     const provider = providerForThread(address.threadId);
     const selection = this.selection;
-    if (lastTurnId) {
+    if (lastTurnId && !lastItemId) {
       let cursor: string | null = null;
       let completed = false;
       for (let page = 0; page < 3; page++) {
@@ -968,7 +986,11 @@ export class Workspace {
     const result = object(
       await host.rpc.call(
         "thread/fork",
-        { threadId: address.threadId, ...(lastTurnId ? { lastTurnId } : {}) },
+        {
+          threadId: address.threadId,
+          ...(lastTurnId ? { lastTurnId } : {}),
+          ...(lastItemId ? { lastItemId } : {}),
+        },
         { timeout: 150000, signal: host.controller.signal },
       ),
     );

@@ -11,6 +11,7 @@ import { useRun, useWorkspace } from "../../workspace-context";
 import { DictationControl } from "../media";
 import { PendingQuestionBar } from "../questions/pending-question-bar";
 import { ContextWindowGauge } from "./context-window-gauge";
+import { ForkDraftLink } from "./fork-draft-link";
 import { ReasoningGauge } from "./reasoning-gauge";
 import { SpeedControl } from "./speed-control";
 
@@ -127,6 +128,7 @@ export function Composer({
           </div>
         )}
         <PendingQuestionBar conversation={conversation} />
+        <ForkDraftLink draft={draft} target={workspace.selectedHost?.target} />
         {draft.uncertain && (
           <div className="uncertain-draft">
             <AlertCircle size={16} />

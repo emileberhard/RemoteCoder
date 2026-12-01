@@ -19,6 +19,7 @@ import { MessageRow } from "../bubbles/message-row";
 import { ApprovalCard } from "../questions/approval-card";
 import { compactionPhase } from "./compaction";
 import { FindBar } from "./find-bar";
+import { editBases } from "./fork-points";
 import { Timeline } from "./timeline";
 import { type Segment, timelineSegments } from "./timeline-segments";
 import { transcriptMatches } from "./transcript-find";
@@ -309,54 +310,66 @@ export function Transcript({
   const marks = workspace.conversationMarks(conversation.address)?.marks;
   const changeView = marks?.threads[conversation.address.threadId]?.changesView;
   const traits = providerTraits(conversation.header.provider);
-  const renderRow = (row: Row, reply = false, visual?: VisualPublication & { earlier: boolean }) => (
-    <div
-      key={visual ? `published-visual-${row.entry.item.id}` : row.entry.item.id}
-      data-transcript-anchor={visual ? `visual-${row.entry.item.id}` : row.entry.item.id}
-      className={
-        !visual && matchIndex !== undefined && matches[matchIndex] === row.entry.item.id
-          ? "find-current"
-          : undefined
-      }
-    >
-      <MessageRow
+  const edits = editBases(conversation);
+  const renderRow = (row: Row, reply = false, visual?: VisualPublication & { earlier: boolean }) => {
+    const turnEnd =
+      reply &&
+      traits.forksConversations &&
+      !conversation.newer &&
+      conversation.activeTurnId !== undefined &&
+      row.entry.turnId !== conversation.activeTurnId;
+    return (
+      <div
         key={visual ? `published-visual-${row.entry.item.id}` : row.entry.item.id}
-        row={row}
-        compaction={
-          row.entry.item.type === "contextCompaction" ? compactionPhase(row, conversation) : undefined
-        }
-        reply={
-          reply &&
-          traits.forksConversations &&
-          !conversation.newer &&
-          conversation.activeTurnId !== undefined &&
-          row.entry.turnId !== conversation.activeTurnId
-        }
-        countChanges={
-          reply &&
-          traits.tracksChanges &&
-          !conversation.newer &&
-          conversation.activeTurnId !== undefined &&
-          row.entry.turnId !== conversation.activeTurnId &&
-          (marks?.schemaVersion ?? 0) >= 4 &&
-          !(
-            changeView?.kind === "since" &&
-            changeView.turnId === row.entry.turnId &&
-            changeView.boundary === "end"
-          )
-        }
-        visual={visual}
-        address={conversation.address}
-        cwd={conversation.header.cwd}
-        question={
-          questions.status === "ready"
-            ? questions.value.records.find((question) => question.itemId === row.entry.item.id)
+        data-transcript-anchor={visual ? `visual-${row.entry.item.id}` : row.entry.item.id}
+        className={
+          !visual && matchIndex !== undefined && matches[matchIndex] === row.entry.item.id
+            ? "find-current"
             : undefined
         }
-        questionReady={questions.status === "ready" && questions.value.coverage === "ready"}
-      />
-    </div>
-  );
+      >
+        <MessageRow
+          key={visual ? `published-visual-${row.entry.item.id}` : row.entry.item.id}
+          row={row}
+          compaction={
+            row.entry.item.type === "contextCompaction" ? compactionPhase(row, conversation) : undefined
+          }
+          reply={turnEnd}
+          countChanges={
+            reply &&
+            traits.tracksChanges &&
+            !conversation.newer &&
+            conversation.activeTurnId !== undefined &&
+            row.entry.turnId !== conversation.activeTurnId &&
+            (marks?.schemaVersion ?? 0) >= 4 &&
+            !(
+              changeView?.kind === "since" &&
+              changeView.turnId === row.entry.turnId &&
+              changeView.boundary === "end"
+            )
+          }
+          visual={visual}
+          edit={edits.get(row.entry.item.id)}
+          forkItem={
+            !turnEnd &&
+            traits.forksConversations &&
+            row.entry.isComplete === true &&
+            row.entry.item.type === "agentMessage" &&
+            !row.entry.item.questions &&
+            !row.entry.turnId.startsWith("submission-")
+          }
+          address={conversation.address}
+          cwd={conversation.header.cwd}
+          question={
+            questions.status === "ready"
+              ? questions.value.records.find((question) => question.itemId === row.entry.item.id)
+              : undefined
+          }
+          questionReady={questions.status === "ready" && questions.value.coverage === "ready"}
+        />
+      </div>
+    );
+  };
   const actions = useCallback(
     async (event: { target: EventTarget | null; preventDefault(): void }) => {
       const target = event.target as HTMLElement;

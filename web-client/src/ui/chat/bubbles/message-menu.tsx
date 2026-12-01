@@ -1,4 +1,4 @@
-import { Copy, FileText, GitBranch, GitCompareArrows, Share, Trash2 } from "lucide-react";
+import { Copy, FileText, GitBranch, GitCompareArrows, Share, SquarePen, Trash2 } from "lucide-react";
 import type { RefObject } from "react";
 import { ContextMenu } from "../../design-system/context-menu";
 import { MenuItem } from "../../design-system/menu";
@@ -9,6 +9,7 @@ export type MessageMenuActions = Readonly<{
   text: string;
   rendered?: RefObject<HTMLElement | null>;
   remove?: () => unknown;
+  editAsFork?: () => unknown;
   forkFromHere?: () => unknown;
   countChanges?: () => unknown;
 }>;
@@ -60,6 +61,14 @@ export function MessageMenu({
               }
             >
               Share
+            </MenuItem>
+          )}
+          {actions.editAsFork && (
+            <MenuItem
+              icon={<SquarePen size={16} />}
+              onSelect={() => run(actions.editAsFork ?? (() => undefined))}
+            >
+              Edit as Fork
             </MenuItem>
           )}
           {actions.forkFromHere && (

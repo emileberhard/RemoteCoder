@@ -32,3 +32,45 @@ test("failed, active and unavailable turn cutoffs do not create a fork", async (
     expect(harness.calls.some((call) => call.method === "thread/fork")).toBe(false);
   }
 });
+
+test("forking from a mid-turn reply names its item without requiring a finished turn", async () => {
+  const { workspace, harness } = await setup();
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  harness.handler = (method) => (method === "thread/fork" ? { thread: header("forked") } : undefined);
+  const reads = () =>
+    harness.calls.filter((call) => call.method === "thread/turns/list" && call.params.threadId === "shared")
+      .length;
+  const before = reads();
+  await workspace.forkFrom({ hostId: "mini", threadId: "shared" }, "running", "msg-1");
+  expect(reads()).toBe(before);
+  expect(harness.calls.find((call) => call.method === "thread/fork")?.params).toEqual({
+    threadId: "shared",
+    lastTurnId: "running",
+    lastItemId: "msg-1",
+  });
+});
+
+test("Edit as Fork opens a new draft that forks after the previous turn when sent", async () => {
+  const { workspace, harness } = await setup();
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  workspace.editAsFork({ hostId: "mini", threadId: "shared" }, "Try again", "t1");
+  expect(workspace.selectedConversation).toBeUndefined();
+  expect(workspace.draft).toMatchObject({
+    text: "Try again",
+    forkPoint: { threadId: "shared", lastTurnId: "t1" },
+  });
+  harness.handler = (method) =>
+    method === "thread/fork"
+      ? { thread: header("forked") }
+      : method === "turn/start"
+        ? { turn: { id: "new-turn" } }
+        : undefined;
+  await workspace.send();
+  expect(harness.calls.some((call) => call.method === "thread/start")).toBe(false);
+  expect(harness.calls.find((call) => call.method === "thread/fork")?.params).toEqual({
+    threadId: "shared",
+    lastTurnId: "t1",
+  });
+  expect(harness.calls.find((call) => call.method === "turn/start")?.params.threadId).toBe("forked");
+  expect(workspace.draft.forkPoint).toBeUndefined();
+});

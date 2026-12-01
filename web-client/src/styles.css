@@ -4658,3 +4658,18 @@ details.automation-group {
 .agent-row > p.failed {
   color: var(--danger);
 }
+.fork-draft-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  margin: 0 auto 8px;
+  min-height: 30px;
+  padding: 0 14px;
+  border-radius: 15px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+}

@@ -20,6 +20,7 @@ export type Draft = {
   serviceTier?: string | null;
   cwd: string;
   uncertain?: string;
+  forkPoint?: Readonly<{ threadId: string; lastTurnId: string }>;
 };
 export const blank = (host?: Host): Draft => ({
   revision: 0,

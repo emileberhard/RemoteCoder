@@ -6,7 +6,7 @@ import {
 } from "../execution-context";
 import { RpcError } from "../gateway";
 import { canonicalModelID } from "../preferences";
-import { providerForThread, providerTraits } from "../protocol/agent-provider";
+import { providerForThread, providerNames, providerTraits } from "../protocol/agent-provider";
 import {
   type Address,
   addressKey,
@@ -177,35 +177,46 @@ export class TurnDispatcher {
       (choice) => choice.id === modelID && choice.provider === draft.provider,
     );
     if (!choice) throw new Error("Choose a model from the host catalog first");
+    const fork = draft.forkPoint;
+    if (fork && providerForThread(fork.threadId) !== draft.provider) {
+      const name = providerNames[providerForThread(fork.threadId)];
+      throw new Error(`This edit forks a ${name} conversation. Choose a ${name} model before sending.`);
+    }
     await this.validateExecution(host);
     const release = this.sessions.reserve();
     let response: Record<string, unknown>;
     try {
       response = object(
-        await host.rpc.call(
-          "thread/start",
-          {
-            model: draft.model,
-            cwd: draft.cwd,
-            approvalPolicy: "never",
-            sandbox: "danger-full-access",
-            serviceName,
-            ...(serviceName === "RemoteCoder" && draft.provider !== "antigravity"
-              ? { acceptProviderFallback: true }
-              : {}),
-            ...(providerTraits(draft.provider).speedTiers
-              ? {
-                  serviceTier: supportedServiceTier(
-                    draft.serviceTier === undefined ? (draft.fast ? "fast" : null) : draft.serviceTier,
-                    choice,
-                  ),
-                }
-              : {}),
-            provider: draft.provider,
-            ...(draft.effort ? { config: { model_reasoning_effort: draft.effort } } : {}),
-          },
-          { timeout: 150000, signal: host.controller.signal },
-        ),
+        fork
+          ? await host.rpc.call(
+              "thread/fork",
+              { threadId: fork.threadId, lastTurnId: fork.lastTurnId },
+              { timeout: 150000, signal: host.controller.signal },
+            )
+          : await host.rpc.call(
+              "thread/start",
+              {
+                model: draft.model,
+                cwd: draft.cwd,
+                approvalPolicy: "never",
+                sandbox: "danger-full-access",
+                serviceName,
+                ...(serviceName === "RemoteCoder" && draft.provider !== "antigravity"
+                  ? { acceptProviderFallback: true }
+                  : {}),
+                ...(providerTraits(draft.provider).speedTiers
+                  ? {
+                      serviceTier: supportedServiceTier(
+                        draft.serviceTier === undefined ? (draft.fast ? "fast" : null) : draft.serviceTier,
+                        choice,
+                      ),
+                    }
+                  : {}),
+                provider: draft.provider,
+                ...(draft.effort ? { config: { model_reasoning_effort: draft.effort } } : {}),
+              },
+              { timeout: 150000, signal: host.controller.signal },
+            ),
       );
       await this.validateExecution(host);
     } finally {
@@ -275,6 +286,7 @@ export class TurnDispatcher {
     this.drafts.update(
       {
         ...latest,
+        forkPoint: undefined,
         ...(!latestRouteCompatible || settingsUnchanged
           ? {
               ...settings,

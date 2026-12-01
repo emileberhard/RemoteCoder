@@ -22,6 +22,7 @@ import { SpeakButton } from "../media";
 import { QuestionCard } from "../questions/question-card";
 import type { CompactionPhase } from "../transcript/compaction";
 import { CompactionDivider } from "../transcript/compaction-divider";
+import type { EditBase } from "../transcript/fork-points";
 import { MarkdownBlock } from "../transcript/markdown-block";
 import { PublishedVisual } from "../transcript/published-visual";
 import { timelineEvent } from "../transcript/timeline-event";
@@ -44,8 +45,12 @@ export const MessageRow = memo(function MessageRow({
   questionReady,
   visual,
   compaction,
+  edit,
+  forkItem = false,
 }: {
   row: Row;
+  edit?: EditBase;
+  forkItem?: boolean;
   compaction?: CompactionPhase;
   reply: boolean;
   countChanges: boolean;
@@ -69,7 +74,10 @@ export const MessageRow = memo(function MessageRow({
       event.stopPropagation();
     },
   };
-  const forkFromHere = () => workspace.forkFrom(address, row.entry.turnId);
+  const forkFromHere = () =>
+    reply
+      ? workspace.forkFrom(address, row.entry.turnId)
+      : workspace.forkFrom(address, row.entry.turnId, item.id);
   const countChangesFromHere = () =>
     workspace.selectChangesView(address, { kind: "since", turnId: row.entry.turnId, boundary: "end" });
   if (visual)
@@ -137,6 +145,7 @@ export const MessageRow = memo(function MessageRow({
           actions={{
             text: copyText,
             ...(row.delivery === "failed" ? { remove: () => workspace.removeNotSent(address, item.id) } : {}),
+            ...(edit ? { editAsFork: () => workspace.editAsFork(address, edit.text, edit.lastTurnId) } : {}),
           }}
         />
       </>
@@ -183,7 +192,9 @@ export const MessageRow = memo(function MessageRow({
             <div className="message-actions">
               <CopyButton text={item.text} label="Copy message" />
               <SpeakButton id={`${hostId}:${item.id}`} text={item.text} />
-              {reply && <ForkReply address={address} turnId={row.entry.turnId} />}
+              {(reply || forkItem) && (
+                <ForkReply address={address} turnId={row.entry.turnId} itemId={reply ? undefined : item.id} />
+              )}
               {countChanges && (
                 <button
                   type="button"
@@ -204,7 +215,7 @@ export const MessageRow = memo(function MessageRow({
           actions={{
             text: item.text,
             ...(row.markdown?.blocks.length ? { rendered } : {}),
-            ...(complete && reply ? { forkFromHere } : {}),
+            ...(complete && (reply || forkItem) ? { forkFromHere } : {}),
             ...(complete && countChanges ? { countChanges: countChangesFromHere } : {}),
           }}
         />
