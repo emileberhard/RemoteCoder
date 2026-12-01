@@ -226,7 +226,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         if normalized != activeSessionID {
             transcriptReadingPosition.capture(scope: transcriptSurfaceID)
             rememberConversationSettings()
-            conversationAgents = normalized.map(target.agents(threadID:))
+            conversationAgents = normalized.flatMap(target.agents(threadID:))
             presentedCompletionAt = nil
             contextWindowUsage = nil
             activeModelProvider = nil
@@ -607,7 +607,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         guard snapshot.header.id == activeSessionID, session.conversationID == currentConversationID,
               result.revision >= presentedRevision else { return }
         observe(session)
-        activeConversation = snapshot.header
+        var header = snapshot.header
+        if let current = activeConversation, current.id == header.id { header.retainAncestry(from: current) }
+        activeConversation = header
         adoptModelProvider(snapshot.header.modelProvider, threadID: snapshot.header.id)
         await publish(result)
         logger.notice("Conversation observation merged source=\(source) revision=\(result.revision) messages=\(result.messages.count)")
@@ -1168,10 +1170,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     @discardableResult
     func openConversation(threadID: String, opening: ConversationSearchOpening? = nil) -> Task<Void, Never> {
         target.onConversationNavigation?()
-        let gateway = target.gatewayClient
-        return headerNavigation.open(threadID: threadID, read: {
-            let response = try await gateway.readThread(threadID: $0, includeTurns: false)
-            return await ConversationHeader.prepare(response.thread)
+        return headerNavigation.open(threadID: threadID, read: { [historyService] in
+            try await historyService.readHeader(threadID: $0)
         }, present: { [weak self] in self?.resumeConversation($0, opening: opening) },
             failed: { [weak self] in self?.present(.conversation($0.localizedDescription)) })
     }

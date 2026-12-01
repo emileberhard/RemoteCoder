@@ -76,7 +76,7 @@ struct ConversationHeader: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, preview, name, model, modelProvider, reasoningEffort, extra, createdAt, updatedAt, lastTurnCompletedAt, recencyAt
         case path, cwd, status, spawnedAsSubAgent, nativeParentThreadID, forkedFromThreadID, canAcceptDirectInput, agentRelation
-        case agentClassification, pendingHistorySince
+        case agentClassification, antigravityRootVerified, pendingHistorySince
     }
 
     init(from decoder: Decoder) throws {
@@ -102,6 +102,10 @@ struct ConversationHeader: Codable, Identifiable, Equatable, Sendable {
         let legacyRelation = try values.decodeIfPresent(ConversationAgentRelation.self, forKey: .agentRelation)
         agentClassification = try values.decodeIfPresent(ConversationAgentClassification.self, forKey: .agentClassification)
             ?? legacyRelation.map(ConversationAgentClassification.child) ?? .unresolved
+        if agentClassification == .root, AgentProvider.provider(forThreadID: id) == .antigravity,
+           try values.decodeIfPresent(Bool.self, forKey: .antigravityRootVerified) != true {
+            agentClassification = .unresolved
+        }
         pendingHistorySince = try values.decodeIfPresent(Date.self, forKey: .pendingHistorySince)
     }
 
@@ -127,6 +131,9 @@ struct ConversationHeader: Codable, Identifiable, Equatable, Sendable {
         try values.encodeIfPresent(canAcceptDirectInput, forKey: .canAcceptDirectInput)
         try values.encodeIfPresent(agentRelation, forKey: .agentRelation)
         try values.encode(agentClassification, forKey: .agentClassification)
+        if agentClassification == .root, AgentProvider.provider(forThreadID: id) == .antigravity {
+            try values.encode(true, forKey: .antigravityRootVerified)
+        }
         try values.encodeIfPresent(pendingHistorySince, forKey: .pendingHistorySince)
     }
 

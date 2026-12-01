@@ -280,14 +280,11 @@ actor GatewayHistoryService {
         var result = threads
         var warnings: [String] = []
         var unresolved: [Int] = []
+        var unresolvedAntigravity: [Int] = []
         let generation = epoch
         for index in result.indices {
             let header = result[index]
             if header.isNativeAgent || header.agentClassification.isDefinitive { continue }
-            if AgentProvider.provider(forThreadID: header.id) == .antigravity {
-                result[index].agentClassification = .root
-                continue
-            }
             if var cached = agentClassifications[header.id] {
                 if cached.ancestry.isDefinitive
                     || (cached.updatedAt == header.updatedAt && now().timeIntervalSince(cached.checkedAt) < cached.retryInterval) {
@@ -299,43 +296,47 @@ actor GatewayHistoryService {
                     continue
                 }
             }
-            unresolved.append(index)
+            if AgentProvider.provider(forThreadID: header.id) == .antigravity {
+                unresolvedAntigravity.append(index)
+            } else {
+                unresolved.append(index)
+            }
         }
-        for offset in stride(from: 0, to: unresolved.count, by: 200) {
-            let indexes = unresolved[offset..<min(unresolved.count, offset + 200)]
-            do {
-                let data = try await gateway.historyPageData(method: "conversation/agents/classify", params: .object([
-                    "threadIds": .array(indexes.map { .string(threads[$0].id) })
-                ]))
-                let page: RPCResult<Classification> = try await Self.decodePage(data)
-                try Task.checkCancellation()
-                guard generation == epoch else { throw CancellationError() }
-                let roots = Set(page.result.knownRoots ?? [])
-                for index in indexes {
-                    let header = result[index]
-                    let ancestry: ConversationAgentClassification
-                    if let cached = agentClassifications[header.id], cached.ancestry.isDefinitive {
-                        ancestry = cached.ancestry
-                    } else if let relation = page.result.relations[header.id] {
-                        ancestry = .child(relation)
-                    } else if roots.contains(header.id) {
-                        ancestry = .root
-                    } else {
-                        ancestry = .unresolved
+        batches: for pending in [unresolved, unresolvedAntigravity] {
+            for offset in stride(from: 0, to: pending.count, by: 200) {
+                let indexes = pending[offset..<min(pending.count, offset + 200)]
+                do {
+                    let data = try await gateway.historyPageData(method: "conversation/agents/classify", params: .object([
+                        "threadIds": .array(indexes.map { .string(threads[$0].id) })
+                    ]))
+                    let page: RPCResult<Classification> = try await Self.decodePage(data)
+                    try Task.checkCancellation()
+                    guard generation == epoch else { throw CancellationError() }
+                    let roots = Set(page.result.knownRoots ?? [])
+                    for index in indexes {
+                        let header = result[index]
+                        let ancestry: ConversationAgentClassification
+                        if let cached = agentClassifications[header.id], cached.ancestry.isDefinitive {
+                            ancestry = cached.ancestry
+                        } else if let relation = page.result.relations[header.id] {
+                            ancestry = .child(relation)
+                        } else if roots.contains(header.id) {
+                            ancestry = .root
+                        } else {
+                            ancestry = .unresolved
+                        }
+                        result[index].agentClassification = ancestry
+                        retainClassification(ancestry, warnings: ancestry.isDefinitive ? [] : page.result.warnings, header: header)
                     }
-                    result[index].agentClassification = ancestry
-                    retainClassification(ancestry, warnings: ancestry.isDefinitive ? [] : page.result.warnings, header: header)
-                }
-                warnings += page.result.warnings
-            } catch {
-                let warning = "Agent relationships unavailable; unclassified conversations remain visible."
-                if generation == epoch, !Task.isCancelled {
+                    warnings += page.result.warnings
+                } catch {
+                    let warning = "Agent relationships unavailable; unclassified conversations remain visible."
+                    warnings.append(warning)
+                    guard generation == epoch, !Task.isCancelled else { break batches }
                     for index in indexes where agentClassifications[result[index].id]?.ancestry.isDefinitive != true {
                         retainClassification(.unresolved, warnings: [warning], header: result[index])
                     }
                 }
-                warnings.append(warning)
-                break
             }
         }
         return (result, Array(Set(warnings)).sorted())
@@ -629,7 +630,10 @@ actor GatewayHistoryService {
     }
 
     func readHeader(threadID: String) async throws -> ConversationHeader {
-        try await ConversationHeader(gateway.readThread(threadID: threadID, includeTurns: false).thread)
+        let header = try await ConversationHeader(gateway.readThread(threadID: threadID, includeTurns: false).thread)
+        guard header.id == threadID else { throw GatewayClient.ClientError.invalidMessage }
+        guard AgentProvider.provider(forThreadID: threadID) == .antigravity else { return header }
+        return await classifyAgents([header]).threads.first ?? header
     }
 
     func refreshTail(threadID: String, base: HistoryWindow?,
