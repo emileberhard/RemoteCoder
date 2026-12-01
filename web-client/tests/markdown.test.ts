@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { closedCodeFence, IncrementalMarkdown, renderMarkdown } from "../src/markdown";
+import { codeSnippetFilename } from "../src/ui/files/file-kind";
 
 const examples = [
   "A **settled** paragraph.\n\nAnother paragraph with `inline code`.\n\nLast paragraph.",
@@ -93,4 +94,26 @@ test("common languages and their fence aliases are highlighted", () => {
   }))
     expect(renderMarkdown(`\`\`\`${fence}\n${sample}\n\`\`\``), fence).toContain("hljs-");
   expect(renderMarkdown("```cobol\nDISPLAY 'x'.\n```")).not.toContain("hljs-");
+});
+
+test("long code blocks fold at native's 40 lines and streaming ones show their tail", () => {
+  const code = Array.from({ length: 41 }, (_, index) => `line ${index}`).join("\n");
+  const settled = renderMarkdown(`\`\`\`ts\n${code}\n\`\`\``);
+  expect(settled).toContain('data-code-folded="true" data-code-lines="41"');
+  expect(settled).toContain("Show all 41 lines");
+  expect(settled).toContain('data-code-language="ts"');
+  const streaming = renderMarkdown(`\`\`\`ts\n${code}\n`);
+  expect(streaming).toContain('data-code-tail="true"');
+  expect(streaming).toContain("↑ 17 earlier lines");
+  expect(renderMarkdown("```ts\nshort\n```")).not.toContain("data-code-folded");
+});
+
+test("saved snippets take native's extension for their language", () => {
+  expect(["swift", "Python", "c#", "unknown", undefined].map(codeSnippetFilename)).toEqual([
+    "snippet.swift",
+    "snippet.py",
+    "snippet.cs",
+    "snippet.txt",
+    "snippet.txt",
+  ]);
 });

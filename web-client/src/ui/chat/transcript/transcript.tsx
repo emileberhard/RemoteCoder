@@ -20,7 +20,7 @@ import { questionDeliveries } from "../questions/question-flow";
 import { compactionPhase } from "./compaction";
 import { FindBar } from "./find-bar";
 import { editBases } from "./fork-points";
-import { copyCode, hostLink } from "./markdown-block";
+import { codeBlockAction, hostLink } from "./markdown-block";
 import { Timeline } from "./timeline";
 import { type Segment, timelineSegments } from "./timeline-segments";
 import { transcriptMatches } from "./transcript-find";
@@ -376,7 +376,7 @@ export function Transcript({
   };
   const actions = useCallback(async (event: { target: EventTarget | null; preventDefault(): void }) => {
     const target = event.target as HTMLElement;
-    await copyCode(target);
+    await codeBlockAction(target);
     const link = hostLink(target);
     if (link) {
       event.preventDefault();

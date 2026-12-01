@@ -2,7 +2,7 @@ import { File } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resolvedHostPath } from "../../platform/host-files";
 import { type MarkdownBlocks, MarkdownRendering } from "../../rendering";
-import { copyCode, hostLink, MarkdownBlock } from "../chat/transcript/markdown-block";
+import { codeBlockAction, hostLink, MarkdownBlock } from "../chat/transcript/markdown-block";
 import { Dialog } from "../design-system/dialog";
 import { basename } from "../formatting";
 import { useRead } from "../remote-operations";
@@ -110,7 +110,7 @@ function FileContent({
         open(link);
         return;
       }
-      void copyCode(clicked).catch((error) => workspace.report(error));
+      void codeBlockAction(clicked).catch((error) => workspace.report(error));
     };
     element.addEventListener("click", handler);
     return () => element.removeEventListener("click", handler);

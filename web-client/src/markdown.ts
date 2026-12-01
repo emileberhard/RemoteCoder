@@ -39,12 +39,28 @@ export function closedCodeFence(raw: string): boolean {
   const closing = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}[ \\t]*\\r?$`);
   return lines.slice(1).some((line) => closing.test(line));
 }
+export const foldedCodeThreshold = 40;
+export const foldedCodePreview = 24;
 renderer.code = ({ text, lang, raw }) => {
   const requested = lang?.split(/\s/)[0]?.toLowerCase() ?? "";
   if (requested === "mermaid")
-    return `<div class="code-block mermaid-diagram" data-mermaid-source="${escapeHtml(text)}" data-mermaid-complete="${closedCodeFence(raw)}"><div class="code-toolbar"><span>Diagram</span><button type="button" data-copy-code="true">Copy source</button><button type="button" data-retry-diagram="true" hidden>Try again</button></div><div class="diagram-preview"></div><p class="diagram-status" role="status"></p><details class="diagram-source" open><summary>View source</summary><pre><code>${escapeHtml(text)}</code></pre></details></div>`;
+    return `<div class="code-block mermaid-diagram" data-code-language="mermaid" data-mermaid-source="${escapeHtml(text)}" data-mermaid-complete="${closedCodeFence(raw)}"><div class="code-toolbar"><span>Diagram</span><span class="code-actions"><button type="button" data-open-diagram="true" hidden>Open</button><button type="button" data-save-code="true">Save As…</button><button type="button" data-copy-code="true">Copy source</button><button type="button" data-retry-diagram="true" hidden>Try again</button></span></div><div class="diagram-preview"></div><p class="diagram-status" role="status"></p><details class="diagram-source" open><summary>View source</summary><pre><code>${escapeHtml(text)}</code></pre></details></div>`;
   const content = highlightedHTML(text, highlightLanguage(requested));
-  return `<div class="code-block"><div class="code-toolbar"><span>${escapeHtml(requested || "Code")}</span><button type="button" data-copy-code="true">Copy</button></div><pre><code>${content}</code></pre></div>`;
+  const lines = text.split("\n").length;
+  const streaming = !closedCodeFence(raw);
+  const fold =
+    lines > foldedCodeThreshold
+      ? streaming
+        ? ` data-code-tail="true"`
+        : ` data-code-folded="true" data-code-lines="${lines}"`
+      : "";
+  const footer =
+    lines <= foldedCodeThreshold
+      ? ""
+      : streaming
+        ? `<button type="button" class="code-fold" disabled>↑ ${lines - foldedCodePreview} earlier lines</button>`
+        : `<button type="button" class="code-fold" data-toggle-code="true">Show all ${lines} lines</button>`;
+  return `<div class="code-block" data-code-language="${escapeHtml(requested)}"${fold}><div class="code-toolbar"><span>${escapeHtml(requested || "Code")}</span><span class="code-actions"><button type="button" data-save-code="true">Save As…</button><button type="button" data-copy-code="true">Copy</button></span></div><pre><code>${content}</code></pre>${footer}</div>`;
 };
 const parser = new Marked({ renderer, gfm: true, breaks: false });
 const visualLine = /^ {0,3}!\[((?:\\.|[^\\\]\n])*)\]\((rc-visual:[0-9a-f]{64})\)[ \t]*(?:\n+|$)/;

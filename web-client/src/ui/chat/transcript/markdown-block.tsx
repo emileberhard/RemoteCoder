@@ -1,8 +1,10 @@
 import { memo, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { browserDiagrams } from "../../../platform/diagrams";
+import { browserDiagrams, type DiagramResult } from "../../../platform/diagrams";
 import { DiagramThemeContext } from "../../design-system/appearance";
-import { imageMimeType } from "../../files/file-kind";
+import { saveBlob } from "../../files/download";
+import { codeSnippetFilename, imageMimeType } from "../../files/file-kind";
+import { DiagramViewer } from "./diagram-viewer";
 import { HostImagePreview } from "./viewed-media";
 
 export const MarkdownBlock = memo(function MarkdownBlock({
@@ -37,6 +39,7 @@ export const MarkdownBlock = memo(function MarkdownBlock({
     );
   }, [html, complete]);
   const dark = useContext(DiagramThemeContext);
+  const [viewer, setViewer] = useState<{ diagram: DiagramResult; source: string }>();
   const terminal = complete && html.includes('data-mermaid-complete="false"');
   useEffect(() => {
     const element = root.current;
@@ -50,8 +53,13 @@ export const MarkdownBlock = memo(function MarkdownBlock({
       const status = block.querySelector<HTMLElement>(".diagram-status");
       const source = block.querySelector<HTMLDetailsElement>(".diagram-source");
       const retry = block.querySelector<HTMLButtonElement>("[data-retry-diagram]");
+      const opener = block.querySelector<HTMLButtonElement>("[data-open-diagram]");
       if (!preview) continue;
       let lifetime: { dispose(): void } | undefined;
+      let ready: DiagramResult | undefined;
+      const open = () => {
+        if (ready) setViewer({ diagram: ready, source: block.dataset.mermaidSource ?? "" });
+      };
       const mount = () => {
         lifetime?.dispose();
         lifetime = browserDiagrams.mount(preview, block.dataset.mermaidSource ?? "", {
@@ -69,15 +77,22 @@ export const MarkdownBlock = memo(function MarkdownBlock({
                       ? "Diagram is being written"
                       : "";
             if (retry) retry.hidden = state.status !== "failed";
+            ready = state.status === "ready" ? state.result : undefined;
+            if (opener) opener.hidden = !ready;
+            preview.classList.toggle("opens", Boolean(ready));
             if (state.status === "ready" && source) source.open = false;
           },
         });
       };
       retry?.addEventListener("click", mount);
+      opener?.addEventListener("click", open);
+      preview.addEventListener("click", open);
       mount();
       lifetimes.push({
         dispose: () => {
           retry?.removeEventListener("click", mount);
+          opener?.removeEventListener("click", open);
+          preview.removeEventListener("click", open);
           lifetime?.dispose();
         },
       });
@@ -89,6 +104,9 @@ export const MarkdownBlock = memo(function MarkdownBlock({
   return (
     <>
       <div ref={root} className="markdown-block" dangerouslySetInnerHTML={{ __html: html }} />
+      {viewer && (
+        <DiagramViewer diagram={viewer.diagram} source={viewer.source} close={() => setViewer(undefined)} />
+      )}
       {images.map(({ target, path, caption, key }) =>
         createPortal(
           <HostImagePreview
@@ -104,10 +122,23 @@ export const MarkdownBlock = memo(function MarkdownBlock({
   );
 });
 
-export async function copyCode(target: HTMLElement) {
+export async function codeBlockAction(target: HTMLElement) {
+  const block = target.closest<HTMLElement>(".code-block");
+  const code = block?.querySelector("code")?.textContent;
+  if (!block || code == null) return;
+  const toggle = target.closest<HTMLButtonElement>("[data-toggle-code]");
+  if (toggle) {
+    const folded = block.dataset.codeFolded !== "true";
+    block.dataset.codeFolded = String(folded);
+    toggle.textContent = folded ? `Show all ${block.dataset.codeLines} lines` : "Show fewer lines";
+    return;
+  }
+  if (target.closest("[data-save-code]")) {
+    saveBlob(new Blob([code], { type: "text/plain" }), codeSnippetFilename(block.dataset.codeLanguage));
+    return;
+  }
   const copy = target.closest<HTMLButtonElement>("[data-copy-code]");
-  const code = copy?.closest(".code-block")?.querySelector("code")?.textContent;
-  if (!copy || !code) return;
+  if (!copy) return;
   await navigator.clipboard.writeText(code);
   copy.textContent = "Copied";
   setTimeout(() => {
