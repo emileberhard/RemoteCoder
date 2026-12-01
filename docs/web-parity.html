@@ -38,7 +38,7 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 <h1>Web client parity</h1>
 <p class="lead">Every known gap between the browser client (<code>web-client/</code>) and the native iOS/macOS app, ranked by usefulness to a daily user of rc.esmadil.se: how often you hit it, then how badly it breaks the task (wrong or broken before missing), then smaller first.</p>
 <div class="links"><span>2026-12-01</span><a href="https://github.com/emileberhard/tracker/issues/1393">tracker #1393</a><a href="https://github.com/emileberhard/RemoteCoder/blob/main/AGENTS.md">AGENTS.md “Client parity” rule</a></div>
-<p><span class="badge open" data-count="open">open 0</span> <span class="badge in-progress" data-count="in-progress">in-progress 58</span> <span class="badge shipped" data-count="shipped">shipped 11</span> <span class="lead">of 69</span></p>
+<p><span class="badge open" data-count="open">open 0</span> <span class="badge in-progress" data-count="in-progress">in-progress 0</span> <span class="badge shipped" data-count="shipped">shipped 69</span> <span class="lead">of 69</span></p>
 <section class="agents"><h2>For agents</h2><ol>
 <li>Take the first <code>open</code> item in the list that nobody has claimed. List order is the rank; WP numbers are stable IDs, not ranks.</li>
 <li>Implement it in <code>web-client/</code>, mirroring the named native owner and contract; keep the AGENTS.md invariants.</li>
@@ -48,6 +48,8 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 </ol></section>
 <div class="filters" id="filters" hidden><button type="button" data-f="status" data-v="open" aria-pressed="false">open <b>59</b></button><button type="button" data-f="status" data-v="in-progress" aria-pressed="false">in-progress <b>0</b></button><button type="button" data-f="status" data-v="shipped" aria-pressed="false">shipped <b>8</b></button><button type="button" data-f="area" data-v="composer" aria-pressed="false">composer <b>16</b></button><button type="button" data-f="area" data-v="transcript" aria-pressed="false">transcript <b>21</b></button><button type="button" data-f="area" data-v="drawer" aria-pressed="false">drawer <b>6</b></button><button type="button" data-f="area" data-v="settings" aria-pressed="false">settings <b>9</b></button><button type="button" data-f="area" data-v="accounts" aria-pressed="false">accounts <b>4</b></button><button type="button" data-f="area" data-v="voice" aria-pressed="false">voice <b>4</b></button><button type="button" data-f="area" data-v="files" aria-pressed="false">files <b>3</b></button><button type="button" data-f="area" data-v="other" aria-pressed="false">other <b>4</b></button></div>
 <h2 class="tier" id="next">Next up</h2>
+<h2 class="tier" id="later">Later</h2>
+<h2 class="tier" id="shipped">Shipped</h2>
 <article id="WP-002" data-status="shipped" data-area="composer" data-size="small" data-gateway="ready">
 <header><span class="id"><a href="#WP-002">WP-002</a></span><h3>Keep Stop reachable while drafting, with a Stopping state</h3><span class="badge shipped">shipped</span></header>
 <p class="meta"><span>composer</span><span>small</span><span class="gw ready">Gateway ready</span></p>
@@ -121,7 +123,7 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 <dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/UI/Agents/SubagentHeader.swift#L3-L61">RemoteCoder/UI/Agents/SubagentHeader.swift:3-61</a> <a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/UI/Chat/ChatRootView.swift#L630-L667">RemoteCoder/UI/Chat/ChatRootView.swift:630-667</a> <a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/Chat/ChatScreenModel.swift#L1826-L1845">RemoteCoder/Chat/ChatScreenModel.swift:1826-1845</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/workspace/conversation-header.ts#L67-L73">web-client/src/workspace/conversation-header.ts:67-73</a> <a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/chat-root.tsx#L208-L217">web-client/src/ui/chat-root.tsx:208-217</a> <a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/chat/chat-header.tsx#L39-L72">web-client/src/ui/chat/chat-header.tsx:39-72</a></dd><dt>Gateway</dt><dd>On the wire: <code>Thread.canAcceptDirectInput</code>, <code>parentThreadId</code>, <code>conversation/agents/classify</code>.</dd><dt>Done when</dt><dd>When <code>canAcceptDirectInput</code> is false the composer becomes a read-only bar (model, View Question, Ask Parent, Stop); the header reads <code>Subagent of &amp;lt;parent&amp;gt;</code> and Back survives reload.</dd></dl>
 <details><summary>Detail</summary><p>Merges audit A11, B2 and C10's subagent half. <code>canAcceptDirectInput</code> is decoded but never read.</p></details>
 </article>
-<h2 class="tier" id="later">Later</h2>
+
 <article id="WP-015" data-status="shipped" data-area="composer" data-size="small" data-gateway="ready">
 <header><span class="id"><a href="#WP-015">WP-015</a></span><h3>Composer keys: Esc stops, ↑ recalls last prompt, Option+Enter newline</h3><span class="badge shipped">shipped</span></header>
 <p class="meta"><span>composer</span><span>small</span><span class="gw ready">Gateway ready</span></p>
@@ -405,7 +407,6 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 <dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/UI/Chat/Composer/ChatComposerView.swift#L1394-L1411">RemoteCoder/UI/Chat/Composer/ChatComposerView.swift:1394-1411</a> <a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/Platform/macOS/BrowserDictationService.swift#L64">RemoteCoder/Platform/macOS/BrowserDictationService.swift:64</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/platform/dictation.ts#L197-L207">web-client/src/platform/dictation.ts:197-207</a></dd><dt>Gateway</dt><dd>Needs a gateway and Mac <code>BrowserDictationService</code> change: <code>dictation/transcribe</code> must return the removed voices.</dd><dt>Done when</dt><dd>A Restore Everyone action re-inserts the unfiltered transcript.</dd></dl>
 <details><summary>Detail</summary><p>Split from audit A18.</p></details>
 </article>
-<h2 class="tier" id="shipped">Shipped</h2>
 <article id="WP-060" data-status="shipped" data-area="transcript" data-size="medium" data-gateway="ready">
 <header><span class="id"><a href="#WP-060">WP-060</a></span><h3>Changes pill above the composer; Changes out of the inspector</h3><span class="badge shipped">shipped</span></header>
 <p class="meta"><span>transcript</span><span>medium</span><span class="gw ready">Gateway ready</span></p>
@@ -471,5 +472,5 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 <script>
 (()=>{const all=[...document.querySelectorAll("article")];document.querySelectorAll("[data-count]").forEach(b=>{b.textContent=`${b.dataset.count} ${all.filter(a=>a.dataset.status===b.dataset.count).length}`});document.querySelectorAll("#filters button").forEach(b=>{b.querySelector("b").textContent=all.filter(a=>a.dataset[b.dataset.f]===b.dataset.v).length});const bar=document.getElementById("filters");bar.hidden=false;const on={status:new Set(),area:new Set()};
 const apply=()=>{document.querySelectorAll("article").forEach(a=>{a.hidden=!["status","area"].every(k=>!on[k].size||on[k].has(a.dataset[k]))});document.querySelectorAll("h2.tier").forEach(h=>{let n=h.nextElementSibling,any=false;while(n&&n.tagName!=="H2"){if(n.tagName==="ARTICLE"&&!n.hidden)any=true;n=n.nextElementSibling}h.hidden=!any})};
-bar.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;const s=on[b.dataset.f];const v=b.dataset.v;s.has(v)?s.delete(v):s.add(v);b.setAttribute("aria-pressed",s.has(v));apply()})})();
+bar.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;const s=on[b.dataset.f];const v=b.dataset.v;s.has(v)?s.delete(v):s.add(v);b.setAttribute("aria-pressed",s.has(v));apply()});apply()})();
 </script></body></html>
