@@ -773,7 +773,7 @@ impl UploadStore {
             return Err(UploadError::OffsetMismatch { offset });
         }
         let remaining = session.record.length.saturating_sub(offset);
-        if append.content_length == 0 || append.content_length > remaining {
+        if append.content_length > remaining || (append.content_length == 0 && remaining > 0) {
             return Err(UploadError::LengthMismatch {
                 declared: remaining,
                 received: append.content_length,
