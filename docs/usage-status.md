@@ -67,10 +67,14 @@ It shows the connected host with the newest reading and is hidden while no
 connected host reports a quota. A failed read dims the ring and rows, since
 for Gemini stale means the last read failed rather than that the value is
 old. `GeminiQuotaTimeline` re-renders the ring and rows at each reset date,
-ending its explicit schedule with `.distantFuture` so it always has a future
-entry, and `AccountUsageWindow.settled(at:)` then shows that window
-full. `ChatTargetModel.refreshAntigravityQuota()` has exactly three callers:
-opening or refreshing Accounts, tapping the Gemini ring and its Refresh usage
+and `AccountUsageWindow.settled(at:)` then shows that window full. Its explicit
+schedule starts with the present: when every entry lies in the future,
+SwiftUI's first render reports the first one as `context.date` and never fires
+it, which showed an active 5-hour window as already reset. It ends with
+`.distantFuture` because the schedule's last entry never fires either. The
+browser settles the same windows and republishes at the next reset.
+`ChatTargetModel.refreshAntigravityQuota()` has exactly three callers: opening
+or refreshing Accounts, tapping the Gemini ring and its Refresh usage
 item. Connecting, foregrounding and `AccountDirectory`'s account loop never
 request a read. Against a gateway without `antigravity/quota/refresh`, the
 call falls back to `antigravity/status` (`docs/compatibility-register.md`).

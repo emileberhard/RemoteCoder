@@ -126,7 +126,7 @@ struct GeminiQuotaTimeline<Content: View>: View {
     @ViewBuilder let content: (_ rows: [CodexUsageLimitRow]) -> Content
 
     var body: some View {
-        TimelineView(.explicit(status.resetDates + [.distantFuture])) { context in
+        TimelineView(.explicit([.now] + status.resetDates + [.distantFuture])) { context in
             content(status.usageRows(now: max(context.date, .now), isStale: isStale))
         }
     }
