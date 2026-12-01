@@ -2,7 +2,7 @@ import { Check, ChevronLeft, ChevronRight, Circle, CircleCheck, MessageCircle } 
 import { useState } from "react";
 import { providerNames } from "../../../protocol/agent-provider";
 import type { QuestionRecord } from "../../../protocol/boundary";
-import { useRun, useWorkspace } from "../../workspace-context";
+import { useWorkspace } from "../../workspace-context";
 import {
   answerTexts,
   currentIndex,
@@ -29,7 +29,6 @@ export function QuestionCard({
   deliveries: readonly QuestionDelivery[];
 }) {
   const workspace = useWorkspace();
-  const run = useRun();
   const [flow, setFlow] = useState(() => questionFlow(record));
   const [anyway, setAnyway] = useState(false);
   const [allowed, setAllowed] = useState<ReadonlySet<string>>(new Set());
