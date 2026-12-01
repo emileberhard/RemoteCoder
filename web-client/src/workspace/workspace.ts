@@ -93,6 +93,14 @@ import type { RouterRoute, RouterSelection } from "./router-routes";
 import { SyncedPreferenceExchange } from "./synced-preference-exchange";
 import { TurnDispatcher } from "./turn-dispatcher";
 import { type VisualIdentity, VisualPages } from "./visual-pages";
+
+function itemForkSupported(
+  forks: Readonly<{ codex: boolean; claude: boolean }> | undefined,
+  address: Address,
+) {
+  const provider = providerForThread(address.threadId);
+  return provider === "codex" || provider === "claude" ? forks?.[provider] === true : false;
+}
 export type Snapshot = {
   hosts: HostState[];
   selectedHostId?: string;
@@ -1125,6 +1133,11 @@ export class Workspace {
     });
   }
   private async forkThrough(address: Address, lastTurnId: string | null, lastItemId?: string) {
+    if (
+      lastItemId &&
+      !itemForkSupported(await this.hostDirectories(address.hostId).resolveItemForks(), address)
+    )
+      throw new Error("This host can't fork from a message inside a turn. Update its runtime to fork here.");
     const host = this.hosts.get(address);
     const provider = providerForThread(address.threadId);
     const selection = this.selection;
@@ -1180,6 +1193,8 @@ export class Workspace {
   }
   readonly claudeQueue = (hostId: string) =>
     this.directoryOwners.get(hostId)?.directories.claudeQueue === true;
+  readonly supportsItemForks = (address: Address) =>
+    itemForkSupported(this.directoryOwners.get(address.hostId)?.directories.itemForks, address);
   readonly homePath = (hostId: string) => {
     const state = this.directoryOwners.get(hostId)?.directories.home;
     return state?.status === "ready" ? state.value : undefined;

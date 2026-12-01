@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanupWorkspaces, header, setup } from "./fixtures/workspace";
+import { Workspace } from "../src/workspace/workspace";
+import { cleanupWorkspaces, Harness, header, host, setup, workspaces } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
 
@@ -73,4 +74,21 @@ test("Edit as Fork opens a new draft that forks after the previous turn when sen
   });
   expect(harness.calls.find((call) => call.method === "turn/start")?.params.threadId).toBe("forked");
   expect(workspace.draft.forkPoint).toBeUndefined();
+});
+
+test("a host without item forks keeps whole-turn forks and refuses a mid-turn cut", async () => {
+  let harness: Harness | undefined;
+  const workspace = new Workspace((_host, event) => {
+    harness = new Harness(event);
+    harness.codexItemFork = false;
+    return harness;
+  });
+  workspaces.push(workspace);
+  workspace.configureHosts([host("mini")]);
+  await workspace.refreshHost("mini");
+  const address = { hostId: "mini", threadId: "shared" };
+  await workspace.selectConversation(address);
+  expect(workspace.supportsItemForks(address)).toBe(false);
+  await expect(workspace.forkFrom(address, "running", "msg-1")).rejects.toThrow("can't fork from a message");
+  expect(harness?.calls.some((call) => call.method === "thread/fork")).toBe(false);
 });

@@ -34,6 +34,7 @@ export class HostDirectories {
   private homeState: Load<string> = { status: "unread" };
   private queuesClaude?: boolean;
   private storesVisualState?: boolean;
+  private forksItems?: Readonly<{ codex: boolean; claude: boolean }>;
   private syncState: Load<DirectoryFavorites> = { status: "unread" };
   private persistenceError?: string;
   private readonly storageKey: string;
@@ -72,6 +73,9 @@ export class HostDirectories {
   }
   get visualState() {
     return this.storesVisualState;
+  }
+  get itemForks() {
+    return this.forksItems;
   }
   get favoritesState() {
     return this.syncState;
@@ -225,9 +229,15 @@ export class HostDirectories {
     return this.storesVisualState;
   }
 
+  async resolveItemForks() {
+    if (this.forksItems === undefined) await this.readHostInfo().catch(() => undefined);
+    return this.forksItems;
+  }
+
   connectionChanged() {
     this.queuesClaude = undefined;
     this.storesVisualState = undefined;
+    this.forksItems = undefined;
   }
 
   private readHostInfo(): Promise<string> {
@@ -242,6 +252,7 @@ export class HostDirectories {
         const path = absolutePath(result.homeDirectory);
         this.queuesClaude = result.claudeQueue === true;
         this.storesVisualState = result.visualState === true;
+        this.forksItems = { codex: result.codexItemFork === true, claude: result.claudeItemFork === true };
         this.homeState = { status: "ready", value: path };
         this.publish();
         return path;

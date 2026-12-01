@@ -362,6 +362,7 @@ export function Transcript({
           forkItem={
             !turnEnd &&
             traits.forksConversations &&
+            workspace.supportsItemForks(conversation.address) &&
             row.entry.isComplete === true &&
             row.entry.item.type === "agentMessage" &&
             !row.entry.item.questions &&
