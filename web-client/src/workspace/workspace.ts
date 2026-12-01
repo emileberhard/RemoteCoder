@@ -638,6 +638,24 @@ export class Workspace {
     if (this.hosts.get(id).history === "unread")
       void this.refreshHost(id).catch((error) => this.report(error));
   }
+  conversationAt(address: Address) {
+    return this.sessions.get(address)?.snapshot;
+  }
+  discardProvisionalVoiceConversation(address: Address) {
+    const conversation = this.sessions.get(address)?.snapshot;
+    if (
+      !conversation ||
+      conversation.rows.length ||
+      !this.state.selected ||
+      addressKey(this.state.selected) !== addressKey(address)
+    )
+      return;
+    if (this.hosts.allContexts.has(targetKey(address)))
+      this.hosts.forgetThread(this.hosts.get(address), address.threadId);
+    const { model, provider, effort, fast, serviceTier, cwd } = this.draft;
+    this.newConversation();
+    this.updateDraft({ cwd, model, provider, effort, fast, serviceTier });
+  }
   newConversation() {
     this.closeDirectoryPicker();
     this.supersedePendingNavigation();

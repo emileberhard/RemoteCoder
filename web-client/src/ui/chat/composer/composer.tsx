@@ -41,7 +41,7 @@ import { IconButton } from "../../design-system/icon-button";
 import { Menu, MenuItem } from "../../design-system/menu";
 import { effortLabel, inputText } from "../../formatting";
 import { useRun, useWorkspace } from "../../workspace-context";
-import { DictationControl, DictationProvider, RecordingTiles } from "../media";
+import { DictationControl, DictationProvider, RecordingTiles, useVoiceCall } from "../media";
 import { PendingQuestionBar } from "../questions/pending-question-bar";
 import { VisualPinChips } from "../visual/visual-viewer";
 import { AttachmentTiles } from "./attachment-tiles";
@@ -59,17 +59,10 @@ export type ComposerHandle = Readonly<{
   drop(transfer: DataTransfer): void;
 }>;
 
-export function Composer({
-  ref,
-  conversation,
-  openVoice,
-}: {
-  ref: Ref<ComposerHandle>;
-  conversation?: Conversation;
-  openVoice(): void;
-}) {
+export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conversation?: Conversation }) {
   const workspace = useWorkspace();
   const run = useRun();
+  const voice = useVoiceCall();
   const draft = workspace.draft;
   const choices = workspace.choices();
   const provider = conversation?.header.provider;
@@ -578,7 +571,7 @@ export function Composer({
                 )}
                 <IconButton
                   label="Open Voice Mode"
-                  onClick={openVoice}
+                  onClick={() => voice.open()}
                   disabled={
                     !workspace.selectedHost ||
                     workspace.isSubmitting ||

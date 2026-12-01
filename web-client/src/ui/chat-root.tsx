@@ -26,7 +26,7 @@ import { Composer, type ComposerHandle } from "./chat/composer/composer";
 import { EmptyConversation } from "./chat/empty-conversation";
 import { HostAvailabilityLines } from "./chat/host-availability-lines";
 import { Inspector } from "./chat/inspector";
-import { MediaProvider, VoiceDialog } from "./chat/media";
+import { MediaProvider, VoiceCallBar, VoiceCallProvider, VoicePanel } from "./chat/media";
 import { ConversationStatusPills, type StatusPillsHandle } from "./chat/transcript/status-pills";
 import { Transcript, type TranscriptHandle } from "./chat/transcript/transcript";
 import { type ChatRename, ChatRenameDialog } from "./conversations/chat-rename-dialog";
@@ -44,7 +44,7 @@ const compactQuery = "(max-width: 760px)";
 type Modal =
   | { kind: "settings"; tab: SettingsTab }
   | { kind: "rename"; rename: ChatRename }
-  | { kind: "directory" | "voice" | "palette" | "changes" };
+  | { kind: "directory" | "palette" | "changes" };
 
 export function ChatRoot() {
   const workspace = useWorkspace();
@@ -191,110 +191,102 @@ export function ChatRoot() {
 
   return (
     <MediaProvider hostId={snapshot.selectedHostId}>
-      <div
-        className={`app ${drawer ? "sidebar-open" : ""} ${!compact && sidebarHidden ? "sidebar-collapsed" : ""} ${inspector ? "inspector-open" : ""}`}
-      >
-        {drawer && (
-          <button
-            type="button"
-            className="sidebar-scrim"
-            aria-label="Close conversation drawer"
-            onClick={() => setDrawer(false)}
-          />
-        )}
-        <HistorySidebar
-          hidden={compact ? !drawer : sidebarHidden}
-          onNavigate={() => setDrawer(false)}
-          openSettings={(tab) => setModal({ kind: "settings", tab })}
-          renameChat={chatWindow.renameChat}
-        />
-        <main
-          className="main"
-          onDragOver={(event) => {
-            if (!hasDroppedFiles(event.dataTransfer)) return;
-            event.preventDefault();
-            composer.current?.dropTarget(true);
-          }}
-          onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null))
-              composer.current?.dropTarget(false);
-          }}
-          onDrop={(event) => {
-            if (!hasDroppedFiles(event.dataTransfer)) return;
-            event.preventDefault();
-            composer.current?.drop(event.dataTransfer);
-          }}
+      <VoiceCallProvider>
+        <div
+          className={`app ${drawer ? "sidebar-open" : ""} ${!compact && sidebarHidden ? "sidebar-collapsed" : ""} ${inspector ? "inspector-open" : ""}`}
         >
-          <ChatHeader host={host} compact={compact} actions={actions} />
-          <DeploymentUpdate />
-          {snapshot.alert && (
-            <CompletionBanner
-              key={snapshot.alert.id}
-              alert={snapshot.alert}
-              onOpen={() => setDrawer(false)}
+          {drawer && (
+            <button
+              type="button"
+              className="sidebar-scrim"
+              aria-label="Close conversation drawer"
+              onClick={() => setDrawer(false)}
             />
           )}
-          {(snapshot.error || (host && isHostUnavailable(host))) && (
-            <div className="banners">
-              {snapshot.error && (
-                <div className="error-banner" role="alert">
-                  <AlertCircle size={17} />
-                  <span>{snapshot.error}</span>
-                  <IconButton label="Dismiss error" onClick={() => workspace.clearError()}>
-                    <X size={16} />
-                  </IconButton>
-                </div>
-              )}
-              {host && <HostAvailabilityLines hosts={[host]} />}
-            </div>
+          <HistorySidebar
+            hidden={compact ? !drawer : sidebarHidden}
+            onNavigate={() => setDrawer(false)}
+            openSettings={(tab) => setModal({ kind: "settings", tab })}
+            renameChat={chatWindow.renameChat}
+          />
+          <main
+            className="main"
+            onDragOver={(event) => {
+              if (!hasDroppedFiles(event.dataTransfer)) return;
+              event.preventDefault();
+              composer.current?.dropTarget(true);
+            }}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null))
+                composer.current?.dropTarget(false);
+            }}
+            onDrop={(event) => {
+              if (!hasDroppedFiles(event.dataTransfer)) return;
+              event.preventDefault();
+              composer.current?.drop(event.dataTransfer);
+            }}
+          >
+            <ChatHeader host={host} compact={compact} actions={actions} />
+            <DeploymentUpdate />
+            {snapshot.alert && (
+              <CompletionBanner
+                key={snapshot.alert.id}
+                alert={snapshot.alert}
+                onOpen={() => setDrawer(false)}
+              />
+            )}
+            {(snapshot.error || (host && isHostUnavailable(host))) && (
+              <div className="banners">
+                {snapshot.error && (
+                  <div className="error-banner" role="alert">
+                    <AlertCircle size={17} />
+                    <span>{snapshot.error}</span>
+                    <IconButton label="Dismiss error" onClick={() => workspace.clearError()}>
+                      <X size={16} />
+                    </IconButton>
+                  </div>
+                )}
+                {host && <HostAvailabilityLines hosts={[host]} />}
+              </div>
+            )}
+            {conversation ? (
+              <DiagramThemeContext.Provider value={dark}>
+                <Transcript ref={transcript} conversation={conversation} />
+              </DiagramThemeContext.Provider>
+            ) : (
+              <EmptyConversation
+                hasHost={Boolean(host)}
+                setUpHost={() => setModal({ kind: "settings", tab: "hosts" })}
+              />
+            )}
+            {conversation?.status === "ready" && (
+              <ConversationStatusPills
+                ref={statusPills}
+                key={addressKey(conversation.address)}
+                conversation={conversation}
+                visible={!transcriptCovered}
+                onReviewChanges={chatWindow.openChanges}
+                onOpenVisual={(title) => transcript.current?.openVisual(title)}
+              />
+            )}
+            <VoiceCallBar />
+            {conversation && !acceptsDirectInput(conversation.header) ? (
+              <SubagentControls conversation={conversation} />
+            ) : (
+              <Composer ref={composer} conversation={conversation} />
+            )}
+          </main>
+          {inspector && <Inspector conversation={conversation} close={() => setInspector(false)} />}
+          {modal?.kind === "settings" && <SettingsDialog initialTab={modal.tab} close={close} />}
+          {modal?.kind === "palette" && <CommandPalette actions={actions} close={close} />}
+          {modal?.kind === "directory" && <DirectoryPicker close={close} />}
+          {modal?.kind === "changes" && conversation && (
+            <ChangesReview key={addressKey(conversation.address)} conversation={conversation} close={close} />
           )}
-          {conversation ? (
-            <DiagramThemeContext.Provider value={dark}>
-              <Transcript ref={transcript} conversation={conversation} />
-            </DiagramThemeContext.Provider>
-          ) : (
-            <EmptyConversation
-              hasHost={Boolean(host)}
-              setUpHost={() => setModal({ kind: "settings", tab: "hosts" })}
-            />
-          )}
-          {conversation?.status === "ready" && (
-            <ConversationStatusPills
-              ref={statusPills}
-              key={addressKey(conversation.address)}
-              conversation={conversation}
-              visible={!transcriptCovered}
-              onReviewChanges={chatWindow.openChanges}
-              onOpenVisual={(title) => transcript.current?.openVisual(title)}
-            />
-          )}
-          {conversation && !acceptsDirectInput(conversation.header) ? (
-            <SubagentControls conversation={conversation} />
-          ) : (
-            <Composer
-              ref={composer}
-              conversation={conversation}
-              openVoice={() =>
-                run(async () => {
-                  const prepared = await workspace.prepareVoiceConversation();
-                  if (workspace.selectedConversation === prepared) setModal({ kind: "voice" });
-                })
-              }
-            />
-          )}
-        </main>
-        {inspector && <Inspector conversation={conversation} close={() => setInspector(false)} />}
-        {modal?.kind === "settings" && <SettingsDialog initialTab={modal.tab} close={close} />}
-        {modal?.kind === "palette" && <CommandPalette actions={actions} close={close} />}
-        {modal?.kind === "directory" && <DirectoryPicker close={close} />}
-        {modal?.kind === "changes" && conversation && (
-          <ChangesReview key={addressKey(conversation.address)} conversation={conversation} close={close} />
-        )}
-        {modal?.kind === "rename" && <ChatRenameDialog rename={modal.rename} close={close} />}
-        {modal?.kind === "voice" && conversation && (
-          <VoiceDialog key={addressKey(conversation.address)} conversation={conversation} close={close} />
-        )}
-      </div>
+          {modal?.kind === "rename" && <ChatRenameDialog rename={modal.rename} close={close} />}
+          <VoicePanel />
+        </div>
+      </VoiceCallProvider>
     </MediaProvider>
   );
 }

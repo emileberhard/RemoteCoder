@@ -170,6 +170,9 @@ export class HostServices {
   beginActivityRead(host: HostState) {
     return ++this.mutable(host).activityRead;
   }
+  forgetThread(host: HostState, threadId: string) {
+    this.mutable(host).threads = host.threads.filter((thread) => thread.id !== threadId);
+  }
   recordThread(host: HostState, header: ConversationHeader) {
     const retained = retainHeaderKnowledge(
       header,

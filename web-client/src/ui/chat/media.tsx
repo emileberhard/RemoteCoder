@@ -13,11 +13,12 @@ import {
 } from "../../platform";
 import { effectiveVoice, voiceTitle } from "../../platform/voice";
 import { LevelMeter } from "../../platform/level-meter";
-import { addressKey } from "../../protocol/boundary";
+import { type Address, addressKey } from "../../protocol/boundary";
 import { defaultTranscriptionModel } from "../../transcription-settings";
 import type { Conversation } from "../../workspace/conversation-session";
 import { Dialog } from "../design-system/dialog";
 import { IconButton } from "../design-system/icon-button";
+import { effortLabel } from "../formatting";
 import { useWorkspace } from "../workspace-context";
 
 const SpeechContext = createContext<{
@@ -147,7 +148,9 @@ export function DictationProvider({ children }: { children: ReactNode }) {
         }),
       )
       .catch((error) =>
-        setFailures((current) => new Map(current).set(id, error instanceof Error ? error.message : String(error))),
+        setFailures((current) =>
+          new Map(current).set(id, error instanceof Error ? error.message : String(error)),
+        ),
       )
       .finally(() => {
         setRetrying(undefined);
@@ -156,7 +159,19 @@ export function DictationProvider({ children }: { children: ReactNode }) {
   };
   return (
     <DictationContext.Provider
-      value={{ hostId, service, owner, state, saved, retrying, failures, execute, captureOwner, retry, refresh }}
+      value={{
+        hostId,
+        service,
+        owner,
+        state,
+        saved,
+        retrying,
+        failures,
+        execute,
+        captureOwner,
+        retry,
+        refresh,
+      }}
     >
       {children}
     </DictationContext.Provider>
@@ -248,7 +263,12 @@ export function DictationControl() {
           event.currentTarget.setPointerCapture(event.pointerId);
           const rect = event.currentTarget.getBoundingClientRect();
           const reach = 48;
-          const zone = new DOMRect(rect.x - reach, rect.y - reach, rect.width + reach * 2, rect.height + reach * 2);
+          const zone = new DOMRect(
+            rect.x - reach,
+            rect.y - reach,
+            rect.width + reach * 2,
+            rect.height + reach * 2,
+          );
           clearTimeout(press.current?.timer);
           const current = {
             held: false,
@@ -368,7 +388,11 @@ export function RecordingTiles() {
                 <small>{status}</small>
               </span>
             </button>
-            <IconButton label="Delete recording" disabled={transcribing} onClick={() => setDeleting(recording)}>
+            <IconButton
+              label="Delete recording"
+              disabled={transcribing}
+              onClick={() => setDeleting(recording)}
+            >
               <X size={14} />
             </IconButton>
           </div>
@@ -453,129 +477,315 @@ function DictationWaveform({ stream }: { stream: MediaStream }) {
   return <canvas ref={canvas} className="dictation-waveform" width={84} height={24} aria-hidden="true" />;
 }
 
-export function VoiceDialog({ conversation, close }: { conversation: Conversation; close(): void }) {
+type VoiceCall = { session: BrowserVoiceSession; address: Address; provisional: boolean; connected: boolean };
+type VoiceCallValue = {
+  call?: Address;
+  state: VoiceState;
+  preparing: boolean;
+  presented: boolean;
+  voices: string[];
+  voice: string;
+  open(): void;
+  present(presented: boolean): void;
+  end(): void;
+  chooseVoice(voice: string): void;
+  setMuted(muted: boolean): void;
+  resumePlayback(): void;
+};
+const idleVoice: VoiceState = {
+  status: "idle",
+  muted: false,
+  liveUser: "",
+  liveAssistant: "",
+  transcript: [],
+};
+const VoiceCallContext = createContext<VoiceCallValue | undefined>(undefined);
+export function useVoiceCall() {
+  const value = useContext(VoiceCallContext);
+  if (!value) throw new Error("Voice Mode needs a VoiceCallProvider");
+  return value;
+}
+
+function voiceHistory(conversation: Conversation) {
+  const history: VoiceHistoryItem[] = [];
+  for (const row of conversation.rows) {
+    const item = row.entry.item;
+    if (item.type === "userMessage")
+      history.push({
+        role: "user",
+        text: item.content
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("\n"),
+      });
+    else if (item.type === "agentMessage") history.push({ role: "assistant", text: item.text });
+  }
+  return boundedVoiceHistory(history);
+}
+
+export function VoiceCallProvider({ children }: { children: ReactNode }) {
   const workspace = useWorkspace();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const service = useRef<BrowserVoiceSession | undefined>(undefined);
-  const [state, setState] = useState<VoiceState>({
-    status: "idle",
-    muted: false,
-    liveUser: "",
-    liveAssistant: "",
-    transcript: [],
-  });
+  const call = useRef<VoiceCall | undefined>(undefined);
+  const [address, setAddress] = useState<Address>();
+  const [state, setState] = useState<VoiceState>(idleVoice);
+  const [preparing, setPreparing] = useState(false);
+  const [presented, setPresented] = useState(false);
   const [voices, setVoices] = useState<string[]>([]);
   const voice = effectiveVoice(workspace.preference("realtimeVoice.selectedVoice"), voices);
-  const identity = addressKey(conversation.address);
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    const session = new BrowserVoiceSession(workspace.featureTransport(conversation.address), setState);
-    service.current = session;
-    void session
-      .listVoices()
-      .then((catalog) => {
-        if (service.current === session) setVoices(catalog);
-      })
-      .catch((error) => workspace.report(error));
-    return () => {
-      element?.close();
-      if (service.current === session) service.current = undefined;
-      void session.dispose().catch((error) => workspace.report(error));
-    };
-  }, [workspace, conversation.address]);
-  const start = () => {
-    const draft = workspace.getSnapshot().drafts.get(identity);
-    const history: VoiceHistoryItem[] = [];
-    for (const row of conversation.rows) {
-      const item = row.entry.item;
-      if (item.type === "userMessage")
-        history.push({
-          role: "user",
-          text: item.content
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join("\n"),
+  const finish = useCallback(
+    (ending: VoiceCall) => {
+      if (call.current !== ending) return;
+      call.current = undefined;
+      setAddress(undefined);
+      setPresented(false);
+      void ending.session.dispose().catch((error) => workspace.report(error));
+      if (ending.provisional && !ending.connected)
+        workspace.discardProvisionalVoiceConversation(ending.address);
+    },
+    [workspace],
+  );
+  useEffect(
+    () => () => {
+      const active = call.current;
+      call.current = undefined;
+      if (active) void active.session.dispose().catch(() => undefined);
+    },
+    [],
+  );
+  const open = () => {
+    setPresented(true);
+    if (call.current || preparing) return;
+    const provisional = !workspace.selectedConversation;
+    setPreparing(true);
+    setState(idleVoice);
+    void (async () => {
+      let started: VoiceCall | undefined;
+      try {
+        const conversation = await workspace.prepareVoiceConversation();
+        const draft = workspace.getSnapshot().drafts.get(addressKey(conversation.address));
+        const session = new BrowserVoiceSession(workspace.featureTransport(conversation.address), (next) => {
+          if (call.current?.session !== session) return;
+          setState(next);
+          const current = call.current;
+          if (next.status === "connected") current.connected = true;
+          if (next.status === "idle" || (next.status === "failed" && !current.connected)) finish(current);
         });
-      else if (item.type === "agentMessage") history.push({ role: "assistant", text: item.text });
-    }
-    void service.current
-      ?.start({
-        conversationThreadId: conversation.address.threadId,
-        cwd: draft?.cwd ?? conversation.header.cwd,
-        model: draft?.model || conversation.header.model || "",
-        effort: draft?.effort ?? conversation.header.reasoningEffort,
-        ...(voice ? { voice } : {}),
-        initialItems: boundedVoiceHistory(history),
-      })
-      .catch((error) => workspace.report(error));
+        started = { session, address: conversation.address, provisional, connected: false };
+        call.current = started;
+        setAddress(conversation.address);
+        const catalog = await session.listVoices();
+        if (call.current !== started) return;
+        setVoices(catalog);
+        const chosen = effectiveVoice(workspace.preference("realtimeVoice.selectedVoice"), catalog);
+        await session.start({
+          conversationThreadId: conversation.address.threadId,
+          cwd: draft?.cwd ?? conversation.header.cwd,
+          model: draft?.model || conversation.header.model || "",
+          effort: draft?.effort ?? conversation.header.reasoningEffort,
+          ...(chosen ? { voice: chosen } : {}),
+          initialItems: voiceHistory(conversation),
+        });
+      } catch (error) {
+        workspace.report(error);
+        if (started) finish(started);
+        else setPresented(false);
+      } finally {
+        setPreparing(false);
+      }
+    })();
   };
-  const active = !["idle", "failed"].includes(state.status);
+  const value: VoiceCallValue = {
+    call: address,
+    state,
+    preparing,
+    presented,
+    voices,
+    voice,
+    open,
+    present: setPresented,
+    end: () => {
+      const active = call.current;
+      if (!active) return setPresented(false);
+      void active.session
+        .stop()
+        .catch((error) => workspace.report(error))
+        .finally(() => finish(active));
+    },
+    chooseVoice: (next) => workspace.setPreference("realtimeVoice.selectedVoice", next),
+    setMuted: (muted) => call.current?.session.setMuted(muted),
+    resumePlayback: () =>
+      void call.current?.session.resumePlayback().catch((error) => workspace.report(error)),
+  };
+  return <VoiceCallContext.Provider value={value}>{children}</VoiceCallContext.Provider>;
+}
+
+const voiceStatus = (state: VoiceState, preparing: boolean) =>
+  preparing && state.status === "idle"
+    ? "Connecting"
+    : state.status === "requestingMicrophone"
+      ? "Requesting microphone"
+      : state.status.charAt(0).toUpperCase() + state.status.slice(1);
+
+export function VoiceCallBar() {
+  const voice = useVoiceCall();
+  if (!voice.call || voice.presented) return null;
   return (
-    <dialog ref={dialog} className="dialog voice-dialog" onCancel={close}>
+    <div className="voice-call-bar" role="status">
+      <button type="button" className="voice-call-open" onClick={() => voice.present(true)}>
+        <AudioLines size={16} />
+        <span>Voice Mode · {voiceStatus(voice.state, voice.preparing)}</span>
+      </button>
+      <IconButton
+        label={voice.state.muted ? "Unmute" : "Mute"}
+        onClick={() => voice.setMuted(!voice.state.muted)}
+      >
+        {voice.state.muted ? <MicOff size={16} /> : <Mic size={16} />}
+      </IconButton>
+      <IconButton label="End voice" className="voice-end" onClick={() => voice.end()}>
+        <Square size={14} />
+      </IconButton>
+    </div>
+  );
+}
+
+export function VoicePanel() {
+  const workspace = useWorkspace();
+  const voice = useVoiceCall();
+  if (!voice.presented) return null;
+  const { state } = voice;
+  const conversation = voice.call ? workspace.conversationAt(voice.call) : undefined;
+  const shown =
+    conversation &&
+    workspace.selectedConversation &&
+    addressKey(workspace.selectedConversation.address) === addressKey(conversation.address);
+  const draft = workspace.draft;
+  const choices = shown
+    ? workspace.choices().filter((entry) => entry.provider === conversation.header.provider)
+    : [];
+  const choice = choices.find((entry) => entry.id === draft.model);
+  return (
+    <section className="voice-panel" aria-label="Voice Mode">
       <div className="dialog-header">
         <h2>Voice Mode</h2>
-        <button type="button" className="icon-button" aria-label="Close Voice Mode" onClick={close}>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Hide Voice Mode"
+          title="Hide Voice Mode; the call continues"
+          onClick={() => voice.present(false)}
+        >
           <X size={19} />
         </button>
       </div>
-      <div className={`voice-orb ${active ? "active" : ""}`}>
+      <div className={`voice-orb ${state.status === "connected" ? "active" : ""}`}>
         <AudioLines size={42} />
       </div>
       <p className="voice-status" role="status">
-        {state.status === "requestingMicrophone"
-          ? "Requesting microphone"
-          : state.status.charAt(0).toUpperCase() + state.status.slice(1)}
+        {voiceStatus(state, voice.preparing)}
       </p>
-      <p className="subtle">
-        {conversation.header.name || conversation.header.preview.slice(0, 80) || "Current conversation"}
-      </p>
+      {conversation && (
+        <p className="subtle">
+          {conversation.header.name || conversation.header.preview.slice(0, 80) || "Current conversation"}
+        </p>
+      )}
       {state.error && <p className="error">{state.error}</p>}
-      <label className="voice-picker">
-        Voice
-        <select
-          value={voice}
-          disabled={active || !voices.length}
-          onChange={(event) => workspace.setPreference("realtimeVoice.selectedVoice", event.target.value)}
-        >
-          {voices.map((name) => (
-            <option key={name} value={name}>
-              {voiceTitle(name)}
-            </option>
-          ))}
-        </select>
-      </label>
-      <div className="voice-controls">
-        {active ? (
+      <div className="voice-settings">
+        <label>
+          Voice
+          <select
+            value={voice.voice}
+            disabled={Boolean(voice.call) && state.status !== "idle"}
+            onChange={(event) => voice.chooseVoice(event.target.value)}
+          >
+            {voice.voices.map((name) => (
+              <option key={name} value={name}>
+                {voiceTitle(name)}
+              </option>
+            ))}
+          </select>
+        </label>
+        {shown ? (
           <>
-            <button
-              type="button"
-              aria-pressed={state.muted}
-              onClick={() => service.current?.setMuted(!state.muted)}
-            >
+            <label>
+              Model
+              <select
+                value={choice ? choice.id : ""}
+                onChange={(event) =>
+                  void workspace
+                    .chooseModel(choices.find((entry) => entry.id === event.target.value))
+                    .catch((error) => workspace.report(error))
+                }
+              >
+                {!choice && <option value="">Choose model</option>}
+                {choices.map((entry) => (
+                  <option key={entry.id} value={entry.id}>
+                    {entry.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Reasoning
+              <select
+                value={draft.effort}
+                disabled={!choice}
+                onChange={(event) =>
+                  void workspace.chooseReasoning(event.target.value).catch((error) => workspace.report(error))
+                }
+              >
+                <option value="">Auto</option>
+                {choice?.efforts.map((effort) => (
+                  <option key={effort} value={effort}>
+                    {effortLabel(effort)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {choice?.fast && (
+              <label>
+                Speed
+                <select
+                  value={draft.serviceTier === "ultrafast" ? "ultrafast" : draft.fast ? "fast" : "standard"}
+                  onChange={(event) =>
+                    void workspace
+                      .chooseSpeed(event.target.value as "standard" | "fast" | "ultrafast")
+                      .catch((error) => workspace.report(error))
+                  }
+                >
+                  <option value="standard">Standard</option>
+                  <option value="fast">Fast</option>
+                  {choice.ultrafast && <option value="ultrafast">Ultrafast</option>}
+                </select>
+              </label>
+            )}
+            <p className="voice-folder" title={conversation.header.cwd}>
+              Folder · {conversation.header.cwd}
+            </p>
+          </>
+        ) : (
+          voice.call && <p className="subtle">Open the call’s conversation to change its settings.</p>
+        )}
+      </div>
+      <div className="voice-controls">
+        {voice.call ? (
+          <>
+            <button type="button" aria-pressed={state.muted} onClick={() => voice.setMuted(!state.muted)}>
               {state.muted ? <MicOff size={18} /> : <Mic size={18} />}
               {state.muted ? "Unmute" : "Mute"}
             </button>
-            <button
-              type="button"
-              onClick={() => void service.current?.resumePlayback().catch((error) => workspace.report(error))}
-            >
+            <button type="button" onClick={() => voice.resumePlayback()}>
               <Play size={17} />
               Play audio
             </button>
-            <button
-              type="button"
-              className="primary"
-              onClick={() => void service.current?.stop().catch((error) => workspace.report(error))}
-            >
+            <button type="button" className="primary" onClick={() => voice.end()}>
               <Square size={16} />
               End voice
             </button>
           </>
         ) : (
-          <button type="button" className="primary" onClick={start}>
+          <button type="button" className="primary" disabled={voice.preparing} onClick={() => voice.open()}>
             <Mic size={18} />
-            Start voice
+            {voice.preparing ? "Connecting…" : "Start voice"}
           </button>
         )}
       </div>
@@ -599,6 +809,6 @@ export function VoiceDialog({ conversation, close }: { conversation: Conversatio
           </p>
         )}
       </div>
-    </dialog>
+    </section>
   );
 }
