@@ -7,6 +7,7 @@ import {
   host,
   MemoryStorage,
   model,
+  setup,
   workspaces,
 } from "./fixtures/workspace";
 
@@ -95,7 +96,53 @@ test("Ultrafast is chosen explicitly and reaches the new thread until Standard c
   expect(workspace.draft.serviceTier ?? null).toBeNull();
 });
 
-test("Gemini history reaches the drawer when the gateway reports Gemini after the first history read began", async () => {
+test("Gemini jobs stay with their parent and open with the subagent return route", async () => {
+  const { workspace, harness } = await setup();
+  const parent = { hostId: "mini", threadId: "claude_parent" };
+  const child = { hostId: "mini", threadId: "antigravity_job" };
+  const root = "antigravity_root";
+  const relation = { parentThreadId: parent.threadId, parentAccountId: null, agentId: "job:gemini" };
+  harness.handler = (method, params) => {
+    if (method === "claude/thread/list") return { data: [header(parent.threadId)], nextCursor: null };
+    if (method === "antigravity/thread/list")
+      return { data: [header(child.threadId), header(root)], nextCursor: null };
+    if (method === "thread/read") return { thread: header(String(params.threadId)) };
+    if (method === "conversation/agents/classify") {
+      const ids = params.threadIds as string[];
+      return {
+        relations: ids.includes(child.threadId) ? { [child.threadId]: relation } : {},
+        knownRoots: ids.filter((id) => id !== child.threadId),
+        warnings: [],
+      };
+    }
+  };
+  harness.emit("daemon/ready", { capabilities: { antigravity: true }, antigravity: status });
+  await workspace.refreshHost("mini");
+  workspace.setSettledFolded(false);
+  workspace.openDrawer();
+  const rows = workspace.conversationDrawer.sections.flatMap((section) =>
+    section.rows.map((row) => row.address.threadId),
+  );
+  expect(rows).toContain(parent.threadId);
+  expect(rows).toContain(root);
+  expect(rows).not.toContain(child.threadId);
+  expect(workspace.selectedHost?.threads.find((thread) => thread.id === child.threadId)).toMatchObject({
+    agentClassification: { kind: "child", relation },
+  });
+
+  await workspace.selectConversation(parent);
+  await workspace.openAgentConversation(child, parent);
+  expect(workspace.selectedConversation).toMatchObject({
+    status: "ready",
+    header: { provider: "antigravity", agentClassification: { kind: "child", relation } },
+  });
+  expect(workspace.getSnapshot().agentNavigation).toEqual({ parent, child });
+  await workspace.returnToAgentParent();
+  expect(workspace.getSnapshot().selected).toEqual(parent);
+  expect(workspace.getSnapshot().agentNavigation).toBeUndefined();
+});
+
+test("a legacy gateway refusal leaves Gemini visible while Codex and Claude are classified", async () => {
   let gateway: Harness | undefined;
   const workspace = new Workspace((_host, event) => (gateway = new Harness(event)), new MemoryStorage());
   workspaces.push(workspace);
@@ -103,6 +150,7 @@ test("Gemini history reaches the drawer when the gateway reports Gemini after th
   if (!gateway) throw new Error("Missing gateway");
   const harness = gateway;
   harness.handler = (method, params) => {
+    if (method === "claude/thread/list") return { data: [header("claude_recent")], nextCursor: null };
     if (method === "antigravity/thread/list")
       return { data: [header("antigravity_recent")], nextCursor: null };
     if (method === "conversation/agents/classify") {
@@ -124,5 +172,17 @@ test("Gemini history reaches the drawer when the gateway reports Gemini after th
   );
   expect(rows).toContain("antigravity_recent");
   expect(rows).toContain("shared");
-  expect(workspace.conversationDrawer.hostStates.flatMap((state) => state.errors)).toEqual([]);
+  expect(workspace.selectedHost?.history).toBe("ready");
+  expect(workspace.conversationDrawer.hostStates.flatMap((state) => state.errors)).toEqual([
+    "Agent relationships unavailable; unclassified conversations remain visible.",
+  ]);
+  expect(workspace.selectedHost?.threads.find((thread) => thread.id === "antigravity_recent")).toMatchObject({
+    agentClassification: { kind: "unresolved" },
+  });
+  expect(workspace.selectedHost?.threads.find((thread) => thread.id === "shared")).toMatchObject({
+    agentClassification: { kind: "root" },
+  });
+  expect(workspace.selectedHost?.threads.find((thread) => thread.id === "claude_recent")).toMatchObject({
+    agentClassification: { kind: "root" },
+  });
 });
