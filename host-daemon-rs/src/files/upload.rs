@@ -95,7 +95,7 @@ pub(crate) enum UploadError {
     /// The store's budget or the host's free-space floor leaves no room.
     InsufficientStorage,
     TooManyIncomplete,
-    /// The body's length differs from the bytes the upload still needs.
+    /// The body is empty or carries more than the upload still needs.
     LengthMismatch {
         declared: u64,
         received: u64,
@@ -139,7 +139,7 @@ impl UploadError {
                 "too many unfinished uploads on this host; finish or remove some".to_string()
             }
             UploadError::LengthMismatch { declared, received } => {
-                format!("the body must carry the remaining {declared} bytes, not {received}")
+                format!("the body must carry 1 to {declared} remaining bytes, not {received}")
             }
             UploadError::HashMismatch => {
                 "the file's sha256 does not match the declared digest".to_string()
@@ -194,6 +194,14 @@ pub(crate) struct Declaration<'a> {
 pub(crate) struct Append {
     pub offset: u64,
     pub content_length: u64,
+}
+
+/// What one append achieved: the finished file, or the offset the next
+/// append starts at when the body carried only part of the remainder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Appended {
+    Stored(StoredUpload),
+    Partial { offset: u64 },
 }
 
 /// A file that landed, with the exact path to hand the model.
@@ -503,7 +511,7 @@ impl UploadStore {
         declaration: Declaration<'_>,
         append: Append,
         mut body: S,
-    ) -> Result<StoredUpload, UploadError>
+    ) -> Result<Appended, UploadError>
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
         E: std::fmt::Display,
@@ -517,7 +525,7 @@ impl UploadStore {
             Some(_) => return Err(UploadError::DeclarationMismatch),
             None => match self.stored(id)? {
                 Some(stored) if stored.bytes == record.length && stored.sha256 == record.sha256 => {
-                    return Ok(stored);
+                    return Ok(Appended::Stored(stored));
                 }
                 Some(_) => return Err(UploadError::DeclarationMismatch),
                 None if append.offset != 0 => {
@@ -731,7 +739,7 @@ impl UploadStore {
         token: &CancellationToken,
         append: Append,
         body: &mut S,
-    ) -> Result<StoredUpload, UploadError>
+    ) -> Result<Appended, UploadError>
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
         E: std::fmt::Display,
@@ -743,7 +751,7 @@ impl UploadStore {
             state = Arc::clone(&session.state).lock_owned() => state,
         };
         if !self.is_current(id, session) {
-            return self.stored(id)?.ok_or(UploadError::Discarded);
+            return self.stored(id)?.map(Appended::Stored).ok_or(UploadError::Discarded);
         }
         let _slot = Arc::clone(&self.writers)
             .try_acquire_owned()
@@ -762,7 +770,7 @@ impl UploadStore {
             return Err(UploadError::OffsetMismatch { offset });
         }
         let remaining = session.record.length.saturating_sub(offset);
-        if append.content_length != remaining {
+        if append.content_length == 0 || append.content_length > remaining {
             return Err(UploadError::LengthMismatch {
                 declared: remaining,
                 received: append.content_length,
@@ -771,10 +779,16 @@ impl UploadStore {
         let state = self
             .stream(session, state, token, append.content_length, body)
             .await?;
-        if session.offset.load(Ordering::Acquire) < session.record.length {
+        let reached = session.offset.load(Ordering::Acquire);
+        if reached < offset + append.content_length {
             return Err(UploadError::Interrupted("the body ended early".to_string()));
         }
-        self.finish(id, Arc::clone(session), state).await
+        if reached < session.record.length {
+            return Ok(Appended::Partial { offset: reached });
+        }
+        self.finish(id, Arc::clone(session), state)
+            .await
+            .map(Appended::Stored)
     }
 
     /// Writes the body in blocking work that owns the writer lock, so a
@@ -1428,7 +1442,7 @@ mod tests {
             )
             .await
         {
-            Ok(stored) => stored,
+            Ok(Appended::Stored(stored)) => stored,
             other => panic!("not stored: {other:?}"),
         }
     }
@@ -1592,20 +1606,48 @@ mod tests {
                     declare("a.txt", bytes, &sha),
                     Append {
                         offset: 3,
-                        content_length: 2
+                        content_length: 0
                     },
-                    body(&[b"yl"])
+                    body(&[])
                 )
                 .await,
             Err(UploadError::LengthMismatch {
                 declared: 4,
-                received: 2
+                received: 0
             })
         );
         assert_eq!(
             store.status(&id(1)),
             Ok(UploadStatus::Incomplete { offset: 3 })
         );
+    }
+
+    #[tokio::test]
+    async fn a_body_shorter_than_the_remainder_appends_its_part() {
+        let (store, _root) = temp_store();
+        let bytes = b"chunked payload";
+        let sha = digest(bytes);
+        let part = |offset: u64, chunk: &[u8]| Append {
+            offset,
+            content_length: chunk.len() as u64,
+        };
+        assert_eq!(
+            store
+                .append(&id(1), declare("c.txt", bytes, &sha), part(0, &bytes[..7]), body(&[&bytes[..7]]))
+                .await,
+            Ok(Appended::Partial { offset: 7 })
+        );
+        assert_eq!(
+            store.status(&id(1)),
+            Ok(UploadStatus::Incomplete { offset: 7 })
+        );
+        let Ok(Appended::Stored(stored)) = store
+            .append(&id(1), declare("c.txt", bytes, &sha), part(7, &bytes[7..]), body(&[&bytes[7..]]))
+            .await
+        else {
+            panic!("the last part stores the file");
+        };
+        assert_eq!(std::fs::read(stored.path).expect("file"), bytes);
     }
 
     #[tokio::test]
@@ -1655,7 +1697,7 @@ mod tests {
                 body(&[&bytes[MIB..]]),
             )
             .await;
-        let Ok(stored) = rest else {
+        let Ok(Appended::Stored(stored)) = rest else {
             panic!("not stored: {rest:?}");
         };
         assert_eq!(std::fs::read(stored.path).expect("file"), bytes);
@@ -1693,7 +1735,7 @@ mod tests {
                 body(&[&bytes[MIB..]]),
             )
             .await;
-        let Ok(stored) = rest else {
+        let Ok(Appended::Stored(stored)) = rest else {
             panic!("not stored: {rest:?}");
         };
         assert_eq!(std::fs::read(stored.path).expect("file"), bytes);
@@ -1734,7 +1776,7 @@ mod tests {
                 body(&[]),
             )
             .await;
-        let Ok(stored) = finished else {
+        let Ok(Appended::Stored(stored)) = finished else {
             panic!("not stored: {finished:?}");
         };
         assert_eq!(stored.path, dir.join("notes.txt"));

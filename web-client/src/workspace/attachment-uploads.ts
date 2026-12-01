@@ -2,30 +2,41 @@ import {
   type BrowserUploadedFile,
   type BrowserUploadProgress,
   BrowserUploadService,
-  browserUploadLimit,
+  type PreparedUpload,
+  prepareUpload,
+  UploadInterrupted,
 } from "../platform/uploads";
 import { string } from "../protocol/boundary";
 import type { Attachment, ComposerDraftStore } from "./composer-draft-store";
 import { failure } from "./load-state";
 
-export type UploadFile = (
-  hostId: string,
-  file: File,
-  options: { signal: AbortSignal; progress: BrowserUploadProgress },
-) => Promise<BrowserUploadedFile>;
+export type UploadTransport = Readonly<{
+  upload(
+    hostId: string,
+    upload: PreparedUpload,
+    options: { signal: AbortSignal; progress: BrowserUploadProgress },
+  ): Promise<BrowserUploadedFile>;
+  discard(hostId: string, id: string): Promise<void>;
+}>;
 
-export const uploadThroughBridge: UploadFile = async (hostId, file, options) => {
+async function withService<T>(hostId: string, run: (service: BrowserUploadService) => Promise<T>) {
   const service = new BrowserUploadService(hostId);
   try {
-    return await service.upload(file, options);
+    return await run(service);
   } finally {
     service.dispose();
   }
+}
+
+export const bridgeUploads: UploadTransport = {
+  upload: (hostId, upload, options) => withService(hostId, (service) => service.upload(upload, options)),
+  discard: (hostId, id) => withService(hostId, (service) => service.discard(id)),
 };
 
 export type UploadState =
   | { status: "waiting" }
   | { status: "uploading"; fraction: number }
+  | { status: "paused"; fraction: number }
   | { status: "failed"; error: string };
 
 export type PendingUpload = Readonly<{
@@ -39,31 +50,42 @@ export type PendingUpload = Readonly<{
   state: UploadState;
 }>;
 
-type Entry = PendingUpload & { file: File; controller?: AbortController };
+type Entry = PendingUpload & {
+  file: File;
+  prepared?: PreparedUpload;
+  controller?: AbortController;
+  started?: boolean;
+  backoffs: number;
+  confirmed: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
 
-export const maximumAttachments = 8;
 const concurrentUploads = 4;
+const timedRetriesWithoutProgress = 6;
+const backoff = (attempts: number) => Math.min(60, 2 ** Math.min(attempts, 6)) * (0.75 + Math.random() * 0.5) * 1000;
 
 export class AttachmentUploads {
   private entries: Entry[] = [];
+  private readonly wakeAll = () => {
+    if (typeof document === "undefined" || document.visibilityState !== "hidden") this.wake();
+  };
 
   constructor(
     private readonly drafts: ComposerDraftStore,
-    private readonly upload: UploadFile,
+    private readonly transport: UploadTransport,
     private readonly publish: (live?: boolean) => void,
-  ) {}
+  ) {
+    if (typeof window === "undefined") return;
+    window.addEventListener("online", this.wakeAll);
+    document.addEventListener("visibilitychange", this.wakeAll);
+  }
 
   pending(draftKey: string): readonly PendingUpload[] {
     return this.entries.filter((entry) => entry.draftKey === draftKey);
   }
   add(draftKey: string, hostId: string, files: readonly File[]) {
     if (!files.length) return;
-    const attached = this.drafts.snapshot.get(draftKey)?.attachments.length ?? 0;
-    if (attached + this.pending(draftKey).length + files.length > maximumAttachments)
-      throw new Error("Attach up to eight files per message");
-    for (const file of files)
-      if (!file.size || file.size > browserUploadLimit)
-        throw new Error("Each attachment must be between 1 byte and 50 MiB");
+    if (files.some((file) => !file.size)) throw new Error("Empty files can't be uploaded");
     for (const file of files)
       this.entries.push({
         id: crypto.randomUUID(),
@@ -77,14 +99,29 @@ export class AttachmentUploads {
           ? { preview: URL.createObjectURL(file) }
           : {}),
         state: { status: "waiting" },
+        backoffs: 0,
+        confirmed: 0,
       });
     this.pump();
     this.publish();
   }
   retry(id: string) {
     const entry = this.entries.find((candidate) => candidate.id === id);
-    if (entry?.state.status !== "failed") return;
-    this.replace(entry, { state: { status: "waiting" } });
+    if (entry?.state.status !== "failed" && entry?.state.status !== "paused") return;
+    clearTimeout(entry.timer);
+    this.replace(entry, { state: { status: "waiting" }, timer: undefined, backoffs: 0 });
+    this.pump();
+    this.publish();
+  }
+  wake(hostId?: string) {
+    let woke = false;
+    for (const entry of this.entries) {
+      if (entry.state.status !== "paused" || (hostId !== undefined && entry.hostId !== hostId)) continue;
+      clearTimeout(entry.timer);
+      this.replace(entry, { state: { status: "waiting" }, timer: undefined });
+      woke = true;
+    }
+    if (!woke) return;
     this.pump();
     this.publish();
   }
@@ -92,15 +129,20 @@ export class AttachmentUploads {
     const entry = this.entries.find((candidate) => candidate.id === id);
     if (!entry) return;
     this.discard(entry);
+    if (entry.started) void this.transport.discard(entry.hostId, entry.id).catch(() => undefined);
     this.pump();
     this.publish();
   }
   dispose() {
     for (const entry of [...this.entries]) this.discard(entry);
+    if (typeof window === "undefined") return;
+    window.removeEventListener("online", this.wakeAll);
+    document.removeEventListener("visibilitychange", this.wakeAll);
   }
 
   private discard(entry: Entry) {
     entry.controller?.abort();
+    clearTimeout(entry.timer);
     if (entry.preview) URL.revokeObjectURL(entry.preview);
     this.entries = this.entries.filter((candidate) => candidate.id !== entry.id);
   }
@@ -115,6 +157,9 @@ export class AttachmentUploads {
     const entry = this.entries.find((candidate) => candidate.id === id);
     return entry?.controller === controller ? entry : undefined;
   }
+  private fraction(entry: Entry) {
+    return entry.state.status === "uploading" || entry.state.status === "paused" ? entry.state.fraction : 0;
+  }
   private pump() {
     let active = this.entries.filter((entry) => entry.state.status === "uploading").length;
     for (const entry of this.entries) {
@@ -126,15 +171,25 @@ export class AttachmentUploads {
   }
   private async run(waiting: Entry) {
     const controller = new AbortController();
-    const entry = this.replace(waiting, { controller, state: { status: "uploading", fraction: 0 } });
+    const entry = this.replace(waiting, {
+      controller,
+      state: { status: "uploading", fraction: this.fraction(waiting) },
+    });
     if (!entry) return;
     try {
-      const result = await this.upload(entry.hostId, entry.file, {
+      const prepared = entry.prepared ?? (await prepareUpload(entry.id, entry.file, controller.signal));
+      const preparing = this.current(entry.id, controller);
+      if (!preparing) return;
+      this.replace(preparing, { prepared, started: true });
+      const result = await this.transport.upload(entry.hostId, prepared, {
         signal: controller.signal,
-        progress: (sent) => {
+        progress: ({ confirmed, sent }) => {
           const current = this.current(entry.id, controller);
           if (!current) return;
-          this.replace(current, { state: { status: "uploading", fraction: Math.min(sent, 0.99) } });
+          this.replace(current, {
+            state: { status: "uploading", fraction: Math.min(sent / entry.bytes, 0.99) },
+            ...(confirmed > current.confirmed ? { confirmed, backoffs: 0 } : {}),
+          });
           this.publish(true);
         },
       });
@@ -142,8 +197,6 @@ export class AttachmentUploads {
       if (!current) return;
       const draft = this.drafts.snapshot.get(entry.draftKey);
       if (!draft) throw new Error("The attachment's original draft is unavailable");
-      if (draft.attachments.length >= maximumAttachments)
-        throw new Error("Attach up to eight files per message");
       const attachment: Attachment = {
         id: entry.id,
         name: entry.name,
@@ -156,10 +209,28 @@ export class AttachmentUploads {
       this.discard(current);
     } catch (error) {
       const current = this.current(entry.id, controller);
-      if (current)
+      if (current && error instanceof UploadInterrupted) this.pause(current);
+      else if (current)
         this.replace(current, { controller: undefined, state: { status: "failed", error: failure(error) } });
     }
     this.pump();
     this.publish();
+  }
+  private pause(entry: Entry) {
+    const backoffs = entry.backoffs + 1;
+    const paused = this.replace(entry, {
+      controller: undefined,
+      backoffs,
+      state: { status: "paused", fraction: this.fraction(entry) },
+    });
+    if (!paused || backoffs > timedRetriesWithoutProgress) return;
+    const timer = setTimeout(() => {
+      const due = this.entries.find((candidate) => candidate.id === entry.id);
+      if (due?.state.status !== "paused" || due.timer !== timer) return;
+      this.replace(due, { state: { status: "waiting" }, timer: undefined });
+      this.pump();
+      this.publish();
+    }, backoff(backoffs));
+    this.replace(paused, { timer });
   }
 }

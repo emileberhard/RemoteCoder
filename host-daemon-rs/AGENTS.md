@@ -935,11 +935,14 @@ web and already installed native builds.
 - An upload is a resumable session keyed by the client's attachment UUID:
   `~/.remote-coder/uploads/<id>/` holds its `.session` record beside a
   `.partial` file, renamed to `<sanitized name>` once the bytes are complete
-  and verified. `PUT /uploads/<id>?name=…` appends the remaining bytes at
-  `X-RemoteCoder-Upload-Offset`, declaring `X-RemoteCoder-Upload-Length` and
-  `X-RemoteCoder-SHA256` on every append; `201` returns the absolute canonical
-  path once length and digest hold, `409` rejects an append at the wrong
-  offset, and a body that ends early keeps what arrived for the next append.
+  and verified. `PUT /uploads/<id>?name=…` appends 1 to all of the remaining
+  bytes at `X-RemoteCoder-Upload-Offset`, declaring `X-RemoteCoder-Upload-Length` and
+  `X-RemoteCoder-SHA256` on every append; a complete shorter part answers `200`
+  with the next `{offset}`, so the browser bridge can send parts under its
+  proxy's body cap, while native apps send the whole remainder at once. `201`
+  returns the absolute canonical path once length and digest hold, `409`
+  rejects an append at the wrong offset, and a body that ends before its
+  declared `Content-Length` keeps what arrived for the next append.
   `GET` returns `{offset}`, plus `file` once stored (an unknown id is offset
   0), and `DELETE` discards an unfinished upload. Older apps' single-shot
   `POST /uploads?name=` remains as a thin adapter over the same store (see

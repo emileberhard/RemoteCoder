@@ -122,12 +122,14 @@ function PendingTile({ upload }: { upload: PendingUpload }) {
       ? `upload failed, ${state.error}`
       : state.status === "uploading"
         ? `uploading, ${Math.round(state.fraction * 100)} percent`
-        : "waiting to upload";
+        : state.status === "paused"
+          ? `upload paused at ${Math.round(state.fraction * 100)} percent, continues automatically`
+          : "waiting to upload";
   const progress = state.status !== "failed" && (
     <progress
-      className={state.status === "waiting" ? "waiting" : undefined}
+      className={state.status === "uploading" ? undefined : "waiting"}
       max={1}
-      value={state.status === "uploading" ? state.fraction : 0}
+      value={state.status === "uploading" || state.status === "paused" ? state.fraction : 0}
     />
   );
   return (

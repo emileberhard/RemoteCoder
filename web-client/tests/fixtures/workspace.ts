@@ -1,7 +1,7 @@
 import { targetKey } from "../../src/execution-context";
 import type { Captured, Rpc } from "../../src/gateway";
 import { type Frame, type Host, object } from "../../src/protocol/boundary";
-import type { UploadFile } from "../../src/workspace/attachment-uploads";
+import type { UploadTransport } from "../../src/workspace/attachment-uploads";
 import { applyMarkChange, type ConversationMarks } from "../../src/workspace/conversation-marks";
 import { Workspace } from "../../src/workspace/workspace";
 export const host = (id: string): Host => ({
@@ -187,7 +187,7 @@ export class Harness implements Rpc {
   notify() {}
 }
 export const workspaces: Workspace[] = [];
-export async function setup(ids = ["mini"], storage?: Storage, claudeQueue = true, uploadFile?: UploadFile) {
+export async function setup(ids = ["mini"], storage?: Storage, claudeQueue = true, uploadTransport?: UploadTransport) {
   const harnesses = new Map<string, Harness>();
   const workspace = new Workspace(
     (host, event) => {
@@ -198,7 +198,7 @@ export async function setup(ids = ["mini"], storage?: Storage, claudeQueue = tru
     },
     storage,
     undefined,
-    uploadFile,
+    uploadTransport,
   );
   workspaces.push(workspace);
   workspace.configureHosts(ids.map(host));

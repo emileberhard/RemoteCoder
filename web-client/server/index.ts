@@ -82,6 +82,47 @@ const maximumFrameBytes = 32 * 1024 * 1024;
 const maximumBufferedBytes = 2 * maximumFrameBytes;
 let activeSpeech = 0;
 
+type FixtureUpload = { name: string; length: number; sha256: string; offset: number; hasher: Bun.CryptoHasher };
+const fixtureUploads = new Map<string, FixtureUpload | { path: string; bytes: number; sha256: string }>();
+
+async function fixtureUpload(request: Request, id: string, name: string) {
+  const upload = fixtureUploads.get(id);
+  if (request.method === "DELETE") {
+    fixtureUploads.delete(id);
+    return new Response(null, { status: 204, headers });
+  }
+  if (request.method === "GET") {
+    if (!upload) return json({ offset: 0 });
+    return "path" in upload ? json({ offset: upload.bytes, file: upload }) : json({ offset: upload.offset });
+  }
+  if (upload && "path" in upload) return json(upload, 201);
+  const offset = Number(request.headers.get("x-remotecoder-upload-offset"));
+  const length = Number(request.headers.get("x-remotecoder-upload-length"));
+  const sha256 = request.headers.get("x-remotecoder-sha256") ?? "";
+  const current = upload ?? { name, length, sha256, offset: 0, hasher: new Bun.CryptoHasher("sha256") };
+  if (offset !== current.offset) return json({ error: `the upload continues at byte ${current.offset}` }, 409);
+  if (!upload) {
+    const oldestStored = [...fixtureUploads].find(([, entry]) => "path" in entry)?.[0];
+    if (fixtureUploads.size >= 32 && oldestStored) fixtureUploads.delete(oldestStored);
+    if (fixtureUploads.size >= 32) return json({ error: "too many unfinished uploads on this host" }, 429);
+    fixtureUploads.set(id, current);
+  }
+  const body = new Uint8Array(await request.arrayBuffer());
+  if (!body.length || current.offset + body.length > current.length)
+    return json({ error: "the body must carry the remaining bytes" }, 400);
+  current.hasher.update(body);
+  current.offset += body.length;
+  if (current.offset < current.length) return json({ offset: current.offset });
+  const digest = current.hasher.digest("hex");
+  if (digest !== current.sha256) {
+    fixtureUploads.delete(id);
+    return json({ error: "the file's sha256 does not match the declared digest" }, 400);
+  }
+  const stored = { path: `/fixture/uploads/${id}/${current.name}`, bytes: current.length, sha256: digest };
+  fixtureUploads.set(id, stored);
+  return json(stored, 201);
+}
+
 function claimSpeech() {
   if (activeSpeech >= 4) return undefined;
   activeSpeech += 1;
@@ -381,8 +422,12 @@ const server = Bun.serve<BridgeData>({
             headers: unavailableVisualHeaders,
           });
         const accountId = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
-        const method =
-          action === "conversation/provider" && (request.method === "GET" || request.method === "PUT")
+        const uploadId = action.match(/^uploads\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/)?.[1];
+        const method = uploadId
+          ? ["GET", "PUT", "DELETE"].includes(request.method)
+            ? request.method
+            : undefined
+          : action === "conversation/provider" && (request.method === "GET" || request.method === "PUT")
             ? request.method
             : action === "ws" ||
                 action === "health" ||
@@ -392,8 +437,7 @@ const server = Bun.serve<BridgeData>({
                 action === "files/html" ||
                 visualDigest
               ? "GET"
-              : action === "uploads" ||
-                  action === "download" ||
+              : action === "download" ||
                   action === "claude/accounts/refresh" ||
                   action === "claude/accounts/resets/redeem" ||
                   action === "accounts/default-codex/resets/redeem" ||
@@ -438,17 +482,7 @@ const server = Bun.serve<BridgeData>({
               return undefined;
             return json({ error: "WebSocket upgrade failed" }, 400);
           }
-          if (action === "uploads") {
-            const body = await request.arrayBuffer();
-            return json(
-              {
-                path: `/fixture/uploads/${url.searchParams.get("name")}`,
-                bytes: body.byteLength,
-                sha256: new Bun.CryptoHasher("sha256").update(body).digest("hex"),
-              },
-              201,
-            );
-          }
+          if (uploadId) return fixtureUpload(request, uploadId, url.searchParams.get("name") ?? "");
           if (action === "download") {
             const input = object(await request.json());
             if (input.path === "/fixture/preview.pdf")
@@ -581,17 +615,29 @@ const server = Bun.serve<BridgeData>({
           }
         }
         const endpoint = new URL(action === "download" ? "/files/download" : `/${action}`, host.url);
-        if (action === "uploads") endpoint.searchParams.set("name", url.searchParams.get("name") ?? "");
+        const uploadPart = uploadId !== undefined && request.method === "PUT";
+        if (uploadPart) endpoint.searchParams.set("name", url.searchParams.get("name") ?? "");
         else if (speech || action.startsWith("accounts") || action.startsWith("claude/accounts"))
           endpoint.search = url.search;
         const upstreamHeaders = new Headers({ Authorization: `Bearer ${token}` });
-        if (action === "uploads") {
+        if (uploadPart) {
           const length = request.headers.get("content-length");
+          const offset = request.headers.get("x-remotecoder-upload-offset");
+          const total = request.headers.get("x-remotecoder-upload-length");
           const digest = request.headers.get("x-remotecoder-sha256");
-          if (!length || !digest || !/^[a-f0-9]{64}$/.test(digest))
-            return json({ error: "Uploads require a length and SHA-256 digest" }, 400);
+          if (
+            !length ||
+            !offset ||
+            !total ||
+            ![length, offset, total].every((value) => /^(0|[1-9][0-9]{0,15})$/.test(value)) ||
+            !digest ||
+            !/^[a-f0-9]{64}$/.test(digest)
+          )
+            return json({ error: "Upload parts require a length, offset, total length and SHA-256 digest" }, 400);
           upstreamHeaders.set("Content-Length", length);
           upstreamHeaders.set("Content-Type", "application/octet-stream");
+          upstreamHeaders.set("X-RemoteCoder-Upload-Offset", offset);
+          upstreamHeaders.set("X-RemoteCoder-Upload-Length", total);
           upstreamHeaders.set("X-RemoteCoder-SHA256", digest);
         } else if (speech) {
           for (const name of [
@@ -609,7 +655,7 @@ const server = Bun.serve<BridgeData>({
             const value = request.headers.get(name);
             if (value) upstreamHeaders.set(name, value);
           }
-        } else if (["POST", "PUT", "PATCH"].includes(request.method))
+        } else if (!uploadId && ["POST", "PUT", "PATCH"].includes(request.method))
           upstreamHeaders.set("Content-Type", "application/json");
         const releaseSpeech = speech ? claimSpeech() : undefined;
         if (speech && !releaseSpeech) return json({ error: "Too many active speech relays" }, 429);
@@ -631,7 +677,9 @@ const server = Bun.serve<BridgeData>({
           ],
           speech
             ? undefined
-            : action === "uploads" || action === "download"
+            : uploadPart
+              ? undefined
+              : action === "download"
               ? 120000
               : action.startsWith("accounts") || action.startsWith("claude/accounts")
                 ? 45000

@@ -320,7 +320,7 @@ mod tests {
         let body = futures_util::stream::iter([Ok::<_, std::convert::Infallible>(
             axum::body::Bytes::from_static(b"test"),
         )]);
-        let stored = store
+        let crate::files::upload::Appended::Stored(stored) = store
             .append(
                 &id,
                 UploadDeclaration {
@@ -335,7 +335,10 @@ mod tests {
                 body,
             )
             .await
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("the whole body stores the recording");
+        };
         let relay = Arc::new(DictationHosts::default());
         relay.configure_uploads(store).unwrap();
         (relay, directory, stored.path)

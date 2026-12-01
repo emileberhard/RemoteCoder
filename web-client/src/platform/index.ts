@@ -4,5 +4,5 @@ export { BrowserDiagramService, browserDiagrams, type DiagramResult, type Diagra
 export { BrowserDictation, type DictationState } from "./dictation";
 export type { SavedRecording } from "./recordings";
 export { BrowserSpeechOutput, type SpeechOutputState } from "./speech";
-export { type BrowserUploadedFile, BrowserUploadService, browserUploadLimit } from "./uploads";
+export { type BrowserUploadedFile, BrowserUploadService } from "./uploads";
 export { BrowserVoiceSession, type VoiceState, type VoiceTranscriptEntry } from "./voice";

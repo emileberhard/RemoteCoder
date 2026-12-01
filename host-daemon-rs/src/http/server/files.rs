@@ -12,7 +12,7 @@ use serde_json::json;
 use tracing::{info, warn};
 
 use crate::files::upload::{
-    Append, Declaration, StoredUpload, UploadError, UploadId, UploadStatus,
+    Append, Appended, Declaration, StoredUpload, UploadError, UploadId, UploadStatus,
 };
 use crate::files::{DownloadError, DownloadRequest};
 
@@ -32,7 +32,10 @@ pub(super) struct UploadQuery {
 }
 
 /// Appends one request's body to the upload its id names, starting it at
-/// offset 0. Bearer-authed exactly like `/health` and `/ws`.
+/// offset 0. Bearer-authed exactly like `/health` and `/ws`. A body may carry
+/// only part of the remainder, so clients behind a proxy that caps request
+/// bodies send the file in parts; each part answers 200 with the next offset
+/// and the last one 201 with the stored file.
 ///
 /// The body is streamed straight to disk, so the size ceiling is enforced
 /// here against the declared lengths and inside the store while reading, not
@@ -79,7 +82,8 @@ pub(super) async fn append_upload(
         .append(&id, declaration, append, body.into_data_stream())
         .await
     {
-        Ok(stored) => {
+        Ok(Appended::Partial { offset }) => Json(json!({ "offset": offset })).into_response(),
+        Ok(Appended::Stored(stored)) => {
             state.journal.upload(
                 "stored",
                 json!({

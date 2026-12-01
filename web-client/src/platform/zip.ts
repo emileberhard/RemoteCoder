@@ -1,5 +1,3 @@
-import { browserUploadLimit } from "./uploads";
-
 export type ZipEntry = Readonly<{ path: string; file: Blob }>;
 
 const maximumEntries = 20_000;
@@ -76,7 +74,6 @@ export async function zipFiles(name: string, entries: readonly ZipEntry[]): Prom
     parts.push(new Uint8Array(local.buffer), path, data);
     central.push(new Uint8Array(header.buffer), path);
     offset += 30 + path.length + data.length;
-    if (offset > browserUploadLimit) throw new Error("The folder is larger than 50 MiB once zipped");
   }
   const directorySize = central.reduce((total, part) => total + part.length, 0);
   const end = new DataView(new ArrayBuffer(22));
@@ -85,8 +82,6 @@ export async function zipFiles(name: string, entries: readonly ZipEntry[]): Prom
   end.setUint16(10, entries.length, true);
   end.setUint32(12, directorySize, true);
   end.setUint32(16, offset, true);
-  if (offset + directorySize + 22 > browserUploadLimit)
-    throw new Error("The folder is larger than 50 MiB once zipped");
   return new File([...parts, ...central, new Uint8Array(end.buffer)] as BlobPart[], `${name}.zip`, {
     type: "application/zip",
   });

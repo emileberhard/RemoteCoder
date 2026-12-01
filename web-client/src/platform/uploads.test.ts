@@ -3,7 +3,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { dictationWAVLimit } from "./dictation-limits";
-import { BrowserUploadService, browserUploadLimit } from "./uploads";
+import { fileSha256 } from "./sha256";
+import { BrowserUploadService, prepareUpload, UploadInterrupted, uploadPartBytes } from "./uploads";
 
 function deferred<T>() {
   let resolve: (value: T) => void = () => undefined;
@@ -20,12 +21,17 @@ describe("shared browser upload ownership", () => {
   let origin: string;
   let cookie: string;
   const received: {
-    bytes: Uint8Array;
+    method: string;
+    id: string;
     name: string;
+    offset: string | null;
+    total: string | null;
     length: string | null;
     digest: string | null;
     authorization: string | null;
   }[] = [];
+  const sessions = new Map<string, { parts: Uint8Array[]; offset: number; stored?: Record<string, unknown> }>();
+  let drainNext = false;
 
   beforeAll(async () => {
     directory = await mkdtemp(join(tmpdir(), "remotecoder-browser-uploads-"));
@@ -34,27 +40,49 @@ describe("shared browser upload ownership", () => {
       port: 0,
       async fetch(request) {
         const url = new URL(request.url);
-        if (url.pathname !== "/uploads" || request.method !== "POST")
-          return new Response("Missing fixture route", { status: 404 });
-        const bytes = new Uint8Array(await request.arrayBuffer());
+        const id = url.pathname.match(/^\/uploads\/([0-9a-f-]{36})$/)?.[1];
+        if (!id) return new Response("Missing fixture route", { status: 404 });
         const name = url.searchParams.get("name") ?? "";
         received.push({
-          bytes,
+          method: request.method,
+          id,
           name,
+          offset: request.headers.get("x-remotecoder-upload-offset"),
+          total: request.headers.get("x-remotecoder-upload-length"),
           length: request.headers.get("content-length"),
           digest: request.headers.get("x-remotecoder-sha256"),
           authorization: request.headers.get("authorization"),
         });
-        const path = join(directory, "uploaded.bin");
-        await Bun.write(path, bytes);
-        return Response.json(
-          {
-            path,
-            bytes: name === "corrupt.txt" ? bytes.byteLength + 1 : bytes.byteLength,
-            sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"),
-          },
-          { status: 201 },
-        );
+        const session = sessions.get(id) ?? { parts: [], offset: 0 };
+        sessions.set(id, session);
+        if (request.method === "GET")
+          return Response.json(
+            session.stored ? { offset: session.offset, file: session.stored } : { offset: session.offset },
+          );
+        if (request.method === "DELETE") {
+          sessions.delete(id);
+          return new Response(null, { status: 204 });
+        }
+        if (Number(request.headers.get("x-remotecoder-upload-offset")) !== session.offset)
+          return Response.json({ error: `the upload continues at byte ${session.offset}` }, { status: 409 });
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        if (drainNext) {
+          drainNext = false;
+          return Response.json({ error: "the host is restarting; retry after it is back" }, { status: 503 });
+        }
+        session.parts.push(bytes);
+        session.offset += bytes.byteLength;
+        if (session.offset < Number(request.headers.get("x-remotecoder-upload-length")))
+          return Response.json({ offset: session.offset });
+        const whole = new Uint8Array(await new Blob(session.parts as BlobPart[]).arrayBuffer());
+        const path = join(directory, `${id}.bin`);
+        await Bun.write(path, whole);
+        session.stored = {
+          path,
+          bytes: name === "corrupt.txt" ? whole.byteLength + 1 : whole.byteLength,
+          sha256: new Bun.CryptoHasher("sha256").update(whole).digest("hex"),
+        };
+        return Response.json(session.stored, { status: 201 });
       },
     });
     const portProbe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
@@ -115,19 +143,42 @@ describe("shared browser upload ownership", () => {
     return fetch(new URL(path, origin), { ...init, headers });
   };
 
-  test("sends synthetic file bytes through the real BFF and verifies the stored file", async () => {
+  test("sends a file larger than one part through the real BFF in offset-addressed parts", async () => {
     const service = new BrowserUploadService("upload-host", { fetch: throughBridge });
-    const file = new File(["abc"], "report ä.txt", { type: "text/plain" });
+    const bytes = new Uint8Array(uploadPartBytes + 3).map((_, index) => index % 251);
+    const upload = await prepareUpload(crypto.randomUUID(), new File([bytes], "report ä.bin"));
+    const sent: number[] = [];
     try {
-      const stored = await service.upload(file);
-      expect(stored.bytes).toBe(3);
-      expect(stored.sha256).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+      const stored = await service.upload(upload, { progress: ({ confirmed }) => sent.push(confirmed) });
+      expect(stored.bytes).toBe(bytes.length);
+      expect(stored.sha256).toBe(new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
+      expect(new Uint8Array(await Bun.file(stored.path).arrayBuffer())).toEqual(bytes);
+      const puts = received.filter((request) => request.id === upload.id && request.method === "PUT");
+      expect(puts.map((request) => [request.offset, request.length])).toEqual([
+        ["0", String(uploadPartBytes)],
+        [String(uploadPartBytes), "3"],
+      ]);
+      expect(puts.every((request) => request.name === "report ä.bin")).toBe(true);
+      expect(puts.every((request) => request.total === String(bytes.length))).toBe(true);
+      expect(puts.every((request) => request.digest === stored.sha256)).toBe(true);
+      expect(puts.every((request) => request.authorization === "Bearer isolated-upload-test-token")).toBe(true);
+      expect(sent).toContain(uploadPartBytes);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  test("an interrupted part throws UploadInterrupted and the next attempt continues from the gateway", async () => {
+    const service = new BrowserUploadService("upload-host", { fetch: throughBridge });
+    const upload = await prepareUpload(crypto.randomUUID(), new File(["abc"], "draining.txt"));
+    try {
+      drainNext = true;
+      await expect(service.upload(upload)).rejects.toBeInstanceOf(UploadInterrupted);
+      const stored = await service.upload(upload);
       expect(await Bun.file(stored.path).text()).toBe("abc");
-      const request = received.at(-1);
-      expect(request?.name).toBe("report ä.txt");
-      expect(request?.length).toBe("3");
-      expect(request?.digest).toBe(stored.sha256);
-      expect(request?.authorization).toBe("Bearer isolated-upload-test-token");
+      expect(await service.upload(upload)).toEqual(stored);
+      await service.discard(upload.id);
+      expect(sessions.has(upload.id)).toBe(false);
     } finally {
       service.dispose();
     }
@@ -136,32 +187,19 @@ describe("shared browser upload ownership", () => {
   test("rejects a successful HTTP upload whose stored byte count differs", async () => {
     const service = new BrowserUploadService("upload-host", { fetch: throughBridge });
     try {
-      await expect(service.upload(new File(["abc"], "corrupt.txt"))).rejects.toThrow("different file");
+      const upload = await prepareUpload(crypto.randomUUID(), new File(["abc"], "corrupt.txt"));
+      await expect(service.upload(upload)).rejects.toThrow("different file");
     } finally {
       service.dispose();
     }
   });
 
-  test("cancellation during file reading fences hashing and the HTTP request", async () => {
-    const bytes = deferred<ArrayBuffer>();
-    class PendingFile extends File {
-      override arrayBuffer() {
-        return bytes.promise;
-      }
-    }
-    let requests = 0;
+  test("a gateway without resumable uploads asks for an update", async () => {
     const service = new BrowserUploadService("upload-host", {
-      fetch: async () => {
-        requests += 1;
-        return new Response();
-      },
+      fetch: async () => new Response("Not Found", { status: 404 }),
     });
-    const controller = new AbortController();
-    const operation = service.upload(new PendingFile(["abc"], "pending.txt"), { signal: controller.signal });
-    controller.abort();
-    bytes.resolve(new TextEncoder().encode("abc").buffer);
-    await expect(operation).rejects.toThrow("abort");
-    expect(requests).toBe(0);
+    const upload = await prepareUpload(crypto.randomUUID(), new File(["abc"], "old.txt"));
+    await expect(service.upload(upload)).rejects.toThrow("Update this host's gateway to upload files.");
     service.dispose();
   });
 
@@ -170,46 +208,32 @@ describe("shared browser upload ownership", () => {
     const started = deferred<AbortSignal>();
     const service = new BrowserUploadService("upload-host", {
       fetch: async (_input, init) => {
+        if (init?.method === "GET") return Response.json({ offset: 0 });
         if (!init?.signal) throw new Error("Missing upload cancellation owner");
         started.resolve(init.signal);
         return reply.promise;
       },
     });
-    const operation = service.upload(new File(["abc"], "late.txt"));
+    const upload = await prepareUpload(crypto.randomUUID(), new File(["abc"], "late.txt"));
+    const operation = service.upload(upload);
     const signal = await started.promise;
     service.dispose();
     expect(signal.aborted).toBe(true);
-    reply.resolve(
-      Response.json(
-        {
-          path: "/tmp/late.txt",
-          bytes: 3,
-          sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        },
-        { status: 201 },
-      ),
-    );
+    reply.resolve(Response.json({ path: "/tmp/late.txt", bytes: 3, sha256: upload.sha256 }, { status: 201 }));
     await expect(operation).rejects.toThrow("abort");
   });
 
-  test("bounds file reads before allocating or sending an oversized attachment", async () => {
-    let read = false;
-    class OversizedFile extends File {
-      override get size() {
-        return browserUploadLimit + 1;
-      }
-      override async arrayBuffer() {
-        read = true;
-        return new ArrayBuffer(0);
-      }
+  test("the streaming digest matches WebCrypto across slice and block boundaries", async () => {
+    for (const size of [1, 55, 56, 64, 65, 4 * 1024 * 1024 + 7]) {
+      const bytes = new Uint8Array(size).map((_, index) => (index * 31) % 256);
+      const expected = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
+        .map((value) => value.toString(16).padStart(2, "0"))
+        .join("");
+      expect(await fileSha256(new Blob([bytes]))).toBe(expected);
     }
-    const service = new BrowserUploadService("upload-host");
-    await expect(service.upload(new OversizedFile([], "oversized.bin"))).rejects.toThrow("50 MiB");
-    expect(read).toBe(false);
-    service.dispose();
   });
 
-  test("dictation admits the full duration WAV without changing the attachment limit", async () => {
+  test("dictation bounds the WAV before reading it", async () => {
     let read = false;
     class RecordingFile extends File {
       constructor(private readonly claimedSize: number) {
@@ -218,21 +242,17 @@ describe("shared browser upload ownership", () => {
       override get size() {
         return this.claimedSize;
       }
-      override async arrayBuffer(): Promise<ArrayBuffer> {
+      override slice(): Blob {
         read = true;
         throw new Error("read admitted");
       }
     }
     const service = new BrowserUploadService("upload-host");
-    await expect(service.upload(new RecordingFile(dictationWAVLimit))).rejects.toThrow("50 MiB");
-    expect(read).toBe(false);
     await expect(service.uploadDictation(new RecordingFile(dictationWAVLimit + 1))).rejects.toThrow(
       "Dictation upload",
     );
     expect(read).toBe(false);
-    await expect(service.uploadDictation(new RecordingFile(dictationWAVLimit))).rejects.toThrow(
-      "read admitted",
-    );
+    await expect(service.uploadDictation(new RecordingFile(dictationWAVLimit))).rejects.toThrow("read admitted");
     expect(read).toBe(true);
     service.dispose();
   });

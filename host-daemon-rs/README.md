@@ -643,7 +643,8 @@ backups and release acceptance in the private deployment repository.
   A resumable upload of one file the agents can read by path. `PUT ?name=`
   appends a raw body at `X-RemoteCoder-Upload-Offset` and declares the whole
   file's `X-RemoteCoder-Upload-Length` and `X-RemoteCoder-SHA256` (64 hex
-  digits); `201` returns `{"path","bytes","sha256"}` with the absolute
+  digits); a body carrying only part of the remainder answers `200` with the
+  next `offset`; `201` returns `{"path","bytes","sha256"}` with the absolute
   canonical path once both are verified. `GET` returns the `offset` to continue
   from, and `DELETE` discards an unfinished upload. A full volume is `507`.
   The protocol, limits and storage rules are in [`AGENTS.md`](AGENTS.md),

@@ -40,7 +40,7 @@ import {
   type UsageAccount,
 } from "./account-usage-store";
 import { geminiUsage } from "./antigravity-status";
-import { AttachmentUploads, type UploadFile, uploadThroughBridge } from "./attachment-uploads";
+import { AttachmentUploads, bridgeUploads, type UploadTransport } from "./attachment-uploads";
 import { hostCoverage } from "./cluster-coverage";
 import { type ClusterHost, ClusterModel, type ClusterSnapshot } from "./cluster-model";
 import { modelImpaired } from "./provider-health";
@@ -181,7 +181,7 @@ export class Workspace {
     rpcFactory?: RpcFactory,
     storage?: Storage,
     accountReader?: (hostId: string) => Promise<unknown>,
-    uploadFile: UploadFile = uploadThroughBridge,
+    uploadTransport: UploadTransport = bridgeUploads,
   ) {
     this.storage = storage;
     this.cluster = new ClusterModel(storage, () => this.publish());
@@ -260,7 +260,7 @@ export class Workspace {
       () => this.publish(),
       (error) => this.report(error),
     );
-    this.uploads = new AttachmentUploads(this.drafts, uploadFile, (live) => this.publish(live));
+    this.uploads = new AttachmentUploads(this.drafts, uploadTransport, (live) => this.publish(live));
     this.sessions = new ConversationSessions(
       this.hosts,
       () => this.state.selected,
@@ -1796,6 +1796,7 @@ export class Workspace {
       if (notification.method === "daemon/ready") {
         this.hosts.applyReady(host, params);
         this.settings.providerHealthChanged();
+        this.uploads.wake(target.hostId);
         this.publish();
         return;
       }

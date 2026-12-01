@@ -1,28 +1,54 @@
 import { record, requiredString } from "./contracts";
 import { dictationWAVLimit } from "./dictation-limits";
+import { fileSha256 } from "./sha256";
 
 export type BrowserUploadedFile = { path: string; bytes: number; sha256: string };
 export type BrowserUploadOptions = {
   fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 };
+export type PreparedUpload = Readonly<{ id: string; file: File; sha256: string }>;
+export type BrowserUploadProgress = (progress: Readonly<{ confirmed: number; sent: number }>) => void;
 
-export type BrowserUploadProgress = (sentFraction: number) => void;
+export class UploadInterrupted extends Error {}
 
-export const browserUploadLimit = 50 * 1024 * 1024;
+export const uploadPartBytes = 32 * 1024 * 1024;
+const stalledAfterMilliseconds = 90_000;
+const uploadIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 let activeDictationUploads = 0;
 
-function xhrPost(url: string, init: RequestInit, progress: BrowserUploadProgress): Promise<Response> {
+export async function prepareUpload(id: string, file: File, signal?: AbortSignal): Promise<PreparedUpload> {
+  if (!uploadIdPattern.test(id)) throw new Error("The upload id must be a lowercase UUID");
+  if (!Number.isSafeInteger(file.size) || file.size < 1) throw new Error("Empty files can't be uploaded");
+  if (!file.name.trim() || file.name.length > 1024) throw new Error("The attachment filename is invalid");
+  return { id, file, sha256: await fileSha256(file, signal) };
+}
+
+function xhrPut(url: string, init: RequestInit, sent: (loaded: number) => void): Promise<Response> {
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    let stalled = false;
+    const arm = () => {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => {
+        stalled = true;
+        request.abort();
+      }, stalledAfterMilliseconds);
+    };
     const abort = () => request.abort();
     init.signal?.addEventListener("abort", abort, { once: true });
-    const settle = () => init.signal?.removeEventListener("abort", abort);
-    request.open("POST", url);
+    const settle = () => {
+      clearTimeout(watchdog);
+      init.signal?.removeEventListener("abort", abort);
+    };
+    request.open("PUT", url);
     request.responseType = "blob";
     for (const [name, value] of new Headers(init.headers)) request.setRequestHeader(name, value);
     request.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) progress(event.loaded / event.total);
+      arm();
+      sent(event.loaded);
     };
+    request.upload.onload = () => clearTimeout(watchdog);
     request.onload = () => {
       settle();
       const length = request.getResponseHeader("content-length");
@@ -35,59 +61,52 @@ function xhrPost(url: string, init: RequestInit, progress: BrowserUploadProgress
     };
     request.onerror = () => {
       settle();
-      reject(new Error("The upload connection failed"));
+      reject(new UploadInterrupted("The upload connection failed"));
     };
     request.onabort = () => {
       settle();
-      reject(init.signal?.reason ?? new DOMException("Canceled", "AbortError"));
+      reject(
+        stalled
+          ? new UploadInterrupted("The upload stopped sending data")
+          : (init.signal?.reason ?? new DOMException("Canceled", "AbortError")),
+      );
     };
+    arm();
     request.send(init.body as XMLHttpRequestBodyInit);
   });
 }
 
-async function uploadReply(response: Response): Promise<Record<string, unknown>> {
+async function replyBody(response: Response): Promise<Record<string, unknown> | undefined> {
   const limit = 64 * 1024;
   const declared = response.headers.get("content-length");
   if (declared && Number(declared) > limit) {
     await response.body?.cancel();
-    throw new Error("The upload reply exceeds browser capacity");
+    return undefined;
   }
-  if (!response.body) throw new Error("The gateway returned no upload reply");
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
+  const text = await response.text();
+  if (text.length > limit) return undefined;
   try {
-    while (true) {
-      const next = await reader.read();
-      if (next.done) break;
-      size += next.value.byteLength;
-      if (size > limit) {
-        await reader.cancel();
-        throw new Error("The upload reply exceeds browser capacity");
-      }
-      chunks.push(next.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  let result: Record<string, unknown>;
-  try {
-    result = record(JSON.parse(new TextDecoder().decode(bytes)));
+    return record(JSON.parse(text));
   } catch {
-    throw new Error(`The gateway returned an unreadable upload reply (HTTP ${response.status})`);
+    return undefined;
   }
-  if (response.status !== 201) {
-    throw new Error(
-      typeof result.error === "string" ? result.error : `File upload returned HTTP ${response.status}`,
-    );
-  }
-  return result;
+}
+
+async function failure(response: Response) {
+  const body = await replyBody(response);
+  const message =
+    typeof body?.error === "string" ? body.error : `The gateway answered HTTP ${response.status}.`;
+  return [408, 429, 500, 502, 503, 504].includes(response.status) ? new UploadInterrupted(message) : new Error(message);
+}
+
+function storedFile(value: unknown): BrowserUploadedFile {
+  const result = record(value);
+  const path = requiredString(result.path, "uploaded host path");
+  if (!path.startsWith("/") || /[\0\r\n]/.test(path) || path.split("/").some((part) => part === "." || part === ".."))
+    throw new Error("The gateway returned an invalid uploaded host path");
+  if (typeof result.bytes !== "number" || typeof result.sha256 !== "string")
+    throw new Error("The gateway's upload reply could not be read.");
+  return { path, bytes: result.bytes, sha256: result.sha256 };
 }
 
 export class BrowserUploadService {
@@ -102,85 +121,127 @@ export class BrowserUploadService {
   }
 
   async upload(
-    file: File,
+    upload: PreparedUpload,
     options: { signal?: AbortSignal; progress?: BrowserUploadProgress } = {},
-  ): Promise<BrowserUploadedFile> {
-    return this.uploadBounded(file, browserUploadLimit, options);
-  }
-
-  async uploadDictation(file: File, options: { signal?: AbortSignal } = {}): Promise<BrowserUploadedFile> {
-    if (activeDictationUploads >= 2)
-      throw new Error("Two dictation uploads are already active. Try again after one finishes.");
-    activeDictationUploads += 1;
-    try {
-      return await this.uploadBounded(file, dictationWAVLimit, options);
-    } finally {
-      activeDictationUploads -= 1;
-    }
-  }
-
-  private async uploadBounded(
-    file: File,
-    limit: number,
-    options: { signal?: AbortSignal; progress?: BrowserUploadProgress },
   ): Promise<BrowserUploadedFile> {
     if (this.retired) throw new Error("The attachment upload service has been retired");
     options.signal?.throwIfAborted();
-    if (!Number.isSafeInteger(file.size) || file.size < 1 || file.size > limit) {
-      throw new Error(
-        limit === browserUploadLimit
-          ? "Each attachment must be between 1 byte and 50 MiB"
-          : `Dictation upload must be between 1 and ${limit} bytes`,
-      );
-    }
-    if (!file.name.trim() || file.name.length > 1024) throw new Error("The attachment filename is invalid");
     const controller = new AbortController();
     const cancel = () => controller.abort(options.signal?.reason);
     options.signal?.addEventListener("abort", cancel, { once: true });
     this.operations.add(controller);
     try {
-      const bytes = await file.arrayBuffer();
-      controller.signal.throwIfAborted();
-      if (bytes.byteLength !== file.size)
-        throw new Error("The selected file changed while it was being read");
-      const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
-        .map((value) => value.toString(16).padStart(2, "0"))
-        .join("");
-      controller.signal.throwIfAborted();
-      const url = `/api/hosts/${encodeURIComponent(this.hostId)}/uploads?name=${encodeURIComponent(file.name)}`;
-      const init: RequestInit = {
-        method: "POST",
-        signal: controller.signal,
-        headers: { "Content-Type": "application/octet-stream", "X-RemoteCoder-SHA256": digest },
-        body: file,
-      };
-      const progress = options.progress;
-      const response =
-        progress && !this.options.fetch && typeof XMLHttpRequest !== "undefined"
-          ? await xhrPost(url, init, progress)
-          : await (this.options.fetch ?? fetch)(url, init);
-      const result = await uploadReply(response);
-      controller.signal.throwIfAborted();
-      const path = requiredString(result.path, "uploaded host path");
-      if (
-        !path.startsWith("/") ||
-        /[\0\r\n]/.test(path) ||
-        path.split("/").some((part) => part === "." || part === "..")
-      ) {
-        throw new Error("The gateway returned an invalid uploaded host path");
+      const status = await this.offset(upload, controller.signal);
+      if (typeof status !== "number") return this.verified(status, upload);
+      let offset = status;
+      for (;;) {
+        options.progress?.({ confirmed: offset, sent: offset });
+        const reply = await this.append(upload, offset, controller.signal, (loaded) =>
+          options.progress?.({ confirmed: offset, sent: offset + loaded }),
+        );
+        if (typeof reply !== "number") return this.verified(reply, upload);
+        if (reply <= offset || reply >= upload.file.size)
+          throw new Error("The gateway reported an impossible upload offset.");
+        offset = reply;
       }
-      if (result.sha256 !== digest || result.bytes !== file.size) {
-        throw new Error("The gateway stored a different file than was sent");
-      }
-      return { path, bytes: file.size, sha256: digest };
+    } catch (error) {
+      if (error instanceof TypeError && !controller.signal.aborted) throw new UploadInterrupted(error.message);
+      throw error;
     } finally {
       options.signal?.removeEventListener("abort", cancel);
       this.operations.delete(controller);
     }
   }
 
+  async discard(id: string): Promise<void> {
+    const response = await this.send(id, { method: "DELETE" });
+    if (response.status !== 204 && response.status !== 409) throw await failure(response);
+  }
+
+  async uploadDictation(file: File, options: { signal?: AbortSignal } = {}): Promise<BrowserUploadedFile> {
+    if (file.size > dictationWAVLimit) throw new Error(`Dictation upload must be between 1 and ${dictationWAVLimit} bytes`);
+    if (activeDictationUploads >= 2)
+      throw new Error("Two dictation uploads are already active. Try again after one finishes.");
+    activeDictationUploads += 1;
+    try {
+      return await this.upload(await prepareUpload(crypto.randomUUID(), file, options.signal), options);
+    } finally {
+      activeDictationUploads -= 1;
+    }
+  }
+
   dispose(): void {
     this.retired = true;
     for (const operation of this.operations) operation.abort();
+  }
+
+  private url(id: string, name?: string) {
+    const base = `/api/hosts/${encodeURIComponent(this.hostId)}/uploads/${id}`;
+    return name === undefined ? base : `${base}?name=${encodeURIComponent(name)}`;
+  }
+  private send(id: string, init: RequestInit) {
+    return (this.options.fetch ?? fetch)(this.url(id), init);
+  }
+  private async offset(upload: PreparedUpload, signal: AbortSignal): Promise<number | BrowserUploadedFile> {
+    const response = await this.send(upload.id, { method: "GET", signal });
+    signal.throwIfAborted();
+    if (response.status === 404) {
+      await response.body?.cancel();
+      throw new Error("Update this host's gateway to upload files.");
+    }
+    if (response.status !== 200) throw await failure(response);
+    const body = await replyBody(response);
+    if (!body || typeof body.offset !== "number" || !Number.isSafeInteger(body.offset))
+      throw new Error("The gateway's upload status could not be read.");
+    if (body.file !== undefined) return storedFile(body.file);
+    if (body.offset < 0 || body.offset >= upload.file.size)
+      throw new Error("The gateway reported an impossible upload offset.");
+    return body.offset;
+  }
+  private async append(
+    upload: PreparedUpload,
+    offset: number,
+    signal: AbortSignal,
+    sent: (loaded: number) => void,
+  ): Promise<number | BrowserUploadedFile> {
+    const part = upload.file.slice(offset, Math.min(upload.file.size, offset + uploadPartBytes));
+    const init: RequestInit = {
+      method: "PUT",
+      signal,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-RemoteCoder-Upload-Offset": String(offset),
+        "X-RemoteCoder-Upload-Length": String(upload.file.size),
+        "X-RemoteCoder-SHA256": upload.sha256,
+      },
+      body: part,
+    };
+    const url = this.url(upload.id, upload.file.name);
+    const response =
+      !this.options.fetch && typeof XMLHttpRequest !== "undefined"
+        ? await xhrPut(url, init, sent)
+        : await (this.options.fetch ?? fetch)(url, init);
+    signal.throwIfAborted();
+    if (response.status === 201) {
+      const body = await replyBody(response);
+      if (!body) throw new Error("The gateway's upload reply could not be read.");
+      return storedFile(body);
+    }
+    if (response.status === 200) {
+      const body = await replyBody(response);
+      if (!body || typeof body.offset !== "number" || !Number.isSafeInteger(body.offset))
+        throw new Error("The gateway's upload reply could not be read.");
+      return body.offset;
+    }
+    if (response.status === 409) {
+      await response.body?.cancel();
+      throw new UploadInterrupted("The upload continued from another offset.");
+    }
+    throw await failure(response);
+  }
+  private verified(file: BrowserUploadedFile, upload: PreparedUpload): BrowserUploadedFile {
+    if (file.sha256 !== upload.sha256 || file.bytes !== upload.file.size)
+      throw new Error("The gateway stored a different file than was sent");
+    return file;
   }
 }
