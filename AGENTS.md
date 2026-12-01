@@ -13,6 +13,19 @@ shares the chat, history, questions, attachments and dictation with the iOS app,
 uses `RemoteCoder/Platform/macOS/` for its platform arms, and omits Voice Mode,
 calls, Live Activities and Live Navigation.
 
+## Client parity
+
+The browser client (`web-client/`) is a first-class RemoteCoder client, equal
+to the iOS and Mac apps, never a reduced companion. A user-visible feature or
+behavior change in the native app ships in the web client in the same piece
+of work: the same capability, vocabulary and contract, adapted to the browser.
+Only surfaces the browser cannot have (Live Activities, widgets, system calls,
+haptics, the share extension, Live Navigation, Mac menu bar and Dock) are
+exempt. A gateway capability that native clients opt into, such as a provider,
+must reach the browser bridge too. When a web counterpart genuinely cannot
+land with the change, track it as a tracker issue linked from the work and say
+so in the result; never leave it silent.
+
 ## Instruction files
 
 This file holds the rules for all work. Each area has its own `AGENTS.md`; read
