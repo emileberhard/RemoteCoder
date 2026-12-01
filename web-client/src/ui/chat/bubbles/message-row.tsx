@@ -15,9 +15,8 @@ import {
 } from "lucide-react";
 import { memo } from "react";
 import type { Address, QuestionRecord, VisualPublication } from "../../../protocol/boundary";
-import { parseAttachedFiles } from "../../../workspace/attached-files";
 import type { Row } from "../../../workspace/conversation-session";
-import { parseVisualContexts } from "../../../workspace/visual-context";
+import { userMessageCopyText, userMessageText } from "../../../workspace/user-message-text";
 import { downloadFile } from "../../files/download";
 import { basename } from "../../formatting";
 import { useRun, useWorkspace } from "../../workspace-context";
@@ -30,6 +29,7 @@ import { Diff } from "./diff";
 import { ForkReply } from "./fork-reply";
 import { HostAttachment } from "./host-attachment";
 import { InlineImage } from "./inline-image";
+import { UserText } from "./user-text";
 
 export const MessageRow = memo(function MessageRow({
   row,
@@ -87,9 +87,10 @@ export const MessageRow = memo(function MessageRow({
         </div>
         <div className="message-actions">
           <CopyButton
+            label="Copy message"
             text={item.content
               .flatMap((input) =>
-                input.type === "text" ? [parseVisualContexts(parseAttachedFiles(input.text).body).text] : [],
+                input.type === "text" ? [userMessageCopyText(userMessageText(input.text))] : [],
               )
               .join("\n\n")}
           />
@@ -153,7 +154,7 @@ export const MessageRow = memo(function MessageRow({
         </div>
         {item.type === "agentMessage" && row.entry.isComplete === true && (
           <div className="message-actions">
-            <CopyButton text={item.text} />
+            <CopyButton text={item.text} label="Copy message" />
             <SpeakButton id={`${hostId}:${item.id}`} text={item.text} />
             {reply && <ForkReply address={address} turnId={row.entry.turnId} />}
             {countChanges && (
@@ -352,27 +353,3 @@ export const MessageRow = memo(function MessageRow({
     </details>
   );
 });
-
-function UserText({ text, hostId, cwd }: { text: string; hostId: string; cwd: string }) {
-  const { body, paths } = parseAttachedFiles(text);
-  const parsed = parseVisualContexts(body);
-  return (
-    <div>
-      {body && (
-        <p>
-          {body.startsWith("<send_user_message_question_reply>")
-            ? "Answered the agent’s question"
-            : parsed.text}
-        </p>
-      )}
-      {parsed.contexts.map((visual, index) => (
-        <span className="attachment-link" key={index}>
-          {visual.title}
-        </span>
-      ))}
-      {paths.map((path) => (
-        <HostAttachment key={path} path={path} hostId={hostId} cwd={cwd} />
-      ))}
-    </div>
-  );
-}

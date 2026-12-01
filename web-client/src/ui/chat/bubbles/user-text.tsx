@@ -1,0 +1,65 @@
+import { AlignLeft } from "lucide-react";
+import { useMemo, useState } from "react";
+import { pastedTextTitle } from "../../../workspace/inline-pasted-text";
+import { firstLine, lineCountLabel, userMessageText } from "../../../workspace/user-message-text";
+import { HostAttachment } from "./host-attachment";
+import { PastedTextViewer } from "./pasted-text-viewer";
+
+export function UserText({ text, hostId, cwd }: { text: string; hostId: string; cwd: string }) {
+  const message = useMemo(() => userMessageText(text), [text]);
+  const [viewing, setViewing] = useState<string>();
+  return (
+    <div>
+      {message.inline ? (
+        <p>
+          {message.inline.map((run, index) =>
+            run.type === "text" ? (
+              run.text
+            ) : (
+              <button
+                type="button"
+                className="inline-paste"
+                key={`paste:${index}`}
+                aria-label={`Pasted text, ${pastedTextTitle(run.entry.text)}`}
+                onClick={() => setViewing(run.entry.text)}
+              >
+                <AlignLeft size={13} />
+                <span>{pastedTextTitle(run.entry.text)}</span>
+              </button>
+            ),
+          )}
+        </p>
+      ) : (
+        message.body && (
+          <p>
+            {message.body.startsWith("<send_user_message_question_reply>")
+              ? "Answered the agent’s question"
+              : message.body}
+          </p>
+        )
+      )}
+      {message.visualContexts.map((visual, index) => (
+        <span className="attachment-link" key={index}>
+          {visual.title}
+        </span>
+      ))}
+      {!message.inline &&
+        message.pasted.map((entry) => (
+          <button
+            type="button"
+            className="attachment-link pasted-attachment"
+            key={entry.id}
+            onClick={() => setViewing(entry.text)}
+          >
+            <AlignLeft size={15} />
+            <span>{firstLine(entry.text)}</span>
+            <span className="attachment-detail">{lineCountLabel(entry.text)}</span>
+          </button>
+        ))}
+      {message.filePaths.map((path) => (
+        <HostAttachment key={path} path={path} hostId={hostId} cwd={cwd} />
+      ))}
+      {viewing !== undefined && <PastedTextViewer text={viewing} close={() => setViewing(undefined)} />}
+    </div>
+  );
+}

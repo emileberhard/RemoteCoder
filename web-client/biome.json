@@ -30,7 +30,11 @@
       "linter": { "rules": { "security": { "noDangerouslySetInnerHtml": "off" } } }
     },
     {
-      "includes": ["src/ui/chat/bubbles/message-row.tsx", "src/ui/chat/bubbles/diff.tsx"],
+      "includes": [
+        "src/ui/chat/bubbles/message-row.tsx",
+        "src/ui/chat/bubbles/diff.tsx",
+        "src/ui/chat/bubbles/user-text.tsx"
+      ],
       "linter": { "rules": { "suspicious": { "noArrayIndexKey": "off" } } }
     },
     {

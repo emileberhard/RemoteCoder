@@ -1161,6 +1161,48 @@ button.primary:hover:not(:disabled) {
   border-radius: 8px;
   color: var(--muted);
 }
+.host-attachment {
+  display: contents;
+}
+.inline-paste {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: min(100%, 22em);
+  vertical-align: bottom;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--surface-solid);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--foreground);
+}
+.inline-paste span,
+.pasted-attachment span:not(.attachment-detail) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.pasted-attachment {
+  max-width: 100%;
+  background: var(--surface-solid);
+}
+.attachment-detail {
+  flex-shrink: 0;
+  opacity: 0.75;
+}
+.pasted-text-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin: -12px 0 8px;
+}
+.dialog pre.pasted-text {
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 0;
+}
 .inline-error {
   display: flex;
   align-items: flex-start;

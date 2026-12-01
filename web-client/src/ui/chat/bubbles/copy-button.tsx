@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { IconButton } from "../../design-system/icon-button";
 import { useRun } from "../../workspace-context";
 
-export function CopyButton({ text }: { text: string }) {
+export function CopyButton({ text, label }: { text: string; label: string }) {
   const run = useRun();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -13,7 +13,7 @@ export function CopyButton({ text }: { text: string }) {
   }, [copied]);
   return (
     <IconButton
-      label={copied ? "Copied" : "Copy message"}
+      label={copied ? "Copied" : label}
       onClick={() => run(() => navigator.clipboard.writeText(text).then(() => setCopied(true)))}
     >
       {copied ? <Check size={15} /> : <Copy size={15} />}

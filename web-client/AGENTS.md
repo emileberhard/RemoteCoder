@@ -34,6 +34,7 @@ All paths below are under `src/workspace/`.
 | `turn-dispatcher.ts` | Send/preparation admission, captured dispatch, durable receipts and steer recovery | `TurnDispatcher.Submission` and session delivery state |
 | `conversation-settings-selection.ts` | Model visibility/defaults and serialized picker updates/rollback | `ConversationSettingsSelection` |
 | `synced-preference-exchange.ts` | Browser preference listeners and per-host exchange lifetime | `SyncedPreferenceExchange`; value merging stays in `src/preferences.ts` |
+| `inline-pasted-text.ts`, `user-message-text.ts` | The prompt envelope codec (v2 pastes, literal text, visual contexts and replies) and user-message decoding with legacy v1 pastes and attached files | `InlinePastedText`, `UserMessageText` |
 | `load-state.ts` | Unread/loading/failed/ready result vocabulary | Native explicit coverage states |
 
 The split isolates existing invariants rather than introducing a shared mutable
