@@ -11,6 +11,7 @@ import {
   type VoiceHistoryItem,
   type VoiceState,
 } from "../../platform";
+import { effectiveVoice, voiceTitle } from "../../platform/voice";
 import { addressKey } from "../../protocol/boundary";
 import { defaultTranscriptionModel } from "../../transcription-settings";
 import type { Conversation } from "../../workspace/conversation-session";
@@ -228,7 +229,7 @@ export function VoiceDialog({ conversation, close }: { conversation: Conversatio
     transcript: [],
   });
   const [voices, setVoices] = useState<string[]>([]);
-  const [voice, setVoice] = useState("");
+  const voice = effectiveVoice(workspace.preference("realtimeVoice.selectedVoice"), voices);
   const identity = addressKey(conversation.address);
   useEffect(() => {
     const element = dialog.current;
@@ -296,11 +297,14 @@ export function VoiceDialog({ conversation, close }: { conversation: Conversatio
       {state.error && <p className="error">{state.error}</p>}
       <label className="voice-picker">
         Voice
-        <select value={voice} disabled={active} onChange={(event) => setVoice(event.target.value)}>
-          <option value="">Host default</option>
+        <select
+          value={voice}
+          disabled={active || !voices.length}
+          onChange={(event) => workspace.setPreference("realtimeVoice.selectedVoice", event.target.value)}
+        >
           {voices.map((name) => (
             <option key={name} value={name}>
-              {name}
+              {voiceTitle(name)}
             </option>
           ))}
         </select>

@@ -58,6 +58,20 @@ function browserEnvironment(): VoiceEnvironment {
   };
 }
 
+export async function listVoices(transport: FeatureTransport): Promise<string[]> {
+  const response = record(await transport.request("voice/listVoices", {}));
+  if (
+    !Array.isArray(response.voices) ||
+    response.voices.length > 128 ||
+    response.voices.some((value) => typeof value !== "string")
+  )
+    throw new Error("The gateway returned an unreadable voice catalog");
+  return response.voices as string[];
+}
+export const effectiveVoice = (selected: string | null, voices: readonly string[]) =>
+  (selected && voices.includes(selected) ? selected : voices[0]) ?? "";
+export const voiceTitle = (voice: string) => voice.charAt(0).toUpperCase() + voice.slice(1);
+
 export class BrowserVoiceSession {
   private generation = 0;
   private peer?: RTCPeerConnection;
@@ -91,15 +105,8 @@ export class BrowserVoiceSession {
     if (!this.retired) this.onState(this.state);
   }
 
-  async listVoices(): Promise<string[]> {
-    const response = record(await this.transport.request("voice/listVoices", {}));
-    if (
-      !Array.isArray(response.voices) ||
-      response.voices.length > 128 ||
-      response.voices.some((value) => typeof value !== "string")
-    )
-      throw new Error("The gateway returned an unreadable voice catalog");
-    return response.voices as string[];
+  listVoices(): Promise<string[]> {
+    return listVoices(this.transport);
   }
 
   async start(context: VoiceContext): Promise<void> {

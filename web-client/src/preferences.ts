@@ -24,6 +24,7 @@ export type PreferenceValues = {
   "conversationDrawer.mode": "priority" | "projects";
   "transcription.model": TranscriptionModel;
   "transcription.language": TranscriptionLanguage;
+  "realtimeVoice.selectedVoice": string;
 };
 export type PreferenceKey = keyof PreferenceValues;
 export type PreferenceEntry = { value: JsonValue; updatedAt: number; device: string };
@@ -42,6 +43,7 @@ const kinds: Record<PreferenceKey, "string" | "speed"> = {
   "conversationDrawer.mode": "string",
   "transcription.model": "string",
   "transcription.language": "string",
+  "realtimeVoice.selectedVoice": "string",
 };
 const themes = [
   "caribbeanSunset",

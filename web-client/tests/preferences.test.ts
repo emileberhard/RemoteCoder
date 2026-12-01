@@ -578,12 +578,12 @@ test("native-only keys stay outside the browser replica and unknown theme or lan
       "conversationDrawer.mode": entry("projects"),
       "transcription.model": entry("azureMAITranscribe2"),
       "transcription.language": entry("futureLanguage"),
+      "realtimeVoice.selectedVoice": entry("voice-id"),
     },
   };
   const nativeOnly = {
     "accounts.names-by-group.v1": entry({ "codex:group": "Personal" }),
     ttsAutoSpeakEnabled: entry(true),
-    "realtimeVoice.selectedVoice": entry("voice-id"),
   };
   Object.assign(gateway.document.entries, nativeOnly);
   await workspace.syncPreferences();
@@ -595,6 +595,7 @@ test("native-only keys stay outside the browser replica and unknown theme or lan
     "conversationDrawer.mode",
     "transcription.model",
     "transcription.language",
+    "realtimeVoice.selectedVoice",
   ]);
   expect(workspace.drawerArrangement.mode).toBe("projects");
   expect(workspace.preference("transcription.model")).toBe("azureMAITranscribe2");
@@ -927,4 +928,16 @@ test("hiding a reasoning level re-clamps open drafts and the new-chat default fo
     choice: { id: "gpt-6.1-sol" },
     efforts: ["low", "medium", "high", "xhigh"],
   });
+});
+
+test("the Voice Mode voice and dictation settings sync as shared preferences", async () => {
+  const { workspace, gateway } = setup();
+  await workspace.refreshHost("mini");
+  workspace.setPreference("realtimeVoice.selectedVoice", "marin");
+  workspace.setPreference("transcription.model", "azureMAITranscribe2");
+  workspace.setPreference("transcription.language", "englishAndSwedish");
+  await workspace.syncPreferences();
+  expect(gateway.document.entries["realtimeVoice.selectedVoice"]?.value).toBe("marin");
+  expect(gateway.document.entries["transcription.model"]?.value).toBe("azureMAITranscribe2");
+  expect(gateway.document.entries["transcription.language"]?.value).toBe("englishAndSwedish");
 });

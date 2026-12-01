@@ -18,3 +18,26 @@ export type TranscriptionLanguage = keyof typeof languageHints;
 export const transcriptionLanguages = Object.keys(languageHints) as TranscriptionLanguage[];
 
 export type TranscriptionSettings = { model: TranscriptionModel; language: TranscriptionLanguage };
+
+export const transcriptionProviders = [
+  { name: "ElevenLabs", models: ["elevenLabsScribeV2Realtime", "elevenLabsScribeV2"] },
+  { name: "AssemblyAI", models: ["assemblyAIUniversal35Pro", "assemblyAIUniversal35ProRealtime"] },
+  { name: "Azure Speech", models: ["azureMAITranscribe2"] },
+] as const satisfies readonly { name: string; models: readonly TranscriptionModel[] }[];
+export const transcriptionModelNames: Record<TranscriptionModel, string> = {
+  elevenLabsScribeV2Realtime: "Scribe v2 Realtime",
+  elevenLabsScribeV2: "Scribe v2",
+  assemblyAIUniversal35Pro: "Universal-3.5 Pro",
+  assemblyAIUniversal35ProRealtime: "Universal-3.5 Pro Realtime",
+  azureMAITranscribe2: "MAI-Transcribe-2",
+};
+export const streamingTranscriptionModels: ReadonlySet<TranscriptionModel> = new Set([
+  "elevenLabsScribeV2Realtime",
+  "assemblyAIUniversal35ProRealtime",
+]);
+export const transcriptionLanguageNames: Record<TranscriptionLanguage, string> = {
+  automatic: "Automatic",
+  english: "English",
+  swedish: "Swedish",
+  englishAndSwedish: "English & Swedish",
+};
