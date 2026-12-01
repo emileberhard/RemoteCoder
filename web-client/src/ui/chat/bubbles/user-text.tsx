@@ -10,7 +10,14 @@ export function UserText({ text, hostId, cwd }: { text: string; hostId: string; 
   const [viewing, setViewing] = useState<string>();
   return (
     <div>
-      {message.inline ? (
+      {message.questionReplies ? (
+        message.questionReplies.map((reply, index) => (
+          <div className="question-reply" key={index}>
+            <span>Answered: {reply.question}</span>
+            <p>{reply.answer}</p>
+          </div>
+        ))
+      ) : message.inline ? (
         <p>
           {message.inline.map((run, index) =>
             run.type === "text" ? (
@@ -30,13 +37,7 @@ export function UserText({ text, hostId, cwd }: { text: string; hostId: string; 
           )}
         </p>
       ) : (
-        message.body && (
-          <p>
-            {message.body.startsWith("<send_user_message_question_reply>")
-              ? "Answered the agent’s question"
-              : message.body}
-          </p>
-        )
+        message.body && <p>{message.body}</p>
       )}
       {message.visualContexts.map((visual, index) => (
         <span className="attachment-link" key={index}>

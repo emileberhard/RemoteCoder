@@ -1,16 +1,4 @@
-import {
-  AlertCircle,
-  ArrowUp,
-  AudioLines,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  File,
-  MessageCircle,
-  Plus,
-  Square,
-  X,
-} from "lucide-react";
+import { AlertCircle, ArrowUp, AudioLines, ChevronDown, Clock, File, Plus, Square, X } from "lucide-react";
 import { type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { BrowserUploadService } from "../../../platform";
 import { providerNames } from "../../../protocol/agent-provider";
@@ -21,6 +9,7 @@ import { IconButton } from "../../design-system/icon-button";
 import { effortLabel, inputText } from "../../formatting";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { DictationControl } from "../media";
+import { PendingQuestionBar } from "../questions/pending-question-bar";
 import { ContextWindowGauge } from "./context-window-gauge";
 import { ReasoningGauge } from "./reasoning-gauge";
 import { SpeedControl } from "./speed-control";
@@ -115,14 +104,6 @@ export function Composer({
   const editText = (text: string) => {
     if (workspace.draft.text !== text) workspace.updateDraft({ text });
   };
-  const pendingQuestions =
-    conversation?.questions.status === "ready" && conversation.questions.value.coverage === "ready"
-      ? conversation.questions.value.records.filter(
-          (record) =>
-            conversation.questions.status === "ready" &&
-            conversation.questions.value.pendingItemIds?.includes(record.itemId),
-        )
-      : [];
   return (
     <div className="composer-dock">
       <div className="composer-width">
@@ -145,23 +126,7 @@ export function Composer({
             ))}
           </div>
         )}
-        {pendingQuestions.length > 0 && (
-          <button
-            type="button"
-            className="pending-question-bar"
-            onClick={() =>
-              document
-                .querySelector(".question-card")
-                ?.scrollIntoView({ block: "center", behavior: "smooth" })
-            }
-          >
-            <MessageCircle size={15} />
-            {pendingQuestions.length === 1
-              ? "The agent has a question for you"
-              : `${pendingQuestions.length} questions for you`}
-            <ChevronRight size={15} />
-          </button>
-        )}
+        <PendingQuestionBar conversation={conversation} />
         {draft.uncertain && (
           <div className="uncertain-draft">
             <AlertCircle size={16} />

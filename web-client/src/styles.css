@@ -1640,6 +1640,34 @@ button.primary:hover:not(:disabled) {
   padding: 8px 11px;
   border-radius: 9px;
 }
+.question-reply span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.question-reply p {
+  margin-top: 4px;
+}
+.question-reply + .question-reply {
+  margin-top: 12px;
+}
+.question-sheet-unavailable {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 20px 0 8px;
+  text-align: center;
+  color: var(--muted);
+}
+.question-sheet-unavailable h3 {
+  margin: 4px 0 0;
+  color: var(--foreground);
+}
+.question-sheet-unavailable p {
+  margin: 0;
+  font-size: 12px;
+}
 .question-resolution {
   text-transform: capitalize;
   font-size: 12px;

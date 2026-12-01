@@ -1,3 +1,4 @@
+import { parseQuestionReplies, type QuestionReply } from "../protocol/boundary";
 import { parseAttachedFiles } from "./attached-files";
 import {
   expandedText,
@@ -15,6 +16,7 @@ export type UserMessageText = Readonly<{
   filePaths: string[];
   inline?: InlineRun[];
   visualContexts: VisualContext[];
+  questionReplies?: QuestionReply[];
 }>;
 
 const legacyStart = "<remotecoder_pasted_text_v1>\n";
@@ -22,6 +24,12 @@ const legacyEnd = "\n</remotecoder_pasted_text_v1>";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function userMessageText(text: string): UserMessageText {
+  const message = decodeUserMessage(text);
+  const replies = parseQuestionReplies(message.body);
+  return replies?.length ? { ...message, questionReplies: replies } : message;
+}
+
+function decodeUserMessage(text: string): UserMessageText {
   const files = parseAttachedFiles(text);
   const parsed = parseInlinePastedText(files.body);
   if (parsed) {
@@ -44,7 +52,11 @@ export function userMessageText(text: string): UserMessageText {
 }
 
 export const userMessageCopyText = (message: UserMessageText) =>
-  message.inline ? expandedText(message.inline) : message.body;
+  message.questionReplies
+    ? message.questionReplies.map((reply) => reply.answer).join("\n\n")
+    : message.inline
+      ? expandedText(message.inline)
+      : message.body;
 
 export function firstLine(text: string) {
   const characters = [...text.replace(/^\p{White_Space}+/u, "")].slice(0, 121);

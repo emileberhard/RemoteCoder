@@ -232,3 +232,45 @@ export function questionEnvelope(record: QuestionRecord, answers: Record<number,
   if (!slots.length) throw new Error("Choose or write an answer first");
   return `<send_user_message_question_reply>\n${JSON.stringify(slots.map((question) => ({ questionItemId: JSON.stringify(["request_user_input_async", record.itemId, question.index]), question: question.title, answer: answers[question.index] })))}\n</send_user_message_question_reply>`;
 }
+
+export type QuestionReply = Readonly<{ itemId: string; index: number; question: string; answer: string }>;
+const questionReplyOpen = "<send_user_message_question_reply>";
+const questionReplyClose = "</send_user_message_question_reply>";
+
+export function parseQuestionReplies(text: string): QuestionReply[] | undefined {
+  const trimmed = text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  if (!trimmed.startsWith(questionReplyOpen) || !trimmed.endsWith(questionReplyClose)) return undefined;
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(trimmed.slice(questionReplyOpen.length, trimmed.length - questionReplyClose.length));
+  } catch {
+    return undefined;
+  }
+  const entries = Array.isArray(decoded) ? decoded : [decoded];
+  if (!entries.every((entry) => entry && typeof entry === "object" && !Array.isArray(entry)))
+    return undefined;
+  return entries.flatMap((entry) => {
+    const item = questionItem(entry.questionItemId);
+    return item && typeof entry.question === "string" && typeof entry.answer === "string"
+      ? [{ ...item, question: entry.question, answer: entry.answer }]
+      : [];
+  });
+}
+
+function questionItem(raw: unknown) {
+  if (typeof raw !== "string") return undefined;
+  let parts: unknown;
+  try {
+    parts = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parts) || parts.length !== 3) return undefined;
+  const [tool, itemId, index] = parts;
+  return tool === "request_user_input_async" &&
+    typeof itemId === "string" &&
+    Number.isSafeInteger(index) &&
+    index >= 0
+    ? { itemId, index: index as number }
+    : undefined;
+}

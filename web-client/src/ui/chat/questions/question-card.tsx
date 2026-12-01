@@ -10,7 +10,7 @@ export function QuestionCard({ record, ready }: { record: QuestionRecord; ready:
   const [busy, setBusy] = useState(false);
   const pending = record.questions.filter((slot) => slot.resolution === "pending");
   return (
-    <article className="question-card">
+    <article className="question-card" data-question-item={record.itemId}>
       <div className="question-card-header">
         <MessageCircle size={17} />
         <span>{pending.length ? "A question for you" : "Question resolved"}</span>
