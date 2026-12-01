@@ -1,11 +1,12 @@
 import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { addressKey, array, identifier, object } from "../../../protocol/boundary";
+import { addressKey, object } from "../../../protocol/boundary";
 import {
   type ChangeFile,
-  changeDirectories,
   type DiffLine,
   diffLines,
+  readChangeSummary,
   readConversationChanges,
+  readNewestTurnId,
   reviewComment,
 } from "../../../workspace/conversation-changes";
 import type { ChangesView } from "../../../workspace/conversation-marks";
@@ -38,10 +39,8 @@ export const ChangesReview = memo(function ChangesReview({
   const identity = addressKey(address);
   const [transport] = useState(() => workspace.featureTransport(address));
   const cwd = conversation.header.cwd;
-  const inventory = useRead(`${identity}:${cwd}:changes`, async (signal) =>
-    changeDirectories(
-      await transport.request("changes/summary", { threadId: address.threadId, directory: cwd }, { signal }),
-    ),
+  const inventory = useRead(`${identity}:${cwd}:changes`, (signal) =>
+    readChangeSummary(transport, address.threadId, cwd, undefined, signal),
   );
   const [selectedRoot, setSelectedRoot] = useState<string>();
   const directory = selectedRoot ?? inventory.value?.primary ?? cwd;
@@ -92,17 +91,10 @@ export const ChangesReview = memo(function ChangesReview({
   };
   const startNow = () =>
     run(async () => {
-      const response = await transport.request("thread/turns/list", {
-        threadId: address.threadId,
-        sortDirection: "desc",
-        itemsView: "notLoaded",
-        limit: 1,
-      });
-      const turn = array(object(response).data, 1)[0];
-      if (!turn) throw new Error("This conversation has no turn to start from.");
+      const turnId = await readNewestTurnId(transport, address.threadId);
       workspace.selectChangesView(address, {
         kind: "since",
-        turnId: identifier(object(turn).id),
+        turnId,
         boundary: "end",
       });
     });
