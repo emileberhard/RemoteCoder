@@ -1,4 +1,4 @@
-import { RpcError, type Rpc } from "../gateway";
+import { type Rpc, RpcError } from "../gateway";
 import type { ConversationSpeed } from "./composer-draft-store";
 import { failure } from "./load-state";
 
@@ -11,13 +11,19 @@ export type MetadataSelection = Readonly<{
   source: "selection";
 }>;
 export type MetadataRecord = MetadataSelection & Readonly<{ updatedAt: number; serverRevision: number }>;
-type Pending = { selection: MetadataSelection; expectedRevision: number; mutationId: string; createdAt: number };
+type Pending = {
+  selection: MetadataSelection;
+  expectedRevision: number;
+  mutationId: string;
+  createdAt: number;
+};
 export type MetadataStatus = Readonly<{ error?: string; conflicts: ReadonlySet<string> }>;
 
 const maximumPending = 200;
 
 export const rememberedSpeed = (record: Pick<MetadataSelection, "fastModeEnabled" | "speed"> | undefined) =>
-  record?.speed ?? (record?.fastModeEnabled == null ? undefined : record.fastModeEnabled ? "fast" : "standard");
+  record?.speed ??
+  (record?.fastModeEnabled == null ? undefined : record.fastModeEnabled ? "fast" : "standard");
 
 function record(value: unknown): MetadataRecord | undefined {
   if (!value || typeof value !== "object") return undefined;
@@ -86,7 +92,12 @@ export class ConversationMetadata {
     if (pending) return { ...pending.selection, updatedAt: pending.createdAt, serverRevision: 0 };
     return this.acknowledged.get(threadId);
   }
-  upsert(threadId: string, modelID: string, reasoningSelectionID: string, speed: ConversationSpeed | undefined) {
+  upsert(
+    threadId: string,
+    modelID: string,
+    reasoningSelectionID: string,
+    speed: ConversationSpeed | undefined,
+  ) {
     const remembered = speed ?? rememberedSpeed(this.saved(threadId));
     const selection: MetadataSelection = {
       sessionID: threadId,
@@ -188,12 +199,12 @@ export class ConversationMetadata {
   }
   private async refresh() {
     const requested = this.knownRevision;
-    const result = (await this.rpc().call("conversation/metadata/read", { knownRevision: requested ?? null })) as Record<
-      string,
-      unknown
-    >;
+    const result = (await this.rpc().call("conversation/metadata/read", {
+      knownRevision: requested ?? null,
+    })) as Record<string, unknown>;
     if (result?.unchanged === true) {
-      if (!requested || result.revision !== requested) throw new Error("Gateway sent an invalid settings snapshot");
+      if (!requested || result.revision !== requested)
+        throw new Error("Gateway sent an invalid settings snapshot");
     } else {
       if (!Array.isArray(result?.entries)) throw new Error("Gateway sent an invalid settings snapshot");
       const entries = new Map<string, MetadataRecord>();
@@ -244,7 +255,8 @@ export class ConversationMetadata {
   private persist() {
     if (this.unreadable) return;
     try {
-      if (this.pending.size) this.storage?.setItem(this.storageKey, JSON.stringify([...this.pending.values()]));
+      if (this.pending.size)
+        this.storage?.setItem(this.storageKey, JSON.stringify([...this.pending.values()]));
       else this.storage?.removeItem(this.storageKey);
     } catch (error) {
       this.error = `Conversation settings could not be saved: ${failure(error)}`;

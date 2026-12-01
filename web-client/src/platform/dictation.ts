@@ -110,7 +110,15 @@ export class BrowserDictation {
       });
       void result.catch(() => undefined);
       const limit = setTimeout(stopAtLimit, maximumRecordingMilliseconds);
-      const capture: Capture = { recorder, stream, result, settings, limit, startedAt: Date.now(), interrupted: false };
+      const capture: Capture = {
+        recorder,
+        stream,
+        result,
+        settings,
+        limit,
+        startedAt: Date.now(),
+        interrupted: false,
+      };
       this.capture = capture;
       for (const track of stream.getAudioTracks())
         track.addEventListener("ended", () => {

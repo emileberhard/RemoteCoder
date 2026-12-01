@@ -62,7 +62,8 @@ type Entry = PendingUpload & {
 
 const concurrentUploads = 4;
 const timedRetriesWithoutProgress = 6;
-const backoff = (attempts: number) => Math.min(60, 2 ** Math.min(attempts, 6)) * (0.75 + Math.random() * 0.5) * 1000;
+const backoff = (attempts: number) =>
+  Math.min(60, 2 ** Math.min(attempts, 6)) * (0.75 + Math.random() * 0.5) * 1000;
 
 export class AttachmentUploads {
   private entries: Entry[] = [];

@@ -30,7 +30,10 @@ describe("shared browser upload ownership", () => {
     digest: string | null;
     authorization: string | null;
   }[] = [];
-  const sessions = new Map<string, { parts: Uint8Array[]; offset: number; stored?: Record<string, unknown> }>();
+  const sessions = new Map<
+    string,
+    { parts: Uint8Array[]; offset: number; stored?: Record<string, unknown> }
+  >();
   let drainNext = false;
 
   beforeAll(async () => {
@@ -161,7 +164,9 @@ describe("shared browser upload ownership", () => {
       expect(puts.every((request) => request.name === "report ä.bin")).toBe(true);
       expect(puts.every((request) => request.total === String(bytes.length))).toBe(true);
       expect(puts.every((request) => request.digest === stored.sha256)).toBe(true);
-      expect(puts.every((request) => request.authorization === "Bearer isolated-upload-test-token")).toBe(true);
+      expect(puts.every((request) => request.authorization === "Bearer isolated-upload-test-token")).toBe(
+        true,
+      );
       expect(sent).toContain(uploadPartBytes);
     } finally {
       service.dispose();
@@ -252,7 +257,9 @@ describe("shared browser upload ownership", () => {
       "Dictation upload",
     );
     expect(read).toBe(false);
-    await expect(service.uploadDictation(new RecordingFile(dictationWAVLimit))).rejects.toThrow("read admitted");
+    await expect(service.uploadDictation(new RecordingFile(dictationWAVLimit))).rejects.toThrow(
+      "read admitted",
+    );
     expect(read).toBe(true);
     service.dispose();
   });

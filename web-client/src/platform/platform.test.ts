@@ -35,7 +35,13 @@ function mediaStream() {
     },
   };
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] } as unknown as MediaStream;
-  return { stream, stops: () => stops, end: () => ended.forEach((listener) => listener()) };
+  return {
+    stream,
+    stops: () => stops,
+    end: () => {
+      for (const listener of ended) listener();
+    },
+  };
 }
 
 function voiceHarness(capture: () => Promise<MediaStream>, request: FeatureTransport["request"]) {
@@ -257,12 +263,19 @@ describe("browser speech service ownership", () => {
   test("a recording whose microphone ends is saved as interrupted with its length", async () => {
     const store = new MemoryRecordings();
     const media = mediaStream();
-    const service = new BrowserDictation("host-1", () => undefined, () => undefined, scribe, {
-      store,
-      capture: async () => media.stream,
-      recorder,
-      fetch: async () => new Response(JSON.stringify({ error: { message: "Provider unavailable" } }), { status: 502 }),
-    });
+    const service = new BrowserDictation(
+      "host-1",
+      () => undefined,
+      () => undefined,
+      scribe,
+      {
+        store,
+        capture: async () => media.stream,
+        recorder,
+        fetch: async () =>
+          new Response(JSON.stringify({ error: { message: "Provider unavailable" } }), { status: 502 }),
+      },
+    );
     await service.start();
     media.end();
     await settle();
@@ -279,7 +292,6 @@ describe("browser speech service ownership", () => {
       storage,
       () => ({ key: "draft-0", host: undefined }),
       () => new Set(),
-      () => undefined,
       () => undefined,
     );
     for (let index = 0; index < 5; index += 1) drafts.update({ text: "a".repeat(209_400) }, `draft-${index}`);
@@ -314,7 +326,6 @@ describe("browser speech service ownership", () => {
       storage,
       () => ({ key: "draft-0", host: undefined }),
       () => new Set(),
-      () => undefined,
       () => undefined,
     );
     restored.restore();

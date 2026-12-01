@@ -96,13 +96,19 @@ async function failure(response: Response) {
   const body = await replyBody(response);
   const message =
     typeof body?.error === "string" ? body.error : `The gateway answered HTTP ${response.status}.`;
-  return [408, 429, 500, 502, 503, 504].includes(response.status) ? new UploadInterrupted(message) : new Error(message);
+  return [408, 429, 500, 502, 503, 504].includes(response.status)
+    ? new UploadInterrupted(message)
+    : new Error(message);
 }
 
 function storedFile(value: unknown): BrowserUploadedFile {
   const result = record(value);
   const path = requiredString(result.path, "uploaded host path");
-  if (!path.startsWith("/") || /[\0\r\n]/.test(path) || path.split("/").some((part) => part === "." || part === ".."))
+  if (
+    !path.startsWith("/") ||
+    /[\0\r\n]/.test(path) ||
+    path.split("/").some((part) => part === "." || part === "..")
+  )
     throw new Error("The gateway returned an invalid uploaded host path");
   if (typeof result.bytes !== "number" || typeof result.sha256 !== "string")
     throw new Error("The gateway's upload reply could not be read.");
@@ -145,7 +151,8 @@ export class BrowserUploadService {
         offset = reply;
       }
     } catch (error) {
-      if (error instanceof TypeError && !controller.signal.aborted) throw new UploadInterrupted(error.message);
+      if (error instanceof TypeError && !controller.signal.aborted)
+        throw new UploadInterrupted(error.message);
       throw error;
     } finally {
       options.signal?.removeEventListener("abort", cancel);
@@ -159,7 +166,8 @@ export class BrowserUploadService {
   }
 
   async uploadDictation(file: File, options: { signal?: AbortSignal } = {}): Promise<BrowserUploadedFile> {
-    if (file.size > dictationWAVLimit) throw new Error(`Dictation upload must be between 1 and ${dictationWAVLimit} bytes`);
+    if (file.size > dictationWAVLimit)
+      throw new Error(`Dictation upload must be between 1 and ${dictationWAVLimit} bytes`);
     if (activeDictationUploads >= 2)
       throw new Error("Two dictation uploads are already active. Try again after one finishes.");
     activeDictationUploads += 1;

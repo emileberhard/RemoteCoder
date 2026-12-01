@@ -101,10 +101,15 @@ class Gateway implements Rpc {
     if (method === "model/list")
       return this.readModels ? this.readModels() : { data: this.catalog, nextCursor: null };
     if (method === "thread/list")
-      return { data: [{
-        ...header("conversation", this.selectedModel),
-        ...(this.threadModelProvider ? { modelProvider: this.threadModelProvider } : {}),
-      }], nextCursor: null };
+      return {
+        data: [
+          {
+            ...header("conversation", this.selectedModel),
+            ...(this.threadModelProvider ? { modelProvider: this.threadModelProvider } : {}),
+          },
+        ],
+        nextCursor: null,
+      };
     if (method === "claude/thread/list")
       return { data: [header("claude_conversation", "claude-opus-4-6")], nextCursor: null };
     if (method === "thread/subscribe")
@@ -112,9 +117,9 @@ class Gateway implements Rpc {
         status: "subscribed",
         subscriptionId: "s",
         thread: {
-        ...header("conversation", this.selectedModel),
-        ...(this.threadModelProvider ? { modelProvider: this.threadModelProvider } : {}),
-      },
+          ...header("conversation", this.selectedModel),
+          ...(this.threadModelProvider ? { modelProvider: this.threadModelProvider } : {}),
+        },
         checkpoint: { itemsBackwardsCursor: null, liveItems: [] },
       };
     if (method === "thread/items/list" || method === "thread/queue/list")

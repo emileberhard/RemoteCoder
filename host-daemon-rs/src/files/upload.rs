@@ -751,7 +751,10 @@ impl UploadStore {
             state = Arc::clone(&session.state).lock_owned() => state,
         };
         if !self.is_current(id, session) {
-            return self.stored(id)?.map(Appended::Stored).ok_or(UploadError::Discarded);
+            return self
+                .stored(id)?
+                .map(Appended::Stored)
+                .ok_or(UploadError::Discarded);
         }
         let _slot = Arc::clone(&self.writers)
             .try_acquire_owned()
@@ -1633,7 +1636,12 @@ mod tests {
         };
         assert_eq!(
             store
-                .append(&id(1), declare("c.txt", bytes, &sha), part(0, &bytes[..7]), body(&[&bytes[..7]]))
+                .append(
+                    &id(1),
+                    declare("c.txt", bytes, &sha),
+                    part(0, &bytes[..7]),
+                    body(&[&bytes[..7]])
+                )
                 .await,
             Ok(Appended::Partial { offset: 7 })
         );
@@ -1642,7 +1650,12 @@ mod tests {
             Ok(UploadStatus::Incomplete { offset: 7 })
         );
         let Ok(Appended::Stored(stored)) = store
-            .append(&id(1), declare("c.txt", bytes, &sha), part(7, &bytes[7..]), body(&[&bytes[7..]]))
+            .append(
+                &id(1),
+                declare("c.txt", bytes, &sha),
+                part(7, &bytes[7..]),
+                body(&[&bytes[7..]]),
+            )
             .await
         else {
             panic!("the last part stores the file");

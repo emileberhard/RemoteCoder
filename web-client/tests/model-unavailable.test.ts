@@ -37,7 +37,8 @@ test("hidden Codex models and an unoffered draft model each name their reason", 
 test("a conversation without model settings retries by reading the thread", async () => {
   const { workspace, harness } = await setup();
   harness.handler = (method) => {
-    if (method === "thread/read") return { thread: { ...header("fresh"), model: null, reasoningEffort: null } };
+    if (method === "thread/read")
+      return { thread: { ...header("fresh"), model: null, reasoningEffort: null } };
   };
   await workspace.selectConversation({ hostId: "mini", threadId: "fresh" });
   workspace.updateDraft({ model: "" });

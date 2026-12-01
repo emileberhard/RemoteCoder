@@ -16,7 +16,7 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { type Ref, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { type Ref, useCallback, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { droppedFiles } from "../../../platform/dropped-files";
 import { providerNames, providerTraits } from "../../../protocol/agent-provider";
 import type { Provider } from "../../../protocol/boundary";
@@ -82,6 +82,16 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const [dragging, setDragging] = useState(false);
+  const attach = useCallback(
+    (files: FileList | File[]) => {
+      try {
+        workspace.attachFiles(Array.from(files));
+      } finally {
+        if (fileInput.current) fileInput.current.value = "";
+      }
+    },
+    [workspace],
+  );
   useImperativeHandle(
     ref,
     () => ({
@@ -98,13 +108,6 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
   );
   const pendingUploads = workspace.pendingUploads;
   const uploading = pendingUploads.length > 0;
-  const attach = (files: FileList | File[]) => {
-    try {
-      workspace.attachFiles(Array.from(files));
-    } finally {
-      if (fileInput.current) fileInput.current.value = "";
-    }
-  };
   const send = (mode: "send" | "queue") => run(() => workspace.send(mode));
   const block = workspace.dispatchBlock;
   const externalActivity = workspace.selectedExternalActivity;
@@ -485,7 +488,11 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
                 )
               )}
               {!!draft.dictationRestores?.length && (
-                <button type="button" className="restore-everyone" onClick={() => workspace.restoreEveryone()}>
+                <button
+                  type="button"
+                  className="restore-everyone"
+                  onClick={() => workspace.restoreEveryone()}
+                >
                   <UsersRound size={13} aria-hidden="true" />
                   Restore Everyone
                 </button>

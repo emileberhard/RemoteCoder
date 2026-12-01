@@ -152,6 +152,7 @@ test("Claude history uses its scoped content route, reads its gateway queue and 
     "daemon/activeTurns",
     "claude/thread/liveCheckpoint",
     "thread/queue/list",
+    "conversation/metadata/read",
   ]);
   expect(harness.calls[0]?.params).toEqual({ threadIds: ["claude_owned"] });
   expect(workspace.getSnapshot().error).toBeUndefined();

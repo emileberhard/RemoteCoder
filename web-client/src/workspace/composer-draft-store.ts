@@ -138,7 +138,6 @@ export class ComposerDraftStore {
     private readonly current: () => { key: string; host: Host | undefined },
     private readonly protectedKeys: () => Set<string>,
     private readonly publish: () => void,
-    private readonly report: (error: unknown) => void,
   ) {}
   get saveError() {
     return this.failedSave;
@@ -247,7 +246,8 @@ export class ComposerDraftStore {
     let text = draft.text;
     for (const restore of [...draft.dictationRestores].sort((left, right) => right.location - left.location))
       if (restore.location + restore.length <= text.length)
-        text = text.slice(0, restore.location) + restore.everyone + text.slice(restore.location + restore.length);
+        text =
+          text.slice(0, restore.location) + restore.everyone + text.slice(restore.location + restore.length);
     this.update({ text, dictationRestores: [] }, key);
   }
   persist(required = false) {

@@ -39,7 +39,6 @@ test("the per-draft limit refuses dictation without replacing durable drafts", (
       () => ({ key: "draft", host: undefined }),
       () => new Set(),
       () => undefined,
-      () => undefined,
     );
   const drafts = createStore();
   drafts.update({ text: "a".repeat(256_000) });

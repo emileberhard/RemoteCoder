@@ -1,4 +1,4 @@
-import { AudioLines, Mic, MicOff, Play, Square, Trash2, Volume2, X } from "lucide-react";
+import { AudioLines, Mic, MicOff, Play, Square, Volume2, X } from "lucide-react";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   BrowserDictation,
@@ -474,7 +474,11 @@ function DictationWaveform({ stream }: { stream: MediaStream }) {
       meter.dispose();
     };
   }, [stream]);
-  return <canvas ref={canvas} className="dictation-waveform" width={84} height={24} aria-hidden="true" />;
+  return (
+    <span aria-hidden="true">
+      <canvas ref={canvas} className="dictation-waveform" width={84} height={24} />
+    </span>
+  );
 }
 
 type VoiceCall = { session: BrowserVoiceSession; address: Address; provisional: boolean; connected: boolean };

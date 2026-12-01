@@ -187,7 +187,12 @@ export class Harness implements Rpc {
   notify() {}
 }
 export const workspaces: Workspace[] = [];
-export async function setup(ids = ["mini"], storage?: Storage, claudeQueue = true, uploadTransport?: UploadTransport) {
+export async function setup(
+  ids = ["mini"],
+  storage?: Storage,
+  claudeQueue = true,
+  uploadTransport?: UploadTransport,
+) {
   const harnesses = new Map<string, Harness>();
   const workspace = new Workspace(
     (host, event) => {

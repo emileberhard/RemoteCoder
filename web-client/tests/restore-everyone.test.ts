@@ -20,7 +20,9 @@ test("editing inside filtered text drops its restore; an unfiltered result recor
   const { workspace } = await setup(["mini"], new MemoryStorage());
   workspace.applyDictation(workspace.draftKey, "mine", "mine and theirs");
   workspace.applyDictation(workspace.draftKey, "same", "same");
-  expect(workspace.draft.dictationRestores).toEqual([{ location: 0, length: 4, everyone: "mine and theirs" }]);
+  expect(workspace.draft.dictationRestores).toEqual([
+    { location: 0, length: 4, everyone: "mine and theirs" },
+  ]);
   workspace.updateDraft({ text: "mike\nsame" });
   expect(workspace.draft.dictationRestores).toBeUndefined();
 });

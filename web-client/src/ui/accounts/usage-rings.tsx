@@ -1,4 +1,4 @@
-import { ChevronsUpDown, AlertTriangle, Users } from "lucide-react";
+import { AlertTriangle, ChevronsUpDown, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { providerNames } from "../../protocol/agent-provider";
 import type { Provider } from "../../protocol/boundary";
@@ -49,7 +49,15 @@ function Ring({ row, color, radius }: { row?: UsageRow; color: string; radius: n
   );
 }
 
-function UsageRings({ provider, usage, broken }: { provider: Provider; usage: ProviderUsage; broken: boolean }) {
+function UsageRings({
+  provider,
+  usage,
+  broken,
+}: {
+  provider: Provider;
+  usage: ProviderUsage;
+  broken: boolean;
+}) {
   const { weekly, innerRing } = usage;
   const warning = innerRing?.runOutWarning;
   return (

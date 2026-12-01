@@ -258,7 +258,6 @@ export class Workspace {
       () => ({ key: this.draftKey, host: this.selectedHost?.host }),
       () => this.dispatcher.protectedDraftKeys(),
       () => this.publish(),
-      (error) => this.report(error),
     );
     this.uploads = new AttachmentUploads(this.drafts, uploadTransport, (live) => this.publish(live));
     this.sessions = new ConversationSessions(

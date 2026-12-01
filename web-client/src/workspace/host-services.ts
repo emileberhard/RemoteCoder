@@ -25,8 +25,8 @@ import { type AntigravityStatus, antigravityStatus, replacesAntigravityStatus } 
 import { ConversationAgentClassifier } from "./conversation-agent-classifier";
 import { type ConversationHeader, conversationHeader, retainHeaderKnowledge } from "./conversation-header";
 import { type GatewayVersion, HostVersions } from "./host-versions";
-import { type ProviderHealth, providerHealth } from "./provider-health";
 import { failure, type Load } from "./load-state";
+import { type ProviderHealth, providerHealth } from "./provider-health";
 export type ModelChoice = {
   id: string;
   name: string;

@@ -17,7 +17,6 @@ test("browser edits persist their time while delivery metadata and historical re
     () => ({ key: "historical", host: undefined }),
     () => new Set(),
     () => undefined,
-    () => undefined,
   );
   const clock = spyOn(Date, "now").mockReturnValue(2000);
   try {
@@ -41,7 +40,6 @@ test("browser edits persist their time while delivery metadata and historical re
       storage,
       () => ({ key: "historical", host: undefined }),
       () => new Set(),
-      () => undefined,
       () => undefined,
     );
     restored.restore();

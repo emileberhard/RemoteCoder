@@ -15,6 +15,7 @@ import { threadModelRoute } from "./conversation-header";
 import { ConversationMetadata, rememberedSpeed } from "./conversation-metadata";
 import type { Conversation } from "./conversation-session";
 import type { HostServices, HostState, ModelChoice } from "./host-services";
+import { failure } from "./load-state";
 import {
   agentProviders,
   providerSwitchNotice,
@@ -22,7 +23,6 @@ import {
   runsOnNotice,
   workingProviders,
 } from "./provider-health";
-import { failure } from "./load-state";
 import type { SyncedPreferenceExchange } from "./synced-preference-exchange";
 
 type PickerSettings = Pick<Draft, "model" | "provider" | "effort" | "fast" | "serviceTier">;
@@ -36,7 +36,11 @@ type PickerUpdate = {
 };
 type PickerSync = { confirmed: PickerSettings; running: boolean; pending?: PickerUpdate };
 export type SettingsFeedback =
-  | { kind: "failure"; message: string; retry: { choice: ModelChoice; effort: string; serviceTier: string | null | undefined } }
+  | {
+      kind: "failure";
+      message: string;
+      retry: { choice: ModelChoice; effort: string; serviceTier: string | null | undefined };
+    }
   | { kind: "deferred"; message: string }
   | { kind: "nextTurn"; message: string; turnId: string };
 
@@ -101,7 +105,12 @@ export class ConversationSettingsSelection {
       this.metadataOwners.set(key, owner);
       return owner;
     }
-    owner = new ConversationMetadata(persistentTargetKey(exact), () => this.hosts.get(exact).rpc, this.storage, this.publish);
+    owner = new ConversationMetadata(
+      persistentTargetKey(exact),
+      () => this.hosts.get(exact).rpc,
+      this.storage,
+      this.publish,
+    );
     this.metadataOwners.set(key, owner);
     for (const oldest of this.metadataOwners.keys()) {
       if (this.metadataOwners.size <= 24) break;
@@ -127,7 +136,9 @@ export class ConversationSettingsSelection {
     await owner.sync(true);
     this.applySaved(address);
   }
-  modelUnavailable(choice: ModelChoice | undefined): { reason: string; retry?: "catalog" | "conversation" } | undefined {
+  modelUnavailable(
+    choice: ModelChoice | undefined,
+  ): { reason: string; retry?: "catalog" | "conversation" } | undefined {
     const current = this.current();
     const host = current.host;
     if (choice || !host) return undefined;
@@ -138,14 +149,22 @@ export class ConversationSettingsSelection {
         : { reason: "Could not load this conversation’s model settings.", retry: "conversation" };
     if (host.choices.status === "loading") return { reason: "Loading Codex models…" };
     if (host.choices.status === "failed")
-      return { reason: `Codex models couldn't load: ${host.choices.error ?? "Unknown error"}`, retry: "catalog" };
-    if (host.choices.status === "unread") return { reason: "Codex models haven't loaded yet.", retry: "catalog" };
+      return {
+        reason: `Codex models couldn't load: ${host.choices.error ?? "Unknown error"}`,
+        retry: "catalog",
+      };
+    if (host.choices.status === "unread")
+      return { reason: "Codex models haven't loaded yet.", retry: "catalog" };
     if (draft.model) return { reason: `This host doesn't offer ${draft.model}. Choose another model.` };
     const preferred = this.newChatDefaults.model ? canonicalModelID(this.newChatDefaults.model) : undefined;
     const provider =
-      draft.provider ?? this.modelVisibilityChoices().find((entry) => entry.id === preferred)?.provider ?? "codex";
-    if (provider === "claude") return { reason: "No Claude Code models are shown. Choose models in Settings." };
-    if (provider === "antigravity") return { reason: "This host doesn't offer an Antigravity model right now." };
+      draft.provider ??
+      this.modelVisibilityChoices().find((entry) => entry.id === preferred)?.provider ??
+      "codex";
+    if (provider === "claude")
+      return { reason: "No Claude Code models are shown. Choose models in Settings." };
+    if (provider === "antigravity")
+      return { reason: "This host doesn't offer an Antigravity model right now." };
     return { reason: "No Codex models are shown. Choose models in Settings." };
   }
   async retryModelSettings() {
@@ -199,16 +218,23 @@ export class ConversationSettingsSelection {
       (entry) => entry.provider === header.provider && entry.id === modelID,
     );
     const tier =
-      speed === undefined ? undefined : speed === "fast" && choice?.fast ? "fast" : speed === "ultrafast" && choice?.ultrafast ? "ultrafast" : null;
-    this.drafts.update(
-      {
-        model: modelID,
-        provider: header.provider,
-        effort,
-        ...(tier !== undefined ? { serviceTier: tier, fast: fastServiceTier(tier) } : {}),
-      },
-      addressKey(address),
-    );
+      speed === undefined
+        ? undefined
+        : speed === "fast" && choice?.fast
+          ? "fast"
+          : speed === "ultrafast" && choice?.ultrafast
+            ? "ultrafast"
+            : null;
+    const change: Partial<Draft> = {
+      model: modelID,
+      provider: header.provider,
+      effort,
+      ...(tier !== undefined ? { serviceTier: tier, fast: fastServiceTier(tier) } : {}),
+    };
+    const draft = this.drafts.get(addressKey(address));
+    if (draft && Object.entries(change).every(([field, value]) => draft[field as keyof Draft] === value))
+      return;
+    this.drafts.update(change, addressKey(address));
   }
   private get newChatDefaults() {
     const model = this.preferences.get("codex.newChatModel");
@@ -235,7 +261,12 @@ export class ConversationSettingsSelection {
   providerHealthChanged() {
     const current = this.current();
     const draft = this.drafts.get(current.draftKey);
-    if (current.selected || !draft || !this.canSeed(current.host) || !this.resolvedDefaultDraft(current.draftKey))
+    if (
+      current.selected ||
+      !draft ||
+      !this.canSeed(current.host) ||
+      !this.resolvedDefaultDraft(current.draftKey)
+    )
       return;
     const next = this.newChatDefault();
     if (next.provider !== draft.provider || (next.choice?.id ?? "") !== draft.model)
@@ -269,7 +300,9 @@ export class ConversationSettingsSelection {
   }
   private seeded?: { draftKey: string; provider: Provider; model: string };
   private canSeed(host: HostState | undefined) {
-    return host?.choices.status === "ready" && !this.preferences.waitingForInitial(this.hosts.get(host.host.id));
+    return (
+      host?.choices.status === "ready" && !this.preferences.waitingForInitial(this.hosts.get(host.host.id))
+    );
   }
   private newChatDefault() {
     const preferred = this.newChatDefaults.model ? canonicalModelID(this.newChatDefaults.model) : undefined;
@@ -365,7 +398,8 @@ export class ConversationSettingsSelection {
       ? catalog.find((choice) => choice.provider === provider && choice.id === model)?.modelProvider
       : undefined;
     const route = threadRoute === undefined ? listedRoute : (threadRoute ?? undefined);
-    const routed = conversation !== undefined && (threadRoute !== undefined || listedRoute !== undefined || !!model);
+    const routed =
+      conversation !== undefined && (threadRoute !== undefined || listedRoute !== undefined || !!model);
     const families = this.claudeFamilies();
     const result: ModelChoice[] = catalog
       .filter((choice) => choice.visible)
@@ -382,7 +416,8 @@ export class ConversationSettingsSelection {
       }));
     if (model && provider && !result.some((choice) => choice.id === model && choice.provider === provider)) {
       const listed = catalog.find(
-        (choice) => choice.id === model && (choice.provider === provider || (route && choice.modelProvider === route)),
+        (choice) =>
+          choice.id === model && (choice.provider === provider || (route && choice.modelProvider === route)),
       );
       if (listed && (!conversation || listed.modelProvider === route))
         result.push({
@@ -642,7 +677,11 @@ export class ConversationSettingsSelection {
             this.recordFeedback(conversation, {
               kind: "failure",
               message: `Could not apply ${update.settings.model} settings: ${failure(error)}`,
-              retry: { choice: update.choice, effort: update.settings.effort, serviceTier: update.requestedTier },
+              retry: {
+                choice: update.choice,
+                effort: update.settings.effort,
+                serviceTier: update.requestedTier,
+              },
             });
           }
           update.resolve();

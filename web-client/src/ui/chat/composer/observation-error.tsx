@@ -17,7 +17,11 @@ export function ObservationErrorControl({ message, retry }: { message: string; r
             <button type="button" className="secondary" onClick={() => setOpen(false)}>
               Close
             </button>
-            <button type="button" className="secondary" onClick={() => void navigator.clipboard?.writeText(message)}>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => void navigator.clipboard?.writeText(message)}
+            >
               Copy full error
             </button>
             <button

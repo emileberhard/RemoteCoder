@@ -53,7 +53,10 @@ export class Sha256 {
     for (let index = 0; index < 16; index++) {
       const at = offset + index * 4;
       words[index] =
-        ((bytes[at] ?? 0) << 24) | ((bytes[at + 1] ?? 0) << 16) | ((bytes[at + 2] ?? 0) << 8) | (bytes[at + 3] ?? 0);
+        ((bytes[at] ?? 0) << 24) |
+        ((bytes[at + 1] ?? 0) << 16) |
+        ((bytes[at + 2] ?? 0) << 8) |
+        (bytes[at + 3] ?? 0);
     }
     for (let index = 16; index < 64; index++) {
       const early = words[index - 15] ?? 0;
