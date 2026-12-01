@@ -75,7 +75,7 @@ export function AboutSettings() {
         <div className="model-toggles">
           <VersionRow title="Web" value={webBuild ?? "Unknown"} copy={webBuild} />
           <VersionRow
-            title="Bridge"
+            title="Served by Bridge"
             value={bridge === undefined ? "Loading…" : (bridge ?? "Unknown")}
             copy={bridge}
           />

@@ -76,7 +76,7 @@ function CodexAccount({ account }: { account: UsageAccount }) {
     <div className="account-card">
       <div className="account-card-heading">
         <strong>{account.title}</strong>
-        {account.id.startsWith("codex:") && (
+        {account.id.startsWith("codex:") && !account.id.startsWith("codex:{") && (
           <Menu label={`Options for ${account.title}`} icon={<MoreHorizontal size={16} />}>
             <MenuItem icon={<Pencil size={15} />} onSelect={() => setRenaming(true)}>
               Rename
