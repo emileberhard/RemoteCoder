@@ -5210,3 +5210,21 @@ details.automation-group {
 .visual-pin-chips {
   padding: 0 4px 6px;
 }
+.composer-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px 3px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--danger);
+}
+.composer-notice > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.stop-button:disabled {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  color: var(--muted);
+}

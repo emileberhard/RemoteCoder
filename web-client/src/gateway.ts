@@ -10,6 +10,7 @@ export class RpcError extends Error {
     super(message);
   }
 }
+export class RequestTimeout extends Error {}
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting";
 export type Captured = { value: unknown; receipt: Receipt };
 export type Rpc = {
@@ -219,7 +220,11 @@ export class GatewayConnection implements Rpc {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         cleanup();
-        reject(new Error(`${method} did not acknowledge. Refresh state before retrying a submitted action.`));
+        reject(
+          new RequestTimeout(
+            `${method} did not acknowledge. Refresh state before retrying a submitted action.`,
+          ),
+        );
       }, timeout);
       const cleanup = () => {
         clearTimeout(timer);

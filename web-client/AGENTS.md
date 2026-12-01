@@ -35,6 +35,7 @@ All paths below are under `src/workspace/`.
 | `composer-draft-store.ts` | Draft revisions, retention and browser persistence | `ComposerDraftStore` |
 | `drawer-undo.ts` | Single-use action undo and its five-second deadline | `DrawerUndo`; web owns the deadline with the action |
 | `turn-dispatcher.ts` | Send/preparation admission, captured dispatch, durable receipts and steer recovery | `TurnDispatcher.Submission` and session delivery state |
+| `turn-stops.ts` | Per-conversation Stopping state, reopen after a still-running refresh, and one dismissible stop failure | `TurnStops` |
 | `conversation-settings-selection.ts` | Model visibility/defaults and serialized picker updates/rollback | `ConversationSettingsSelection` |
 | `synced-preference-exchange.ts` | Browser preference listeners and per-host exchange lifetime | `SyncedPreferenceExchange`; value merging stays in `src/preferences.ts` |
 | `inline-pasted-text.ts`, `user-message-text.ts` | The prompt envelope codec (v2 pastes, literal text, visual contexts and replies) and user-message decoding with legacy v1 pastes and attached files | `InlinePastedText`, `UserMessageText` |

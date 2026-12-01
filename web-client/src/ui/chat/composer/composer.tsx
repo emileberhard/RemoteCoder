@@ -1,4 +1,15 @@
-import { AlertCircle, ArrowUp, AudioLines, ChevronDown, Clock, File, Plus, Square, X } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowUp,
+  AudioLines,
+  ChevronDown,
+  Clock,
+  Ellipsis,
+  File,
+  Plus,
+  Square,
+  X,
+} from "lucide-react";
 import { type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { BrowserUploadService } from "../../../platform";
 import { providerNames } from "../../../protocol/agent-provider";
@@ -103,6 +114,19 @@ export function Composer({
                 !workspace.selectedHost?.antigravity?.steersRunningTurns
               ? "This host's Gemini cannot take a message while it works"
               : undefined;
+  const hasContent = draftHasContent(draft);
+  const working = typeof conversation?.activeTurnId === "string";
+  const stopState = conversation ? workspace.stopState(conversation) : "hidden";
+  const stopFailure = workspace.stopFailure;
+  const sendLabel = !hasContent
+    ? working
+      ? "Agent is working"
+      : "Send message"
+    : sendDisabledReason
+      ? "Sending unavailable"
+      : working
+        ? "Send steering message"
+        : "Send message";
   const editText = (text: string) => {
     if (workspace.draft.text !== text) workspace.updateDraft({ text });
   };
@@ -131,6 +155,14 @@ export function Composer({
         <PendingQuestionBar conversation={conversation} />
         <ForkDraftLink draft={draft} target={workspace.selectedHost?.target} />
         <VisualPinChips />
+        {stopFailure && (
+          <div className="composer-notice">
+            <span>{stopFailure}</span>
+            <IconButton label="Dismiss" onClick={() => workspace.dismissStopFailure()}>
+              <X size={14} />
+            </IconButton>
+          </div>
+        )}
         {draft.uncertain && (
           <div className="uncertain-draft">
             <AlertCircle size={16} />
@@ -289,6 +321,18 @@ export function Composer({
               disabled={!workspace.selectedHost}
               rows={1}
             />
+            {stopState !== "hidden" && (
+              <button
+                type="button"
+                className="send-button stop-button"
+                aria-label={stopState === "stopping" ? "Stopping" : "Stop"}
+                title={stopState === "stopping" ? "Stopping" : "Stop"}
+                disabled={stopState === "stopping"}
+                onClick={() => run(() => workspace.interrupt())}
+              >
+                <Square size={14} fill="currentColor" />
+              </button>
+            )}
             <IconButton
               label="Open Voice Mode"
               onClick={openVoice}
@@ -313,27 +357,16 @@ export function Composer({
                   <Clock size={18} />
                 </IconButton>
               )}
-            {conversation?.activeTurnId && !draftHasContent(draft) ? (
-              <button
-                type="button"
-                className="send-button stop-button"
-                aria-label="Stop turn"
-                onClick={() => run(() => workspace.interrupt())}
-              >
-                <Square size={14} fill="currentColor" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="send-button"
-                aria-label={conversation?.activeTurnId ? "Steer turn" : "Send message"}
-                title={sendDisabledReason}
-                disabled={Boolean(sendDisabledReason)}
-                onClick={() => send("send")}
-              >
-                <ArrowUp size={19} />
-              </button>
-            )}
+            <button
+              type="button"
+              className="send-button"
+              aria-label={sendLabel}
+              title={sendDisabledReason ?? sendLabel}
+              disabled={Boolean(sendDisabledReason)}
+              onClick={() => send("send")}
+            >
+              {working && !hasContent ? <Ellipsis size={19} /> : <ArrowUp size={19} />}
+            </button>
           </div>
         </div>
         {uploading && (

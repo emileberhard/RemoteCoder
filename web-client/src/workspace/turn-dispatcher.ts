@@ -36,6 +36,7 @@ import type { HostServices, HostState, ModelChoice } from "./host-services";
 import { encodeInlinePrompt } from "./inline-pasted-text";
 import { failure } from "./load-state";
 import type { VisualPin } from "./visual-context";
+import { type StopState, stopTurnNotRunning, TurnStops } from "./turn-stops";
 export type SubmissionReceipt = {
   address: Address;
   draftKey: string;
@@ -48,6 +49,7 @@ export class TurnDispatcher {
   private readonly admissions = new Set<string>();
   private readonly preparations = new Map<string, Promise<Conversation>>();
   private readonly receipts = new Map<string, SubmissionReceipt>();
+  private readonly stops = new TurnStops();
   constructor(
     private readonly hosts: HostServices,
     private readonly sessions: ConversationSessions,
@@ -611,14 +613,49 @@ export class TurnDispatcher {
       this.publish();
     }
   }
+  stopState(conversation: Conversation): StopState {
+    return this.stops.state(conversation.address, conversation.activeTurnId);
+  }
+  stopFailure(address: Address | undefined) {
+    return this.stops.failureFor(address);
+  }
+  dismissStopFailure() {
+    this.stops.dismissFailure();
+    this.publish();
+  }
   async interrupt() {
     const conversation = this.current().conversation;
-    if (!conversation?.activeTurnId)
+    const turnId = conversation?.activeTurnId;
+    if (!conversation || !turnId)
       throw new Error("The running turn identity is unavailable. Refresh its status before stopping.");
-    await this.hosts.get(conversation.address).rpc.call("turn/interrupt", {
-      threadId: conversation.address.threadId,
-      turnId: conversation.activeTurnId,
-    });
+    const address = conversation.address;
+    const host = this.hosts.get(address);
+    if (!this.stops.begin(address, turnId, (key) => this.sessions.snapshot.get(key)?.activeTurnId)) return;
+    this.publish();
+    try {
+      await host.rpc.call("turn/interrupt", { threadId: address.threadId, turnId });
+      this.stops.acknowledge(address, turnId);
+    } catch (error) {
+      this.stops.release(address, turnId);
+      if (!stopTurnNotRunning(error)) {
+        this.stops.fail(address, error);
+        this.publish();
+        return;
+      }
+    }
+    this.publish();
+    const requestedAt = this.stops.now;
+    const read = this.hosts.beginActivityRead(host);
+    const activity = await host.rpc.call("daemon/activeTurns", {});
+    if (host.activityRead !== read) return;
+    this.sessions.applyActivity(host, activity);
+    this.stops.reopen(
+      address,
+      turnId,
+      requestedAt,
+      this.sessions.get(address)?.snapshot.activeTurnId === turnId,
+    );
+    this.publish();
   }
   reconcileReceipts(conversation: Conversation) {
     for (const row of conversation.rows) {

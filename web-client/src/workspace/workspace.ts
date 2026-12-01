@@ -915,6 +915,15 @@ export class Workspace {
   interrupt() {
     return this.dispatcher.interrupt();
   }
+  stopState(conversation: Conversation) {
+    return this.dispatcher.stopState(conversation);
+  }
+  get stopFailure() {
+    return this.dispatcher.stopFailure(this.state.selected);
+  }
+  dismissStopFailure() {
+    this.dispatcher.dismissStopFailure();
+  }
   async deleteQueued(id: string) {
     if (this.state.selected) await this.sessions.get(this.state.selected)?.deleteQueued(id);
   }
