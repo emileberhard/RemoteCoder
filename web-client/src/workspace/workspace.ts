@@ -929,6 +929,12 @@ export class Workspace {
   storesVisualState(hostId: string) {
     return this.hostDirectories(hostId).resolveVisualState();
   }
+  modelUnavailable(choice: ModelChoice | undefined) {
+    return this.settings.modelUnavailable(choice);
+  }
+  async retryModelSettings() {
+    await this.settings.retryModelSettings();
+  }
   get metadataStatus() {
     return this.settings.metadataStatus(this.state.selected);
   }

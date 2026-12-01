@@ -92,7 +92,44 @@ export class ConversationSettingsSelection {
     await owner.sync(true);
     this.applySaved(address);
   }
-  private applySaved(address: Address) {
+  modelUnavailable(choice: ModelChoice | undefined): { reason: string; retry?: "catalog" | "conversation" } | undefined {
+    const current = this.current();
+    const host = current.host;
+    if (choice || !host) return undefined;
+    const draft = this.drafts.get(current.draftKey) ?? current.draft;
+    if (current.selected)
+      return draft.model
+        ? { reason: `This host doesn't offer ${draft.model}. Choose another model.` }
+        : { reason: "Could not load this conversation’s model settings.", retry: "conversation" };
+    if (host.choices.status === "loading") return { reason: "Loading Codex models…" };
+    if (host.choices.status === "failed")
+      return { reason: `Codex models couldn't load: ${host.choices.error ?? "Unknown error"}`, retry: "catalog" };
+    if (host.choices.status === "unread") return { reason: "Codex models haven't loaded yet.", retry: "catalog" };
+    if (draft.model) return { reason: `This host doesn't offer ${draft.model}. Choose another model.` };
+    const preferred = this.newChatDefaults.model ? canonicalModelID(this.newChatDefaults.model) : undefined;
+    const provider =
+      draft.provider ?? this.modelVisibilityChoices().find((entry) => entry.id === preferred)?.provider ?? "codex";
+    if (provider === "claude") return { reason: "No Claude Code models are shown. Choose models in Settings." };
+    if (provider === "antigravity") return { reason: "This host doesn't offer an Antigravity model right now." };
+    return { reason: "No Codex models are shown. Choose models in Settings." };
+  }
+  async retryModelSettings() {
+    const current = this.current();
+    const host = current.host;
+    if (!host) return;
+    const address = current.selected;
+    if (!address) {
+      await this.hosts.refreshCatalog(host);
+      return;
+    }
+    const header = await this.hosts.readHeader(host, address.threadId, (header) =>
+      this.hosts.recordThread(host, header),
+    );
+    if (!header.model) throw new Error("This conversation hasn't reported a model yet.");
+    await this.metadataFor(address).sync(true);
+    this.applySaved(address, header);
+  }
+  private applySaved(address: Address, read?: Conversation["header"]) {
     const current = this.current();
     const conversation = current.conversation;
     const owner = this.metadataOwners.get(targetKey(address));
@@ -105,7 +142,7 @@ export class ConversationSettingsSelection {
       this.pickerSyncs.get(conversation)?.running
     )
       return;
-    const header = conversation.header;
+    const header = read ?? conversation.header;
     const saved = owner.saved(address.threadId);
     const useSaved =
       !header.model ||

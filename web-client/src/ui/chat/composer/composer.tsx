@@ -71,6 +71,7 @@ export function Composer({
   );
   const choice = available.find((choice) => choice.id === draft.model && choice.provider === draft.provider);
   const providerNotice = workspace.providerNotice(choice);
+  const unavailable = workspace.modelUnavailable(choice);
   const metadata = conversation ? workspace.metadataStatus : undefined;
   const contextUsage = workspace.contextWindowUsage;
   const fileInput = useRef<HTMLInputElement>(null);
@@ -110,7 +111,7 @@ export function Composer({
         : workspace.isSubmitting
           ? "Waiting for the current submission"
           : !choice
-            ? "Choose an available model"
+            ? (unavailable?.reason ?? "Choose an available model")
             : !draftHasContent(draft)
               ? "Write a message or attach a file"
               : draft.uncertain
@@ -404,6 +405,16 @@ export function Composer({
               </div>
               <SpeedControl choice={choice} />
             </div>
+            {unavailable && (
+              <div className="composer-notice neutral">
+                <span>{unavailable.reason}</span>
+                {unavailable.retry && (
+                  <button type="button" onClick={() => run(() => workspace.retryModelSettings())}>
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
             {metadata?.conflict ? (
               <div className="composer-notice neutral wraps">
                 <span>Saved preferences changed on another device. Your local choice has been preserved.</span>
