@@ -407,17 +407,20 @@ export function Transcript({
     () => (viewer ? buildVisualCatalog(conversation.rows, visualCatalogComplete(conversation)) : undefined),
     [viewer, conversation],
   );
+  const loadedEntry = viewer && visualCatalog?.visuals.find((visual) => visual.title === viewer.title);
   const viewerEntry =
     viewer &&
-    (visualCatalog?.visuals.find((visual) => visual.title === viewer.title) ??
-      (viewer.selection !== "latest"
-        ? {
-            title: viewer.title,
-            latestDigest: viewer.selection,
-            versionCount: 1,
-            versions: [viewer.selection],
-          }
-        : undefined));
+    (loadedEntry && viewer.selection !== "latest" && !loadedEntry.versions.includes(viewer.selection)
+      ? { ...loadedEntry, versions: [viewer.selection, ...loadedEntry.versions] }
+      : (loadedEntry ??
+        (viewer.selection !== "latest"
+          ? {
+              title: viewer.title,
+              latestDigest: viewer.selection,
+              versionCount: 1,
+              versions: [viewer.selection],
+            }
+          : undefined)));
   return (
     <VisualViewerContext.Provider value={openVisual}>
       <div className="transcript-shell">

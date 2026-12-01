@@ -9,7 +9,7 @@ import { VisualPages } from "../src/workspace/visual-pages";
 
 const address: Address = { hostId: "host", threadId: "thread" };
 const digest = "a".repeat(64);
-const visual = { address, title: "Plan", digest };
+const visual = { address, title: "Plan", digest, viewing: false };
 
 function harness(
   options: { supported?: boolean; cwd?: string; accepts?: boolean; readGate?: Promise<void> } = {},

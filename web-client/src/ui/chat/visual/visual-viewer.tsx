@@ -4,6 +4,7 @@ import { webBuild } from "../../../gateway";
 import { browserVisuals, type VisualPointState } from "../../../platform/visuals";
 import { type Address, addressKey } from "../../../protocol/boundary";
 import { pinnedVisual, unpinnedVisual, type VisualPin } from "../../../workspace/visual-context";
+import type { VisualIdentity } from "../../../workspace/visual-pages";
 import type { Workspace } from "../../../workspace/workspace";
 import { Dialog } from "../../design-system/dialog";
 import { saveURL } from "../../files/download";
@@ -41,8 +42,8 @@ function useVisualErrors(address: Address, title: string) {
   return { supported, errors: supported ? errors : [] };
 }
 
-export async function askToFix(workspace: Workspace, address: Address, title: string, digest: string) {
-  const page = workspace.openVisualPage({ address, title, digest }, () => undefined);
+export async function askToFix(workspace: Workspace, visual: VisualIdentity) {
+  const page = workspace.openVisualPage(visual, () => undefined);
   try {
     await page.fix();
   } finally {
@@ -83,7 +84,7 @@ export function VisualCaption({
           type="button"
           className="visual-caption-fix"
           title={errors.join("\n")}
-          onClick={() => run(() => askToFix(workspace, address, title, digest))}
+          onClick={() => run(() => askToFix(workspace, { address, title, digest, viewing: false }))}
         >
           <Wrench size={13} aria-hidden="true" />
           Ask to fix
@@ -140,7 +141,9 @@ export function VisualViewer({
     const address = latestAddress.current;
     let mounted: ReturnType<typeof browserVisuals.present> | undefined;
     const allowed = () => gate.current.point && gate.current.digest === digest;
-    const page = workspace.openVisualPage({ address, title, digest }, (json) => mounted?.deliverState(json));
+    const page = workspace.openVisualPage({ address, title, digest, viewing: true }, (json) =>
+      mounted?.deliverState(json),
+    );
     const updatePins = (change: (pins: readonly VisualPin[]) => VisualPin[]) =>
       workspace.updateDraft({ visualPins: change(workspace.draft.visualPins ?? []) });
     mounted = browserVisuals.present(block, visualURL(address.hostId, digest), title, {
@@ -214,7 +217,7 @@ export function VisualViewer({
             <button
               type="button"
               title={errors.join("\n")}
-              onClick={() => run(() => askToFix(workspace, address, title, digest))}
+              onClick={() => run(() => askToFix(workspace, { address, title, digest, viewing: true }))}
             >
               <Wrench size={15} aria-hidden="true" />
               Ask to fix

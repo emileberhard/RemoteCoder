@@ -19,8 +19,9 @@ export function PublishedVisual({ visual, address }: { visual: VisualPublication
     if (folded || !root.current || !conversation) return;
     const address = latestAddress.current;
     let frames: ReturnType<typeof browserVisuals.mount> | undefined;
-    const page = workspace.openVisualPage({ address, title: visual.title, digest: visual.digest }, (json) =>
-      frames?.deliverState(json),
+    const page = workspace.openVisualPage(
+      { address, title: visual.title, digest: visual.digest, viewing: false },
+      (json) => frames?.deliverState(json),
     );
     frames = browserVisuals.mount(root.current, url, visual.title, page, () => setTall(true));
     return () => {

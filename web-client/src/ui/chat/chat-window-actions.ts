@@ -1,6 +1,7 @@
 import { type RefObject, useMemo } from "react";
 import { providerTraits } from "../../protocol/agent-provider";
 import { addressKey, codexDesktopLink } from "../../protocol/boundary";
+import { draftHasContent } from "../../workspace/composer-draft-store";
 import { neighbor, nextNeedingAttention } from "../../workspace/conversation-sidebar-navigation";
 import type { ChatRename } from "../conversations/chat-rename-dialog";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
@@ -85,12 +86,7 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
             return visibleRows().length > 0;
           case "send": {
             const { draft } = workspace;
-            return (
-              Boolean(host) &&
-              !workspace.isSubmitting &&
-              !draft.uncertain &&
-              Boolean(draft.text.trim() || draft.attachments.length)
-            );
+            return Boolean(host) && !workspace.isSubmitting && !draft.uncertain && draftHasContent(draft);
           }
           case "showAgents":
             return chatWindow.statusPills.current?.hasAgents() === true;

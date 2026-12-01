@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { draftHasContent } from "../src/workspace/composer-draft-store";
 import { userMessageText } from "../src/workspace/user-message-text";
 import { pinContexts, pinnedVisual, unpinnedVisual, type VisualPin } from "../src/workspace/visual-context";
 import { cleanupWorkspaces, setup } from "./fixtures/workspace";
@@ -70,4 +71,17 @@ test("a draft's pins travel with the message and clear when it is accepted", asy
     { title: "Plan", version: first, sent: false, pins: [{ n: 1, label: "Total", selector: "#total" }] },
   ]);
   expect(workspace.draft.visualPins).toBeUndefined();
+});
+
+test("pins alone make a sendable message", async () => {
+  const { workspace, harness } = await setup();
+  harness.handler = (method) => (method === "turn/start" ? { turn: { id: "new-turn" } } : undefined);
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  workspace.updateDraft({ visualPins: [pin("Plan", first, "#total", "Total")] });
+  expect(draftHasContent(workspace.draft)).toBe(true);
+  await workspace.send();
+  const input = harness.calls.find((call) => call.method === "turn/start")?.params.input as {
+    text: string;
+  }[];
+  expect(userMessageText(input[0]?.text ?? "").visualContexts[0]?.pins).toHaveLength(1);
 });

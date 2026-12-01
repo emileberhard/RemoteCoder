@@ -5,7 +5,7 @@ import type { HostState } from "./host-services";
 import { encodeInlinePrompt } from "./inline-pasted-text";
 import { encodeVisualContext, pinContexts, type VisualFacts, type VisualPin } from "./visual-context";
 
-export type VisualIdentity = Readonly<{ address: Address; title: string; digest: string }>;
+export type VisualIdentity = Readonly<{ address: Address; title: string; digest: string; viewing: boolean }>;
 export type VisualCommand = Readonly<{ argv: readonly string[]; cwd?: string; timeoutMs: number }>;
 export type VisualCommandResult = Readonly<{ exitCode: number; stdout: string; stderr: string }>;
 export type VisualPage = Readonly<{
@@ -287,7 +287,7 @@ export class VisualPages {
       ? encodeVisualContext({
           title: visual.title,
           version: visual.digest,
-          open: false,
+          open: visual.viewing,
           sent: !fixing,
           pins: [],
           errors,

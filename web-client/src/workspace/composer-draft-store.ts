@@ -24,6 +24,8 @@ export type Draft = {
   forkPoint?: Readonly<{ threadId: string; lastTurnId: string }>;
   visualPins?: VisualPin[];
 };
+export const draftHasContent = (draft: Draft) =>
+  Boolean(draft.text.trim() || draft.attachments.length || draft.visualPins?.length);
 export const blank = (host?: Host): Draft => ({
   revision: 0,
   text: "",

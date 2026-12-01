@@ -127,6 +127,19 @@ export class TurnDispatcher {
                   bytes: Number(file.bytes),
                 };
               }),
+              ...(input.visualPins !== undefined
+                ? {
+                    visualPins: array(input.visualPins, 36).map((value) => {
+                      const pin = object(value);
+                      return {
+                        title: string(pin.title),
+                        version: string(pin.version),
+                        label: string(pin.label),
+                        selector: string(pin.selector),
+                      };
+                    }),
+                  }
+                : {}),
             },
           };
         }

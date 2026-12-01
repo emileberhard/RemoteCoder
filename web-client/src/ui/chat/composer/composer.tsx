@@ -3,7 +3,7 @@ import { type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } f
 import { BrowserUploadService } from "../../../platform";
 import { providerNames } from "../../../protocol/agent-provider";
 import { type Provider, string } from "../../../protocol/boundary";
-import type { Attachment } from "../../../workspace/composer-draft-store";
+import { type Attachment, draftHasContent } from "../../../workspace/composer-draft-store";
 import type { Conversation } from "../../../workspace/conversation-session";
 import { IconButton } from "../../design-system/icon-button";
 import { effortLabel, inputText } from "../../formatting";
@@ -94,7 +94,7 @@ export function Composer({
       ? "Waiting for the current submission"
       : !choice
         ? "Choose an available model"
-        : !draft.text.trim() && !draft.attachments.length
+        : !draftHasContent(draft)
           ? "Write a message or attach a file"
           : draft.uncertain
             ? "Resolve uncertain delivery before sending again"
@@ -307,15 +307,13 @@ export function Composer({
                   workspace.claudeQueue(conversation.address.hostId))) && (
                 <IconButton
                   label="Queue message"
-                  disabled={
-                    uploading || workspace.isSubmitting || (!draft.text.trim() && !draft.attachments.length)
-                  }
+                  disabled={uploading || workspace.isSubmitting || !draftHasContent(draft)}
                   onClick={() => send("queue")}
                 >
                   <Clock size={18} />
                 </IconButton>
               )}
-            {conversation?.activeTurnId && !draft.text.trim() && !draft.attachments.length ? (
+            {conversation?.activeTurnId && !draftHasContent(draft) ? (
               <button
                 type="button"
                 className="send-button stop-button"

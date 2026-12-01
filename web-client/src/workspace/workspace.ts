@@ -895,7 +895,10 @@ export class Workspace {
   prepareVoiceConversation(): Promise<Conversation> {
     return this.dispatcher.prepareVoiceConversation();
   }
-  send(mode: "send" | "queue" = "send", override?: string) {
+  async send(mode: "send" | "queue" = "send", override?: string) {
+    const address = this.selectedConversation?.address;
+    if (!override && address && this.draft.visualPins?.length)
+      await this.hostDirectories(address.hostId).resolveVisualState();
     return this.dispatcher.send(mode, override);
   }
   openVisualPage(visual: VisualIdentity, deliver: (json: string | null) => void) {
