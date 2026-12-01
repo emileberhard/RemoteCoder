@@ -85,6 +85,8 @@ export type UnsentDraftRow = Readonly<{
   cwd: string;
   workingDirectory: string;
   attachmentCount: number;
+  hostName?: string;
+  modifiedAt?: number;
 }>;
 export type ConversationSidebarSnapshot = Readonly<{
   sections: readonly ConversationSidebarSection[];
@@ -98,6 +100,8 @@ export type ConversationSidebarSnapshot = Readonly<{
     rowCount: number;
     canLoadMore: boolean;
     marksStatus: ConversationSidebarHostInput["marksStatus"];
+    unloadedPins: readonly Readonly<{ address: Address; title?: string }>[];
+    showsHostLabel: boolean;
   }>[];
 }>;
 type Rank = Readonly<{
@@ -188,6 +192,18 @@ function rowMarkState(
     notifications:
       !marks || marks.schemaVersion < 6 ? "unavailable" : isMuted(marks, threadId) ? "muted" : "enabled",
   };
+}
+function unloadedPins(host: ConversationSidebarHostInput) {
+  const marks = host.marks;
+  if (!marks) return [];
+  const loaded = new Set(host.threads.map((thread) => thread.id));
+  return Object.keys(marks.threads)
+    .filter((threadId) => !loaded.has(threadId) && isPinned(marks, threadId))
+    .sort()
+    .map((threadId) => ({
+      address: conversationAddress(host.target, threadId),
+      title: marks.threads[threadId]?.pinName,
+    }));
 }
 export function conversationTitle(thread: ConversationHeader, pinName: string | undefined) {
   return pinName ?? (thread.name?.trim() ? thread.name : thread.preview.trim() || "(untitled)");
@@ -481,12 +497,14 @@ export function projectConversationSidebar(
           (right.draft.modifiedAt ?? -Infinity) - (left.draft.modifiedAt ?? -Infinity) ||
           (left.key < right.key ? -1 : left.key > right.key ? 1 : 0),
       )
-      .map(({ key, draft, workingDirectory }) => ({
+      .map(({ key, draft, host, workingDirectory }) => ({
         key,
         text: draft.text,
         cwd: draft.cwd,
         workingDirectory,
         attachmentCount: draft.attachments.length,
+        hostName: showsHostLabel ? host?.hostName : undefined,
+        modifiedAt: draft.modifiedAt,
       })),
     hostStates: hosts.map((host) => ({
       target: host.target,
@@ -497,6 +515,8 @@ export function projectConversationSidebar(
       canLoadMore: host.canLoadMore,
       marksStatus: host.marksStatus,
       rowCount: host.threads.filter((thread) => !isDelegatedAgent(thread)).length,
+      unloadedPins: unloadedPins(host),
+      showsHostLabel,
     })),
   };
 }

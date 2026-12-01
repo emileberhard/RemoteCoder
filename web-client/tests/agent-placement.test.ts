@@ -12,14 +12,16 @@ test("moving an agent sends both gateway identities and Move to Sidebar sends no
   const mini = harnesses.get("mini");
   await workspace.moveAgent({ hostId: "mini", threadId: "child" }, { hostId: "linux", threadId: "root" });
   await workspace.moveAgent({ hostId: "mini", threadId: "child" }, null);
-  expect(mini?.calls.filter((call) => call.method === "agent/parent/set").map((call) => call.params)).toEqual([
-    {
-      protocol: 1,
-      agent: { hostId: "uuid-mini", threadId: "child" },
-      parent: { hostId: "uuid-linux", threadId: "root" },
-    },
-    { protocol: 1, agent: { hostId: "uuid-mini", threadId: "child" }, parent: null },
-  ]);
+  expect(mini?.calls.filter((call) => call.method === "agent/parent/set").map((call) => call.params)).toEqual(
+    [
+      {
+        protocol: 1,
+        agent: { hostId: "uuid-mini", threadId: "child" },
+        parent: { hostId: "uuid-linux", threadId: "root" },
+      },
+      { protocol: 1, agent: { hostId: "uuid-mini", threadId: "child" }, parent: null },
+    ],
+  );
   expect(harnesses.get("linux")?.calls.some((call) => call.method === "agent/parent/set")).toBe(false);
 });
 

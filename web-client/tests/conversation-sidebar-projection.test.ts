@@ -495,3 +495,26 @@ test("forked rows point at their parent on the same execution context", () => {
   });
   expect(rows.filter((row) => row.forkSource)).toHaveLength(1);
 });
+
+test("pins without loaded headers list as exact-address links on their own host", () => {
+  const pinned: ConversationMarks = {
+    ...marks,
+    schemaVersion: 5,
+    threads: {
+      zeta: { revision: 1, markedUnread: false, pinned: true },
+      alpha: { revision: 1, markedUnread: false, pinned: true, pinName: "Release plan" },
+      loaded: { revision: 1, markedUnread: false, pinned: true },
+      unpinned: { revision: 1, markedUnread: false },
+    },
+  };
+  const snapshot = project([
+    host([thread("loaded")], { marks: pinned }),
+    host([], { target: { hostId: "linux" }, hostName: "Linux" }),
+  ]);
+  expect(snapshot.hostStates[0]?.unloadedPins).toEqual([
+    { address: { hostId: "mini", threadId: "alpha" }, title: "Release plan" },
+    { address: { hostId: "mini", threadId: "zeta" }, title: undefined },
+  ]);
+  expect(snapshot.hostStates[0]?.showsHostLabel).toBe(true);
+  expect(snapshot.hostStates[1]?.unloadedPins).toEqual([]);
+});

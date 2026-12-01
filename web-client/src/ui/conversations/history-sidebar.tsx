@@ -24,6 +24,7 @@ import { ContextMenu, useContextMenu } from "../design-system/context-menu";
 import { IconButton } from "../design-system/icon-button";
 import { MenuItem } from "../design-system/menu";
 import { ProviderMark } from "../design-system/provider-mark";
+import { age } from "../formatting";
 import type { SettingsTab } from "../settings/settings-dialog";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 import type { ChatRename } from "./chat-rename-dialog";
@@ -34,6 +35,7 @@ import { NewChatButton } from "./new-chat-button";
 import { ViewOptionsButton } from "./view-options";
 
 const visibleDraftLimit = 3;
+const unloadedPinLimit = 16;
 
 type Undo = Readonly<{ message: string; expiresAt: number; undo(): void }>;
 
@@ -97,6 +99,14 @@ export function HistorySidebar({
       if (undo.count)
         setUndo({ ...undo, message: undo.count === 1 ? "Settled" : `Settled ${undo.count} chats` });
     });
+  const settleOrUnsettle = (targets: readonly ConversationSidebarRow[]) => {
+    if (targets.length && targets.every((row) => row.settlement === "settled"))
+      return run(() => {
+        for (const row of targets) workspace.unsettleConversation(row.address);
+      });
+    const settleable = targets.filter((row) => row.canSettle);
+    if (settleable.length) settle(settleable);
+  };
   const activate = (row: ConversationSidebarRow) => {
     if (rowMenu.consumeHold()) return;
     if (!selection) return open(row.address);
@@ -200,6 +210,8 @@ export function HistorySidebar({
                   row={row}
                   chosen={selection ? selection.has(row.id) : undefined}
                   onActivate={() => activate(row)}
+                  onSettle={!selection && row.canSettle ? () => settle([row]) : undefined}
+                  onDelete={() => settleOrUnsettle(selection ? chosen : [row])}
                   menuTrigger={selection ? {} : rowMenu.triggerProps(row)}
                 />
               )),
@@ -246,6 +258,30 @@ export function HistorySidebar({
                 </span>
               </div>
             ))}
+            {sidebar.hostStates.map(
+              (host) =>
+                host.unloadedPins.length > 0 && (
+                  <div className="unloaded-pins" key={`pins:${targetKey(host.target)}`}>
+                    {host.showsHostLabel && <small>{host.hostName}</small>}
+                    {host.unloadedPins.slice(0, unloadedPinLimit).map((pin) => (
+                      <button
+                        type="button"
+                        className="show-more"
+                        key={pin.address.threadId}
+                        onClick={() => open(pin.address)}
+                      >
+                        <Pin size={13} aria-hidden="true" />
+                        {pin.title ?? "Unknown title"}
+                      </button>
+                    ))}
+                    {host.unloadedPins.length > unloadedPinLimit && (
+                      <small>
+                        {host.unloadedPins.length - unloadedPinLimit} more pinned chats aren't loaded
+                      </small>
+                    )}
+                  </div>
+                ),
+            )}
             {unloaded && (
               <button
                 type="button"
@@ -255,7 +291,7 @@ export function HistorySidebar({
                     if (host.canLoadMore) run(() => workspace.refreshHost(host.target, true));
                 }}
               >
-                Load older conversations
+                Load older chats
               </button>
             )}
           </>
@@ -415,12 +451,20 @@ function DraftRow({
     >
       <span className="history-row-content">
         <span className="history-meta">
+          {draft.hostName && (
+            <>
+              <strong className="history-host">{draft.hostName}</strong>
+              <span aria-hidden="true">·</span>
+            </>
+          )}
           <span className="history-path">{draft.workingDirectory}</span>
           <span className="history-status">{provider && <ProviderMark provider={provider} />}</span>
         </span>
         <span className="history-row-top">
           <span className="history-title">{draft.text.trim().slice(0, 160) || "Attachments"}</span>
-          <small className="history-age">Draft</small>
+          {draft.modifiedAt !== undefined && (
+            <small className="history-age">{age(draft.modifiedAt / 1000)}</small>
+          )}
         </span>
       </span>
     </button>

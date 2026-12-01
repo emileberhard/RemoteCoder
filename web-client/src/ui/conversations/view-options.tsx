@@ -25,7 +25,6 @@ export function ViewOptionsButton({ select }: { select(): void }) {
   const { id, trigger, surface } = useAnchoredPopover("start");
   const arrangement = workspace.drawerArrangement;
   const foldable = snapshot.sidebar.sections.filter((section) => section.kind !== "chats");
-  const allFolded = foldable.length > 0 && foldable.every((section) => section.summary.fold === "folded");
   const close = () => surface.current?.hidePopover();
   return (
     <>
@@ -91,10 +90,16 @@ export function ViewOptionsButton({ select }: { select(): void }) {
             Mark All as Read
           </button>
           {foldable.length > 0 && !arrangement.query.trim() && (
-            <button type="button" onClick={() => workspace.setAllSectionsFolded(!allFolded)}>
-              {allFolded ? <UnfoldVertical size={17} /> : <FoldVertical size={17} />}
-              {allFolded ? "Expand All" : "Collapse All"}
-            </button>
+            <>
+              <button type="button" onClick={() => workspace.setAllSectionsFolded(true)}>
+                <FoldVertical size={17} />
+                Collapse All
+              </button>
+              <button type="button" onClick={() => workspace.setAllSectionsFolded(false)}>
+                <UnfoldVertical size={17} />
+                Expand All
+              </button>
+            </>
           )}
         </div>
       </div>
