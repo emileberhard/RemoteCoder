@@ -6,7 +6,7 @@ import {
 } from "../execution-context";
 import { RpcError } from "../gateway";
 import { canonicalModelID } from "../preferences";
-import { providerForThread } from "../protocol/agent-provider";
+import { providerForThread, providerTraits } from "../protocol/agent-provider";
 import {
   type Address,
   addressKey,
@@ -190,11 +190,17 @@ export class TurnDispatcher {
             approvalPolicy: "never",
             sandbox: "danger-full-access",
             serviceName,
-            ...(serviceName === "RemoteCoder" ? { acceptProviderFallback: true } : {}),
-            serviceTier: supportedServiceTier(
-              draft.serviceTier === undefined ? (draft.fast ? "fast" : null) : draft.serviceTier,
-              choice,
-            ),
+            ...(serviceName === "RemoteCoder" && draft.provider !== "antigravity"
+              ? { acceptProviderFallback: true }
+              : {}),
+            ...(providerTraits(draft.provider).speedTiers
+              ? {
+                  serviceTier: supportedServiceTier(
+                    draft.serviceTier === undefined ? (draft.fast ? "fast" : null) : draft.serviceTier,
+                    choice,
+                  ),
+                }
+              : {}),
             provider: draft.provider,
             ...(draft.effort ? { config: { model_reasoning_effort: draft.effort } } : {}),
           },
@@ -346,6 +352,8 @@ export class TurnDispatcher {
     const draft = { ...this.current().draft, ...(override ? { text: override, attachments: [] } : {}) };
     if (mode === "queue" && draft.provider === "claude" && !this.actions.claudeQueue(host.host.id))
       throw new Error("This host does not support queued Claude messages.");
+    if (mode === "queue" && draft.provider === "antigravity")
+      throw new Error("Gemini conversations cannot queue messages.");
     const input = this.inputs(draft);
     const fence = this.current().selection;
     if (!draft.cwd) throw new Error("Choose a host working directory before sending");
@@ -409,6 +417,13 @@ export class TurnDispatcher {
     const destinationKey = addressKey(current.address);
     const session = this.sessions.get(current.address);
     if (!session) throw new Error("The conversation owner is unavailable");
+    if (
+      mode === "send" &&
+      current.activeTurnId &&
+      current.header.provider === "antigravity" &&
+      !host.antigravity?.steersRunningTurns
+    )
+      throw new Error("This host's Gemini cannot take a message while it works. Wait for it or stop it.");
     session.setSubmitting(true);
     let submitted = false;
     let accepted = false;
@@ -492,7 +507,9 @@ export class TurnDispatcher {
             cwd: current.header.cwd,
             approvalPolicy: "never",
             sandboxPolicy: { type: "dangerFullAccess" },
-            serviceTier: settings.serviceTier,
+            ...(providerTraits(current.header.provider).speedTiers
+              ? { serviceTier: settings.serviceTier }
+              : {}),
           }),
         );
       if (mode !== "queue") {

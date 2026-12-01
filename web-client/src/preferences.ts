@@ -193,9 +193,11 @@ export class SyncedPreferences {
     return this.get("appearance.selectedThemeID") ?? "caribbeanSunset";
   }
   modelVisible(provider: Provider, id: string, defaultVisibility: boolean) {
+    if (provider === "antigravity") return true;
     return visibility(this.get(`${provider}.modelVisibility`) ?? "").get(id) ?? defaultVisibility;
   }
   setModelVisible(provider: Provider, id: string, visible: boolean, defaultVisibility: boolean) {
+    if (provider === "antigravity") throw new Error("Gemini models are always shown");
     const merged = this.mergeStorage();
     const key = `${provider}.modelVisibility` as const;
     const overrides = visibility(this.get(key) ?? "");
@@ -211,6 +213,7 @@ export class SyncedPreferences {
     );
   }
   visibleEfforts(provider: Provider) {
+    if (provider === "antigravity") return new Set<string>(efforts);
     const selected = new Set(
       (this.get(`reasoning.visibleLevels.${provider}`) ?? "low,medium,high,xhigh").split(","),
     );

@@ -647,7 +647,11 @@ const server = Bun.serve<BridgeData>({
         if (!authorizedSocket(socket)) return;
         const url = new URL(data.upstreamPath ?? "/ws", host.url);
         url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-        const upstream = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
+        const upstream = new WebSocket(url, {
+          headers: data.speech
+            ? { Authorization: `Bearer ${token}` }
+            : { Authorization: `Bearer ${token}`, "X-RemoteCoder-Agent-Providers": "antigravity" },
+        });
         upstream.binaryType = "arraybuffer";
         data.upstream = upstream;
         upstream.addEventListener("open", () => {

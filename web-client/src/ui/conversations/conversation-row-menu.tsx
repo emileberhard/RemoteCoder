@@ -13,6 +13,7 @@ import {
   Undo2,
   WandSparkles,
 } from "lucide-react";
+import { providerForThread, providerTraits } from "../../protocol/agent-provider";
 import { codexDesktopLink } from "../../protocol/boundary";
 import type { ConversationSidebarRow } from "../../workspace/conversation-sidebar-projection";
 import { chatCommands } from "../chat/chat-commands";
@@ -100,9 +101,11 @@ export function ConversationRowMenu({
           </MenuItem>
         )
       )}
-      <MenuItem icon={<ForkIcon size={16} />} onSelect={() => run(() => workspace.fork(address))}>
-        Fork
-      </MenuItem>
+      {providerTraits(providerForThread(address.threadId)).forksConversations && (
+        <MenuItem icon={<ForkIcon size={16} />} onSelect={() => run(() => workspace.fork(address))}>
+          Fork
+        </MenuItem>
+      )}
       {row.settlement === "settled" ? (
         <MenuItem
           icon={<Undo2 size={16} />}

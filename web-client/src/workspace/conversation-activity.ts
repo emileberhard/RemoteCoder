@@ -32,10 +32,12 @@ export function conversationActivity(
         times.set(id, Math.max(times.get(id) ?? -Infinity, session.waitingSince));
       }
     }
-  const available = (id: string) =>
-    providerForThread(id) === "claude"
-      ? external?.claudeAvailable === true
-      : external?.codexAvailable === true && coverage.codex === true;
+  const available = (id: string) => {
+    const provider = providerForThread(id);
+    if (provider === "claude") return external?.claudeAvailable === true;
+    if (provider === "antigravity") return coverage.antigravity === true;
+    return external?.codexAvailable === true && coverage.codex === true;
+  };
   const state = (id: string): ConversationActivityState =>
     active.has(id) ? "working" : available(id) ? (sessions.get(id) ?? "idle") : "unknown";
   const owners = snapshot.agentOwners == null ? {} : object(snapshot.agentOwners);

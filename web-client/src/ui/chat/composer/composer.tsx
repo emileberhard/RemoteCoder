@@ -10,11 +10,11 @@ import {
   Plus,
   Square,
   X,
-  Zap,
 } from "lucide-react";
 import { type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { BrowserUploadService } from "../../../platform";
-import { string } from "../../../protocol/boundary";
+import { providerNames } from "../../../protocol/agent-provider";
+import { type Provider, string } from "../../../protocol/boundary";
 import type { Attachment } from "../../../workspace/composer-draft-store";
 import type { Conversation } from "../../../workspace/conversation-session";
 import { IconButton } from "../../design-system/icon-button";
@@ -23,6 +23,7 @@ import { useRun, useWorkspace } from "../../workspace-context";
 import { DictationControl } from "../media";
 import { ContextWindowGauge } from "./context-window-gauge";
 import { ReasoningGauge } from "./reasoning-gauge";
+import { SpeedControl } from "./speed-control";
 
 export type ComposerHandle = Readonly<{ focus(): void; attachFile(): void }>;
 
@@ -106,7 +107,11 @@ export function Composer({
           ? "Write a message or attach a file"
           : draft.uncertain
             ? "Resolve uncertain delivery before sending again"
-            : undefined;
+            : conversation?.activeTurnId &&
+                conversation.header.provider === "antigravity" &&
+                !workspace.selectedHost?.antigravity?.steersRunningTurns
+              ? "This host's Gemini cannot take a message while it works"
+              : undefined;
   const editText = (text: string) => {
     if (workspace.draft.text !== text) workspace.updateDraft({ text });
   };
@@ -235,24 +240,20 @@ export function Composer({
                 <option value="" disabled>
                   {workspace.selectedHost?.choices.status === "loading" ? "Loading models…" : "Choose model"}
                 </option>
-                <optgroup label="Codex">
-                  {available
-                    .filter((choice) => choice.provider === "codex")
-                    .map((choice) => (
-                      <option key={choice.id} value={`${choice.provider}:${choice.id}`}>
-                        {choice.name}
-                      </option>
-                    ))}
-                </optgroup>
-                <optgroup label="Claude">
-                  {available
-                    .filter((choice) => choice.provider === "claude")
-                    .map((choice) => (
-                      <option key={choice.id} value={`${choice.provider}:${choice.id}`}>
-                        {choice.name}
-                      </option>
-                    ))}
-                </optgroup>
+                {(["codex", "claude", "antigravity"] as const satisfies Provider[]).map((group) => {
+                  const options = available.filter((choice) => choice.provider === group);
+                  return (
+                    options.length > 0 && (
+                      <optgroup key={group} label={providerNames[group]}>
+                        {options.map((choice) => (
+                          <option key={choice.id} value={`${choice.provider}:${choice.id}`}>
+                            {choice.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )
+                  );
+                })}
               </select>
               <ChevronDown size={14} strokeWidth={2.4} />
             </div>
@@ -274,17 +275,7 @@ export function Composer({
                 ))}
               </select>
             </div>
-            <button
-              type="button"
-              className={`fast-toggle ${draft.fast ? "enabled" : ""}`}
-              aria-pressed={draft.fast}
-              aria-label="Fast mode"
-              title="Fast mode"
-              disabled={!choice?.fast}
-              onClick={() => run(() => workspace.chooseFastMode(!draft.fast))}
-            >
-              <Zap size={17} />
-            </button>
+            <SpeedControl choice={choice} />
           </div>
           <div className="composer-input">
             <IconButton
@@ -307,9 +298,7 @@ export function Composer({
               placeholder={
                 conversation?.activeTurnId
                   ? "Guide the next steps…"
-                  : draft.provider === "claude"
-                    ? "Message Claude…"
-                    : "Message Codex…"
+                  : `Message ${providerNames[draft.provider]}…`
               }
               value={draft.text}
               maxLength={256000}
@@ -343,8 +332,9 @@ export function Composer({
             </IconButton>
             <DictationControl />
             {conversation?.activeTurnId &&
-              (conversation.header.provider !== "claude" ||
-                workspace.claudeQueue(conversation.address.hostId)) && (
+              (conversation.header.provider === "codex" ||
+                (conversation.header.provider === "claude" &&
+                  workspace.claudeQueue(conversation.address.hostId))) && (
                 <IconButton
                   label="Queue message"
                   disabled={

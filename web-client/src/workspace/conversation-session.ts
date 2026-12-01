@@ -1,5 +1,5 @@
 import { decodeAddress, type ExecutionTarget, sameBinding } from "../execution-context";
-import { providerForThread } from "../protocol/agent-provider";
+import { providerForThread, providerNames, providerTraits } from "../protocol/agent-provider";
 import {
   type Address,
   addressKey,
@@ -226,7 +226,8 @@ export class ConversationSession {
     };
     try {
       const claude = current.header.provider === "claude";
-      const captured = claude
+      const replays = providerTraits(current.header.provider).replaysFromGatewayHistory;
+      const captured = replays
         ? undefined
         : await host.rpc.capture(
             "thread/subscribe",
@@ -396,7 +397,7 @@ export class ConversationSession {
       }
       this.restoreSteers(this.actions.receipts());
       this.reconcileSteers();
-      const receipt = claude
+      const receipt = replays
         ? { connection: pageCapture.receipt.connection, sequence: 0 }
         : checkpoint && captured
           ? captured.receipt
@@ -565,6 +566,11 @@ export class ConversationSession {
     const controller = conversation.controller;
     const read = ++conversation.queueRead;
     try {
+      if (conversation.header.provider === "antigravity") {
+        conversation.queue = { status: "ready", value: { entries: [], hold: null } };
+        this.publish();
+        return;
+      }
       if (conversation.header.provider === "claude") {
         const supported = await this.actions.claudeQueue(this.host.host.id);
         if (
@@ -621,11 +627,11 @@ export class ConversationSession {
   }
   async refreshQuestions() {
     const conversation = this.state;
-    if (conversation.header.provider === "claude") {
+    if (!providerTraits(conversation.header.provider).asksAsyncQuestions) {
       conversation.questionRead += 1;
       conversation.questions = {
         status: "failed",
-        error: "Canonical question inventory is unavailable for Claude.",
+        error: `Canonical question inventory is unavailable for ${providerNames[conversation.header.provider]}.`,
       };
       this.publish();
       return;
@@ -926,7 +932,7 @@ export class ConversationSession {
     ) {
       const row = conversation.rows.find((row) => row.entry.item.id === params.itemId);
       if (!row || conversation.newer !== null) return;
-      if (conversation.header.provider === "claude" && !row.livePrefix) return;
+      if (providerTraits(conversation.header.provider).replaysFromGatewayHistory && !row.livePrefix) return;
       const value = row.entry.item;
       let updated: Item = value;
       if (value.type === "agentMessage" || value.type === "plan")

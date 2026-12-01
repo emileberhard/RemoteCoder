@@ -6,7 +6,7 @@ import {
 } from "../execution-context";
 import { api, type ConnectionState, GatewayConnection, type Rpc } from "../gateway";
 import type { PreferenceDocument } from "../preferences";
-import { providerForThread } from "../protocol/agent-provider";
+import { providerForThread, providerTraits } from "../protocol/agent-provider";
 import {
   type Address,
   array,
@@ -21,6 +21,7 @@ import {
 import claudeCatalog from "../protocol/claude-models.json";
 import type { Model } from "../protocol/generated/v2/Model";
 import { AccountUsageStore } from "./account-usage-store";
+import { type AntigravityStatus, antigravityStatus, replacesAntigravityStatus } from "./antigravity-status";
 import { ConversationAgentClassifier } from "./conversation-agent-classifier";
 import { type ConversationHeader, conversationHeader, retainHeaderKnowledge } from "./conversation-header";
 import { type GatewayVersion, HostVersions } from "./host-versions";
@@ -56,6 +57,7 @@ type HostContext = {
   agentWarnings: string[];
   pinnedRecoveryError?: string;
   choices: Load<ModelChoice[]>;
+  antigravity?: AntigravityStatus;
   version: Load<GatewayVersion>;
   rpc: Rpc;
   connection?: GatewayConnection;
@@ -80,8 +82,17 @@ function external(model: Model): model is ExternalModel {
   return typeof route.modelProvider === "string" && typeof route.modelProviderName === "string";
 }
 function runsOnClaude(model: Model) {
-  return (model as Model & { agentProvider?: string }).agentProvider === "claude";
+  return agentProvider(model) === "claude";
 }
+function agentProvider(model: Model): Provider {
+  const provider = (model as Model & { agentProvider?: string }).agentProvider;
+  return provider === "claude" || provider === "antigravity" ? provider : "codex";
+}
+const historyMethods: Record<Provider, string> = {
+  codex: "thread/list",
+  claude: "claude/thread/list",
+  antigravity: "antigravity/thread/list",
+};
 export class HostServices {
   private readonly versions: HostVersions;
   readonly accountUsage: AccountUsageStore;
@@ -159,6 +170,28 @@ export class HostServices {
       ...host.threads.filter((thread) => thread.id !== header.id),
     ]);
   }
+  applyReady(host: HostState, params: Record<string, unknown>) {
+    const capabilities = params.capabilities == null ? {} : object(params.capabilities);
+    const status =
+      capabilities.antigravity === true && params.antigravity != null
+        ? antigravityStatus(params.antigravity)
+        : undefined;
+    this.mutable(host).antigravity = status;
+  }
+  applyAntigravityStatus(host: HostState, value: unknown) {
+    const status = antigravityStatus(value);
+    const context = this.mutable(host);
+    if (!replacesAntigravityStatus(status, context.antigravity)) return;
+    const gained = status.enabled && !context.antigravity?.enabled;
+    context.antigravity = status;
+    if (!gained || context.history === "unread") return;
+    context.choices = { status: "unread" };
+    void this.refresh(host.target);
+  }
+  async refreshAntigravityQuota(host: HostState) {
+    const value = await host.rpc.call("antigravity/quota/refresh", {}, { signal: host.controller.signal });
+    if (this.present(host)) this.applyAntigravityStatus(host, value);
+  }
   async readHeader(
     host: HostState,
     threadId: string,
@@ -167,8 +200,8 @@ export class HostServices {
     this.mutable(host);
     identifier(threadId);
     const provider = providerForThread(threadId);
-    if (host.target.enrollment && provider === "claude")
-      throw new Error("Claude conversation cannot be read through a Codex enrollment");
+    if (host.target.enrollment && provider !== "codex")
+      throw new Error("Only Codex conversations can be read through a Codex enrollment");
     let reads = this.headerReads.get(host);
     if (!reads) {
       reads = new Set();
@@ -273,6 +306,7 @@ export class HostServices {
               state.restoreRead++;
               state.preferences = { status: "unread" };
             }
+            state.antigravity = undefined;
             this.actions.disconnected(state);
           }
           this.actions.publish();
@@ -355,14 +389,18 @@ export class HostServices {
     host.history = "loading";
     host.historyErrors = [];
     this.actions.publish();
-    const providers: Provider[] = host.target.enrollment ? ["codex"] : ["codex", "claude"];
+    const providers: Provider[] = host.target.enrollment
+      ? ["codex"]
+      : host.antigravity?.enabled
+        ? ["codex", "claude", "antigravity"]
+        : ["codex", "claude"];
     const results = await Promise.allSettled(
       providers.map(async (provider) => {
         const cursor = older ? host.cursors[provider] : undefined;
         if (older && cursor === null) return { provider, entries: [], cursor: null };
         const response = object(
           await host.rpc.call(
-            provider === "claude" ? "claude/thread/list" : "thread/list",
+            historyMethods[provider],
             { limit: 50, cursor, sortKey: "updated_at", useStateDbOnly: false },
             { signal: host.controller.signal },
           ),
@@ -442,19 +480,22 @@ export class HostServices {
                 id: model.model,
                 name: external(model)
                   ? `${model.displayName} · ${model.modelProviderName}`
-                  : model.displayName,
-                provider: runsOnClaude(model) ? ("claude" as const) : ("codex" as const),
+                  : agentProvider(model) === "antigravity"
+                    ? `${model.displayName} · Antigravity`
+                    : model.displayName,
+                provider: agentProvider(model),
                 modelProvider: external(model) ? model.modelProvider : undefined,
                 efforts: model.supportedReasoningEfforts.map((effort) => effort.reasoningEffort),
                 defaultEffort: model.defaultReasoningEffort,
                 hiddenUpstream: model.hidden,
                 upstreamDefault: model.isDefault,
                 fast:
-                  (model.serviceTiers?.some((tier) => tier.id === "fast" || tier.id === "priority") ??
+                  providerTraits(agentProvider(model)).speedTiers &&
+                  ((model.serviceTiers?.some((tier) => tier.id === "fast" || tier.id === "priority") ??
                     false) ||
-                  (model.additionalSpeedTiers?.includes("fast") ?? false),
+                    (model.additionalSpeedTiers?.includes("fast") ?? false)),
                 ultrafast:
-                  !runsOnClaude(model) &&
+                  agentProvider(model) === "codex" &&
                   (model.serviceTiers?.some((tier) => tier.id === "ultrafast") ?? false),
                 images: model.inputModalities?.includes("image") ?? false,
               })),

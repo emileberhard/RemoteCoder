@@ -1,4 +1,5 @@
 import { conversationAddress, type ExecutionTarget } from "../execution-context";
+import { providerForThread, providerTraits } from "../protocol/agent-provider";
 import { type Address, addressKey } from "../protocol/boundary";
 import type { Draft } from "./composer-draft-store";
 import type { ConversationActivityState } from "./conversation-activity";
@@ -174,7 +175,10 @@ function rowMarkState(
   return {
     isPinned: marks ? pin : null,
     canRename: !!marks && (marks.schemaVersion >= 5 || pin),
-    canRegenerateName: !!marks && (marks.schemaVersion >= 5 || !pin),
+    canRegenerateName:
+      !!marks &&
+      providerTraits(providerForThread(threadId)).regeneratesTitles &&
+      (marks.schemaVersion >= 5 || !pin),
     isUnread: unread,
     settlement,
     canSettle: settlement === "unsettled" && activity !== "working",

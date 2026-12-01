@@ -37,6 +37,12 @@ export function reportedServiceTier(value: unknown): string | null | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+export type ConversationSpeed = "standard" | "fast" | "ultrafast";
+export function draftSpeed(draft: Pick<Draft, "fast" | "serviceTier">): ConversationSpeed {
+  if (draft.serviceTier === "ultrafast") return "ultrafast";
+  return draft.fast ? "fast" : "standard";
+}
+
 export function fastServiceTier(tier: string | null | undefined) {
   return tier === "fast" || tier === "priority" || tier === "ultrafast";
 }

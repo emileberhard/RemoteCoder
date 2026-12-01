@@ -1,5 +1,6 @@
 import { AlertCircle, ArrowDown } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { providerTraits } from "../../../protocol/agent-provider";
 import { addressKey, type VisualPublication } from "../../../protocol/boundary";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
 import { downloadFile } from "../../files/download";
@@ -168,6 +169,7 @@ export function Transcript({ conversation }: { conversation: Conversation }) {
   const questions = conversation.questions;
   const marks = workspace.conversationMarks(conversation.address)?.marks;
   const changeView = marks?.threads[conversation.address.threadId]?.changesView;
+  const traits = providerTraits(conversation.header.provider);
   const renderRow = (row: Row, reply = false, visual?: VisualPublication & { earlier: boolean }) => (
     <div
       key={visual ? `published-visual-${row.entry.item.id}` : row.entry.item.id}
@@ -178,12 +180,14 @@ export function Transcript({ conversation }: { conversation: Conversation }) {
         row={row}
         reply={
           reply &&
+          traits.forksConversations &&
           !conversation.newer &&
           conversation.activeTurnId !== undefined &&
           row.entry.turnId !== conversation.activeTurnId
         }
         countChanges={
           reply &&
+          traits.tracksChanges &&
           !conversation.newer &&
           conversation.activeTurnId !== undefined &&
           row.entry.turnId !== conversation.activeTurnId &&

@@ -1,4 +1,5 @@
 import { type RefObject, useMemo } from "react";
+import { providerTraits } from "../../protocol/agent-provider";
 import { addressKey, codexDesktopLink } from "../../protocol/boundary";
 import { neighbor, nextNeedingAttention } from "../../workspace/conversation-sidebar-navigation";
 import type { ChatRename } from "../conversations/chat-rename-dialog";
@@ -37,7 +38,11 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
       isEnabled(command: ChatCommand) {
         switch (command) {
           case "fork":
+            return (
+              conversation !== undefined && providerTraits(conversation.header.provider).forksConversations
+            );
           case "changes":
+            return conversation !== undefined && providerTraits(conversation.header.provider).tracksChanges;
           case "copyReference":
           case "toggleInspector":
             return Boolean(conversation);
@@ -123,7 +128,7 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
           case "attachFile":
             return chatWindow.composer.current?.attachFile();
           case "toggleFastMode":
-            return run(() => workspace.chooseFastMode(!workspace.draft.fast));
+            return run(() => workspace.chooseSpeed(workspace.draft.fast ? "standard" : "fast"));
           case "togglePin":
             if (!address || !row) return;
             if (row.isPinned) return run(() => workspace.unpinConversation(address));

@@ -27,8 +27,15 @@ import {
   questionEnvelope,
 } from "../protocol/boundary";
 import type { MarkdownBlocks } from "../rendering";
-import type { AccountUsageSnapshot, AccountUsageStore } from "./account-usage-store";
-import { blank, ComposerDraftStore, type Draft, maximumDraftCount } from "./composer-draft-store";
+import type { AccountUsageSnapshot, AccountUsageStore, ProviderUsage } from "./account-usage-store";
+import { geminiUsage } from "./antigravity-status";
+import {
+  blank,
+  ComposerDraftStore,
+  type ConversationSpeed,
+  type Draft,
+  maximumDraftCount,
+} from "./composer-draft-store";
 import { contextWindowUsage } from "./context-window-usage";
 import {
   type ConversationDrawerMode,
@@ -64,6 +71,7 @@ export type Snapshot = {
   revision: number;
   sidebar: ConversationSidebarSnapshot;
   accountUsage: AccountUsageSnapshot;
+  geminiUsage?: ProviderUsage;
   directoryPicker?: DirectoryPickerModel;
   favoriteFolders: readonly FavoriteFolder[];
 };
@@ -242,6 +250,7 @@ export class Workspace {
       drafts: this.drafts.snapshot,
       sidebar: this.drawerSnapshot(),
       accountUsage: this.accountUsageStore.snapshot(Math.floor(Date.now() / 1000), this.state.selectedTarget),
+      geminiUsage: geminiUsage(this.hosts.snapshot, Math.floor(Date.now() / 1000)),
       directoryPicker: this.picker,
       favoriteFolders: this.favoriteFolders,
     };
@@ -614,8 +623,8 @@ export class Workspace {
   chooseReasoning(effort: string) {
     return this.settings.chooseReasoning(effort);
   }
-  chooseFastMode(enabled: boolean) {
-    return this.settings.chooseFastMode(enabled);
+  chooseSpeed(speed: ConversationSpeed) {
+    return this.settings.chooseSpeed(speed);
   }
   prepareVoiceConversation(): Promise<Conversation> {
     return this.dispatcher.prepareVoiceConversation();
@@ -996,6 +1005,15 @@ export class Workspace {
   setClaudeAccountPreference(id: string | null) {
     return this.accountUsageStore.setClaudePreference(id);
   }
+  async refreshGeminiQuota(hostId?: string) {
+    const hosts = this.hosts.snapshot.filter(
+      (host) => host.antigravity?.enabled && (hostId === undefined || host.host.id === hostId),
+    );
+    const results = await Promise.allSettled(hosts.map((host) => this.hosts.refreshAntigravityQuota(host)));
+    this.publish();
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
+  }
   private reconcileDirectories() {
     for (const [id, entry] of this.directoryOwners)
       if (!this.hosts.present(entry.host)) {
@@ -1072,6 +1090,16 @@ export class Workspace {
       }
       if (notification.method === "conversation/questions/changed")
         this.sidebar.changedQuestions(host, params);
+      if (notification.method === "daemon/ready") {
+        this.hosts.applyReady(host, params);
+        this.publish();
+        return;
+      }
+      if (notification.method === "antigravity/status/changed") {
+        this.hosts.applyAntigravityStatus(host, params);
+        this.publish();
+        return;
+      }
       if (notification.method === "preferences/changed") {
         this.preferences.receive(preferenceDocument(params));
         return;

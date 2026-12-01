@@ -1319,17 +1319,53 @@ button.primary:hover:not(:disabled) {
   font-size: 9px;
   font-weight: 650;
 }
-.fast-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.speed-control {
   width: 34px;
   height: 34px;
-  border-radius: 50%;
   color: var(--muted);
 }
-.fast-toggle.enabled {
+.speed-control.unavailable {
+  opacity: 0.35;
+}
+.speed-control.fast,
+.speed-control.ultrafast {
   color: var(--accent);
+}
+.speed-bolt {
+  position: relative;
+  display: flex;
+  transition: transform 0.25s ease-out;
+}
+.speed-bolt::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 100%;
+  width: 9px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: currentColor;
+  box-shadow:
+    -2px 4px 0 -0.1px color-mix(in srgb, currentColor 62%, transparent),
+    -4px 8px 0 -0.2px color-mix(in srgb, currentColor 40%, transparent);
+  opacity: 0;
+  transform: translateX(-6px);
+  transition:
+    opacity 0.3s ease-out,
+    transform 0.45s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+.speed-control.ultrafast .speed-bolt {
+  transform: translateX(4px);
+}
+.speed-control.ultrafast .speed-bolt::before {
+  opacity: 0.85;
+  transform: translateX(0);
+}
+@media (prefers-reduced-motion: reduce) {
+  .speed-bolt,
+  .speed-bolt::before {
+    transition: none;
+  }
 }
 .send-button {
   flex: none;

@@ -1,5 +1,6 @@
 import { ChevronsUpDown, Users } from "lucide-react";
 import type { ReactNode } from "react";
+import { providerNames } from "../../protocol/agent-provider";
 import type { Provider } from "../../protocol/boundary";
 import type { AccountUsageSnapshot, ProviderUsage, UsageRow } from "../../workspace/account-usage-store";
 import { useAnchoredPopover } from "../design-system/anchored-popover";
@@ -91,7 +92,11 @@ function UsageDetails({
       {header ?? (
         <button type="button" className="usage-account" onClick={showAccounts}>
           <ProviderMark provider={provider} />
-          <span>{account?.title ?? "Codex"}</span>
+          <span>
+            {provider === "antigravity"
+              ? [providerNames.antigravity, account?.plan].filter(Boolean).join(" · ")
+              : (account?.title ?? providerNames[provider])}
+          </span>
           <Users size={14} />
         </button>
       )}
@@ -113,8 +118,13 @@ function UsageRingButton({
   const workspace = useWorkspace();
   const run = useRun();
   const { id, trigger, surface } = useAnchoredPopover("center");
-  const name = provider === "claude" ? "Claude" : "Codex";
-  const refresh = () => run(() => workspace.refreshAccountUsage(provider, true));
+  const name = providerNames[provider];
+  const refresh = () =>
+    run(() =>
+      provider === "antigravity"
+        ? workspace.refreshGeminiQuota(usage.account?.id)
+        : workspace.refreshAccountUsage(provider, true),
+    );
   return (
     <>
       <button
@@ -221,11 +231,14 @@ function ClaudeUsageDetails({
 }
 
 export function UsageRingsControl({ showAccounts }: { showAccounts(): void }) {
-  const { accountUsage } = useSnapshot();
+  const { accountUsage, geminiUsage } = useSnapshot();
   return (
     <span className="usage-capsule">
       <UsageRingButton provider="claude" usage={accountUsage.claude} showAccounts={showAccounts} />
       <UsageRingButton provider="codex" usage={accountUsage.codex} showAccounts={showAccounts} />
+      {geminiUsage && (
+        <UsageRingButton provider="antigravity" usage={geminiUsage} showAccounts={showAccounts} />
+      )}
     </span>
   );
 }

@@ -61,6 +61,7 @@ export type UsageWindow = {
   usedPercent: number;
   resetsAt?: number;
   model?: string;
+  observedAt?: number;
 };
 type Sample = { windows: UsageWindow[]; observedAt?: number; plan?: string };
 export type CodexUsageSample = Sample & { choice: CodexChoice; stale: boolean };
@@ -103,7 +104,7 @@ function flag(value: unknown): boolean {
 function optionalText(value: unknown): string | undefined {
   return value == null ? undefined : string(value);
 }
-function windows(value: unknown): UsageWindow[] {
+export function usageWindows(value: unknown): UsageWindow[] {
   const seen = new Set<string>();
   return array(value, 32).map((value) => {
     const window = object(value);
@@ -126,6 +127,7 @@ function windows(value: unknown): UsageWindow[] {
       durationMinutes,
       resetsAt: optionalNumber(window.resetsAt),
       model: optionalText(window.model),
+      observedAt: optionalNumber(window.observedAt),
     };
   });
 }
@@ -144,7 +146,7 @@ function accountUsageDirectory(
     if (!account) throw new Error("Account usage has no exact enrollment");
     return {
       choice,
-      windows: windows(account.windows),
+      windows: usageWindows(account.windows),
       observedAt: optionalNumber(account.observedAt),
       stale: flag(account.stale),
       plan: optionalText(account.plan),
@@ -179,7 +181,7 @@ export function parseClaudeUsageDirectory(value: unknown): ClaudeUsageDirectory 
       availability,
       availableAt: optionalNumber(account.availableAt),
       observedAt: optionalNumber(account.observedAt),
-      windows: windows(account.windows),
+      windows: usageWindows(account.windows),
       models: account.models == null ? undefined : array(account.models).map((model) => string(model)),
       cyberVerified: flag(account.cyberVerified ?? false),
     };
@@ -190,7 +192,7 @@ export function parseClaudeUsageDirectory(value: unknown): ClaudeUsageDirectory 
     throw new Error("Claude routing refers to an unavailable account");
   return { accounts, automatic, preference };
 }
-function rows(sample: Sample, provider: Provider, stale: boolean, now: number): UsageRow[] {
+export function usageRows(sample: Sample, provider: Provider, stale: boolean, now: number): UsageRow[] {
   return sample.windows.map((window) => {
     const kind: UsageRow["kind"] =
       provider === "claude"
@@ -241,7 +243,7 @@ function rows(sample: Sample, provider: Provider, stale: boolean, now: number): 
     };
   });
 }
-function presentation(
+export function presentation(
   provider: Provider,
   accounts: UsageAccount[],
   account: UsageAccount | undefined,
@@ -391,7 +393,7 @@ export class AccountUsageStore {
         title: sample.choice.identity?.email ?? sample.choice.label,
         plan: sample.plan,
         targets: group.members.map((member) => member.choice.target),
-        rows: rows(sample, "codex", stale, now),
+        rows: usageRows(sample, "codex", stale, now),
         notice:
           sample.choice.state !== "ready"
             ? stateTitles[sample.choice.state]
@@ -428,7 +430,7 @@ export class AccountUsageStore {
         credential: sample.credential,
         observedAt: sample.observedAt,
         targets: [],
-        rows: rows(sample, "claude", stale, now),
+        rows: usageRows(sample, "claude", stale, now),
         availability: sample.availability,
         availableAt: sample.availableAt,
         cyberVerified: sample.cyberVerified,

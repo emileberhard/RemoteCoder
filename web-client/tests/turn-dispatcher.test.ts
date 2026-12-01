@@ -121,11 +121,11 @@ test("ultrafast readback survives browser changes and dispatch until Fast is exp
     threadId: "shared",
     threadSettings: { model: "second", effort: "high", serviceTier: "ultrafast" },
   });
-  await workspace.chooseFastMode(false);
+  await workspace.chooseSpeed("standard");
   expect(
     harness.calls.filter((call) => call.method === "conversation/settings/update").at(-1)?.params.serviceTier,
   ).toBeNull();
-  await workspace.chooseFastMode(true);
+  await workspace.chooseSpeed("fast");
   expect(
     harness.calls.filter((call) => call.method === "conversation/settings/update").at(-1)?.params.serviceTier,
   ).toBe("fast");

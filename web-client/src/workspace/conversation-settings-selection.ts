@@ -5,6 +5,7 @@ import nativeModelDefaults from "../protocol/native-model-defaults.json";
 import {
   blank,
   type ComposerDraftStore,
+  type ConversationSpeed,
   type Draft,
   fastServiceTier,
   reportedServiceTier,
@@ -213,12 +214,17 @@ export class ConversationSettingsSelection {
       this.preferences.set("codex.defaultReasoningSelection", selected ? `effort-${selected}` : "automatic"),
     );
   }
-  async chooseFastMode(enabled: boolean) {
+  async chooseSpeed(speed: ConversationSpeed) {
     if (this.isRetired()) return;
     const choice = this.currentModelChoice();
-    if (enabled && !choice.fast) throw new Error("The selected model does not support Fast mode");
-    await this.applyPickerSettings(choice, this.current().draft.effort, enabled ? "fast" : null, () =>
-      this.preferences.set("codex.fastModeEnabled", enabled),
+    if (speed === "fast" && !choice.fast) throw new Error("The selected model does not support Fast");
+    if (speed === "ultrafast" && !choice.ultrafast)
+      throw new Error("The selected model does not support Ultrafast");
+    await this.applyPickerSettings(
+      choice,
+      this.current().draft.effort,
+      speed === "standard" ? null : speed,
+      () => this.preferences.set("codex.fastModeEnabled", speed === "ultrafast" ? speed : speed === "fast"),
     );
   }
   observe(conversation: Conversation, settings: Record<string, unknown>, initial = false) {

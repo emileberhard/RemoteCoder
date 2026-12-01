@@ -50,10 +50,12 @@ function CodexAccount({ account }: { account: UsageAccount }) {
 export function AccountsOverview() {
   const workspace = useWorkspace();
   const run = useRun();
-  const { claude, codex } = useSnapshot().accountUsage;
+  const { accountUsage, geminiUsage } = useSnapshot();
+  const { claude, codex } = accountUsage;
   const refresh = useCallback(() => {
     run(() => workspace.refreshAccountUsage("claude", true));
     run(() => workspace.refreshAccountUsage("codex", true));
+    run(() => workspace.refreshGeminiQuota());
   }, [workspace, run]);
   useEffect(refresh, [refresh]);
   const choose = (account: string | null) => run(() => workspace.setClaudeAccountPreference(account));
@@ -123,7 +125,21 @@ export function AccountsOverview() {
           ))}
         </section>
       )}
-      {!claude.accounts.length && !codex.accounts.length && (
+      {geminiUsage && (
+        <section className="settings-section account-section">
+          <h3>Gemini</h3>
+          {geminiUsage.accounts.map((account) => (
+            <div key={account.id} className="account-card">
+              <strong>{account.title}</strong>
+              <div className="account-details">
+                {account.plan && <small className="subtle">{account.plan}</small>}
+                <UsageDetailsContent rows={account.rows} notice={account.notice} loading={false} />
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+      {!claude.accounts.length && !codex.accounts.length && !geminiUsage && (
         <p className="empty-card">
           {[claude.status, codex.status].some((status) => status === "unread" || status === "loading")
             ? "Loading accounts…"

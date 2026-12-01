@@ -211,7 +211,7 @@ test("model switches restore explicit reasoning per model and keep the remembere
   if (!original || !limited) throw new Error("Missing fixture models");
   await workspace.chooseModel(original);
   await workspace.chooseReasoning("xhigh");
-  await workspace.chooseFastMode(true);
+  await workspace.chooseSpeed("fast");
   await workspace.chooseModel(limited);
   await workspace.chooseReasoning("low");
   expect(workspace.draft).toMatchObject({ effort: "low", fast: false });
@@ -256,7 +256,7 @@ test("a model change clamps capabilities locally without changing global reasoni
   expect(gateway.document.entries["codex.defaultReasoningSelection"]?.value).toBe("automatic");
   expect(gateway.document.entries["codex.fastModeEnabled"]).toEqual(fast);
   const automatic = structuredClone(gateway.document.entries["codex.defaultReasoningSelection"]);
-  await workspace.chooseFastMode(false);
+  await workspace.chooseSpeed("standard");
   await workspace.syncPreferences();
   expect(workspace.draft.effort).toBe("");
   expect(gateway.document.entries["codex.defaultModelID"]).toEqual(selectedModel);
@@ -551,7 +551,7 @@ test("fixed and last-selected defaults seed only the next fresh chat, preserving
   const other = workspace.choices().find((choice) => choice.id === "other");
   await workspace.chooseModel(other);
   await workspace.chooseReasoning("low");
-  await workspace.chooseFastMode(false);
+  await workspace.chooseSpeed("standard");
   await workspace.syncPreferences();
   workspace.newConversation();
   expect(workspace.draft).toMatchObject({ model: "other", effort: "low", fast: false });
@@ -701,7 +701,7 @@ test("Fast and reasoning controls keep an old conversation's model and preserve 
   };
   await workspace.refreshHost("mini");
   await workspace.selectConversation({ hostId: "mini", threadId: "conversation" });
-  await workspace.chooseFastMode(true);
+  await workspace.chooseSpeed("fast");
   await workspace.syncPreferences();
   expect(gateway.settings.at(-1)).toMatchObject({ model: "other", effort: "high", serviceTier: "fast" });
   expect(gateway.document.entries["codex.defaultModelID"]).toEqual(defaultModel);
@@ -786,7 +786,7 @@ test("reasoning then Fast applies locally immediately and serializes the complet
     });
   const reasoning = workspace.chooseReasoning("xhigh");
   expect(workspace.draft.effort).toBe("xhigh");
-  const fast = workspace.chooseFastMode(true);
+  const fast = workspace.chooseSpeed("fast");
   expect(workspace.draft).toMatchObject({ effort: "xhigh", fast: true });
   expect(gateway.settings).toHaveLength(1);
   gateway.updateSettings = undefined;
@@ -808,7 +808,7 @@ test("failed picker settings restore only the latest selection and preserve newe
       reject = fail;
     });
   const reasoning = workspace.chooseReasoning("xhigh");
-  const fast = workspace.chooseFastMode(true);
+  const fast = workspace.chooseSpeed("fast");
   gateway.updateSettings = undefined;
   reject(new Error("Rejected old settings"));
   await reasoning;
@@ -838,7 +838,7 @@ test("picker updates coalesce waiting choices to the latest settings", async () 
       acknowledge = resolve;
     });
   const reasoning = workspace.chooseReasoning("xhigh");
-  const fast = workspace.chooseFastMode(true);
+  const fast = workspace.chooseSpeed("fast");
   const latest = workspace.chooseReasoning("low");
   expect(gateway.settings).toHaveLength(1);
   gateway.updateSettings = undefined;

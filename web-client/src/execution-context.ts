@@ -124,15 +124,18 @@ export function persistentTargetKey(target: ExecutionTarget): string {
 export function sameBinding(first: ExecutionTarget, second: ExecutionTarget): boolean {
   return targetKey(first) === targetKey(second);
 }
-export function targetForProvider(target: ExecutionTarget, provider: "codex" | "claude"): ExecutionTarget {
-  if (provider !== "codex" && provider !== "claude")
+export function targetForProvider(
+  target: ExecutionTarget,
+  provider: "codex" | "claude" | "antigravity",
+): ExecutionTarget {
+  if (provider !== "codex" && provider !== "claude" && provider !== "antigravity")
     throw new ExecutionContextError("invalidContext", "Unknown execution provider");
-  return executionTarget(target.hostId, provider === "claude" ? undefined : target.enrollment);
+  return executionTarget(target.hostId, provider === "codex" ? target.enrollment : undefined);
 }
 export function conversationAddress(target: ExecutionTarget, threadId: string): ConversationAddress {
   const thread = identifier(threadId, "thread ID");
   const context =
-    providerForThread(thread) === "claude"
+    providerForThread(thread) !== "codex"
       ? executionTarget(target.hostId)
       : executionTarget(target.hostId, target.enrollment);
   return Object.freeze({ ...context, threadId: thread });

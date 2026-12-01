@@ -4,7 +4,7 @@ import type { Model } from "./generated/v2/Model";
 import type { ThreadItem } from "./generated/v2/ThreadItem";
 import type { ThreadItemEntry } from "./generated/v2/ThreadItemEntry";
 
-export type Provider = "codex" | "claude";
+export type Provider = "codex" | "claude" | "antigravity";
 export type Address = ConversationAddress;
 export const addressKey = conversationKey;
 export function codexDesktopLink(address: Address): string | undefined {
