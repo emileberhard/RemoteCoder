@@ -24,7 +24,7 @@ import { EmptyConversation } from "./chat/empty-conversation";
 import { HostAvailabilityLines } from "./chat/host-availability-lines";
 import { Inspector } from "./chat/inspector";
 import { MediaProvider, VoiceDialog } from "./chat/media";
-import { ConversationStatusPills } from "./chat/transcript/status-pills";
+import { ConversationStatusPills, type StatusPillsHandle } from "./chat/transcript/status-pills";
 import { Transcript, type TranscriptHandle } from "./chat/transcript/transcript";
 import { type ChatRename, ChatRenameDialog } from "./conversations/chat-rename-dialog";
 import { HistorySidebar } from "./conversations/history-sidebar";
@@ -111,6 +111,7 @@ export function ChatRoot() {
   const host = workspace.selectedHost;
   const composer = useRef<ComposerHandle>(null);
   const transcript = useRef<TranscriptHandle>(null);
+  const statusPills = useRef<StatusPillsHandle>(null);
   const reveal = snapshot.reveal;
   const revealsSelected =
     reveal !== undefined &&
@@ -132,7 +133,11 @@ export function ChatRoot() {
       composer,
       toggleSidebar: () => (compact ? setDrawer((value) => !value) : setSidebarHidden((value) => !value)),
       toggleInspector: () => setInspector((value) => !value),
+      changesOpen: modal?.kind === "changes",
+      statusPills,
       openChanges: () => setModal({ kind: "changes" }),
+      toggleChanges: () =>
+        setModal((current) => (current?.kind === "changes" ? undefined : { kind: "changes" })),
       chooseFolder: () => setModal({ kind: "directory" }),
       openSettings: () => setModal({ kind: "settings", tab: "chat" }),
       togglePalette: () =>
@@ -147,7 +152,7 @@ export function ChatRoot() {
         });
       },
     }),
-    [compact, sidebarOpen, inspector],
+    [compact, sidebarOpen, inspector, modal?.kind],
   );
   const actions = useChatWindowActions(chatWindow);
   const transcriptCovered = modal !== undefined || (compact && drawer);
@@ -235,6 +240,7 @@ export function ChatRoot() {
           )}
           {conversation?.status === "ready" && (
             <ConversationStatusPills
+              ref={statusPills}
               key={addressKey(conversation.address)}
               conversation={conversation}
               visible={!transcriptCovered}

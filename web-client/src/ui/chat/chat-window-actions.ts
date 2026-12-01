@@ -4,8 +4,14 @@ import { addressKey, codexDesktopLink } from "../../protocol/boundary";
 import { neighbor, nextNeedingAttention } from "../../workspace/conversation-sidebar-navigation";
 import type { ChatRename } from "../conversations/chat-rename-dialog";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
-import { type ChatCommand, type ChatWindowActions, chatCommands } from "./chat-commands";
+import {
+  type ChatCommand,
+  type ChatWindowActions,
+  chatCommands,
+  conversationPosition,
+} from "./chat-commands";
 import type { ComposerHandle } from "./composer/composer";
+import type { StatusPillsHandle } from "./transcript/status-pills";
 
 export type ChatWindow = Readonly<{
   sidebarOpen: boolean;
@@ -13,7 +19,10 @@ export type ChatWindow = Readonly<{
   composer: RefObject<ComposerHandle | null>;
   toggleSidebar(): void;
   toggleInspector(): void;
+  changesOpen: boolean;
+  statusPills: RefObject<StatusPillsHandle | null>;
   openChanges(): void;
+  toggleChanges(): void;
   chooseFolder(): void;
   openSettings(): void;
   togglePalette(): void;
@@ -72,18 +81,33 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
           case "previousConversation":
           case "nextConversation":
             return visibleRows().length > 0;
+          case "send": {
+            const { draft } = workspace;
+            return (
+              Boolean(host) &&
+              !workspace.isSubmitting &&
+              !draft.uncertain &&
+              Boolean(draft.text.trim() || draft.attachments.length)
+            );
+          }
+          case "showAgents":
+            return chatWindow.statusPills.current?.hasAgents() === true;
           case "returnToParent":
             return (
               agentNavigation !== undefined &&
               address !== undefined &&
               addressKey(address) === addressKey(agentNavigation.child)
             );
-          default:
-            return true;
+          default: {
+            const position = conversationPosition(command);
+            return position === undefined || visibleRows().length >= position;
+          }
         }
       },
       title(command: ChatCommand) {
         switch (command) {
+          case "changes":
+            return chatWindow.changesOpen ? "Hide Changes" : "Review Changes";
           case "toggleSidebar":
             return chatWindow.sidebarOpen ? "Hide Sidebar" : "Show Sidebar";
           case "toggleInspector":
@@ -114,7 +138,7 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
           case "fork":
             return run(() => workspace.fork());
           case "changes":
-            return chatWindow.openChanges();
+            return chatWindow.toggleChanges();
           case "chooseFolder":
             return chatWindow.chooseFolder();
           case "commandPalette":
@@ -172,6 +196,14 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
             return run(() => workspace.returnToAgentParent());
           case "settings":
             return chatWindow.openSettings();
+          case "send":
+            return run(() => workspace.send());
+          case "showAgents":
+            return chatWindow.statusPills.current?.toggleAgents();
+          default: {
+            const position = conversationPosition(command);
+            return position && go(visibleRows()[position - 1]?.address);
+          }
         }
       },
     };

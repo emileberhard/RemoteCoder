@@ -1,4 +1,5 @@
 import {
+  ArrowUp,
   BellDot,
   ChevronDown,
   ChevronLeft,
@@ -13,6 +14,7 @@ import {
   type LucideIcon,
   Mail,
   MailOpen,
+  MessageSquare,
   PanelLeft,
   PanelRight,
   Paperclip,
@@ -25,6 +27,7 @@ import {
   SquarePen,
   TextCursorInput,
   UnfoldVertical,
+  Users,
   WandSparkles,
   Zap,
 } from "lucide-react";
@@ -59,7 +62,11 @@ export type ChatCommand =
   | "nextConversation"
   | "nextNeedingAttention"
   | "returnToParent"
-  | "settings";
+  | "settings"
+  | "send"
+  | "showAgents"
+  | ConversationPositionCommand;
+export type ConversationPositionCommand = `conversation${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`;
 
 type Shortcut = { key: string; control?: true; option?: true; shift?: true; label: string };
 type Definition = { title: string; Icon: LucideIcon; shortcut?: Shortcut; inPalette: boolean };
@@ -74,12 +81,17 @@ export const chatCommands: Record<ChatCommand, Definition> = {
   },
   fork: { title: "Fork Conversation", Icon: GitBranch, inPalette: true },
   changes: {
-    title: "Changes",
+    title: "Review Changes",
     Icon: GitCompareArrows,
     shortcut: { key: "d", shift: true, label: "⇧⌘D" },
     inPalette: true,
   },
-  chooseFolder: { title: "Choose Folder…", Icon: Folder, inPalette: true },
+  chooseFolder: {
+    title: "Choose Folder…",
+    Icon: Folder,
+    shortcut: { key: "o", label: "⌘O" },
+    inPalette: true,
+  },
   searchConversations: {
     title: "Search Conversations…",
     Icon: Search,
@@ -95,11 +107,17 @@ export const chatCommands: Record<ChatCommand, Definition> = {
   toggleSidebar: {
     title: "Show Sidebar",
     Icon: PanelLeft,
-    shortcut: { key: "s", control: true, label: "⌃⌘S" },
+    shortcut: { key: "b", label: "⌘B" },
     inPalette: true,
   },
-  toggleInspector: { title: "Show Inspector", Icon: PanelRight, inPalette: true },
+  toggleInspector: {
+    title: "Show Inspector",
+    Icon: PanelRight,
+    shortcut: { key: "b", option: true, label: "⌥⌘B" },
+    inPalette: true,
+  },
   refresh: { title: "Refresh", Icon: RotateCw, inPalette: true },
+  send: { title: "Send", Icon: ArrowUp, shortcut: { key: "Enter", label: "⌘↩" }, inPalette: true },
   stop: { title: "Stop", Icon: Square, shortcut: { key: ".", label: "⌘." }, inPalette: true },
   focusComposer: { title: "Focus Composer", Icon: TextCursorInput, inPalette: true },
   attachFile: { title: "Attach File…", Icon: Paperclip, inPalette: true },
@@ -108,6 +126,7 @@ export const chatCommands: Record<ChatCommand, Definition> = {
   rename: { title: "Rename…", Icon: Pencil, inPalette: true },
   regenerateName: { title: "Regenerate Name", Icon: WandSparkles, inPalette: true },
   copyReference: { title: "Copy Thread ID", Icon: Copy, inPalette: true },
+  showAgents: { title: "Show Subagents", Icon: Users, inPalette: true },
   settle: {
     title: "Settle Conversation",
     Icon: CircleCheck,
@@ -144,7 +163,26 @@ export const chatCommands: Record<ChatCommand, Definition> = {
     inPalette: true,
   },
   settings: { title: "Settings…", Icon: Settings, shortcut: { key: ",", label: "⌘," }, inPalette: true },
+  ...conversationPositions(),
 };
+
+function conversationPositions() {
+  return Object.fromEntries(
+    [1, 2, 3, 4, 5, 6, 7, 8, 9].map((position) => [
+      `conversation${position}`,
+      {
+        title: `Conversation ${position}`,
+        Icon: MessageSquare,
+        shortcut: { key: String(position), control: true, label: `⌃⌘${position}` },
+        inPalette: false,
+      },
+    ]),
+  ) as Record<ConversationPositionCommand, Definition>;
+}
+export function conversationPosition(command: ChatCommand) {
+  const match = /^conversation([1-9])$/.exec(command);
+  return match ? Number(match[1]) : undefined;
+}
 
 export type ChatWindowActions = {
   isEnabled(command: ChatCommand): boolean;
@@ -175,9 +213,16 @@ export function useCommandShortcuts(actions: ChatWindowActions) {
     const listener = (event: KeyboardEvent) => {
       for (const [command, definition] of Object.entries(chatCommands) as [ChatCommand, Definition][]) {
         if (!definition.shortcut || !matches(event, definition.shortcut)) continue;
+        if (event.defaultPrevented) return;
         event.preventDefault();
         if (event.repeat && !repeatable.has(command)) return;
-        if (command !== "commandPalette" && document.querySelector("dialog:modal")) return;
+        const modal = document.querySelector("dialog:modal");
+        if (
+          modal &&
+          command !== "commandPalette" &&
+          !(command === "changes" && modal.querySelector(".changes-review"))
+        )
+          return;
         if (actions.isEnabled(command)) actions.run(command);
         return;
       }

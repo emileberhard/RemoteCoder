@@ -1,8 +1,10 @@
 import { Clock, FileText } from "lucide-react";
 import {
+  type Ref,
   type RefObject,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -34,13 +36,16 @@ import { useRun, useWorkspace } from "../../workspace-context";
 import { buildVisualCatalog, type VisualCatalog, VisualList, VisualsPill } from "../visual/visual-list";
 
 type StatusPanel = "agents" | "visuals";
+export type StatusPillsHandle = Readonly<{ hasAgents(): boolean; toggleAgents(): void }>;
 
 export function ConversationStatusPills({
+  ref,
   conversation,
   visible,
   onReviewChanges,
   onScrollToVisual,
 }: {
+  ref?: Ref<StatusPillsHandle>;
   conversation: Conversation;
   visible: boolean;
   onReviewChanges(): void;
@@ -219,6 +224,18 @@ export function ConversationStatusPills({
   const showChanges = Boolean(changesContent && isChangesPillVisible(changesContent));
   const showAgents = Boolean(roster && roster.count > 0);
   const showVisuals = visuals.visuals.length > 0;
+  useImperativeHandle(
+    ref,
+    () => ({
+      hasAgents: () => showAgents,
+      toggleAgents: () => {
+        if (!showAgents) return;
+        setOpenPanel((current) => (current === "agents" ? null : "agents"));
+        agentsRead.refresh();
+      },
+    }),
+    [showAgents, agentsRead.refresh],
+  );
   if (!showChanges && !showAgents && !showVisuals) return null;
 
   return (
