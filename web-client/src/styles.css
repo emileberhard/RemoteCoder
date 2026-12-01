@@ -2636,6 +2636,18 @@ li.selected .directory-name > svg:first-child,
 .html-visual-unavailable {
   color: var(--muted);
 }
+.revision-change {
+  display: grid;
+  gap: 2px;
+  margin: 8px 0;
+}
+.revision-change pre {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.revision-change .revision-before {
+  color: var(--muted);
+}
 .cluster-row {
   display: flex;
   align-items: center;

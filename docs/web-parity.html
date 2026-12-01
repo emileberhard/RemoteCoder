@@ -380,9 +380,9 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 <p class="impact">Cluster topology, reachability, load and join/remove can't be managed from the browser.</p>
 <dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/UI/Settings/ClusterSettingsView.swift#L3-L141">RemoteCoder/UI/Settings/ClusterSettingsView.swift:3-141</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/settings/hosts-settings.tsx#L9-L68">web-client/src/ui/settings/hosts-settings.tsx:9-68</a></dd><dt>Gateway</dt><dd>On the wire: <code>cluster/list|issue|accept|remove|hello</code>.</dd><dt>Done when</dt><dd>A Cluster section lists anchor and members with reachability, version and load, plus Join, Remove (confirmed) and Retry.</dd></dl>
 
-</article><article id="WP-056" data-status="in-progress" data-area="settings" data-size="medium" data-gateway="ready">
-<header><span class="id"><a href="#WP-056">WP-056</a></span><h3>Automations: revision history diff and restore preview</h3><span class="badge in-progress">in-progress</span></header>
-<p class="meta"><span>claimed: lane C, tracker #1393</span><span>settings</span><span>medium</span><span class="gw ready">Gateway ready</span></p>
+</article><article id="WP-056" data-status="shipped" data-area="settings" data-size="medium" data-gateway="ready">
+<header><span class="id"><a href="#WP-056">WP-056</a></span><h3>Automations: revision history diff and restore preview</h3><span class="badge shipped">shipped</span></header>
+<p class="meta"><span>settings</span><span>medium</span><span class="gw ready">Gateway ready</span></p>
 <p class="impact">History and restore preview show raw JSON with no diff or attribution.</p>
 <dl><dt>Native</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/RemoteCoder/UI/Automations/AutomationHistoryView.swift#L68-L183">RemoteCoder/UI/Automations/AutomationHistoryView.swift:68-183</a></dd><dt>Web</dt><dd><a href="https://github.com/emileberhard/RemoteCoder/blob/main/web-client/src/ui/automations/automations-panel.tsx#L264-L473">web-client/src/ui/automations/automations-panel.tsx:264-473</a></dd><dt>Gateway</dt><dd>On the wire: <code>automations/history|restore</code>.</dd><dt>Done when</dt><dd>History shows field and prompt line diffs with actor and reason; restore opens an editable preview.</dd></dl>
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mergeRuns, newAutomation } from "../src/ui/automations/automations-panel";
+import { compareAutomations, mergeRuns, newAutomation } from "../src/ui/automations/automations-panel";
 import {
   automationExecutionHost,
   automationHostInfo,
@@ -77,4 +77,23 @@ test("earlier run pages append without duplicating runs that shifted between rea
     "b",
     "a",
   ]);
+});
+
+test("revision comparison lists changed fields and compares the prompt by line", () => {
+  const before = {
+    id: "daily",
+    timeout: 60,
+    when: { every: "1h" },
+    run: { agent: { prompt: "one\ntwo", model: "a" } },
+  };
+  const after = {
+    id: "daily",
+    timeout: 60,
+    when: { every: "2h" },
+    run: { agent: { prompt: "one\nthree", model: "a" } },
+  };
+  const comparison = compareAutomations(before, after);
+  expect(comparison.fields).toEqual([{ path: "when.every", before: '"1h"', after: '"2h"' }]);
+  expect(comparison.promptChanges).toEqual([{ path: "Line 2", before: "two", after: "three" }]);
+  expect(compareAutomations(before, before).promptChanged).toBe(false);
 });

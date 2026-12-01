@@ -544,7 +544,7 @@ function AutomationDetail({
             <AutomationHistory
               transport={transport}
               id={id}
-              currentRevision={detail.value.revision}
+              current={{ definition: detail.value.definition, revision: detail.value.revision }}
               writable={Boolean(writable)}
               saved={refreshed}
             />
@@ -569,12 +569,14 @@ function AutomationEditor({
   transport,
   initial,
   scope,
+  restoreRevision,
   close,
   saved,
 }: {
   transport: PanelProps["transport"];
   initial: Draft;
   scope: string;
+  restoreRevision?: number;
   close(): void;
   saved(): void;
 }) {
@@ -610,12 +612,13 @@ function AutomationEditor({
     try {
       if (advanced !== undefined) throw new Error("Apply or cancel the definition editor before saving");
       const id = identifier(definition.id);
-      await mutation.run("automations/set", {
+      await mutation.run(restoreRevision === undefined ? "automations/set" : "automations/restore", {
         id,
         data: definition,
         replaceDefinition: true,
         requestId: crypto.randomUUID(),
         expectedRevision: draft.revision,
+        ...(restoreRevision === undefined ? {} : { targetRevision: restoreRevision }),
       });
       drafts.delete(key);
       saved();
@@ -843,55 +846,70 @@ function AutomationEditor({
 function AutomationHistory({
   transport,
   id,
-  currentRevision,
+  current,
   writable,
   saved,
 }: {
   transport: PanelProps["transport"];
   id: string;
-  currentRevision: number;
+  current: Draft;
   writable: boolean;
   saved(): void;
 }) {
   const [offset, setOffset] = useState(0);
-  const [selected, setSelected] = useState<number>();
+  const [selected, setSelected] = useState<Revision>();
   const history = useRead(`${transport.hostId}:${id}:history:${offset}`, async (signal) => {
     const page = automationValue(
       await transport.request("automations/history", { id, limit: 50, offset }, { signal }),
     );
-    return array(page.items, 50).map((value) => {
-      const item = object(value);
-      return {
-        revision: revision(item.revision),
-        archived: boolean(item.archived),
-        change: string(item.change_kind),
-        recordedAt: item.recorded_at,
-      };
-    });
+    return {
+      baseline: optionalNumber(page.baseline_revision),
+      items: array(page.items, 50).map((value): Revision => {
+        const item = object(value);
+        return {
+          revision: revision(item.revision),
+          archived: boolean(item.archived),
+          change: string(item.change_kind),
+          recordedAt: item.recorded_at,
+          actor: item.actor,
+          reason: optionalText(item.reason),
+          schema: optionalNumber(item.schema_version),
+          restoredFrom: optionalNumber(item.restored_from_revision),
+        };
+      }),
+    };
   });
   return (
     <section className="panel-card">
       <h3>Revision history</h3>
       <ReadStatus {...history} />
+      {history.value?.baseline !== undefined && (
+        <p className="panel-muted">
+          Saved definition history begins at revision {history.value.baseline}. Older runs can still carry
+          their own snapshots.
+        </p>
+      )}
       <div className="panel-list">
-        {history.value?.map((item) => (
+        {history.value?.items.map((item) => (
           <button
             type="button"
             key={item.revision}
-            className="panel-row"
-            onClick={() => setSelected(item.revision)}
+            className={`panel-row ${selected?.revision === item.revision ? "selected" : ""}`}
+            onClick={() => setSelected(item)}
           >
             <strong>
-              Revision {item.revision} · {item.change}
+              Revision {item.revision} · {capitalized(item.change)}
               {item.archived ? " · Archived" : ""}
             </strong>
             <span>
+              {actorTitle(item.actor)} ·{" "}
               {typeof item.recordedAt === "number"
                 ? date(item.recordedAt)
                 : typeof item.recordedAt === "string"
                   ? item.recordedAt
                   : "Time unknown"}
             </span>
+            {item.reason && <span>{item.reason}</span>}
           </button>
         ))}
       </div>
@@ -906,18 +924,18 @@ function AutomationHistory({
         <button
           type="button"
           onClick={() => setOffset(offset + 50)}
-          disabled={history.loading || history.value?.length !== 50 || offset >= 450}
+          disabled={history.loading || history.value?.items.length !== 50 || offset >= 450}
         >
           Next
         </button>
       </div>
       {selected !== undefined && (
-        <RestorePreview
-          key={selected}
+        <RevisionDetail
+          key={selected.revision}
           transport={transport}
           id={id}
-          targetRevision={selected}
-          currentRevision={currentRevision}
+          metadata={selected}
+          current={current}
           writable={writable}
           saved={saved}
         />
@@ -925,59 +943,158 @@ function AutomationHistory({
     </section>
   );
 }
-function RestorePreview({
+type Revision = {
+  revision: number;
+  archived: boolean;
+  change: string;
+  recordedAt: unknown;
+  actor: unknown;
+  reason?: string;
+  schema?: number;
+  restoredFrom?: number;
+};
+const actorTitle = (actor: unknown) =>
+  typeof actor === "string"
+    ? actor
+    : typeof record(actor).surface === "string"
+      ? String(record(actor).surface)
+      : "Unknown";
+type FieldChange = { path: string; before: string; after: string };
+const pretty = (value: unknown) => (value === undefined ? "Absent" : JSON.stringify(value, null, 2));
+function fieldChanges(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  prefix: string,
+): FieldChange[] {
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].sort().flatMap((key) => {
+    const path = prefix ? `${prefix}.${key}` : key;
+    const left = before[key];
+    const right = after[key];
+    const nested = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value);
+    if (nested(left) && nested(right)) return fieldChanges(record(left), record(right), path);
+    return JSON.stringify(left) === JSON.stringify(right)
+      ? []
+      : [{ path, before: pretty(left), after: pretty(right) }];
+  });
+}
+const withoutPrompt = (definition: Record<string, unknown>) =>
+  setDefinitionField(definition, ["run", "agent", "prompt"], undefined);
+export function compareAutomations(before: Record<string, unknown>, after: Record<string, unknown>) {
+  const prompt = (definition: Record<string, unknown>) => {
+    const value = record(record(definition.run).agent).prompt;
+    return typeof value === "string" ? value : "";
+  };
+  const oldLines = prompt(before).split("\n");
+  const newLines = prompt(after).split("\n");
+  const promptChanges: FieldChange[] = [];
+  for (let index = 0; index < Math.min(Math.max(oldLines.length, newLines.length), 2000); index++) {
+    const left = oldLines[index] ?? "";
+    const right = newLines[index] ?? "";
+    if (left !== right) promptChanges.push({ path: `Line ${index + 1}`, before: left, after: right });
+  }
+  return {
+    fields: fieldChanges(
+      Object.keys(record(record(before.run).agent)).length ? withoutPrompt(before) : before,
+      Object.keys(record(record(after.run).agent)).length ? withoutPrompt(after) : after,
+      "",
+    ),
+    promptChanged: prompt(before) !== prompt(after),
+    promptChanges,
+  };
+}
+function RevisionDetail({
   transport,
   id,
-  targetRevision,
-  currentRevision,
+  metadata,
+  current,
   writable,
   saved,
 }: {
   transport: PanelProps["transport"];
   id: string;
-  targetRevision: number;
-  currentRevision: number;
+  metadata: Revision;
+  current: Draft;
   writable: boolean;
   saved(): void;
 }) {
-  const snapshot = useRead(`${transport.hostId}:${id}:revision:${targetRevision}`, async (signal) =>
-    parseAutomationDetail(await transport.request("automations/show", { id, targetRevision }, { signal })),
+  const snapshot = useRead(`${transport.hostId}:${id}:revision:${metadata.revision}`, async (signal) =>
+    parseAutomationDetail(
+      await transport.request("automations/show", { id, targetRevision: metadata.revision }, { signal }),
+    ),
   );
-  const mutation = useMutation(transport, `automation:${id}`);
-  const [error, setError] = useState<string>();
+  const [restoring, setRestoring] = useState(false);
+  const comparison = snapshot.value && compareAutomations(snapshot.value.definition, current.definition);
   return (
-    <div>
-      <h3>Restore preview · Revision {targetRevision}</h3>
+    <div className="panel-card">
+      <h3>Revision {metadata.revision}</h3>
+      <p className="panel-muted">
+        {capitalized(metadata.change)} · Source: {actorTitle(metadata.actor)}
+        {metadata.schema !== undefined && ` · Schema ${metadata.schema}`}
+      </p>
+      {metadata.reason && <p>{metadata.reason}</p>}
+      {metadata.restoredFrom !== undefined && (
+        <p className="panel-muted">Restored from revision {metadata.restoredFrom}</p>
+      )}
+      <details>
+        <summary>Attribution</summary>
+        <pre>{pretty(metadata.actor ?? null)}</pre>
+      </details>
       <ReadStatus {...snapshot} />
-      {snapshot.value && (
+      {comparison && snapshot.value && (
         <>
-          <pre>{JSON.stringify({ ...snapshot.value.definition, enabled: false }, null, 2)}</pre>
+          <h4>Changes from this revision to current</h4>
+          {comparison.fields.map((change) => (
+            <div key={change.path} className="revision-change">
+              <strong>{change.path}</strong>
+              <pre className="revision-before">Before: {change.before}</pre>
+              <pre>After: {change.after}</pre>
+            </div>
+          ))}
+          {comparison.promptChanged && (
+            <details>
+              <summary>Prompt changes (by line)</summary>
+              {comparison.promptChanges.map((change) => (
+                <div key={change.path} className="revision-change">
+                  <strong>{change.path}</strong>
+                  <pre className="revision-before">− {change.before}</pre>
+                  <pre>+ {change.after}</pre>
+                </div>
+              ))}
+              <p className="panel-muted">
+                Line comparison shows the first 2,000 lines. Complete prompt text is in the saved definition.
+              </p>
+            </details>
+          )}
+          {comparison.fields.length === 0 && !comparison.promptChanged && (
+            <p className="panel-muted">No definition changes</p>
+          )}
+          <details>
+            <summary>Complete saved definition</summary>
+            <pre>{JSON.stringify(snapshot.value.definition, null, 2)}</pre>
+          </details>
+          {restoring ? (
+            <AutomationEditor
+              transport={transport}
+              initial={{
+                definition: { ...snapshot.value.definition, enabled: false },
+                revision: current.revision,
+              }}
+              scope={`${id}:restore:${metadata.revision}`}
+              restoreRevision={metadata.revision}
+              close={() => setRestoring(false)}
+              saved={saved}
+            />
+          ) : (
+            <button type="button" disabled={!writable} onClick={() => setRestoring(true)}>
+              Preview restore
+            </button>
+          )}
           <p className="panel-muted">
-            Restoring creates a new paused revision. Files and conversation context keep their current state.
+            Restoring creates a new revision. The preview starts paused. It restores configuration and prompt
+            text; job code, files and conversation context keep their current state.
           </p>
-          <button
-            type="button"
-            disabled={!writable || snapshot.loading || Boolean(snapshot.error) || Boolean(mutation.pending)}
-            onClick={() => {
-              if (!snapshot.value) return;
-              void mutation
-                .run("automations/restore", {
-                  id,
-                  data: { ...snapshot.value.definition, enabled: false },
-                  replaceDefinition: true,
-                  requestId: crypto.randomUUID(),
-                  expectedRevision: currentRevision,
-                  targetRevision,
-                })
-                .then(saved)
-                .catch((error) => setError(failure(error)));
-            }}
-          >
-            Restore paused
-          </button>
         </>
       )}
-      {error && <p className="panel-error">{error}</p>}
     </div>
   );
 }
