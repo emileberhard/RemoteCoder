@@ -28,6 +28,7 @@ import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 import type { ChatRename } from "./chat-rename-dialog";
 import { ActivityIndicator, ConversationRow } from "./conversation-row";
 import { ConversationRowMenu } from "./conversation-row-menu";
+import { ConversationSearchList } from "./conversation-search-list";
 import { NewChatButton } from "./new-chat-button";
 import { ViewOptionsButton } from "./view-options";
 
@@ -116,6 +117,7 @@ export function HistorySidebar({
   const unreadUnknown = sidebar.hostStates.some((host) => host.marksStatus === "failed");
   const errors = sidebar.hostStates.filter((host) => host.errors.length);
   const showsHost = snapshot.hosts.length > 1;
+  const searching = snapshot.search.active && !selection;
   return (
     <aside className="sidebar" aria-label="Conversations" inert={hidden}>
       <div className="sidebar-toolbar">
@@ -137,107 +139,124 @@ export function HistorySidebar({
       <label className="search">
         <Search size={15} />
         <input
+          id="conversation-search"
           type="search"
-          aria-label="Filter conversations"
-          placeholder="Filter"
+          aria-label="Search conversations"
+          placeholder="Search"
           value={arrangement.query}
           onChange={(event) => workspace.setDrawerQuery(event.target.value)}
         />
       </label>
       <nav className="history-list" aria-label="Conversation list">
         <HostAvailabilityLines hosts={snapshot.hosts} />
-        {!selection && drafts.length > 0 && (
+        {searching ? (
+          <ConversationSearchList
+            search={snapshot.search}
+            open={(row) => {
+              onNavigate();
+              run(() => workspace.openSearchResult(row));
+            }}
+            ask={() => {
+              onNavigate();
+              run(() => workspace.askAgentToSearch(arrangement.query));
+            }}
+          />
+        ) : (
           <>
-            <h3 className="section-header">Drafts</h3>
-            {drafts.map((draft) => (
-              <DraftRow
-                key={draft.key}
-                draft={draft}
-                selected={workspace.draftKey === draft.key}
-                menuTrigger={draftMenu.triggerProps(draft)}
-                onActivate={() => {
-                  if (draftMenu.consumeHold()) return;
-                  onNavigate();
-                  run(() => workspace.selectDraft(draft.key));
-                }}
-              />
+            {!selection && drafts.length > 0 && (
+              <>
+                <h3 className="section-header">Drafts</h3>
+                {drafts.map((draft) => (
+                  <DraftRow
+                    key={draft.key}
+                    draft={draft}
+                    selected={workspace.draftKey === draft.key}
+                    menuTrigger={draftMenu.triggerProps(draft)}
+                    onActivate={() => {
+                      if (draftMenu.consumeHold()) return;
+                      onNavigate();
+                      run(() => workspace.selectDraft(draft.key));
+                    }}
+                  />
+                ))}
+                {drafts.length < sidebar.drafts.length && (
+                  <button type="button" className="show-more" onClick={() => setDraftsRevealed(true)}>
+                    Show {sidebar.drafts.length - drafts.length} more
+                  </button>
+                )}
+              </>
+            )}
+            {sidebar.sections.flatMap((section, index) => [
+              <SectionHeader
+                key={`header:${section.id}`}
+                section={section}
+                labelled={index > 0 || (!selection && drafts.length > 0)}
+              />,
+              ...section.rows.map((row) => (
+                <ConversationRow
+                  key={row.id}
+                  row={row}
+                  chosen={selection ? selection.has(row.id) : undefined}
+                  onActivate={() => activate(row)}
+                  menuTrigger={selection ? {} : rowMenu.triggerProps(row)}
+                />
+              )),
+              section.hiddenCount > 0 && <ShowMoreInSection key={`more:${section.id}`} section={section} />,
+            ])}
+            {!sidebar.sections.length && (
+              <div className="empty-card">
+                {loading ? (
+                  "Loading history…"
+                ) : unloaded ? (
+                  "More history not loaded"
+                ) : historyFailed ? (
+                  "History unavailable"
+                ) : query ? (
+                  "No matching conversations"
+                ) : arrangement.unreadOnly ? (
+                  <>
+                    {unreadUnknown ? <AlertCircle size={22} /> : <CircleCheck size={22} />}
+                    <strong>{unreadUnknown ? "Unread status unavailable" : "All caught up"}</strong>
+                  </>
+                ) : (
+                  <>
+                    <MessageSquareText size={22} />
+                    <strong>No conversations yet</strong>
+                  </>
+                )}
+                {arrangement.unreadOnly && !loading && (
+                  <button
+                    type="button"
+                    className="show-more"
+                    onClick={() => workspace.setDrawerUnreadOnly(false)}
+                  >
+                    Show All Chats
+                  </button>
+                )}
+              </div>
+            )}
+            {errors.map((host) => (
+              <div className="inline-error" key={targetKey(host.target)}>
+                <AlertCircle size={16} />
+                <span>
+                  {showsHost && <strong>{host.hostName}: </strong>}
+                  {host.errors.join(" ")}
+                </span>
+              </div>
             ))}
-            {drafts.length < sidebar.drafts.length && (
-              <button type="button" className="show-more" onClick={() => setDraftsRevealed(true)}>
-                Show {sidebar.drafts.length - drafts.length} more
+            {unloaded && (
+              <button
+                type="button"
+                className="show-more load-history"
+                onClick={() => {
+                  for (const host of sidebar.hostStates)
+                    if (host.canLoadMore) run(() => workspace.refreshHost(host.target, true));
+                }}
+              >
+                Load older conversations
               </button>
             )}
           </>
-        )}
-        {sidebar.sections.flatMap((section, index) => [
-          <SectionHeader
-            key={`header:${section.id}`}
-            section={section}
-            labelled={index > 0 || (!selection && drafts.length > 0)}
-          />,
-          ...section.rows.map((row) => (
-            <ConversationRow
-              key={row.id}
-              row={row}
-              chosen={selection ? selection.has(row.id) : undefined}
-              onActivate={() => activate(row)}
-              menuTrigger={selection ? {} : rowMenu.triggerProps(row)}
-            />
-          )),
-          section.hiddenCount > 0 && <ShowMoreInSection key={`more:${section.id}`} section={section} />,
-        ])}
-        {!sidebar.sections.length && (
-          <div className="empty-card">
-            {loading ? (
-              "Loading history…"
-            ) : unloaded ? (
-              "More history not loaded"
-            ) : historyFailed ? (
-              "History unavailable"
-            ) : query ? (
-              "No matching conversations"
-            ) : arrangement.unreadOnly ? (
-              <>
-                {unreadUnknown ? <AlertCircle size={22} /> : <CircleCheck size={22} />}
-                <strong>{unreadUnknown ? "Unread status unavailable" : "All caught up"}</strong>
-              </>
-            ) : (
-              <>
-                <MessageSquareText size={22} />
-                <strong>No conversations yet</strong>
-              </>
-            )}
-            {arrangement.unreadOnly && !loading && (
-              <button
-                type="button"
-                className="show-more"
-                onClick={() => workspace.setDrawerUnreadOnly(false)}
-              >
-                Show All Chats
-              </button>
-            )}
-          </div>
-        )}
-        {errors.map((host) => (
-          <div className="inline-error" key={targetKey(host.target)}>
-            <AlertCircle size={16} />
-            <span>
-              {showsHost && <strong>{host.hostName}: </strong>}
-              {host.errors.join(" ")}
-            </span>
-          </div>
-        ))}
-        {unloaded && (
-          <button
-            type="button"
-            className="show-more load-history"
-            onClick={() => {
-              for (const host of sidebar.hostStates)
-                if (host.canLoadMore) run(() => workspace.refreshHost(host.target, true));
-            }}
-          >
-            Load older conversations
-          </button>
         )}
       </nav>
       {selection ? (

@@ -17,6 +17,7 @@ export type ChatWindow = Readonly<{
   chooseFolder(): void;
   openSettings(): void;
   togglePalette(): void;
+  focusSearch(): void;
   renameChat(rename: ChatRename): void;
 }>;
 
@@ -118,6 +119,8 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
             return chatWindow.chooseFolder();
           case "commandPalette":
             return chatWindow.togglePalette();
+          case "searchConversations":
+            return chatWindow.focusSearch();
           case "toggleSidebar":
             return chatWindow.toggleSidebar();
           case "toggleInspector":

@@ -47,6 +47,14 @@ import {
 import { conversationHeader, isDelegatedAgent } from "./conversation-header";
 import type { ChangesView } from "./conversation-marks";
 import { isPinned } from "./conversation-marks";
+import {
+  agentPrompt,
+  ConversationSearch,
+  type ConversationSearchRow,
+  type ConversationSearchSnapshot,
+  locateSearchItem,
+  type SearchSectionKind,
+} from "./conversation-search";
 import type { Conversation, Renderer, RequestCard } from "./conversation-session";
 import { ConversationSessions } from "./conversation-sessions";
 import { ConversationSettingsSelection } from "./conversation-settings-selection";
@@ -79,13 +87,24 @@ export type Snapshot = {
   directoryPicker?: DirectoryPickerModel;
   favoriteFolders: readonly FavoriteFolder[];
   alert?: ForegroundAlert;
+  search: ConversationSearchSnapshot;
+  reveal?: TranscriptReveal;
 };
+export type TranscriptReveal = Readonly<{ address: Address; rowId: string; id: number }>;
+const searchRevealPageLimit = 20;
 
 export class Workspace {
   readonly filePreviews = new HostFilePreviews();
   private state: Pick<
     Snapshot,
-    "selectedHostId" | "selectedTarget" | "selected" | "agentNavigation" | "newDraftId" | "error" | "revision"
+    | "selectedHostId"
+    | "selectedTarget"
+    | "selected"
+    | "agentNavigation"
+    | "newDraftId"
+    | "error"
+    | "revision"
+    | "reveal"
   > = { newDraftId: crypto.randomUUID(), revision: 0 };
   private snapshot: Snapshot;
   private readonly listeners = new Set<() => void>();
@@ -102,6 +121,10 @@ export class Workspace {
   private readonly dispatcher: TurnDispatcher;
   private readonly sidebar: ConversationSidebarModel;
   private readonly alerts = new ForegroundAlerts(() => this.publish());
+  private readonly search = new ConversationSearch(
+    () => this.hosts.snapshot.map((state) => ({ state, marks: this.sidebar.marks(state.target).marks })),
+    () => this.publish(),
+  );
   private readonly drawerPreferences: ConversationDrawerPreferences;
   private readonly accountUsageStore: AccountUsageStore;
   private readonly lifecycle = new AbortController();
@@ -262,6 +285,7 @@ export class Workspace {
       directoryPicker: this.picker,
       favoriteFolders: this.favoriteFolders,
       alert: this.alerts.current,
+      search: this.search.snapshot,
     };
   }
   subscribe = (listener: () => void) => {
@@ -826,6 +850,59 @@ export class Workspace {
   }
   setDrawerQuery(query: string) {
     this.drawerPreferences.setQuery(query);
+    this.search.setQuery(query);
+  }
+  revealSearchSection(kind: SearchSectionKind) {
+    this.search.reveal(kind);
+  }
+  async openSearchResult(row: ConversationSearchRow) {
+    await this.selectConversation(row.openingAddress);
+    const fence = this.selection;
+    const address = this.state.selected;
+    if (!row.itemKey || !address || addressKey(address) !== addressKey(row.openingAddress)) return;
+    const host = this.hosts.allContexts.get(targetKey(address));
+    if (!host) return;
+    let location: Awaited<ReturnType<typeof locateSearchItem>>;
+    try {
+      location = await locateSearchItem(host, row.itemKey);
+    } catch {
+      return;
+    }
+    if (fence !== this.selection || location.threadId !== address.threadId) return;
+    const target = () => {
+      const rows = this.sessions.get(address)?.snapshot.rows ?? [];
+      return (
+        (location.itemId && rows.find((entry) => entry.entry.item.id === location.itemId)) ||
+        (location.turnId && rows.find((entry) => entry.entry.turnId === location.turnId)) ||
+        undefined
+      );
+    };
+    for (let page = 0; !target() && page < searchRevealPageLimit; page++) {
+      const conversation = this.sessions.get(address)?.snapshot;
+      if (fence !== this.selection || !conversation?.older) break;
+      try {
+        await this.sessions.get(address)?.older();
+      } catch {
+        return;
+      }
+    }
+    const found = target();
+    if (!found || fence !== this.selection) return;
+    this.state.reveal = {
+      address,
+      rowId: found.entry.item.id,
+      id: (this.state.reveal?.id ?? 0) + 1,
+    };
+    this.publish();
+  }
+  clearReveal(id: number) {
+    if (this.state.reveal?.id !== id) return;
+    this.state.reveal = undefined;
+    this.publish();
+  }
+  async askAgentToSearch(query: string) {
+    this.newConversation();
+    await this.send("send", agentPrompt(query.trim()));
   }
   setPinnedFolded(folded: boolean) {
     this.drawerPreferences.setPinnedFolded(folded);
@@ -1225,6 +1302,7 @@ export class Workspace {
     this.lifecycle.abort();
     this.preferences.dispose();
     this.sidebar.dispose();
+    this.search.dispose();
     this.closeDirectoryPicker();
     for (const entry of this.directoryOwners.values()) entry.directories.dispose();
     this.directoryOwners.clear();

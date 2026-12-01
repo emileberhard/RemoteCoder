@@ -19,6 +19,7 @@ import {
   Pencil,
   Pin,
   RotateCw,
+  Search,
   Settings,
   Square,
   SquarePen,
@@ -36,6 +37,7 @@ export type ChatCommand =
   | "changes"
   | "chooseFolder"
   | "commandPalette"
+  | "searchConversations"
   | "toggleSidebar"
   | "toggleInspector"
   | "refresh"
@@ -78,6 +80,12 @@ export const chatCommands: Record<ChatCommand, Definition> = {
     inPalette: true,
   },
   chooseFolder: { title: "Choose Folder…", Icon: Folder, inPalette: true },
+  searchConversations: {
+    title: "Search Conversations…",
+    Icon: Search,
+    shortcut: { key: "f", shift: true, label: "⇧⌘F" },
+    inPalette: true,
+  },
   commandPalette: {
     title: "Command Palette…",
     Icon: Command,

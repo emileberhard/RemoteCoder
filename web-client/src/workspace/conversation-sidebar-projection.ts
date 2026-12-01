@@ -189,7 +189,7 @@ function rowMarkState(
       !marks || marks.schemaVersion < 6 ? "unavailable" : isMuted(marks, threadId) ? "muted" : "enabled",
   };
 }
-function conversationTitle(thread: ConversationHeader, pinName: string | undefined) {
+export function conversationTitle(thread: ConversationHeader, pinName: string | undefined) {
   return pinName ?? (thread.name?.trim() ? thread.name : thread.preview.trim() || "(untitled)");
 }
 export function conversationRowMarkState(

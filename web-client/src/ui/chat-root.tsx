@@ -111,6 +111,19 @@ export function ChatRoot() {
   const host = workspace.selectedHost;
   const composer = useRef<ComposerHandle>(null);
   const transcript = useRef<TranscriptHandle>(null);
+  const reveal = snapshot.reveal;
+  const revealsSelected =
+    reveal !== undefined &&
+    snapshot.selected !== undefined &&
+    addressKey(reveal.address) === addressKey(snapshot.selected);
+  useEffect(() => {
+    if (!reveal) return;
+    if (!revealsSelected) return workspace.clearReveal(reveal.id);
+    const frame = requestAnimationFrame(() => {
+      if (transcript.current?.revealItem(reveal.rowId) !== false) workspace.clearReveal(reveal.id);
+    });
+    return () => cancelAnimationFrame(frame);
+  });
   const sidebarOpen = compact ? drawer : !sidebarHidden;
   const chatWindow = useMemo<ChatWindow>(
     () => ({
@@ -125,6 +138,14 @@ export function ChatRoot() {
       togglePalette: () =>
         setModal((current) => (current?.kind === "palette" ? undefined : { kind: "palette" })),
       renameChat: (rename) => setModal({ kind: "rename", rename }),
+      focusSearch: () => {
+        if (compact) setDrawer(true);
+        else setSidebarHidden(false);
+        requestAnimationFrame(() => {
+          const field = document.getElementById("conversation-search");
+          if (field instanceof HTMLInputElement) field.select();
+        });
+      },
     }),
     [compact, sidebarOpen, inspector],
   );

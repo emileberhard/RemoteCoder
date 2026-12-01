@@ -20,7 +20,23 @@ import { Timeline } from "./timeline";
 import { timelineSegments } from "./timeline-segments";
 import { ViewedMedia } from "./viewed-media";
 
-export type TranscriptHandle = { scrollToVisual(itemId: string): void };
+export type TranscriptHandle = { scrollToVisual(itemId: string): void; revealItem(itemId: string): boolean };
+
+function anchorNode(container: HTMLElement, anchor: string) {
+  return [...container.querySelectorAll<HTMLElement>("[data-transcript-anchor]")].find(
+    (node) => node.dataset.transcriptAnchor === anchor,
+  );
+}
+function scrollToAnchor(container: HTMLElement, target: HTMLElement, inset: number) {
+  const top = Math.max(
+    0,
+    target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - inset,
+  );
+  container.scrollTo({
+    top,
+    behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+  });
+}
 
 export function Transcript({
   conversation,
@@ -32,6 +48,7 @@ export function Transcript({
   const workspace = useWorkspace();
   const run = useRun();
   const ref = useRef<HTMLDivElement>(null);
+  const segmentsRef = useRef<ReturnType<typeof timelineSegments>>([]);
   const anchored = useRef(true);
   const edge = useRef<"older" | "newer" | undefined>(undefined);
   const anchor = useRef<
@@ -51,22 +68,30 @@ export function Transcript({
     () => ({
       scrollToVisual(itemId: string) {
         const container = ref.current;
-        if (!container) return;
-        const target = [...container.querySelectorAll<HTMLElement>("[data-transcript-anchor]")].find(
-          (node) => node.dataset.transcriptAnchor === `visual-${itemId}`,
+        const target = container && anchorNode(container, `visual-${itemId}`);
+        if (container && target) scrollToAnchor(container, target, 80);
+      },
+      revealItem(itemId: string) {
+        const container = ref.current;
+        if (!container) return false;
+        const group = segmentsRef.current.find(
+          (segment) =>
+            segment.kind === "timeline" && segment.rows.some((row) => row.entry.item.id === itemId),
         );
-        if (!target) return;
-        const top = Math.max(
-          0,
-          target.getBoundingClientRect().top -
-            container.getBoundingClientRect().top +
-            container.scrollTop -
-            80,
-        );
-        container.scrollTo({
-          top,
-          behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+        const anchor =
+          group?.kind === "timeline" && !anchorNode(container, itemId)
+            ? group.rows[0]?.entry.item.id
+            : itemId;
+        const target = anchor && anchorNode(container, anchor);
+        if (!target) return false;
+        scrollToAnchor(container, target, Math.max(0, (container.clientHeight - target.offsetHeight) / 2));
+        target.classList.remove("search-reveal");
+        void target.offsetWidth;
+        target.classList.add("search-reveal");
+        target.addEventListener("animationend", () => target.classList.remove("search-reveal"), {
+          once: true,
         });
+        return true;
       },
     }),
     [],
@@ -207,6 +232,7 @@ export function Transcript({
   }, []);
   const hostId = conversation.address.hostId;
   const segments = timelineSegments(conversation.rows, typeof conversation.activeTurnId === "string");
+  segmentsRef.current = segments;
   const questions = conversation.questions;
   const marks = workspace.conversationMarks(conversation.address)?.marks;
   const changeView = marks?.threads[conversation.address.threadId]?.changesView;
