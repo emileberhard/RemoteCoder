@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { RpcError } from "../src/gateway";
-import { parseAgents } from "../src/ui/agents/agents-panel";
+import { parseAgents } from "../src/ui/agents/agent-roster";
 import { parseAutomationDetail, setDefinitionField } from "../src/ui/automations/automations-panel";
 import { acknowledgementUnknown, automationResult, ServiceRejection } from "../src/ui/remote-operations";
 

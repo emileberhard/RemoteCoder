@@ -1,5 +1,13 @@
 import { AlertCircle, ArrowDown } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type Ref,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { addressKey, type VisualPublication } from "../../../protocol/boundary";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
 import { downloadFile } from "../../files/download";
@@ -11,7 +19,15 @@ import { Timeline } from "./timeline";
 import { timelineSegments } from "./timeline-segments";
 import { ViewedMedia } from "./viewed-media";
 
-export function Transcript({ conversation }: { conversation: Conversation }) {
+export type TranscriptHandle = { scrollToVisual(itemId: string): void };
+
+export function Transcript({
+  conversation,
+  ref: handleRef,
+}: {
+  conversation: Conversation;
+  ref?: Ref<TranscriptHandle>;
+}) {
   const workspace = useWorkspace();
   const run = useRun();
   const ref = useRef<HTMLDivElement>(null);
@@ -29,6 +45,31 @@ export function Transcript({ conversation }: { conversation: Conversation }) {
   >(undefined);
   const closeFile = useCallback(() => setFile(undefined), []);
   const [away, setAway] = useState(false);
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      scrollToVisual(itemId: string) {
+        const container = ref.current;
+        if (!container) return;
+        const target = [...container.querySelectorAll<HTMLElement>("[data-transcript-anchor]")].find(
+          (node) => node.dataset.transcriptAnchor === `visual-${itemId}`,
+        );
+        if (!target) return;
+        const top = Math.max(
+          0,
+          target.getBoundingClientRect().top -
+            container.getBoundingClientRect().top +
+            container.scrollTop -
+            80,
+        );
+        container.scrollTo({
+          top,
+          behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+        });
+      },
+    }),
+    [],
+  );
   const identity = addressKey(conversation.address);
   const windowKey = conversation.rows.map((row) => row.entry.item.id).join("\0");
   useLayoutEffect(() => {
