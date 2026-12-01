@@ -247,6 +247,7 @@ test("unsent review comments stay with their conversation until another review w
   workspace.keepReviewNotes(first, [note]);
   expect(workspace.keptReviewNotes(second)).toEqual([]);
   workspace.keepReviewNotes(second, []);
+  workspace.keepReviewNotes(second, [{ ...note, text: "" }]);
   expect(workspace.keptReviewNotes(first)).toEqual([note]);
   workspace.keepReviewNotes(second, [note]);
   expect(workspace.keptReviewNotes(first)).toEqual([]);

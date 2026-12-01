@@ -1245,8 +1245,8 @@ export class Workspace {
   }
   keepReviewNotes(address: Address, notes: readonly ReviewNote[]) {
     const key = addressKey(address);
-    if (notes.length) this.reviewNotes = { key, notes };
-    else if (this.reviewNotes?.key === key) this.reviewNotes = undefined;
+    if (notes.some((note) => note.text.trim())) this.reviewNotes = { key, notes };
+    else if (this.reviewNotes?.key === key) this.reviewNotes = notes.length ? { key, notes } : undefined;
   }
   appendReviewComment(address: Address, comment: string) {
     if (!this.state.selected || addressKey(this.state.selected) !== addressKey(address))

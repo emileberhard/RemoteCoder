@@ -376,12 +376,13 @@ export function Transcript({
   };
   const actions = useCallback(async (event: { target: EventTarget | null; preventDefault(): void }) => {
     const target = event.target as HTMLElement;
-    await codeBlockAction(target);
     const link = hostLink(target);
     if (link) {
       event.preventDefault();
       setFile(link);
+      return;
     }
+    await codeBlockAction(target);
   }, []);
   useEffect(() => {
     const element = ref.current;

@@ -468,9 +468,14 @@ function usePreparedFiles(files: readonly ChangeFile[] | undefined) {
       if (data.id !== id) return;
       setState(data.error ? { source: files, error: data.error } : { source: files, files: data.files });
     };
+    const fail = () => setState({ source: files, error: "The changes couldn’t be prepared for display." });
     current.addEventListener("message", receive);
+    current.addEventListener("error", fail);
     current.postMessage({ id, files: files.map((file) => ({ patch: file.patch, path: file.path })) });
-    return () => current.removeEventListener("message", receive);
+    return () => {
+      current.removeEventListener("message", receive);
+      current.removeEventListener("error", fail);
+    };
   }, [files]);
   return state.source === files ? state : {};
 }
