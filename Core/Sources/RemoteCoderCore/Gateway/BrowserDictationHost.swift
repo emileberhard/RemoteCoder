@@ -13,6 +13,7 @@ struct BrowserDictationCancel: Codable, Sendable {
 struct BrowserDictationOutput: Sendable {
     let text: String
     let model: String
+    var everyone: String?
 }
 
 struct BrowserDictationResult: Codable, Sendable {
@@ -20,6 +21,7 @@ struct BrowserDictationResult: Codable, Sendable {
     let operationId: String
     let outcome: Outcome
     var text: String?
+    var everyone: String?
     var model: String?
     var detail: String?
     var reason: String?
@@ -55,7 +57,7 @@ actor BrowserDictationHost {
                 let output = try await execute(request)
                 try Task.checkCancellation()
                 result = BrowserDictationResult(operationId: request.operationId, outcome: .succeeded,
-                                                text: output.text, model: output.model)
+                                                text: output.text, everyone: output.everyone, model: output.model)
             } catch is CancellationError {
                 result = BrowserDictationResult(operationId: request.operationId, outcome: .cancelled)
             } catch {

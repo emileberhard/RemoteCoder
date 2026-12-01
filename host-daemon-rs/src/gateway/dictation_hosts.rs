@@ -37,6 +37,7 @@ pub(super) struct HostResult {
     operation_id: String,
     outcome: Outcome,
     text: Option<String>,
+    everyone: Option<String>,
     model: Option<String>,
     detail: Option<String>,
     reason: Option<String>,
@@ -117,6 +118,10 @@ impl DictationHosts {
         if result.operation_id.len() > 128
             || result
                 .text
+                .as_ref()
+                .is_some_and(|s| s.len() > 2 * 1024 * 1024)
+            || result
+                .everyone
                 .as_ref()
                 .is_some_and(|s| s.len() > 2 * 1024 * 1024)
             || result.model.as_ref().is_some_and(|s| s.len() > 1024)
@@ -236,7 +241,12 @@ impl DictationHosts {
             biased;
             result = receiver => (match result {
                 Ok(result) => match result.outcome {
-                    Outcome::Succeeded => Ok(json!({"text": result.text, "model": result.model})),
+                    Outcome::Succeeded => Ok(match result.everyone {
+                        Some(everyone) => {
+                            json!({"text": result.text, "everyone": everyone, "model": result.model})
+                        }
+                        None => json!({"text": result.text, "model": result.model}),
+                    }),
                     Outcome::Failed if result.reason.as_deref() == Some("busy") => Err(reason("busy")),
                     Outcome::Failed | Outcome::Cancelled => Err(reason("failed")),
                 },
@@ -648,6 +658,31 @@ mod tests {
         assert_eq!(
             operation.await.unwrap().unwrap(),
             json!({"text":"", "model":"batch"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_filtered_transcript_returns_the_removed_voices() {
+        let (relay, _dir, path) = fixture().await;
+        let (requester, _) = client(1);
+        let (host, mut rx) = client(2);
+        relay.declare(&host, Declaration { serving: true }).unwrap();
+        let operation = start(&relay, &requester, &path);
+        let request = receive(&mut rx).await;
+        relay
+            .result(
+                host.id,
+                serde_json::from_value(json!({
+                    "operationId": request["params"]["operationId"],
+                    "outcome": "succeeded", "text": "mine", "everyone": "mine and theirs",
+                    "model": "batch"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            operation.await.unwrap().unwrap(),
+            json!({"text":"mine", "everyone":"mine and theirs", "model":"batch"})
         );
     }
 }

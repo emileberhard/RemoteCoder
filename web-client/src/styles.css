@@ -5535,6 +5535,20 @@ details.automation-group {
 .provider-notice > svg {
   flex: none;
 }
+.restore-everyone {
+  display: flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  margin: 0 12px;
+  padding: 4px 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
 .usage-ring-badge {
   position: absolute;
   right: -2px;

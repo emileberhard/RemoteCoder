@@ -10,12 +10,14 @@ export type Attachment = {
   path: string;
   sha256: string;
 };
+export type DictationRestore = Readonly<{ location: number; length: number; everyone: string }>;
 export type Draft = {
   revision: number;
   modifiedAt?: number;
   text: string;
   attachments: Attachment[];
   pastes?: DraftPaste[];
+  dictationRestores?: DictationRestore[];
   model: string;
   provider: Provider;
   effort: string;
@@ -78,6 +80,43 @@ function restorableDraft(key: unknown, draft: Record<string, unknown>) {
   );
 }
 
+function restorableRestores(value: unknown, text: string): DictationRestore[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const restores = value.filter(
+    (entry): entry is DictationRestore =>
+      Number.isSafeInteger(entry?.location) &&
+      Number.isSafeInteger(entry?.length) &&
+      typeof entry?.everyone === "string" &&
+      entry.location >= 0 &&
+      entry.length > 0 &&
+      entry.location + entry.length <= text.length,
+  );
+  return restores.length ? restores : undefined;
+}
+
+function shiftedRestores(restores: readonly DictationRestore[] | undefined, before: string, after: string) {
+  if (!restores?.length) return undefined;
+  let start = 0;
+  while (start < before.length && start < after.length && before[start] === after[start]) start += 1;
+  let suffix = 0;
+  while (
+    suffix < before.length - start &&
+    suffix < after.length - start &&
+    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
+  )
+    suffix += 1;
+  const removedEnd = before.length - suffix;
+  const delta = after.length - before.length;
+  const kept = restores.flatMap((restore) =>
+    removedEnd <= restore.location
+      ? [{ ...restore, location: restore.location + delta }]
+      : start < restore.location + restore.length
+        ? []
+        : [restore],
+  );
+  return kept.length ? kept : undefined;
+}
+
 function serializeDictationDrafts(drafts: ReadonlyMap<string, Draft>) {
   if (
     drafts.size > maximumDraftCount ||
@@ -119,6 +158,7 @@ export class ComposerDraftStore {
         if (typeof key === "string" && restorableDraft(key, draft))
           this.drafts.set(key, {
             ...(value as Draft),
+            dictationRestores: restorableRestores(draft.dictationRestores, String(draft.text)),
             modifiedAt:
               Number.isSafeInteger(draft.modifiedAt) && Number(draft.modifiedAt) >= 0
                 ? Number(draft.modifiedAt)
@@ -144,9 +184,14 @@ export class ComposerDraftStore {
     const edited =
       (change.text !== undefined && change.text !== previous?.text) ||
       (change.attachments !== undefined && change.attachments !== previous?.attachments);
+    const restores =
+      change.dictationRestores === undefined && change.text !== undefined && previous
+        ? { dictationRestores: shiftedRestores(previous.dictationRestores, previous.text, change.text) }
+        : {};
     drafts.set(key, {
       ...(drafts.get(key) ?? blank(this.current().host)),
       ...change,
+      ...restores,
       modifiedAt: edited ? Date.now() : drafts.get(key)?.modifiedAt,
       revision:
         Math.max(drafts.get(key)?.revision ?? 0, change.revision ?? 0) +
@@ -169,10 +214,22 @@ export class ComposerDraftStore {
     clearTimeout(this.persistence);
     this.persistence = setTimeout(() => this.persist(), 1000);
   }
-  applyDictation(key: string, text: string) {
+  applyDictation(key: string, text: string, everyone?: string) {
     const draft = this.drafts.get(key);
     if (!draft) throw new Error("The original dictation draft is unavailable; the recording was retained.");
-    const candidate = this.candidate({ text: [draft.text.trimEnd(), text].filter(Boolean).join("\n") }, key);
+    const kept = draft.text.trimEnd();
+    const location = kept ? kept.length + 1 : 0;
+    const restored = everyone?.trim();
+    const restores = shiftedRestores(draft.dictationRestores, draft.text, kept) ?? [];
+    const candidate = this.candidate(
+      {
+        text: [kept, text].filter(Boolean).join("\n"),
+        ...(restored && restored !== text
+          ? { dictationRestores: [...restores, { location, length: text.length, everyone: restored }] }
+          : {}),
+      },
+      key,
+    );
     if (!this.storage) throw new Error("Browser draft storage is unavailable. Keep this tab open.");
     const serialized = serializeDictationDrafts(candidate);
     try {
@@ -183,6 +240,15 @@ export class ComposerDraftStore {
     clearTimeout(this.persistence);
     this.drafts = candidate;
     this.publish();
+  }
+  restoreEveryone(key = this.current().key) {
+    const draft = this.drafts.get(key);
+    if (!draft?.dictationRestores?.length) return;
+    let text = draft.text;
+    for (const restore of [...draft.dictationRestores].sort((left, right) => right.location - left.location))
+      if (restore.location + restore.length <= text.length)
+        text = text.slice(0, restore.location) + restore.everyone + text.slice(restore.location + restore.length);
+    this.update({ text, dictationRestores: [] }, key);
   }
   persist(required = false) {
     const message = "The browser could not save your draft. Keep this tab open until it is sent.";

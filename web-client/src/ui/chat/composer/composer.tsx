@@ -13,6 +13,7 @@ import {
   Shield,
   Shrink,
   Square,
+  UsersRound,
   X,
 } from "lucide-react";
 import { type Ref, useImperativeHandle, useMemo, useRef, useState } from "react";
@@ -482,6 +483,12 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
                     </button>
                   </div>
                 )
+              )}
+              {!!draft.dictationRestores?.length && (
+                <button type="button" className="restore-everyone" onClick={() => workspace.restoreEveryone()}>
+                  <UsersRound size={13} aria-hidden="true" />
+                  Restore Everyone
+                </button>
               )}
               {providerNotice && (
                 <p className="provider-notice">

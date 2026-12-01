@@ -11,7 +11,12 @@ transcript is inserted and durably flushed as one draft operation; a failed
 flush restores the previous draft and retains the recording. A successful host
 result is authoritative even when its filtered text is empty: the browser
 inserts nothing and never falls back to the relay, which would restore other
-voices.
+voices. When voice filtering removed speakers, the result also carries
+`everyone`, the selected provider's unfiltered text. The browser keeps it with
+the inserted span in the draft, as native `ComposerDictationRestore` does: edits
+before the span shift it, edits inside it drop it, and Restore Everyone
+replaces each surviving span with everyone's text. A host omits `everyone`
+when nothing was removed, so unfiltered results keep the earlier wire shape.
 
 An opted-in Mac app declares `dictation/host/declare` on each connection. The
 newest serving declaration receives new operations; declarations are applied in

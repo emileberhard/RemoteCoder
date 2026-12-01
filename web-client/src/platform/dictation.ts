@@ -43,7 +43,7 @@ export class BrowserDictation {
   constructor(
     readonly hostId: string,
     private readonly onState: (state: DictationState) => void,
-    private readonly onTranscript: (text: string) => void | Promise<void>,
+    private readonly onTranscript: (text: string, everyone?: string) => void | Promise<void>,
     private readonly settings: () => TranscriptionSettings,
     private readonly options: DictationOptions = {},
   ) {
@@ -194,6 +194,7 @@ export class BrowserDictation {
     this.publish({ status: "transcribing" });
     try {
       let text: string;
+      let everyone: string | undefined;
       try {
         if (!this.options.request) throw new Error("No host transport");
         const samples = await (this.options.decode ?? decodeMono)(recording.blob, dictationSampleRate);
@@ -220,9 +221,10 @@ export class BrowserDictation {
             timeout: durationMs + 125_000,
           },
         );
-        const transcript = record(result).text;
-        if (typeof transcript !== "string") throw new Error("Missing dictation transcript");
-        text = transcript;
+        const reply = record(result);
+        if (typeof reply.text !== "string") throw new Error("Missing dictation transcript");
+        text = reply.text;
+        everyone = typeof reply.everyone === "string" ? reply.everyone : undefined;
       } catch (error) {
         if (controller.signal.aborted) throw error;
         text = await transcribeRecording(
@@ -234,7 +236,7 @@ export class BrowserDictation {
         );
       }
       if (generation !== this.generation || this.retired) return;
-      if (text) await this.onTranscript(text);
+      if (text) await this.onTranscript(text, everyone);
       if (generation !== this.generation || this.retired) return;
       await this.store.remove(recording.id);
       if (this.unsaved?.id === recording.id) this.unsaved = undefined;

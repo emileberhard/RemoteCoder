@@ -886,9 +886,12 @@ export class Workspace {
       key,
     );
   }
-  applyDictation(key: string, text: string) {
+  applyDictation(key: string, text: string, everyone?: string) {
     if (this.disposed) throw new Error("The workspace closed; the recording was retained for recovery.");
-    this.drafts.applyDictation(key, text);
+    this.drafts.applyDictation(key, text, everyone);
+  }
+  restoreEveryone() {
+    this.drafts.restoreEveryone();
   }
   flushDrafts() {
     this.drafts.flush();

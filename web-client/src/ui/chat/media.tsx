@@ -99,10 +99,10 @@ export function DictationProvider({ children }: { children: ReactNode }) {
         if (next.status === "failed" || next.status === "idle")
           void refresh(dictation).catch((error) => workspace.report(error));
       },
-      (text) => {
+      (text, everyone) => {
         const key = capturedOwner.key;
         if (!key) throw new Error("The original dictation draft is unavailable; the recording was retained.");
-        workspace.applyDictation(key, text);
+        workspace.applyDictation(key, text, everyone);
       },
       () => ({
         model: workspace.preference("transcription.model") ?? defaultTranscriptionModel,
