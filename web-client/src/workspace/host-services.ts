@@ -40,6 +40,8 @@ export type ModelChoice = {
   upstreamDefault?: boolean;
   modelProvider?: string;
   summary?: string;
+}
+  daybreakBlue?: boolean;
 };
 type HostContext = {
   preferences: Load<PreferenceDocument>;
@@ -530,6 +532,7 @@ export class HostServices {
                 agentProvider(model) === "codex" &&
                 (model.serviceTiers?.some((tier) => tier.id === "ultrafast") ?? false),
               images: model.inputModalities?.includes("image") ?? false,
+              daybreakBlue: model.availableAccessPrograms?.cyber.includes("daybreakBlue") === true,
             })),
           ...(catalog.some((model) => runsOnClaude(model) && !external(model)) ? [] : claudeCatalog),
         ] as ModelChoice[],

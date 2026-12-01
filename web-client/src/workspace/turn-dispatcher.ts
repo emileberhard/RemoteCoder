@@ -583,6 +583,16 @@ export class TurnDispatcher {
             input,
             clientUserMessageId: clientId,
             model: settings.model,
+            ...(this.actions
+              .choices()
+              .some(
+                (candidate) =>
+                  candidate.daybreakBlue &&
+                  candidate.id === settings.model &&
+                  candidate.provider === current.header.provider,
+              )
+              ? { cyberAccessProgram: "daybreakBlue" }
+              : {}),
             effort: settings.effort || null,
             cwd: current.header.cwd,
             approvalPolicy: "never",

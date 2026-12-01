@@ -10,6 +10,7 @@ import {
   ListPlus,
   Pencil,
   Plus,
+  Shield,
   Shrink,
   Square,
   X,
@@ -355,6 +356,7 @@ export function Composer({
             <div className="composer-options">
               <div className="model-control">
                 <span aria-hidden="true">
+                  {choice?.daybreakBlue && <Shield size={13} className="daybreak-blue" />}
                   {choice?.name ??
                     (workspace.selectedHost?.choices.status === "loading"
                       ? "Loading models…"
@@ -383,7 +385,13 @@ export function Composer({
                         <optgroup key={group} label={providerNames[group]}>
                           {options.map((choice) => (
                             <option key={choice.id} value={`${choice.provider}:${choice.id}`}>
-                              {workspace.modelImpaired(choice) ? `⚠︎ ${choice.name}` : choice.name}
+                              {[
+                                workspace.modelImpaired(choice) ? "⚠︎" : "",
+                                choice.name,
+                                choice.daybreakBlue ? "· Daybreak Blue" : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" ")}
                             </option>
                           ))}
                         </optgroup>
