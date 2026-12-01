@@ -11,6 +11,7 @@ import {
   reportedServiceTier,
   supportedServiceTier,
 } from "./composer-draft-store";
+import { threadModelRoute } from "./conversation-header";
 import { ConversationMetadata, rememberedSpeed } from "./conversation-metadata";
 import type { Conversation } from "./conversation-session";
 import type { HostServices, HostState, ModelChoice } from "./host-services";
@@ -242,6 +243,8 @@ export class ConversationSettingsSelection {
   }
   providerNotice(choice: ModelChoice | undefined) {
     const current = this.current();
+    const route = current.selected ? this.conversationRoute() : undefined;
+    if (current.selected && route !== undefined) return runsOnNotice(route ?? undefined);
     if (current.selected && choice?.modelProvider) return runsOnNotice(choice.modelProvider);
     const health = current.host?.providerHealth;
     if (!health || !choice) return undefined;
@@ -357,15 +360,16 @@ export class ConversationSettingsSelection {
     const provider = selected?.provider ?? conversation?.header.provider;
     const storedModel = selected?.model || conversation?.header.model;
     const model = provider === "claude" && storedModel ? canonicalModelID(storedModel) : storedModel;
-    const route = conversation
-      ? catalog.find((choice) => choice.provider === provider && choice.id === model)
+    const threadRoute = conversation ? this.conversationRoute() : undefined;
+    const listedRoute = conversation
+      ? catalog.find((choice) => choice.provider === provider && choice.id === model)?.modelProvider
       : undefined;
+    const route = threadRoute === undefined ? listedRoute : (threadRoute ?? undefined);
+    const routed = conversation !== undefined && (threadRoute !== undefined || listedRoute !== undefined || !!model);
     const families = this.claudeFamilies();
     const result: ModelChoice[] = catalog
       .filter((choice) => choice.visible)
-      .filter(
-        (choice) => !route || choice.provider !== provider || choice.modelProvider === route.modelProvider,
-      )
+      .filter((choice) => !routed || choice.provider !== provider || choice.modelProvider === route)
       .filter(
         (choice) =>
           !families || choice.provider !== "claude" || choice.modelProvider || families.includes(choice.id),
@@ -377,18 +381,22 @@ export class ConversationSettingsSelection {
         ),
       }));
     if (model && provider && !result.some((choice) => choice.id === model && choice.provider === provider)) {
-      const listed = catalog.find((choice) => choice.id === model && choice.provider === provider);
-      if (listed)
+      const listed = catalog.find(
+        (choice) => choice.id === model && (choice.provider === provider || (route && choice.modelProvider === route)),
+      );
+      if (listed && (!conversation || listed.modelProvider === route))
         result.push({
           ...listed,
           id: model,
+          provider,
           efforts: listed.efforts.filter((effort) => this.preferences.visibleEfforts(provider).has(effort)),
         });
-      else if (provider === "codex" && conversation)
+      else if (conversation)
         result.push({
           id: model,
           name: model,
           provider,
+          ...(route ? { modelProvider: route } : {}),
           efforts: selected?.effort ? [selected.effort] : [],
           defaultEffort: selected?.effort ?? "",
           fast: selected?.fast ?? false,
@@ -396,6 +404,11 @@ export class ConversationSettingsSelection {
         });
     }
     return result;
+  }
+  private conversationRoute(): string | null | undefined {
+    const header = this.current().conversation?.header;
+    const route = header && threadModelRoute(header);
+    return route === undefined ? undefined : route.kind === "external" ? route.id : null;
   }
   modelVisibilityChoices() {
     const host = this.current().host;

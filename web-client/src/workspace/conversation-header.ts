@@ -130,3 +130,15 @@ export function latestActivityAt(header: ConversationHeader): number | null {
   if (completion === null) return recency;
   return Math.max(recency, completion);
 }
+
+const nativeRoutes: Record<Provider, readonly string[]> = {
+  codex: ["openai"],
+  claude: ["claude", "anthropic"],
+  antigravity: ["antigravity"],
+};
+export function threadModelRoute(header: Pick<ConversationHeader, "provider" | "modelProvider">) {
+  if (header.modelProvider === undefined) return undefined;
+  return nativeRoutes[header.provider].includes(header.modelProvider)
+    ? ({ kind: "native" } as const)
+    : ({ kind: "external", id: header.modelProvider } as const);
+}

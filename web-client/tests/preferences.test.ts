@@ -69,6 +69,7 @@ class Gateway implements Rpc {
     model("hidden", true),
   ];
   selectedModel = "hidden";
+  threadModelProvider?: string;
   offline = false;
   updates: PreferenceDocument[] = [];
   read?: () => Promise<unknown>;
@@ -100,14 +101,20 @@ class Gateway implements Rpc {
     if (method === "model/list")
       return this.readModels ? this.readModels() : { data: this.catalog, nextCursor: null };
     if (method === "thread/list")
-      return { data: [header("conversation", this.selectedModel)], nextCursor: null };
+      return { data: [{
+        ...header("conversation", this.selectedModel),
+        ...(this.threadModelProvider ? { modelProvider: this.threadModelProvider } : {}),
+      }], nextCursor: null };
     if (method === "claude/thread/list")
       return { data: [header("claude_conversation", "claude-opus-4-6")], nextCursor: null };
     if (method === "thread/subscribe")
       return {
         status: "subscribed",
         subscriptionId: "s",
-        thread: header("conversation", this.selectedModel),
+        thread: {
+        ...header("conversation", this.selectedModel),
+        ...(this.threadModelProvider ? { modelProvider: this.threadModelProvider } : {}),
+      },
         checkpoint: { itemsBackwardsCursor: null, liveItems: [] },
       };
     if (method === "thread/items/list" || method === "thread/queue/list")
@@ -891,6 +898,24 @@ test("reentrant preference refreshes wait for the owning exchange rather than ov
   expect(peak).toBe(1);
   expect(reads).toBe(2);
   expect(workspace.getSnapshot().hosts[0]?.preferences.status).toBe("ready");
+});
+
+test("an unlisted model on an external route shows Runs on and offers only that route's models", async () => {
+  const { workspace, gateway } = setup();
+  gateway.catalog = [
+    model("gpt-6.1-sol"),
+    { ...model("relay/model-a"), displayName: "Model A", modelProvider: "relay", modelProviderName: "Relay" },
+  ];
+  gateway.selectedModel = "relay/retired";
+  gateway.threadModelProvider = "relay";
+  await workspace.refreshHost("mini");
+  await workspace.selectConversation({ hostId: "mini", threadId: "conversation" });
+  const codex = workspace.choices().filter((choice) => choice.provider === "codex");
+  expect(codex.map((choice) => [choice.id, choice.modelProvider])).toEqual([
+    ["relay/model-a", "relay"],
+    ["relay/retired", "relay"],
+  ]);
+  expect(workspace.providerNotice(codex[1])).toBe("Runs on Relay");
 });
 
 test("a conversation on an external model provider offers only that provider's models", async () => {
