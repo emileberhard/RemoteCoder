@@ -189,6 +189,20 @@ describe("shared browser upload ownership", () => {
     }
   });
 
+  test("a partial that already holds every byte is named with an empty final part", async () => {
+    const service = new BrowserUploadService("upload-host", { fetch: throughBridge });
+    const upload = await prepareUpload(crypto.randomUUID(), new File(["abc"], "crashed.txt"));
+    sessions.set(upload.id, { parts: [new TextEncoder().encode("abc")], offset: 3 });
+    try {
+      const stored = await service.upload(upload);
+      expect(await Bun.file(stored.path).text()).toBe("abc");
+      const puts = received.filter((request) => request.id === upload.id && request.method === "PUT");
+      expect(puts.map((request) => [request.offset, request.length])).toEqual([["3", "0"]]);
+    } finally {
+      service.dispose();
+    }
+  });
+
   test("rejects a successful HTTP upload whose stored byte count differs", async () => {
     const service = new BrowserUploadService("upload-host", { fetch: throughBridge });
     try {

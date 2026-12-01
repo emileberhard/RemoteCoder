@@ -276,7 +276,8 @@ export class ConversationSettingsSelection {
     const current = this.current();
     const route = current.selected ? this.conversationRoute() : undefined;
     if (current.selected && route) return runsOnNotice(route);
-    if (current.selected && route === undefined && choice?.modelProvider) return runsOnNotice(choice.modelProvider);
+    if (current.selected && route === undefined && choice?.modelProvider)
+      return runsOnNotice(choice.modelProvider);
     const health = current.host?.providerHealth;
     if (!health || !choice) return undefined;
     if (current.selected) return providerWarning(health, choice, false);

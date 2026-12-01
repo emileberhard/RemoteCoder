@@ -11,7 +11,7 @@ export type BrowserUploadProgress = (progress: Readonly<{ confirmed: number; sen
 
 export class UploadInterrupted extends Error {}
 
-export const uploadPartBytes = 32 * 1024 * 1024;
+export const uploadPartBytes = 60 * 1024 * 1024;
 const stalledAfterMilliseconds = 90_000;
 const uploadIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 let activeDictationUploads = 0;
@@ -202,7 +202,7 @@ export class BrowserUploadService {
     if (!body || typeof body.offset !== "number" || !Number.isSafeInteger(body.offset))
       throw new Error("The gateway's upload status could not be read.");
     if (body.file !== undefined) return storedFile(body.file);
-    if (body.offset < 0 || body.offset >= upload.file.size)
+    if (body.offset < 0 || body.offset > upload.file.size)
       throw new Error("The gateway reported an impossible upload offset.");
     return body.offset;
   }
