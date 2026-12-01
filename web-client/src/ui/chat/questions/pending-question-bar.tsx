@@ -5,6 +5,7 @@ import type { Conversation } from "../../../workspace/conversation-session";
 import { Dialog } from "../../design-system/dialog";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { QuestionCard } from "./question-card";
+import { questionDeliveries } from "./question-flow";
 
 export function usePendingQuestions(conversation?: Conversation) {
   const [sheet, setSheet] = useState<{ key: string; itemId: string }>();
@@ -85,7 +86,11 @@ function PendingQuestionSheet({
   return (
     <Dialog title="Question" close={close}>
       {record ? (
-        <QuestionCard record={record} ready={ready} />
+        <QuestionCard
+          record={record}
+          ready={ready}
+          deliveries={questionDeliveries(conversation.rows, record.itemId)}
+        />
       ) : (
         <div className="question-sheet-unavailable">
           <MessageCircle size={28} />

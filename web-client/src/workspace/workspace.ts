@@ -901,16 +901,19 @@ export class Workspace {
   async answerQuestion(record: QuestionRecord, answers: Record<number, string>) {
     const conversation = this.selectedConversation;
     const current = conversation?.questions;
-    if (
-      !conversation ||
-      current?.status !== "ready" ||
-      current.value.coverage !== "ready" ||
-      !current.value.pendingItemIds?.includes(record.itemId)
-    )
+    if (!conversation || current?.status !== "ready" || current.value.coverage !== "ready")
       throw new Error("Refresh the question's status before answering");
     const latest = current.value.records.find((value) => value.itemId === record.itemId);
     if (!latest || latest.revision !== record.revision)
       throw new Error("The question changed; refresh it before answering");
+    const slots = latest.questions.filter((slot) => answers[slot.index]?.trim());
+    if (slots.some((slot) => slot.resolution === "answered"))
+      throw new Error("This question was already answered");
+    if (
+      slots.some((slot) => slot.resolution === "pending") &&
+      !current.value.pendingItemIds?.includes(record.itemId)
+    )
+      throw new Error("Refresh the question's status before answering");
     await this.send("send", questionEnvelope(record, answers));
     await this.refreshQuestions(conversation);
   }

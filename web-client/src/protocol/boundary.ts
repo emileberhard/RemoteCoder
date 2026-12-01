@@ -227,7 +227,7 @@ export function questions(value: unknown, threadId: string): Questions {
 }
 export function questionEnvelope(record: QuestionRecord, answers: Record<number, string>) {
   const slots = record.questions.filter(
-    (question) => question.resolution === "pending" && answers[question.index]?.trim(),
+    (question) => question.resolution !== "answered" && answers[question.index]?.trim(),
   );
   if (!slots.length) throw new Error("Choose or write an answer first");
   return `<send_user_message_question_reply>\n${JSON.stringify(slots.map((question) => ({ questionItemId: JSON.stringify(["request_user_input_async", record.itemId, question.index]), question: question.title, answer: answers[question.index] })))}\n</send_user_message_question_reply>`;

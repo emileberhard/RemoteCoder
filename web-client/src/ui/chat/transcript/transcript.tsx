@@ -17,6 +17,7 @@ import { FilePreview, filePreviewKind } from "../../files/preview";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { MessageRow } from "../bubbles/message-row";
 import { ApprovalCard } from "../questions/approval-card";
+import { questionDeliveries } from "../questions/question-flow";
 import { compactionPhase } from "./compaction";
 import { FindBar } from "./find-bar";
 import { editBases } from "./fork-points";
@@ -366,6 +367,11 @@ export function Transcript({
               : undefined
           }
           questionReady={questions.status === "ready" && questions.value.coverage === "ready"}
+          questionDeliveries={
+            row.entry.item.type === "agentMessage" && row.entry.item.questions
+              ? questionDeliveries(conversation.rows, row.entry.item.id)
+              : undefined
+          }
         />
       </div>
     );

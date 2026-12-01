@@ -20,6 +20,7 @@ import { downloadFile } from "../../files/download";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { SpeakButton } from "../media";
 import { QuestionCard } from "../questions/question-card";
+import type { QuestionDelivery } from "../questions/question-flow";
 import type { CompactionPhase } from "../transcript/compaction";
 import { CompactionDivider } from "../transcript/compaction-divider";
 import type { EditBase } from "../transcript/fork-points";
@@ -47,8 +48,10 @@ export const MessageRow = memo(function MessageRow({
   compaction,
   edit,
   forkItem = false,
+  questionDeliveries = [],
 }: {
   row: Row;
+  questionDeliveries?: readonly QuestionDelivery[];
   edit?: EditBase;
   forkItem?: boolean;
   compaction?: CompactionPhase;
@@ -154,7 +157,7 @@ export const MessageRow = memo(function MessageRow({
   if (item.type === "agentMessage" || item.type === "plan") {
     if (item.type === "agentMessage" && item.delivery === "async" && item.questions)
       return question ? (
-        <QuestionCard record={question} ready={questionReady} />
+        <QuestionCard record={question} ready={questionReady} deliveries={questionDeliveries} />
       ) : (
         <article className="question-unavailable">
           <MessageCircle size={17} />
