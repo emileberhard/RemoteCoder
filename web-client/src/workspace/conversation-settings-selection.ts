@@ -21,16 +21,23 @@ import {
   runsOnNotice,
   workingProviders,
 } from "./provider-health";
+import { failure } from "./load-state";
 import type { SyncedPreferenceExchange } from "./synced-preference-exchange";
 
 type PickerSettings = Pick<Draft, "model" | "provider" | "effort" | "fast" | "serviceTier">;
 type PickerUpdate = {
+  choice: ModelChoice;
+  requestedTier: string | null | undefined;
   settings: PickerSettings;
   serviceTier: string | null | undefined;
   resolve: () => void;
   reject: (error: unknown) => void;
 };
 type PickerSync = { confirmed: PickerSettings; running: boolean; pending?: PickerUpdate };
+export type SettingsFeedback =
+  | { kind: "failure"; message: string; retry: { choice: ModelChoice; effort: string; serviceTier: string | null | undefined } }
+  | { kind: "deferred"; message: string }
+  | { kind: "nextTurn"; message: string; turnId: string };
 
 export class ConversationSettingsSelection {
   private readonly pickerSyncs = new WeakMap<Conversation, PickerSync>();
@@ -48,12 +55,39 @@ export class ConversationSettingsSelection {
     },
     private readonly selectTarget: (target: ExecutionTarget) => Promise<void>,
     private readonly isRetired: () => boolean,
-    private readonly report: (error: unknown) => void,
     private readonly claudeFamilies: () => readonly string[] | undefined,
     private readonly storage: Storage | undefined,
     private readonly publish: () => void,
   ) {}
   private readonly metadataOwners = new Map<string, ConversationMetadata>();
+  private readonly feedback = new Map<string, SettingsFeedback>();
+  settingsFeedback(conversation: Conversation | undefined) {
+    if (!conversation) return undefined;
+    const feedback = this.feedback.get(addressKey(conversation.address));
+    if (feedback?.kind === "nextTurn" && conversation.activeTurnId !== feedback.turnId) return undefined;
+    return feedback;
+  }
+  dismissSettingsFeedback(conversation: Conversation) {
+    if (this.feedback.delete(addressKey(conversation.address))) this.publish();
+  }
+  async retrySettings(conversation: Conversation) {
+    const feedback = this.feedback.get(addressKey(conversation.address));
+    if (feedback?.kind !== "failure" || this.current().conversation !== conversation) return;
+    const { choice, effort, serviceTier } = feedback.retry;
+    await this.applyPickerSettings(choice, effort, serviceTier, () => undefined);
+  }
+  private recordFeedback(conversation: Conversation, feedback: SettingsFeedback | undefined) {
+    const key = addressKey(conversation.address);
+    if (feedback) {
+      this.feedback.delete(key);
+      this.feedback.set(key, feedback);
+      for (const oldest of this.feedback.keys()) {
+        if (this.feedback.size <= 64) break;
+        this.feedback.delete(oldest);
+      }
+    } else this.feedback.delete(key);
+    this.publish();
+  }
   private metadataFor(target: ExecutionTarget) {
     const exact: ExecutionTarget = {
       hostId: target.hostId,
@@ -513,6 +547,7 @@ export class ConversationSettingsSelection {
       return;
     }
     if (!conversation) return;
+    this.feedback.delete(addressKey(conversation.address));
     let sync = this.pickerSyncs.get(conversation);
     if (!sync) {
       sync = { confirmed: previous, running: false };
@@ -522,6 +557,8 @@ export class ConversationSettingsSelection {
     await new Promise<void>((resolve, reject) => {
       owner.pending?.resolve();
       owner.pending = {
+        choice,
+        requestedTier: serviceTier,
         settings: next,
         serviceTier: supportedServiceTier(serviceTier, choice),
         resolve,
@@ -566,16 +603,36 @@ export class ConversationSettingsSelection {
                 : "fast",
         );
         if (!sync.pending) {
-          if (result.warning) this.report(result.warning);
-          if (result.status === "nextTurn") this.report("The selected settings will apply to the next turn.");
+          const turnId = conversation.activeTurnId;
+          this.recordFeedback(
+            conversation,
+            typeof result.warning === "string"
+              ? { kind: "deferred", message: result.warning }
+              : result.status === "nextTurn" && typeof turnId === "string"
+                ? {
+                    kind: "nextTurn",
+                    turnId,
+                    message:
+                      conversation.header.provider === "claude"
+                        ? "New settings will be used after the current Claude turn finishes."
+                        : "New settings will be used after the current turn finishes.",
+                  }
+                : undefined,
+          );
         }
         update.resolve();
       } catch (error) {
         if (sync.pending) update.resolve();
         else {
-          if (!this.isRetired() && !conversation.controller.signal.aborted)
+          if (!this.isRetired() && !conversation.controller.signal.aborted) {
             this.drafts.update(sync.confirmed, addressKey(conversation.address));
-          update.reject(error);
+            this.recordFeedback(conversation, {
+              kind: "failure",
+              message: `Could not apply ${update.settings.model} settings: ${failure(error)}`,
+              retry: { choice: update.choice, effort: update.settings.effort, serviceTier: update.requestedTier },
+            });
+          }
+          update.resolve();
         }
       }
     }

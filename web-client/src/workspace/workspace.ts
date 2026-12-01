@@ -175,6 +175,7 @@ export class Workspace {
   private picker?: DirectoryPickerModel;
   private readonly storage: Storage | undefined;
   private readonly tokenUsage: TokenUsageRecords;
+  private readonly gatewayWarnings = new Map<string, string>();
   private readonly uploads: AttachmentUploads;
   constructor(
     rpcFactory?: RpcFactory,
@@ -295,7 +296,6 @@ export class Workspace {
       () => this.current(),
       (target) => this.selectTarget(target),
       () => this.disposed,
-      (error) => this.report(error),
       () => this.accountUsageStore.selectedClaudeFamilies(),
       storage,
       () => this.publish(),
@@ -928,6 +928,31 @@ export class Workspace {
 
   storesVisualState(hostId: string) {
     return this.hostDirectories(hostId).resolveVisualState();
+  }
+  get gatewayWarning() {
+    const hostId = this.selectedHost?.host.id;
+    return hostId ? this.gatewayWarnings.get(hostId) : undefined;
+  }
+  dismissGatewayWarning() {
+    const hostId = this.selectedHost?.host.id;
+    if (hostId && this.gatewayWarnings.delete(hostId)) this.publish();
+  }
+  get settingsFeedback() {
+    return this.settings.settingsFeedback(this.selectedConversation);
+  }
+  dismissSettingsFeedback() {
+    const conversation = this.selectedConversation;
+    if (conversation) this.settings.dismissSettingsFeedback(conversation);
+  }
+  async retrySettings() {
+    const conversation = this.selectedConversation;
+    if (conversation) await this.settings.retrySettings(conversation);
+  }
+  get draftSaveError() {
+    return this.drafts.saveError;
+  }
+  retryDraftSave() {
+    this.drafts.flush();
   }
   modelUnavailable(choice: ModelChoice | undefined) {
     return this.settings.modelUnavailable(choice);
@@ -1754,6 +1779,18 @@ export class Workspace {
         this.hosts.applyReady(host, params);
         this.settings.providerHealthChanged();
         this.publish();
+        return;
+      }
+      if (notification.method === "gateway/warning") {
+        if (typeof params.message === "string" && params.message.trim()) {
+          this.gatewayWarnings.delete(target.hostId);
+          this.gatewayWarnings.set(target.hostId, params.message);
+          for (const oldest of this.gatewayWarnings.keys()) {
+            if (this.gatewayWarnings.size <= 24) break;
+            this.gatewayWarnings.delete(oldest);
+          }
+          this.publish();
+        }
         return;
       }
       if (notification.method === "gateway/providerHealth") {

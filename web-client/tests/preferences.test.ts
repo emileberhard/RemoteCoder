@@ -821,7 +821,10 @@ test("failed picker settings restore only the latest selection and preserve newe
   };
   const rejected = workspace.chooseReasoning("low");
   workspace.updateDraft({ text: "Typed while settings were pending" });
-  await expect(rejected).rejects.toThrow("Rejected latest settings");
+  await rejected;
+  expect(workspace.settingsFeedback).toMatchObject({ kind: "failure" });
+  expect(workspace.settingsFeedback?.message).toEndWith("settings: Rejected latest settings");
+  expect(workspace.getSnapshot().error).toBeUndefined();
   expect(workspace.draft).toMatchObject({
     effort: "xhigh",
     fast: true,

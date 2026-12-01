@@ -48,6 +48,7 @@ import { ContextWindowGauge } from "./context-window-gauge";
 import { ForkDraftLink } from "./fork-draft-link";
 import { ReasoningGauge } from "./reasoning-gauge";
 import { SpeedControl } from "./speed-control";
+import { ObservationErrorControl } from "./observation-error";
 import { TakeOverPanel } from "./take-over-panel";
 
 export type ComposerHandle = Readonly<{
@@ -78,6 +79,9 @@ export function Composer({
   const choice = available.find((choice) => choice.id === draft.model && choice.provider === draft.provider);
   const providerNotice = workspace.providerNotice(choice);
   const unavailable = workspace.modelUnavailable(choice);
+  const settingsFeedback = workspace.settingsFeedback;
+  const gatewayWarning = workspace.gatewayWarning;
+  const draftSaveError = workspace.draftSaveError;
   const metadata = conversation ? workspace.metadataStatus : undefined;
   const contextUsage = workspace.contextWindowUsage;
   const fileInput = useRef<HTMLInputElement>(null);
@@ -390,6 +394,12 @@ export function Composer({
                 <ChevronDown size={14} strokeWidth={2.4} />
               </div>
               <span className="composer-spacer" />
+              {conversation?.observationError && (
+                <ObservationErrorControl
+                  message={conversation.observationError}
+                  retry={() => run(() => workspace.loadConversation(conversation.address))}
+                />
+              )}
               {contextUsage && <ContextWindowGauge usage={contextUsage} />}
               <div className="reasoning-control" title={`Reasoning: ${effortLabel(draft.effort)}`}>
                 <ReasoningGauge efforts={choice?.efforts ?? []} effort={draft.effort} />
@@ -410,6 +420,35 @@ export function Composer({
               </div>
               <SpeedControl choice={choice} />
             </div>
+            {settingsFeedback && (
+              <div className={`composer-notice ${settingsFeedback.kind === "failure" ? "" : "neutral"}`}>
+                <span>{settingsFeedback.message}</span>
+                {settingsFeedback.kind === "failure" && (
+                  <button type="button" onClick={() => run(() => workspace.retrySettings())}>
+                    Retry
+                  </button>
+                )}
+                <IconButton label="Dismiss" onClick={() => workspace.dismissSettingsFeedback()}>
+                  <X size={14} />
+                </IconButton>
+              </div>
+            )}
+            {gatewayWarning && (
+              <div className="composer-notice neutral">
+                <span>{gatewayWarning}</span>
+                <IconButton label="Dismiss" onClick={() => workspace.dismissGatewayWarning()}>
+                  <X size={14} />
+                </IconButton>
+              </div>
+            )}
+            {draftSaveError && (
+              <div className="composer-notice wraps">
+                <span>{draftSaveError}</span>
+                <button type="button" onClick={() => workspace.retryDraftSave()}>
+                  Retry saving draft
+                </button>
+              </div>
+            )}
             {unavailable && (
               <div className="composer-notice neutral">
                 <span>{unavailable.reason}</span>

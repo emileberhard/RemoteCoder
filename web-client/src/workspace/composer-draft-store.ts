@@ -93,6 +93,7 @@ function serializeDictationDrafts(drafts: ReadonlyMap<string, Draft>) {
 export class ComposerDraftStore {
   private drafts = new Map<string, Draft>();
   private persistence?: ReturnType<typeof setTimeout>;
+  private failedSave?: string;
   constructor(
     private readonly storage: Storage | undefined,
     private readonly current: () => { key: string; host: Host | undefined },
@@ -100,6 +101,9 @@ export class ComposerDraftStore {
     private readonly publish: () => void,
     private readonly report: (error: unknown) => void,
   ) {}
+  get saveError() {
+    return this.failedSave;
+  }
   get snapshot(): ReadonlyMap<string, Draft> {
     return this.drafts;
   }
@@ -181,12 +185,19 @@ export class ComposerDraftStore {
     this.publish();
   }
   persist(required = false) {
+    const message = "The browser could not save your draft. Keep this tab open until it is sent.";
     try {
       this.storage?.setItem(draftStorageKey, JSON.stringify([...this.drafts]));
+      if (this.failedSave) {
+        this.failedSave = undefined;
+        this.publish();
+      }
     } catch {
-      if (required)
-        throw new Error("The browser could not save your draft. Keep this tab open until it is sent.");
-      this.report("The browser could not save your draft. Keep this tab open until it is sent.");
+      if (required) throw new Error(message);
+      if (this.failedSave !== message) {
+        this.failedSave = message;
+        this.publish();
+      }
     }
   }
 

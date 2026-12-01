@@ -71,6 +71,7 @@ type ConversationState = {
   plan?: { step: string; status: string }[];
   submitting: boolean;
   observation?: string;
+  observationError?: string;
   controller: AbortController;
 };
 export type Conversation = Readonly<ConversationState>;
@@ -225,6 +226,7 @@ export class ConversationSession {
     current.historyError = undefined;
     this.historyRead = undefined;
     current.error = undefined;
+    current.observationError = undefined;
     const controller = current.controller;
     current.observationBuffer = { events: [], bytes: 0 };
     current.claudeCheckpoint = undefined;
@@ -261,6 +263,7 @@ export class ConversationSession {
       } catch (error) {
         checked();
         current.error = `Live subscription unavailable: ${failure(error)}`;
+        current.observationError = current.error;
       }
       checked();
       const checkpoint = subscription?.status === "subscribed" ? object(subscription.checkpoint) : undefined;

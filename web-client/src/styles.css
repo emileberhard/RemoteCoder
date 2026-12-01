@@ -5494,3 +5494,10 @@ details.automation-group {
 .composer-notice.wraps > span {
   flex-basis: 100%;
 }
+.icon-button.observation-error {
+  color: var(--danger);
+}
+.observation-error-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
