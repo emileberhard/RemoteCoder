@@ -30,7 +30,13 @@ import {
   reportedServiceTier,
   supportedServiceTier,
 } from "./composer-draft-store";
-import { appendContent, draftPrompt, draftRuns, restorablePastes } from "./composer-pastes";
+import {
+  appendContent,
+  type DraftContent,
+  draftPrompt,
+  draftRuns,
+  restorablePastes,
+} from "./composer-pastes";
 import { conversationHeader } from "./conversation-header";
 import type { Conversation, Row } from "./conversation-session";
 import type { ConversationSessions } from "./conversation-sessions";
@@ -57,6 +63,10 @@ export class TurnDispatcher {
   private readonly preparations = new Map<string, Promise<Conversation>>();
   private readonly receipts = new Map<string, SubmissionReceipt>();
   private readonly stops = new TurnStops();
+  private readonly stopped = new Map<
+    string,
+    { turnId: string; acknowledged: boolean; continuing: boolean }
+  >();
   constructor(
     private readonly hosts: HostServices,
     private readonly sessions: ConversationSessions,
@@ -473,6 +483,7 @@ export class TurnDispatcher {
     )
       throw new Error("This host's Gemini cannot take a message while it works. Wait for it or stop it.");
     session.setSubmitting(true);
+    let steerFallback: { error: unknown; turnId: string } | undefined;
     let submitted = false;
     let accepted = false;
     const steerTurnId = mode === "queue" ? null : current.activeTurnId;
@@ -610,6 +621,17 @@ export class TurnDispatcher {
       this.drafts.persist();
     } catch (error) {
       if (accepted) throw error;
+      if (
+        steerTurnId &&
+        stopTurnNotRunning(error) &&
+        this.stopped.get(destinationKey)?.turnId !== steerTurnId
+      ) {
+        this.receipts.delete(clientId);
+        this.persistReceipts();
+        session.removeSubmission(clientId);
+        steerFallback = { error, turnId: steerTurnId };
+        return;
+      }
       const uncertain = submitted && this.receipts.has(clientId) && !(error instanceof RpcError);
       if (!uncertain) {
         this.receipts.delete(clientId);
@@ -622,7 +644,22 @@ export class TurnDispatcher {
     } finally {
       session.setSubmitting(false);
       this.publish();
+      if (steerFallback) await this.fallBackToTurn(host, current, steerFallback, mode, override);
     }
+  }
+  private async fallBackToTurn(
+    host: HostState,
+    conversation: Conversation,
+    fallback: { error: unknown; turnId: string },
+    mode: "send" | "queue",
+    override: string | undefined,
+  ) {
+    const read = this.hosts.beginActivityRead(host);
+    const activity = await host.rpc.call("daemon/activeTurns", {});
+    if (host.activityRead === read) this.sessions.applyActivity(host, activity);
+    const latest = this.sessions.get(conversation.address)?.snapshot;
+    if (latest?.activeTurnId !== null || this.current().conversation !== latest) throw fallback.error;
+    await this.dispatchSend(mode, override);
   }
   async startQueued(queuedSubmissionId: string) {
     const { host, conversation } = this.current();
@@ -703,11 +740,17 @@ export class TurnDispatcher {
     const address = conversation.address;
     const host = this.hosts.get(address);
     if (!this.stops.begin(address, turnId, (key) => this.sessions.snapshot.get(key)?.activeTurnId)) return;
+    const key = addressKey(address);
+    if (this.stopped.get(key)?.continuing) return;
+    const stopped = { turnId, acknowledged: false, continuing: false };
+    this.stopped.set(key, stopped);
     this.publish();
     try {
       await host.rpc.call("turn/interrupt", { threadId: address.threadId, turnId });
       this.stops.acknowledge(address, turnId);
+      stopped.acknowledged = true;
     } catch (error) {
+      if (this.stopped.get(key) === stopped) this.stopped.delete(key);
       this.stops.release(address, turnId);
       if (!stopTurnNotRunning(error)) {
         this.stops.fail(address, error);
@@ -728,6 +771,77 @@ export class TurnDispatcher {
       this.sessions.get(address)?.snapshot.activeTurnId === turnId,
     );
     this.publish();
+  }
+  activityChanged() {
+    for (const [key, stopped] of this.stopped) {
+      if (!stopped.acknowledged || stopped.continuing) continue;
+      const activeTurnId = this.sessions.snapshot.get(key)?.activeTurnId;
+      if (activeTurnId === undefined || activeTurnId === stopped.turnId) continue;
+      if (activeTurnId !== null) {
+        this.stopped.delete(key);
+        continue;
+      }
+      stopped.continuing = true;
+      void this.continueAfterStop(key, stopped.turnId)
+        .catch((error) => this.report(error))
+        .finally(() => {
+          if (this.stopped.get(key) === stopped) this.stopped.delete(key);
+        });
+    }
+  }
+  private async continueAfterStop(key: string, turnId: string) {
+    const selected = this.current().conversation;
+    if (!selected || addressKey(selected.address) !== key) return;
+    const session = this.sessions.get(selected.address);
+    if (!session) return;
+    if (!(await session.load())) return;
+    const conversation = this.current().conversation;
+    if (!conversation || addressKey(conversation.address) !== key || conversation.activeTurnId !== null)
+      return;
+    const discarded = conversation.rows.flatMap((row) => {
+      const id = row.entry.item.type === "userMessage" ? row.entry.item.clientId : undefined;
+      const receipt = id ? this.receipts.get(id) : undefined;
+      return id &&
+        row.steer &&
+        row.entry.turnId === turnId &&
+        (row.delivery === "admitted" || row.delivery === "uncertain") &&
+        receipt?.steer?.acknowledged &&
+        addressKey(receipt.address) === key
+        ? [{ id, row, input: receipt.steer.input }]
+        : [];
+    });
+    if (discarded.length) {
+      const content = discarded.reduce(
+        (merged, steer) => appendContent(merged, draftRuns(steer.input.text, steer.input.pastes ?? [])),
+        { text: "", pastes: [] } as DraftContent,
+      );
+      const prompt = this.inputs({
+        ...blank(),
+        text: content.text,
+        pastes: content.pastes,
+        attachments: discarded.flatMap((steer) => steer.input.attachments),
+      })[0];
+      if (prompt?.type !== "text") return;
+      await this.dispatchSend("send", prompt.text);
+      for (const steer of discarded) {
+        this.receipts.delete(steer.id);
+        session.removeSubmission(steer.row.entry.item.id);
+        const draft = this.drafts.snapshot.get(key);
+        if (draft?.uncertain === steer.id) this.drafts.update({ uncertain: undefined }, key);
+      }
+      this.persistReceipts();
+      this.drafts.persist();
+      this.publish();
+      return;
+    }
+    if (conversation.header.provider === "antigravity") return;
+    if (conversation.header.provider === "claude" && !this.actions.claudeQueue(conversation.address.hostId))
+      return;
+    await session.refreshQueue();
+    const latest = this.current().conversation;
+    if (latest?.queue.status !== "ready" || addressKey(latest.address) !== key) return;
+    const first = latest.queue.value.entries[0];
+    if (first) await this.startQueued(first.id);
   }
   reconcileReceipts(conversation: Conversation) {
     for (const row of conversation.rows) {

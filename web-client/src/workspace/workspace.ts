@@ -264,7 +264,10 @@ export class Workspace {
       (conversation) => this.dispatcher.reconcileReceipts(conversation),
       (target, notification) => this.event(target, notification),
       (conversation, settings) => this.settings.observe(conversation, settings),
-      (host, value) => this.sidebar.receiveActivity(host, value),
+      (host, value) => {
+        this.sidebar.receiveActivity(host, value);
+        this.dispatcher.activityChanged();
+      },
       (host, threadId, inventory) => this.sidebar.receiveQuestions(host, threadId, inventory),
       (hostId) =>
         this.directoryOwners.get(hostId)?.directories.resolveClaudeQueue() ?? Promise.resolve(undefined),

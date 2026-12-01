@@ -208,12 +208,12 @@ export class ConversationSessions {
 
   applyActivity(host: HostState, value: unknown) {
     this.hosts.beginActivityRead(host);
-    this.receiveActivity(host, value);
     const activity = object(value);
     const coverage = object(activity.coverage);
     const active = array(activity.activeTurns, 1000).map(object);
     for (const session of this.sessions.values())
       if (sameBinding(session.snapshot.address, host.target)) session.applyActivity(active, coverage);
+    this.receiveActivity(host, value);
   }
   ingest(target: ExecutionTarget, notification: Frame) {
     if (!notification.method) return;
