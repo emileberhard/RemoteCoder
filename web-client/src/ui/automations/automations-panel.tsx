@@ -38,6 +38,10 @@ export function setDefinitionField(
   else next[key] = value;
   return next;
 }
+export const hostDefault = (definition: Record<string, unknown>) =>
+  record(record(definition.run).agent).account === undefined
+    ? definition
+    : setDefinitionField(definition, ["run", "agent", "account"], undefined);
 type AutomationDefaults = { hostname: string; homeDirectory: string };
 export function newAutomation(defaults: AutomationDefaults): Record<string, unknown> {
   return {
@@ -421,7 +425,7 @@ function AutomationDetail({
                 disabled={!writable}
                 onClick={() =>
                   void mutate("automations/set", {
-                    data: { ...detail.value?.definition, enabled: !detail.value?.enabled },
+                    data: hostDefault({ ...detail.value?.definition, enabled: !detail.value?.enabled }),
                     replaceDefinition: true,
                     expectedRevision: detail.value?.revision,
                   })
@@ -597,7 +601,10 @@ function AutomationEditor({
   );
   const [error, setError] = useState<string>();
   const [advanced, setAdvanced] = useState<string>();
-  const mutation = useMutation(transport, `automation:${scope}`);
+  const mutation = useMutation(
+    transport,
+    `automation:${restoreRevision === undefined ? scope : String(initial.definition.id)}`,
+  );
   function change(definition: Record<string, unknown>) {
     try {
       const next = { ...draft, definition };
@@ -621,7 +628,7 @@ function AutomationEditor({
       const id = identifier(definition.id);
       await mutation.run(restoreRevision === undefined ? "automations/set" : "automations/restore", {
         id,
-        data: definition,
+        data: hostDefault(definition),
         replaceDefinition: true,
         requestId: crypto.randomUUID(),
         expectedRevision: draft.revision,

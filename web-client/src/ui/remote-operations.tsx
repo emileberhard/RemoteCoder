@@ -54,7 +54,7 @@ export function automationResult(value: unknown): unknown {
           });
     throw new ServiceRejection(
       [string(error.message), optionalText(error.hint), ...fields].filter(Boolean).join("\n"),
-      optionalText(error.code),
+      typeof error.code === "string" ? error.code : undefined,
     );
   }
   if (envelope.ok !== true) throw new Error("The automation service returned an invalid response");
