@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { array, identifier, object, string } from "../../protocol/boundary";
 import {
   automationValue,
@@ -51,6 +51,38 @@ export function newAutomation(defaults: AutomationDefaults): Record<string, unkn
     },
   };
 }
+type Conversation = (host: string, threadId: string) => (() => void) | undefined;
+const activeRun = (state: string) => ["queued", "running", "uncertain"].includes(state);
+function usePolling(active: boolean, loading: boolean, refresh: () => void, interval: number) {
+  useEffect(() => {
+    if (!active || loading) return;
+    const tick = () => document.visibilityState === "visible" && refresh();
+    const timer = setTimeout(tick, interval);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [active, loading, refresh, interval]);
+}
+function parseRun(value: unknown) {
+  const run = object(value);
+  return {
+    id: identifier(run.id),
+    state: string(run.state),
+    revision: optionalNumber(run.revision),
+    created: optionalNumber(run.created),
+    started: optionalNumber(run.started),
+    finished: optionalNumber(run.finished),
+    error: optionalText(run.error),
+  };
+}
+type RunSummary = ReturnType<typeof parseRun>;
+export function mergeRuns<T extends { id: string }>(current: T[], earlier: T[]) {
+  const seen = new Set<string>();
+  return [...current, ...earlier].filter((run) => !seen.has(run.id) && seen.add(run.id)).slice(0, 500);
+}
+const revisionText = (revision: number) => (revision === 0 ? "One-time invocation" : `Revision ${revision}`);
 export function parseAutomationDetail(value: unknown) {
   const detail = automationValue(value);
   const id = identifier(detail.id);
@@ -62,18 +94,10 @@ export function parseAutomationDetail(value: unknown) {
     definition,
     archived: detail.archived === true || detail.archived === 1,
     managed: detail.managed === true,
-    runs:
-      detail.runs == null
-        ? undefined
-        : array(detail.runs, 50).map((value) => {
-            const run = object(value);
-            return {
-              id: identifier(run.id),
-              state: string(run.state),
-              created: optionalNumber(run.created),
-              error: optionalText(run.error),
-            };
-          }),
+    enabled: definition.enabled === true,
+    expired: detail.expired === true,
+    completed: detail.completed === true || detail.completed === 1,
+    runs: detail.runs == null ? undefined : array(detail.runs, 50).map(parseRun),
   };
 }
 type Draft = { definition: Record<string, unknown>; revision: number };
@@ -85,7 +109,11 @@ function retainDraft(key: string, draft: Draft) {
     throw new Error("This automation draft exceeds the browser editor limit");
   drafts.set(key, draft);
 }
-export function AutomationsPanel({ transport, defaults }: PanelProps & { defaults: AutomationDefaults }) {
+export function AutomationsPanel({
+  transport,
+  defaults,
+  conversation,
+}: PanelProps & { defaults: AutomationDefaults; conversation: Conversation }) {
   const [filter, setFilter] = useState("active");
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
@@ -250,6 +278,7 @@ export function AutomationsPanel({ transport, defaults }: PanelProps & { default
           id={selected}
           available={available}
           saved={inventory.refresh}
+          conversation={conversation}
         />
       )}
     </>
@@ -260,7 +289,8 @@ function AutomationDetail({
   id,
   available,
   saved,
-}: PanelProps & { id: string; available: boolean; saved(): void }) {
+  conversation,
+}: PanelProps & { id: string; available: boolean; saved(): void; conversation: Conversation }) {
   const detail = useRead(`${transport.hostId}:automation:${id}`, async (signal) =>
     parseAutomationDetail(
       await transport.request("automations/show", { id, limit: 50, offset: 0 }, { signal }),
@@ -275,6 +305,30 @@ function AutomationDetail({
   const [eventSource, setEventSource] = useState("");
   const [eventData, setEventData] = useState("{}");
   const mutation = useMutation(transport, `automation:${id}`);
+  const [earlier, setEarlier] = useState<{ runs: RunSummary[]; more: boolean; loading: boolean }>({
+    runs: [],
+    more: true,
+    loading: false,
+  });
+  const runs = detail.value?.runs && mergeRuns(detail.value.runs, earlier.runs);
+  const moreRuns = (detail.value?.runs?.length === 50 && earlier.more && (runs?.length ?? 0) < 500) || false;
+  usePolling(runs?.some((run) => activeRun(run.state)) ?? false, detail.loading, detail.refresh, 5000);
+  async function loadEarlierRuns() {
+    setEarlier((previous) => ({ ...previous, loading: true }));
+    try {
+      const page = parseAutomationDetail(
+        await transport.request("automations/show", { id, limit: 50, offset: runs?.length ?? 0 }),
+      ).runs;
+      setEarlier((previous) => ({
+        runs: mergeRuns(previous.runs, page ?? []),
+        more: page?.length === 50,
+        loading: false,
+      }));
+    } catch (error) {
+      setError(failure(error));
+      setEarlier((previous) => ({ ...previous, loading: false }));
+    }
+  }
   const triggers = detail.value
     ? (Array.isArray(detail.value.definition.when)
         ? detail.value.definition.when
@@ -334,7 +388,16 @@ function AutomationDetail({
       {detail.value && (
         <>
           <p className="panel-muted">
-            Revision {detail.value.revision}
+            {detail.value.archived
+              ? "Archived"
+              : detail.value.expired
+                ? "Expired"
+                : detail.value.completed
+                  ? "Completed"
+                  : detail.value.enabled
+                    ? "Active"
+                    : "Paused"}{" "}
+            · Revision {detail.value.revision}
             {detail.value.managed ? " · Managed by its owning service" : ""}
           </p>
           <div className="panel-actions">
@@ -345,6 +408,21 @@ function AutomationDetail({
             >
               Edit
             </button>
+            {!detail.value.archived && (
+              <button
+                type="button"
+                disabled={!writable}
+                onClick={() =>
+                  void mutate("automations/set", {
+                    data: { ...detail.value?.definition, enabled: !detail.value?.enabled },
+                    replaceDefinition: true,
+                    expectedRevision: detail.value?.revision,
+                  })
+                }
+              >
+                {detail.value.enabled ? "Pause" : "Resume"}
+              </button>
+            )}
             <button
               type="button"
               disabled={
@@ -431,19 +509,35 @@ function AutomationDetail({
               saved={refreshed}
             />
           )}
-          {detail.value.runs === undefined ? (
+          {runs === undefined ? (
             <p className="panel-muted">Run history is unavailable.</p>
           ) : (
             <div className="panel-list">
-              {detail.value.runs.map((run) => (
-                <button key={run.id} type="button" className="panel-row" onClick={() => setRunId(run.id)}>
-                  <strong>{run.state}</strong>
+              {runs.map((run) => (
+                <button
+                  key={run.id}
+                  type="button"
+                  className={`panel-row ${runId === run.id ? "selected" : ""}`}
+                  onClick={() => setRunId(run.id)}
+                >
+                  <strong>{capitalized(run.state)}</strong>
                   <span>
-                    {date(run.created)} · {run.id}
+                    {run.revision !== undefined && `${revisionText(run.revision)} · `}
+                    {run.finished != null
+                      ? `Finished ${date(run.finished)}`
+                      : run.started != null
+                        ? `Started ${date(run.started)}`
+                        : `Admitted ${date(run.created)}`}
                   </span>
                   {run.error && <span>{run.error}</span>}
                 </button>
               ))}
+              {runs.length === 0 && <p className="panel-muted">No recorded runs</p>}
+              {moreRuns && (
+                <button type="button" disabled={earlier.loading} onClick={() => void loadEarlierRuns()}>
+                  Load earlier runs
+                </button>
+              )}
             </div>
           )}
           {historyVisible && (
@@ -467,7 +561,7 @@ function AutomationDetail({
             .catch((error) => setError(failure(error)));
         }}
       />
-      {runId && <AutomationRun transport={transport} id={runId} />}
+      {runId && <AutomationRun key={runId} transport={transport} id={runId} conversation={conversation} />}
     </section>
   );
 }
@@ -887,7 +981,16 @@ function RestorePreview({
     </div>
   );
 }
-function AutomationRun({ transport, id }: { transport: PanelProps["transport"]; id: string }) {
+const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+function AutomationRun({
+  transport,
+  id,
+  conversation,
+}: {
+  transport: PanelProps["transport"];
+  id: string;
+  conversation: Conversation;
+}) {
   const [offset, setOffset] = useState<number>();
   const [error, setError] = useState<string>();
   const run = useRead(`${transport.hostId}:run:${id}:${offset}`, async (signal) => {
@@ -899,13 +1002,21 @@ function AutomationRun({ transport, id }: { transport: PanelProps["transport"]; 
       ),
     );
     if (identifier(value.id) !== id) throw new Error("The run response belongs to another run");
+    const receipt = record(value.receipt);
     return {
-      state: string(value.state),
+      ...parseRun(value),
       output: optionalText(value.output),
-      error: optionalText(value.error),
       coverage: value.output_coverage,
+      executionHost: typeof receipt.gateway_host === "string" ? receipt.gateway_host : undefined,
+      threadId: typeof receipt.thread_id === "string" && receipt.thread_id ? receipt.thread_id : undefined,
     };
   });
+  const active = run.value !== undefined && activeRun(run.value.state);
+  usePolling(active, run.loading, run.refresh, 3000);
+  const open =
+    run.value?.threadId && run.value.executionHost
+      ? conversation(run.value.executionHost, run.value.threadId)
+      : undefined;
   const mutation = useMutation(transport, `run:${id}`);
   const coverage = record(run.value?.coverage);
   const nextOffset = coverage.next_offset;
@@ -920,7 +1031,38 @@ function AutomationRun({ transport, id }: { transport: PanelProps["transport"]; 
       <ReadStatus {...run} />
       {run.value && (
         <>
-          <p>{run.value.state}</p>
+          <p>
+            {capitalized(run.value.state)}
+            {run.value.revision !== undefined && ` · ${revisionText(run.value.revision)}`}
+          </p>
+          <p className="panel-muted">
+            {[
+              run.value.created != null && `Admitted ${date(run.value.created)}`,
+              run.value.started != null && `Started ${date(run.value.started)}`,
+              run.value.finished != null && `Finished ${date(run.value.finished)}`,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+          {run.value.state === "uncertain" && (
+            <p className="panel-notice">
+              Execution acknowledgement is uncertain. Inspect the recorded conversation and receipt before
+              deciding what to do next.
+            </p>
+          )}
+          {open ? (
+            <div className="panel-actions">
+              <button type="button" onClick={open}>
+                Open conversation
+              </button>
+            </div>
+          ) : (
+            run.value.threadId && (
+              <p className="panel-muted">
+                The exact execution host is unavailable. Add that host to open this conversation.
+              </p>
+            )
+          )}
           {run.value.output !== undefined ? (
             <pre>{run.value.output}</pre>
           ) : (
@@ -939,7 +1081,7 @@ function AutomationRun({ transport, id }: { transport: PanelProps["transport"]; 
                 Next output page
               </button>
             )}
-            {["queued", "running", "uncertain"].includes(run.value.state) && (
+            {active && (
               <button
                 type="button"
                 disabled={Boolean(mutation.pending)}

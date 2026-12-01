@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
-import { newAutomation } from "../src/ui/automations/automations-panel";
-import { automationHostInfo, automationOwner } from "../src/ui/settings/automations-settings";
+import { mergeRuns, newAutomation } from "../src/ui/automations/automations-panel";
+import {
+  automationExecutionHost,
+  automationHostInfo,
+  automationOwner,
+} from "../src/ui/settings/automations-settings";
 
 test("new automation uses the discovered authority's physical hostname and home", () => {
   const secondary = {
@@ -52,4 +56,25 @@ test("missing owner is unavailable and ambiguous or inconsistent owners fail", (
   expect(() => automationHostInfo({ hostname: "gateway", homeDirectory: "relative" })).toThrow(
     "home directory",
   );
+});
+
+test("execution hosts resolve by connection address first, then a unique reported hostname", () => {
+  const hosts = [
+    { id: "mini", url: "https://mini.example.test", hostname: "gateway-primary" },
+    { id: "linux", url: "https://linux.example.test", hostname: "gateway-linux" },
+    { id: "copy", url: "https://copy.example.test", hostname: "gateway-linux" },
+  ];
+  expect(automationExecutionHost("mini.example.test", hosts)?.id).toBe("mini");
+  expect(automationExecutionHost("gateway-primary", hosts)?.id).toBe("mini");
+  expect(automationExecutionHost("gateway-linux", hosts)).toBeUndefined();
+  expect(automationExecutionHost("auto", hosts)).toBeUndefined();
+});
+
+test("earlier run pages append without duplicating runs that shifted between reads", () => {
+  const run = (id: string) => ({ id, state: "succeeded" });
+  expect(mergeRuns([run("c"), run("b")], [run("b"), run("a")]).map((entry) => entry.id)).toEqual([
+    "c",
+    "b",
+    "a",
+  ]);
 });

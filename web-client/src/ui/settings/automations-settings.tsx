@@ -1,7 +1,7 @@
 import { identifier, object, string } from "../../protocol/boundary";
 import { AutomationsPanel } from "../automations/automations-panel";
 import { ReadStatus, useRead } from "../remote-operations";
-import { useSnapshot, useWorkspace } from "../workspace-context";
+import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 
 export function automationHostInfo(value: unknown) {
   const info = object(value);
@@ -21,32 +21,72 @@ export function automationOwner<T extends { info: ReturnType<typeof automationHo
     throw new Error("The configured gateways disagree about the automations owner");
   return owners[0];
 }
-export function AutomationsSettings() {
+export function automationExecutionHost<T extends { url: string; hostname: string }>(
+  name: string,
+  hosts: T[],
+) {
+  if (name === "auto") return undefined;
+  const address = (url: string) => {
+    try {
+      return new URL(url).hostname;
+    } catch {
+      return undefined;
+    }
+  };
+  const exact = hosts.filter((host) => address(host.url) === name);
+  const matches = exact.length ? exact : hosts.filter((host) => host.hostname === name);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+export function AutomationsSettings({ close }: { close(): void }) {
   const workspace = useWorkspace();
+  const run = useRun();
   const { hosts } = useSnapshot();
   const owner = useRead(
     `automations-owner:${hosts.map((state) => `${state.host.id}:${state.status}`).join(",")}`,
     async (signal) => {
       if (hosts.length > 32) throw new Error("Too many gateways for automations discovery");
-      return automationOwner(
-        await Promise.all(
-          hosts.map(async (host) => {
-            const transport = workspace.featureTransport(host.target);
-            const info = automationHostInfo(
-              await transport.request("host/info", {}, { signal, timeout: 15000 }),
-            );
-            return { transport, info };
-          }),
-        ),
+      const reports = await Promise.all(
+        hosts.map(async (host) => {
+          const transport = workspace.featureTransport(host.target);
+          const info = automationHostInfo(
+            await transport.request("host/info", {}, { signal, timeout: 15000 }),
+          );
+          return { transport, info, hostId: host.host.id };
+        }),
       );
+      return { owner: automationOwner(reports), reports };
     },
   );
   if (owner.loading || owner.error) return <ReadStatus {...owner} />;
-  if (!owner.value)
+  if (!owner.value?.owner)
     return (
       <p className="subtle">
         Automations are unavailable. Configure an automations owner on a connected gateway.
       </p>
     );
-  return <AutomationsPanel transport={owner.value.transport} defaults={owner.value.info} />;
+  const reports = owner.value.reports;
+  const conversation = (name: string, threadId: string) => {
+    const match = automationExecutionHost(
+      name,
+      hosts.flatMap((state) => {
+        const hostname = reports.find((report) => report.hostId === state.host.id)?.info.hostname;
+        return hostname ? [{ state, url: state.host.url, hostname }] : [];
+      }),
+    );
+    return (
+      match &&
+      (() =>
+        run(async () => {
+          await workspace.selectConversation({ ...match.state.target, threadId });
+          close();
+        }))
+    );
+  };
+  return (
+    <AutomationsPanel
+      transport={owner.value.owner.transport}
+      defaults={owner.value.owner.info}
+      conversation={conversation}
+    />
+  );
 }

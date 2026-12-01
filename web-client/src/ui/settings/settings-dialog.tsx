@@ -74,7 +74,7 @@ export function SettingsDialog({ initialTab, close }: { initialTab: SettingsTab;
         {tab === "chat" && <ChatSettings />}
         {tab === "accounts" && <AccountsSettings />}
         {tab === "hosts" && <HostsSettings />}
-        {tab === "automations" && <AutomationsSettings />}
+        {tab === "automations" && <AutomationsSettings close={close} />}
         {tab === "voice" && <VoiceSettings />}
         {tab === "about" && <AboutSettings />}
       </div>
