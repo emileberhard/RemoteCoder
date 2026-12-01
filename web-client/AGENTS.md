@@ -35,6 +35,7 @@ All paths below are under `src/workspace/`.
 | `composer-draft-store.ts` | Draft revisions, retention and browser persistence | `ComposerDraftStore` |
 | `drawer-undo.ts` | Single-use action undo and its five-second deadline | `DrawerUndo`; web owns the deadline with the action |
 | `turn-dispatcher.ts` | Send/preparation admission, captured dispatch, durable receipts and steer recovery | `TurnDispatcher.Submission` and session delivery state |
+| `attachment-uploads.ts` | Pending composer uploads per captured draft: four concurrent with a waiting queue, per-file progress, failure/Retry, eight attachments including pending, abort on removal/dispose | `FileAttachmentImports`, `UploadStaging` |
 | `turn-stops.ts` | Per-conversation Stopping state, reopen after a still-running refresh, and one dismissible stop failure | `TurnStops` |
 | `conversation-settings-selection.ts` | Model visibility/defaults and serialized picker updates/rollback | `ConversationSettingsSelection` |
 | `synced-preference-exchange.ts` | Browser preference listeners and per-host exchange lifetime | `SyncedPreferenceExchange`; value merging stays in `src/preferences.ts` |

@@ -6,8 +6,44 @@ export type BrowserUploadOptions = {
   fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 };
 
+export type BrowserUploadProgress = (sentFraction: number) => void;
+
 export const browserUploadLimit = 50 * 1024 * 1024;
-let activeUploads = 0;
+let activeDictationUploads = 0;
+
+function xhrPost(url: string, init: RequestInit, progress: BrowserUploadProgress): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    const abort = () => request.abort();
+    init.signal?.addEventListener("abort", abort, { once: true });
+    const settle = () => init.signal?.removeEventListener("abort", abort);
+    request.open("POST", url);
+    request.responseType = "blob";
+    for (const [name, value] of new Headers(init.headers)) request.setRequestHeader(name, value);
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) progress(event.loaded / event.total);
+    };
+    request.onload = () => {
+      settle();
+      const length = request.getResponseHeader("content-length");
+      resolve(
+        new Response(request.response as Blob, {
+          status: request.status,
+          headers: length ? { "content-length": length } : {},
+        }),
+      );
+    };
+    request.onerror = () => {
+      settle();
+      reject(new Error("The upload connection failed"));
+    };
+    request.onabort = () => {
+      settle();
+      reject(init.signal?.reason ?? new DOMException("Canceled", "AbortError"));
+    };
+    request.send(init.body as XMLHttpRequestBodyInit);
+  });
+}
 
 async function uploadReply(response: Response): Promise<Record<string, unknown>> {
   const limit = 64 * 1024;
@@ -65,18 +101,28 @@ export class BrowserUploadService {
     requiredString(hostId, "upload host");
   }
 
-  async upload(file: File, options: { signal?: AbortSignal } = {}): Promise<BrowserUploadedFile> {
+  async upload(
+    file: File,
+    options: { signal?: AbortSignal; progress?: BrowserUploadProgress } = {},
+  ): Promise<BrowserUploadedFile> {
     return this.uploadBounded(file, browserUploadLimit, options);
   }
 
   async uploadDictation(file: File, options: { signal?: AbortSignal } = {}): Promise<BrowserUploadedFile> {
-    return this.uploadBounded(file, dictationWAVLimit, options);
+    if (activeDictationUploads >= 2)
+      throw new Error("Two dictation uploads are already active. Try again after one finishes.");
+    activeDictationUploads += 1;
+    try {
+      return await this.uploadBounded(file, dictationWAVLimit, options);
+    } finally {
+      activeDictationUploads -= 1;
+    }
   }
 
   private async uploadBounded(
     file: File,
     limit: number,
-    options: { signal?: AbortSignal },
+    options: { signal?: AbortSignal; progress?: BrowserUploadProgress },
   ): Promise<BrowserUploadedFile> {
     if (this.retired) throw new Error("The attachment upload service has been retired");
     options.signal?.throwIfAborted();
@@ -88,13 +134,10 @@ export class BrowserUploadService {
       );
     }
     if (!file.name.trim() || file.name.length > 1024) throw new Error("The attachment filename is invalid");
-    if (activeUploads >= 2)
-      throw new Error("Two attachment uploads are already active. Try again after one finishes.");
     const controller = new AbortController();
     const cancel = () => controller.abort(options.signal?.reason);
     options.signal?.addEventListener("abort", cancel, { once: true });
     this.operations.add(controller);
-    activeUploads += 1;
     try {
       const bytes = await file.arrayBuffer();
       controller.signal.throwIfAborted();
@@ -104,15 +147,18 @@ export class BrowserUploadService {
         .map((value) => value.toString(16).padStart(2, "0"))
         .join("");
       controller.signal.throwIfAborted();
-      const response = await (this.options.fetch ?? fetch)(
-        `/api/hosts/${encodeURIComponent(this.hostId)}/uploads?name=${encodeURIComponent(file.name)}`,
-        {
-          method: "POST",
-          signal: controller.signal,
-          headers: { "Content-Type": "application/octet-stream", "X-RemoteCoder-SHA256": digest },
-          body: file,
-        },
-      );
+      const url = `/api/hosts/${encodeURIComponent(this.hostId)}/uploads?name=${encodeURIComponent(file.name)}`;
+      const init: RequestInit = {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/octet-stream", "X-RemoteCoder-SHA256": digest },
+        body: file,
+      };
+      const progress = options.progress;
+      const response =
+        progress && !this.options.fetch && typeof XMLHttpRequest !== "undefined"
+          ? await xhrPost(url, init, progress)
+          : await (this.options.fetch ?? fetch)(url, init);
       const result = await uploadReply(response);
       controller.signal.throwIfAborted();
       const path = requiredString(result.path, "uploaded host path");
@@ -130,7 +176,6 @@ export class BrowserUploadService {
     } finally {
       options.signal?.removeEventListener("abort", cancel);
       this.operations.delete(controller);
-      activeUploads -= 1;
     }
   }
 

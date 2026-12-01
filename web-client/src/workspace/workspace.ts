@@ -40,6 +40,7 @@ import {
   type UsageAccount,
 } from "./account-usage-store";
 import { geminiUsage } from "./antigravity-status";
+import { AttachmentUploads, type UploadFile, uploadThroughBridge } from "./attachment-uploads";
 import { hostCoverage } from "./cluster-coverage";
 import { type ClusterHost, ClusterModel, type ClusterSnapshot } from "./cluster-model";
 import {
@@ -171,10 +172,12 @@ export class Workspace {
   private readonly directoryOwners = new Map<string, { host: HostState; directories: HostDirectories }>();
   private picker?: DirectoryPickerModel;
   private readonly storage: Storage | undefined;
+  private readonly uploads: AttachmentUploads;
   constructor(
     rpcFactory?: RpcFactory,
     storage?: Storage,
     accountReader?: (hostId: string) => Promise<unknown>,
+    uploadFile: UploadFile = uploadThroughBridge,
   ) {
     this.storage = storage;
     this.cluster = new ClusterModel(storage, () => this.publish());
@@ -252,6 +255,7 @@ export class Workspace {
       () => this.publish(),
       (error) => this.report(error),
     );
+    this.uploads = new AttachmentUploads(this.drafts, uploadFile, (live) => this.publish(live));
     this.sessions = new ConversationSessions(
       this.hosts,
       () => this.state.selected,
@@ -897,6 +901,7 @@ export class Workspace {
     return this.dispatcher.prepareVoiceConversation();
   }
   async send(mode: "send" | "queue" = "send", override?: string) {
+    if (!override && this.pendingUploads.length) throw new Error("Wait for files to finish uploading");
     const address = this.selectedConversation?.address;
     if (!override && address && this.draft.visualPins?.length)
       await this.hostDirectories(address.hostId).resolveVisualState();
@@ -912,6 +917,22 @@ export class Workspace {
 
   storesVisualState(hostId: string) {
     return this.hostDirectories(hostId).resolveVisualState();
+  }
+  get pendingUploads() {
+    return this.uploads.pending(this.draftKey);
+  }
+  attachFiles(files: readonly File[]) {
+    const host = this.selectedHost;
+    if (!host) throw new Error("Choose a host before attaching files");
+    const key = this.draftKey;
+    if (!this.drafts.snapshot.has(key)) this.updateDraft({}, key);
+    this.uploads.add(key, host.host.id, files);
+  }
+  retryUpload(id: string) {
+    this.uploads.retry(id);
+  }
+  removeUpload(id: string) {
+    this.uploads.remove(id);
   }
   interrupt() {
     return this.dispatcher.interrupt();
@@ -1674,6 +1695,7 @@ export class Workspace {
   }
   dispose() {
     this.filePreviews.dispose();
+    this.uploads.dispose();
     this.disposed = true;
     this.lifecycle.abort();
     this.preferences.dispose();

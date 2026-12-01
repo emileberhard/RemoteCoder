@@ -6,18 +6,16 @@ import {
   Clock,
   CornerDownRight,
   Ellipsis,
-  File,
   ListPlus,
   Pencil,
   Plus,
   Square,
   X,
 } from "lucide-react";
-import { type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { BrowserUploadService } from "../../../platform";
+import { type Ref, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { providerNames } from "../../../protocol/agent-provider";
-import { type Provider, string } from "../../../protocol/boundary";
-import { type Attachment, draftHasContent } from "../../../workspace/composer-draft-store";
+import type { Provider } from "../../../protocol/boundary";
+import { draftHasContent } from "../../../workspace/composer-draft-store";
 import type { Conversation } from "../../../workspace/conversation-session";
 import { restorableComposerText, sentPrompts } from "../../../workspace/sent-prompt-recall";
 import { IconButton } from "../../design-system/icon-button";
@@ -27,6 +25,7 @@ import { useRun, useWorkspace } from "../../workspace-context";
 import { DictationControl } from "../media";
 import { PendingQuestionBar } from "../questions/pending-question-bar";
 import { VisualPinChips } from "../visual/visual-viewer";
+import { AttachmentTiles } from "./attachment-tiles";
 import { ContextWindowGauge } from "./context-window-gauge";
 import { ForkDraftLink } from "./fork-draft-link";
 import { ReasoningGauge } from "./reasoning-gauge";
@@ -61,51 +60,19 @@ export function Composer({
     () => ({ focus: () => textarea.current?.focus(), attachFile: () => fileInput.current?.click() }),
     [],
   );
-  const [uploading, setUploading] = useState(false);
-  const uploadOwner = useRef<AbortController | undefined>(undefined);
   const [dragging, setDragging] = useState(false);
-  useEffect(() => () => uploadOwner.current?.abort(), []);
-  const attach = async (files: FileList | File[]) => {
-    if (uploadOwner.current) throw new Error("An attachment upload is already in progress");
-    const host = workspace.selectedHost;
-    if (!host) throw new Error("Choose a host before attaching files");
-    const key = workspace.draftKey;
-    if (draft.attachments.length + files.length > 8) throw new Error("Attach up to eight files per message");
-    const controller = new AbortController();
-    uploadOwner.current = controller;
-    const uploader = new BrowserUploadService(host.host.id);
-    workspace.updateDraft({}, key);
-    setUploading(true);
+  const pendingUploads = workspace.pendingUploads;
+  const uploading = pendingUploads.length > 0;
+  const attach = (files: FileList | File[]) => {
     try {
-      const attachments: Attachment[] = [];
-      for (const file of Array.from(files)) {
-        if (!file.size || file.size > 50 * 1024 * 1024)
-          throw new Error("Each attachment must be between 1 byte and 50 MiB");
-        const result = await uploader.upload(file, { signal: controller.signal });
-        attachments.push({
-          id: crypto.randomUUID(),
-          name: file.name,
-          bytes: file.size,
-          type: file.type,
-          path: string(result.path),
-          sha256: result.sha256,
-        });
-      }
-      const latest = workspace.getSnapshot().drafts.get(key);
-      if (!latest) throw new Error("The attachment's original draft is unavailable");
-      if (latest.attachments.length + attachments.length > 8)
-        throw new Error("Attach up to eight files per message");
-      workspace.updateDraft({ attachments: [...latest.attachments, ...attachments] }, key);
+      workspace.attachFiles(Array.from(files));
     } finally {
-      uploader.dispose();
-      if (uploadOwner.current === controller) uploadOwner.current = undefined;
-      setUploading(false);
       if (fileInput.current) fileInput.current.value = "";
     }
   };
   const send = (mode: "send" | "queue") => run(() => workspace.send(mode));
   const sendDisabledReason = uploading
-    ? "Wait for the attachment upload"
+    ? "Wait for files to finish uploading"
     : workspace.isSubmitting
       ? "Waiting for the current submission"
       : !choice
@@ -243,29 +210,12 @@ export function Composer({
             run(() => attach(event.dataTransfer.files));
           }}
         >
-          {draft.attachments.length > 0 && (
-            <div className="attachments">
-              {draft.attachments.map((attachment) => (
-                <div className="attachment-tile" key={attachment.id}>
-                  <File size={21} />
-                  <span>
-                    {attachment.name}
-                    <small>{(attachment.bytes / 1024).toFixed(0)} KB</small>
-                  </span>
-                  <IconButton
-                    label={`Remove ${attachment.name}`}
-                    onClick={() =>
-                      workspace.updateDraft({
-                        attachments: draft.attachments.filter((file) => file.id !== attachment.id),
-                      })
-                    }
-                  >
-                    <X size={13} />
-                  </IconButton>
-                </div>
-              ))}
-            </div>
-          )}
+          <AttachmentTiles
+            attachments={draft.attachments}
+            pending={pendingUploads}
+            hostId={workspace.selectedHost?.host.id}
+            cwd={draft.cwd}
+          />
           <div className="composer-options">
             <div className="model-control">
               <span aria-hidden="true">
@@ -326,9 +276,9 @@ export function Composer({
           </div>
           <div className="composer-input">
             <IconButton
-              label={uploading ? "Uploading attachment" : "Attach files"}
+              label="Attach files"
               onClick={() => fileInput.current?.click()}
-              disabled={uploading || !workspace.selectedHost}
+              disabled={!workspace.selectedHost}
             >
               <Plus size={22} />
             </IconButton>
@@ -436,11 +386,6 @@ export function Composer({
             )}
           </div>
         </div>
-        {uploading && (
-          <div className="composer-status">
-            <span>Uploading…</span>
-          </div>
-        )}
       </div>
     </div>
   );
