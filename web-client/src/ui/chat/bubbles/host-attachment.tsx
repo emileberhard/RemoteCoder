@@ -15,11 +15,21 @@ export function HostAttachment({ path, hostId, cwd }: { path: string; hostId: st
   const type = imageMimeType(path);
   const kind = filePreviewKind(path);
   const [preview, setPreview] = useState(false);
+  const triggers = menu.triggerProps(true);
   return (
     <>
       <span
         className="host-attachment"
-        {...menu.triggerProps(true)}
+        role="none"
+        {...triggers}
+        onContextMenu={(event) => {
+          event.stopPropagation();
+          triggers.onContextMenu(event);
+        }}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+          triggers.onPointerDown(event);
+        }}
         onClickCapture={(event) => {
           if (!menu.consumeHold()) return;
           event.preventDefault();

@@ -12,10 +12,11 @@ import {
   Search,
   Terminal,
 } from "lucide-react";
-import { memo } from "react";
+import { memo, useRef } from "react";
 import type { Address, QuestionRecord, VisualPublication } from "../../../protocol/boundary";
 import type { Row } from "../../../workspace/conversation-session";
 import { userMessageCopyText, userMessageText } from "../../../workspace/user-message-text";
+import { useContextMenu } from "../../design-system/context-menu";
 import { downloadFile } from "../../files/download";
 import { basename } from "../../formatting";
 import { useRun, useWorkspace } from "../../workspace-context";
@@ -30,6 +31,7 @@ import { Diff } from "./diff";
 import { ForkReply } from "./fork-reply";
 import { HostAttachment } from "./host-attachment";
 import { InlineImage } from "./inline-image";
+import { MessageMenu } from "./message-menu";
 import { UserText } from "./user-text";
 
 export const MessageRow = memo(function MessageRow({
@@ -55,8 +57,21 @@ export const MessageRow = memo(function MessageRow({
 }) {
   const workspace = useWorkspace();
   const run = useRun();
+  const menu = useContextMenu<true>();
+  const rendered = useRef<HTMLDivElement>(null);
   const hostId = address.hostId;
   const item = row.entry.item;
+  const menuTriggers = {
+    ...menu.triggerProps(true),
+    onClickCapture(event: { preventDefault(): void; stopPropagation(): void }) {
+      if (!menu.consumeHold()) return;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+  };
+  const forkFromHere = () => workspace.forkFrom(address, row.entry.turnId);
+  const countChangesFromHere = () =>
+    workspace.selectChangesView(address, { kind: "since", turnId: row.entry.turnId, boundary: "end" });
   if (visual)
     return visual.earlier ? (
       <p className="agent-label">{visual.title} · earlier version</p>
@@ -64,63 +79,70 @@ export const MessageRow = memo(function MessageRow({
       <PublishedVisual visual={visual} hostId={hostId} />
     );
   if (item.type === "hookPrompt") return null;
-  if (item.type === "userMessage")
+  if (item.type === "userMessage") {
+    const copyText = item.content
+      .flatMap((input) => (input.type === "text" ? [userMessageCopyText(userMessageText(input.text))] : []))
+      .join("\n\n");
     return (
-      <article className="user-row">
-        <div className="user-bubble">
-          {item.content.map((input, index) =>
-            input.type === "text" ? (
-              <UserText key={`part:${index}`} text={input.text} hostId={hostId} cwd={cwd} />
-            ) : input.type === "localImage" ||
-              input.type === "localAudio" ||
-              input.type === "mention" ||
-              input.type === "skill" ? (
-              <HostAttachment key={`part:${index}`} path={input.path} hostId={hostId} cwd={cwd} />
-            ) : input.type === "image" &&
-              "url" in input &&
-              /^data:image\/(png|jpeg|gif|webp);base64,/.test(input.url) ? (
-              <InlineImage key={`part:${index}`} src={input.url} name="Attachment" />
-            ) : (
-              <span className="attachment-link" key={`part:${index}`}>
-                <File size={15} />
-                {input.type}
-              </span>
-            ),
-          )}
-        </div>
-        <div className="message-actions">
-          <CopyButton
-            label="Copy message"
-            text={item.content
-              .flatMap((input) =>
-                input.type === "text" ? [userMessageCopyText(userMessageText(input.text))] : [],
-              )
-              .join("\n\n")}
-          />
-        </div>
-        {row.delivery && (row.delivery !== "admitted" || row.steer) && (
-          <div className={`delivery ${row.delivery}`}>
-            {row.delivery === "sending" && !row.steer
-              ? "Sending…"
-              : row.delivery === "sending" || row.delivery === "admitted"
-                ? "Steer pending"
-                : row.delivery === "failed"
-                  ? "Not sent"
-                  : "Unconfirmed"}
-            {row.error && <span>{row.error}</span>}
-            {row.steer && row.delivery === "uncertain" && (
-              <button
-                type="button"
-                className="delivery-action"
-                onClick={() => run(async () => workspace.restoreSteer(address, item.id))}
-              >
-                Move to composer
-              </button>
+      <>
+        <article className="user-row" {...menuTriggers}>
+          <div className="user-bubble">
+            {item.content.map((input, index) =>
+              input.type === "text" ? (
+                <UserText key={`part:${index}`} text={input.text} hostId={hostId} cwd={cwd} />
+              ) : input.type === "localImage" ||
+                input.type === "localAudio" ||
+                input.type === "mention" ||
+                input.type === "skill" ? (
+                <HostAttachment key={`part:${index}`} path={input.path} hostId={hostId} cwd={cwd} />
+              ) : input.type === "image" &&
+                "url" in input &&
+                /^data:image\/(png|jpeg|gif|webp);base64,/.test(input.url) ? (
+                <InlineImage key={`part:${index}`} src={input.url} name="Attachment" />
+              ) : (
+                <span className="attachment-link" key={`part:${index}`}>
+                  <File size={15} />
+                  {input.type}
+                </span>
+              ),
             )}
           </div>
-        )}
-      </article>
+          <div className="message-actions">
+            <CopyButton label="Copy message" text={copyText} />
+          </div>
+          {row.delivery && (row.delivery !== "admitted" || row.steer) && (
+            <div className={`delivery ${row.delivery}`}>
+              {row.delivery === "sending" && !row.steer
+                ? "Sending…"
+                : row.delivery === "sending" || row.delivery === "admitted"
+                  ? "Steer pending"
+                  : row.delivery === "failed"
+                    ? "Not sent"
+                    : "Unconfirmed"}
+              {row.error && <span>{row.error}</span>}
+              {row.steer && row.delivery === "uncertain" && (
+                <button
+                  type="button"
+                  className="delivery-action"
+                  onClick={() => run(async () => workspace.restoreSteer(address, item.id))}
+                >
+                  Move to composer
+                </button>
+              )}
+            </div>
+          )}
+        </article>
+        <MessageMenu
+          surface={menu.surface}
+          open={menu.subject === true}
+          actions={{
+            text: copyText,
+            ...(row.delivery === "failed" ? { remove: () => workspace.removeNotSent(address, item.id) } : {}),
+          }}
+        />
+      </>
     );
+  }
   if (item.type === "agentMessage" || item.type === "plan") {
     if (item.type === "agentMessage" && item.delivery === "async" && item.questions)
       return question ? (
@@ -134,54 +156,60 @@ export const MessageRow = memo(function MessageRow({
           </button>
         </article>
       );
+    const complete = item.type === "agentMessage" && row.entry.isComplete === true;
     return (
-      <article
-        className={`agent-row ${item.type === "agentMessage" && item.phase === "commentary" ? "commentary" : ""}`}
-      >
-        {item.type === "plan" && <div className="agent-label">Plan</div>}
-        <div className="markdown">
-          {row.markdown?.blocks.length ? (
-            row.markdown.blocks.map((html, index) => (
-              <MarkdownBlock
-                key={`part:${index}`}
-                html={html}
-                complete={row.entry.isComplete === true}
-                hostId={hostId}
-                cwd={cwd}
-              />
-            ))
-          ) : (
-            <p className="raw-message">{item.text}</p>
-          )}
-          {row.markdown?.error && <p className="error">{row.markdown.error}</p>}
-        </div>
-        {item.type === "agentMessage" && row.entry.isComplete === true && (
-          <div className="message-actions">
-            <CopyButton text={item.text} label="Copy message" />
-            <SpeakButton id={`${hostId}:${item.id}`} text={item.text} />
-            {reply && <ForkReply address={address} turnId={row.entry.turnId} />}
-            {countChanges && (
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="Count changes from here"
-                title="Count changes from here"
-                onClick={() =>
-                  run(() =>
-                    workspace.selectChangesView(address, {
-                      kind: "since",
-                      turnId: row.entry.turnId,
-                      boundary: "end",
-                    }),
-                  )
-                }
-              >
-                <GitCompareArrows size={15} />
-              </button>
+      <>
+        <article
+          className={`agent-row ${item.type === "agentMessage" && item.phase === "commentary" ? "commentary" : ""}`}
+          {...menuTriggers}
+        >
+          {item.type === "plan" && <div className="agent-label">Plan</div>}
+          <div className="markdown" ref={rendered}>
+            {row.markdown?.blocks.length ? (
+              row.markdown.blocks.map((html, index) => (
+                <MarkdownBlock
+                  key={`part:${index}`}
+                  html={html}
+                  complete={row.entry.isComplete === true}
+                  hostId={hostId}
+                  cwd={cwd}
+                />
+              ))
+            ) : (
+              <p className="raw-message">{item.text}</p>
             )}
+            {row.markdown?.error && <p className="error">{row.markdown.error}</p>}
           </div>
-        )}
-      </article>
+          {item.type === "agentMessage" && row.entry.isComplete === true && (
+            <div className="message-actions">
+              <CopyButton text={item.text} label="Copy message" />
+              <SpeakButton id={`${hostId}:${item.id}`} text={item.text} />
+              {reply && <ForkReply address={address} turnId={row.entry.turnId} />}
+              {countChanges && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="Count changes from here"
+                  title="Count changes from here"
+                  onClick={() => run(countChangesFromHere)}
+                >
+                  <GitCompareArrows size={15} />
+                </button>
+              )}
+            </div>
+          )}
+        </article>
+        <MessageMenu
+          surface={menu.surface}
+          open={menu.subject === true}
+          actions={{
+            text: item.text,
+            ...(row.markdown?.blocks.length ? { rendered } : {}),
+            ...(complete && reply ? { forkFromHere } : {}),
+            ...(complete && countChanges ? { countChanges: countChangesFromHere } : {}),
+          }}
+        />
+      </>
     );
   }
   if (item.type === "reasoning") {

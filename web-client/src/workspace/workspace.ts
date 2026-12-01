@@ -1397,6 +1397,14 @@ export class Workspace {
     this.closeDirectoryPicker();
     this.publish();
   }
+  removeNotSent(address: Address, itemId: string) {
+    const session = this.sessions.get(address);
+    const row = session?.snapshot.rows.find((row) => row.entry.item.id === itemId);
+    if (!session || row?.delivery !== "failed")
+      throw new Error("Only a message that was not sent can be removed");
+    session.removeSubmission(itemId);
+    this.publish();
+  }
   restoreSteer(address: Address, clientId: string) {
     this.dispatcher.restoreSteer(address, clientId);
   }
