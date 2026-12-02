@@ -2329,12 +2329,12 @@ carries a pinned `agy`; other hosts leave the variable unset.
   killed children, capped staging) and refuses work rather than queueing it;
   failures store nothing and journal only a redacted category in the
   outcome's `detail`.
-- Tool media has one owner, `storage::tool_media::ToolMediaStore`, fed only by
-  outbound frame compaction (`wire::tool_media`); its contract is
+- Tool media has one owner, `storage::tool_media::ToolMediaStore`, fed by
+  outbound frame compaction (`wire::tool_media`) and by Antigravity tool ingest,
+  whose provider history keeps no image; its contract is
   [Tool media](../docs/system-architecture.md#tool-media). Keep it
-  content-addressed, capped with retention shared with visuals
-  (`storage::content_store`) and rebuildable from provider history; never hold
-  media bytes elsewhere for clients.
+  content-addressed and capped with retention shared with visuals
+  (`storage::content_store`); never hold media bytes elsewhere for clients.
 - `take_photo` routes to the installation driving the thread's latest input:
   admitted `turn/start`, `turn/steer`, `claude/message`, `thread/queue/add`, or
   a voice utterance/handoff from the call owner. Internal queue starts and restart

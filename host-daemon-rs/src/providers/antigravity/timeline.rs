@@ -453,44 +453,56 @@ impl ToolResult {
 }
 
 pub(super) async fn seen_images(update: &Value, store: Option<&ToolMediaStore>) -> Vec<Value> {
+    let read = update["name"] == wire::READ_FILE_TOOL;
     let mut media = Vec::new();
-    let texts = update["rawOutput"].as_str().into_iter().chain(
-        update["content"]
-            .as_array()
+    if !read
+        && matches!(
+            projection(update),
+            ToolProjection::Dynamic | ToolProjection::Mcp { .. }
+        )
+    {
+        let raw = &update["rawOutput"];
+        let texts = [raw, &raw["output"], &raw["Output"]]
             .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.pointer("/content/text").and_then(Value::as_str)),
-    );
-    for text in texts {
-        for (at, _) in text.match_indices(OFFLOADED_RESOURCE) {
-            let Some(path) = text[at + OFFLOADED_RESOURCE.len()..]
-                .split_once(']')
-                .and_then(|(url, _)| url::Url::parse(url).ok())
-                .and_then(|url| url.to_file_path().ok())
-                .and_then(|path| path.to_str().map(str::to_owned))
-            else {
-                continue;
-            };
-            if let Some(mime_type) = image_type(&path) {
-                media.push(json!({"path": path, "mimeType": mime_type}));
+            .filter_map(Value::as_str)
+            .chain(
+                update["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| entry.pointer("/content/text").and_then(Value::as_str)),
+            );
+        for text in texts {
+            for (at, _) in text.match_indices(OFFLOADED_RESOURCE) {
+                let Some(path) = text[at + OFFLOADED_RESOURCE.len()..]
+                    .split_once(']')
+                    .and_then(|(url, _)| url::Url::parse(url).ok())
+                    .and_then(|url| url.to_file_path().ok())
+                    .and_then(|path| path.to_str().map(str::to_owned))
+                else {
+                    continue;
+                };
+                if let Some(mime_type) = image_type(&path) {
+                    media.push(json!({"path": path, "mimeType": mime_type}));
+                }
             }
         }
     }
-    let read_path = update
-        .pointer("/locations/0/path")
-        .or_else(|| update.pointer("/rawInput/Path"));
-    if update["name"] == wire::READ_FILE_TOOL
+    let source = ["/locations/0/path", "/rawInput/Path", "/rawInput/path"]
+        .iter()
+        .find_map(|pointer| update.pointer(pointer).and_then(Value::as_str))
+        .filter(|path| std::path::Path::new(path).is_absolute());
+    if read
         && update["status"] == "completed"
         && let Some(store) = store
-        && let Some(source) = read_path
-            .and_then(Value::as_str)
-            .filter(|path| image_type(path).is_some())
+        && let Some(source) = source
+        && let Some(mime_type) = image_type(source)
     {
         match store.keep_copy(std::path::Path::new(source)).await {
-            Ok(Some(path)) => media.push(json!({"path": path, "mimeType": image_type(source)})),
+            Ok(Some(path)) => media.push(json!({"path": path, "mimeType": mime_type})),
             Ok(None) => {}
             Err(error) => {
-                warn!(error = %format!("{error:#}"), "failed to keep a viewed image for clients")
+                warn!(error = %format!("{error:#}"), "failed to keep a viewed image for clients");
             }
         }
     }
@@ -852,6 +864,14 @@ mod tests {
         let output = tool_update("thread", root.path(), &mut turn, &update, result, 1);
         let item = &output[1]["params"]["item"];
         assert_eq!(item["type"], "dynamicToolCall");
+        for name in ["read_file", "run_command"] {
+            let mut quoted = update.clone();
+            quoted["name"] = json!(name);
+            assert!(
+                seen_images(&quoted, None).await.is_empty(),
+                "{name} output only quotes a marker"
+            );
+        }
         assert_eq!(
             item["rcMedia"],
             json!([{"path": image, "mimeType": "image/png"}])

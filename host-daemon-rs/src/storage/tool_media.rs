@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -103,13 +104,26 @@ impl ToolMediaStore {
         let Some(mime_type) = source.to_str().and_then(media_type_for_path) else {
             return Ok(None);
         };
-        let metadata = tokio::fs::metadata(source).await?;
-        if !metadata.is_file() || metadata.len() > MAX_MEDIA_BYTES as u64 {
-            return Ok(None);
-        }
-        let mut batch = MediaBatch::default();
-        let Some(path) = self.stage_bytes(&mut batch, mime_type, tokio::fs::read(source).await?)
-        else {
+        let store = self.clone();
+        let source = source.to_owned();
+        let staged = tokio::task::spawn_blocking(move || -> Result<_> {
+            if !std::fs::metadata(&source)?.is_file() {
+                return Ok(None);
+            }
+            let file = std::fs::File::open(&source)?;
+            if !file.metadata()?.is_file() {
+                return Ok(None);
+            }
+            let mut bytes = Vec::new();
+            file.take(MAX_MEDIA_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            let mut batch = MediaBatch::default();
+            Ok(store
+                .stage_bytes(&mut batch, mime_type, bytes)
+                .map(|path| (path, batch)))
+        })
+        .await??;
+        let Some((path, batch)) = staged else {
             return Ok(None);
         };
         self.admit(batch).await?;

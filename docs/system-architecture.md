@@ -2069,8 +2069,11 @@ tool result's base64 images in those same item shapes, and a PDF `Read` as
 `rcMedia` naming the original file. One frame is one admission, run on the
 blocking pool under the store's single permit before the frame is forwarded:
 existing copies only refresh their modification time, and new ones run retention once, evicting
-the oldest copies outside the frame beyond 512 MiB or 4,096 files. Copies are
-rebuildable, so a later read of the same history writes an evicted copy again.
+the oldest copies outside the frame beyond 512 MiB or 4,096 files. Copies from
+Codex and Claude history are rebuildable, so a later read of the same history
+writes an evicted copy again. Antigravity stores its copy of a viewed image
+once, at the tool's completion, because ACP carries no pixels; an evicted copy
+reads as missing.
 A failed admission is logged and leaves the item's paths, which the app then
 reports as missing files. A gateway without a state directory (tests) strips
 media without keeping it.
