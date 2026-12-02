@@ -1,7 +1,8 @@
 use crate::agents::tools::NAMESPACE;
 use crate::providers::tool_items::unified_diff;
-use crate::storage::tool_media::ToolMediaStore;
+use crate::storage::tool_media::{ToolMediaStore, media_type_for_path};
 use serde_json::{Map, Value, json};
+use tracing::warn;
 
 use super::store::{
     MAX_CALL_ID_BYTES, MAX_SEARCH_QUERY_BYTES, MAX_STEP_DETAILS_BYTES, MAX_THOUGHT_BYTES, Step,
@@ -10,6 +11,7 @@ use super::store::{
 use super::{bounded_prefix, wire};
 
 const MAX_TOOL_LABEL_BYTES: usize = 64;
+const OFFLOADED_RESOURCE: &str = "[Resource offloaded to ";
 
 pub(super) fn message_chunk(
     thread_id: &str,
@@ -94,7 +96,7 @@ pub(super) fn tool_update(
     cwd: &std::path::Path,
     turn: &mut TurnRecord,
     update: &Value,
-    result: McpResult,
+    result: ToolResult,
     now_ms: i64,
 ) -> Vec<Value> {
     let mut out = Vec::new();
@@ -124,7 +126,6 @@ pub(super) fn tool_update(
                     details.projection = Some(projection(update));
                     if !matches!(details.projection, Some(ToolProjection::Mcp { .. })) {
                         details.result = None;
-                        details.media = None;
                     }
                     bound_details(&mut details);
                     details
@@ -182,9 +183,8 @@ pub(super) fn tool_update(
         if fresh.process_id.is_some() {
             details.process_id = fresh.process_id;
         }
-        if matches!(details.projection, Some(ToolProjection::Mcp { .. })) {
-            merge_result(details, fresh.result, fresh.media);
-        }
+        let mcp = matches!(details.projection, Some(ToolProjection::Mcp { .. }));
+        merge_result(details, fresh.result.filter(|_| mcp), fresh.media);
         details.edit |= fresh.edit;
         details.added |= fresh.added;
         bound_details(details);
@@ -259,7 +259,7 @@ fn preview(value: &Value, bytes: usize) -> Value {
     }
 }
 
-fn tool_details(update: &Value, cwd: &std::path::Path, result: McpResult) -> ToolDetails {
+fn tool_details(update: &Value, cwd: &std::path::Path, result: ToolResult) -> ToolDetails {
     let get = |key| update.get(key).and_then(Value::as_str);
     let limited = |value: &str, max| bounded_prefix(value, max).to_owned();
     let raw = update.get("rawInput").or_else(|| update.get("args"));
@@ -436,9 +436,69 @@ fn bound_details(details: &mut ToolDetails) {
 }
 
 #[derive(Default)]
-pub(super) struct McpResult {
+pub(super) struct ToolResult {
     result: Option<Value>,
     media: Option<Value>,
+}
+
+impl ToolResult {
+    pub(super) fn add_media(&mut self, media: Vec<Value>) {
+        if !media.is_empty() {
+            merge_unique(
+                self.media.get_or_insert_with(|| json!([])),
+                Value::Array(media),
+            );
+        }
+    }
+}
+
+pub(super) async fn seen_images(update: &Value, store: Option<&ToolMediaStore>) -> Vec<Value> {
+    let mut media = Vec::new();
+    let texts = update["rawOutput"].as_str().into_iter().chain(
+        update["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.pointer("/content/text").and_then(Value::as_str)),
+    );
+    for text in texts {
+        for (at, _) in text.match_indices(OFFLOADED_RESOURCE) {
+            let Some(path) = text[at + OFFLOADED_RESOURCE.len()..]
+                .split_once(']')
+                .and_then(|(url, _)| url::Url::parse(url).ok())
+                .and_then(|url| url.to_file_path().ok())
+                .and_then(|path| path.to_str().map(str::to_owned))
+            else {
+                continue;
+            };
+            if let Some(mime_type) = image_type(&path) {
+                media.push(json!({"path": path, "mimeType": mime_type}));
+            }
+        }
+    }
+    let read_path = update
+        .pointer("/locations/0/path")
+        .or_else(|| update.pointer("/rawInput/Path"));
+    if update["name"] == wire::READ_FILE_TOOL
+        && update["status"] == "completed"
+        && let Some(store) = store
+        && let Some(source) = read_path
+            .and_then(Value::as_str)
+            .filter(|path| image_type(path).is_some())
+    {
+        match store.keep_copy(std::path::Path::new(source)).await {
+            Ok(Some(path)) => media.push(json!({"path": path, "mimeType": image_type(source)})),
+            Ok(None) => {}
+            Err(error) => {
+                warn!(error = %format!("{error:#}"), "failed to keep a viewed image for clients")
+            }
+        }
+    }
+    media
+}
+
+pub(super) fn image_type(path: &str) -> Option<&'static str> {
+    media_type_for_path(path).filter(|mime_type| mime_type.starts_with("image/"))
 }
 
 pub(super) async fn take_mcp_result(
@@ -446,7 +506,7 @@ pub(super) async fn take_mcp_result(
     media: Option<&ToolMediaStore>,
     server: &str,
     tool: &str,
-) -> McpResult {
+) -> ToolResult {
     let output = &update["rawOutput"];
     let parsed = output
         .as_str()
@@ -485,7 +545,7 @@ pub(super) async fn take_mcp_result(
         .filter(|value| value.is_object())
         .map(|value| preview(value, 2048));
     if blocks.is_empty() && structured.is_none() {
-        return McpResult::default();
+        return ToolResult::default();
     }
     if result.is_some() {
         update["rawOutput"] = Value::Null;
@@ -495,7 +555,7 @@ pub(super) async fn take_mcp_result(
         "result": {"content": blocks, "structuredContent": structured},
     });
     let _ = crate::wire::tool_media::compact_tool_media(&mut item, media).await;
-    McpResult {
+    ToolResult {
         result: item.get_mut("result").map(Value::take),
         media: item.get_mut("rcMedia").map(Value::take),
     }
@@ -686,7 +746,7 @@ mod tests {
         let mut turn = scratch_turn();
         let cwd = Path::new("/workspace");
         let mut send =
-            |update| tool_update("thread", cwd, &mut turn, &update, McpResult::default(), 1);
+            |update| tool_update("thread", cwd, &mut turn, &update, ToolResult::default(), 1);
         let start =
             send(json!({"toolCallId":"command", "kind":"execute", "title":"Running shell"}));
         let id = &start[0]["params"]["item"]["id"];
@@ -736,6 +796,66 @@ mod tests {
         let bytes = serde_json::to_vec(&turn).unwrap();
         let reopened: TurnRecord = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(&wire::step_item(&reopened, 0), completed);
+    }
+
+    #[tokio::test]
+    async fn a_read_image_completes_as_an_image_view_with_a_stored_copy() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ToolMediaStore::new(root.path().to_owned());
+        let source = root.path().join("IMG_7742.jpeg");
+        std::fs::write(&source, b"jpeg").unwrap();
+        let path = source.to_str().unwrap();
+        let mut turn = scratch_turn();
+        let started = json!({"toolCallId":"read", "name":"read_file", "kind":"read",
+            "status":"in_progress", "locations":[{"path":path}], "rawInput":{"Path":path}});
+        let start = tool_update(
+            "thread",
+            root.path(),
+            &mut turn,
+            &started,
+            ToolResult::default(),
+            1,
+        );
+        assert_eq!(start[0]["params"]["item"]["type"], "dynamicToolCall");
+        let mut done = started.clone();
+        done["status"] = json!("completed");
+        done["rawOutput"] = json!("Showing binary file of type image/jpeg");
+        let mut result = ToolResult::default();
+        result.add_media(seen_images(&done, Some(&store)).await);
+        let output = tool_update("thread", root.path(), &mut turn, &done, result, 2);
+        let item = &output[0]["params"]["item"];
+        assert_eq!(item["type"], "imageView");
+        assert_eq!(item["path"], path);
+        assert_eq!(item["rcMedia"][0]["mimeType"], "image/jpeg");
+        let kept = item["rcMedia"][0]["path"].as_str().unwrap();
+        assert_ne!(kept, path);
+        assert_eq!(std::fs::read(kept).unwrap(), b"jpeg");
+        let reopened: TurnRecord =
+            serde_json::from_slice(&serde_json::to_vec(&turn).unwrap()).unwrap();
+        assert_eq!(&wire::step_item(&reopened, 0), item);
+    }
+
+    #[tokio::test]
+    async fn images_agy_offloads_from_a_tool_result_reach_clients() {
+        let root = tempfile::tempdir().unwrap();
+        let image = root.path().join("brain/steps/6/media_0.png");
+        let text = format!(
+            "Here is the swatch.\n[Resource offloaded to file://{}]",
+            image.display()
+        );
+        let update = json!({"toolCallId":"swatch", "name":"mcp_probe_swatch", "kind":"other",
+            "status":"completed", "rawOutput":text,
+            "content":[{"type":"content", "content":{"type":"text", "text":text}}]});
+        let mut result = ToolResult::default();
+        result.add_media(seen_images(&update, None).await);
+        let mut turn = scratch_turn();
+        let output = tool_update("thread", root.path(), &mut turn, &update, result, 1);
+        let item = &output[1]["params"]["item"];
+        assert_eq!(item["type"], "dynamicToolCall");
+        assert_eq!(
+            item["rcMedia"],
+            json!([{"path": image, "mimeType": "image/png"}])
+        );
     }
 
     #[test]

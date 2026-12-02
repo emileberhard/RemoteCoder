@@ -1,12 +1,14 @@
 use serde_json::{Value, json};
 
 use super::store::{
-    Header, Step, StepKind, ThreadRecord, ToolProjection, ToolStatus, TurnRecord, TurnStatus,
+    Header, Step, StepKind, ThreadRecord, ToolDetails, ToolProjection, ToolStatus, TurnRecord,
+    TurnStatus,
 };
 use crate::providers::tool_items::{self, CommandExecution, McpCall};
 
 pub(super) const MODEL_PROVIDER: &str = "antigravity";
 pub(super) const WEB_SEARCH_TOOL: &str = "search_web";
+pub(super) const READ_FILE_TOOL: &str = "read_file";
 const DECLINED_TOOL: &str =
     "RemoteCoder declined this tool; Gemini chats here cannot run commands or change files";
 const MODEL_ID_PREFIX: &str = "antigravity/";
@@ -235,6 +237,9 @@ fn tool_item(step: &Step, tool: &str, status: ToolStatus, declined: bool) -> Val
         }
     }
     let details = step.tool_details.as_deref();
+    if let Some(item) = details.and_then(|details| image_view(step, tool, status, details)) {
+        return item;
+    }
     let mut item = json!({
         "type": "dynamicToolCall", "id": step.id, "namespace": Value::Null,
         "tool": details.filter(|_| tool != WEB_SEARCH_TOOL)
@@ -256,7 +261,27 @@ fn tool_item(step: &Step, tool: &str, status: ToolStatus, declined: bool) -> Val
     if let Some(duration) = duration {
         item["durationMs"] = json!(duration);
     }
+    if let Some(media) = details.and_then(|entry| entry.media.clone()) {
+        item["rcMedia"] = media;
+    }
     item
+}
+
+fn image_view(step: &Step, tool: &str, status: ToolStatus, details: &ToolDetails) -> Option<Value> {
+    let path = details
+        .path
+        .as_deref()
+        .filter(|path| std::path::Path::new(path).is_absolute())?;
+    let viewed = tool == READ_FILE_TOOL
+        && status == ToolStatus::Completed
+        && super::timeline::image_type(path).is_some();
+    viewed.then(|| {
+        let mut item = json!({"type": "imageView", "id": step.id, "path": path});
+        if let Some(media) = &details.media {
+            item["rcMedia"] = media.clone();
+        }
+        item
+    })
 }
 
 fn reply_items(turn: &TurnRecord) -> Vec<(String, Value, i64, Option<i64>)> {

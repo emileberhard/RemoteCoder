@@ -2125,9 +2125,15 @@ carries a pinned `agy`; other hosts leave the variable unset.
   commands as `commandExecution`, edits as `fileChange`, web searches as
   `webSearch`, MCP calls as `mcpToolCall` when the ACP name identifies the
   server, and reads, fetches and other tools as detailed `dynamicToolCall`
-  items. Each new step keeps its initial item type and id. ACP updates fill in
-  arguments, output and status as they arrive. Edits carry a unified diff.
-  RemoteCoder's existing media store keeps compact MCP image references and
+  items. Each new step keeps its initial item type and id, except that a
+  completed `read_file` of an image completes as `imageView` carrying a stored
+  copy as `rcMedia`, as Claude's `Read` does; ACP carries no pixels for it.
+  ACP updates fill in arguments, output and status as they arrive. Edits carry
+  a unified diff. `agy` saves each image a tool returns into its own
+  conversation folder and writes `[Resource offloaded to file://…]` in the
+  output instead of an ACP image block (verified on agy 1.5.20); that file
+  becomes the item's `rcMedia`, for MCP and built-in tools alike.
+  RemoteCoder's existing media store keeps compact image references and
   visual metadata for history replay. Replies
   split into `agentMessage` segments around thought and tool steps. Ending
   or settling a turn closes open steps and fails tools still running.

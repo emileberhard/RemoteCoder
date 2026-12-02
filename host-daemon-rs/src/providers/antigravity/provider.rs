@@ -1560,7 +1560,7 @@ impl Antigravity {
                 }
             }
             Some("tool_call" | "tool_call_update") => {
-                let mcp_result = match Self::mcp_tool(context, &update) {
+                let mut result = match Self::mcp_tool(context, &update) {
                     Some((server, tool)) => {
                         timeline::take_mcp_result(
                             &mut update,
@@ -1570,15 +1570,16 @@ impl Antigravity {
                         )
                         .await
                     }
-                    None => timeline::McpResult::default(),
+                    None => timeline::ToolResult::default(),
                 };
+                result.add_media(timeline::seen_images(&update, self.tool_media.as_ref()).await);
                 self.update_turn(context, |turn, now_ms| {
                     timeline::tool_update(
                         &context.thread_id,
                         &context.cwd,
                         turn,
                         &update,
-                        mcp_result,
+                        result,
                         now_ms,
                     )
                 })

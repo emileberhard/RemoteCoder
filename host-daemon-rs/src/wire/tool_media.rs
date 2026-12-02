@@ -73,15 +73,6 @@ fn compact(value: &mut Value, kept: &mut Kept) -> Result<bool, CompactionError> 
         }
         Value::Object(object) => {
             let visual_changed = attach_visual(object);
-            let mut model_only = Kept {
-                store: None,
-                batch: MediaBatch::default(),
-            };
-            let kept = if is_visual_preview(object) {
-                &mut model_only
-            } else {
-                kept
-            };
             match object.get("type").and_then(Value::as_str) {
                 Some("mcpToolCall") => {
                     let mut media = Vec::new();
@@ -542,7 +533,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn visual_previews_reach_only_the_model() {
+    async fn visual_previews_reach_clients_like_other_tool_images() {
         let home = tempfile::tempdir().unwrap();
         let store = ToolMediaStore::new(home.path().to_path_buf());
         let mut frame = json!({"result": {"data": [
@@ -556,8 +547,9 @@ mod tests {
         let items = &frame["result"]["data"];
         assert_eq!(items[0]["result"]["content"][0]["data"], "");
         assert_eq!(items[1]["contentItems"][0]["imageUrl"], "");
-        assert!(items[0].get("rcMedia").is_none() && items[1].get("rcMedia").is_none());
-        assert!(!home.path().join("tool-media").exists());
+        assert_eq!(items[0]["rcMedia"], items[1]["rcMedia"]);
+        let path = items[0]["rcMedia"][0]["path"].as_str().unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"abc");
     }
 
     #[tokio::test]

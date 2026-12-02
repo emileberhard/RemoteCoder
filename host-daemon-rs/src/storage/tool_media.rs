@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -25,6 +25,12 @@ const TYPES: [(&str, &str); 5] = [
 
 pub(crate) fn media_type_for_path(path: &str) -> Option<&'static str> {
     let (_, extension) = path.rsplit_once('.')?;
+    let extension = extension.to_ascii_lowercase();
+    let extension = if extension == "jpeg" {
+        "jpg"
+    } else {
+        &extension
+    };
     TYPES
         .iter()
         .find(|(_, known)| *known == extension)
@@ -65,11 +71,22 @@ impl ToolMediaStore {
         mime_type: &str,
         base64: &str,
     ) -> Option<PathBuf> {
-        let (_, extension) = TYPES.iter().find(|(known, _)| *known == mime_type)?;
         if base64.len() > MAX_MEDIA_BYTES.div_ceil(3) * 4 {
             return None;
         }
-        let bytes = STANDARD.decode(base64).ok()?;
+        self.stage_bytes(batch, mime_type, STANDARD.decode(base64).ok()?)
+    }
+
+    fn stage_bytes(
+        &self,
+        batch: &mut MediaBatch,
+        mime_type: &str,
+        bytes: Vec<u8>,
+    ) -> Option<PathBuf> {
+        let (_, extension) = TYPES.iter().find(|(known, _)| *known == mime_type)?;
+        if bytes.len() > MAX_MEDIA_BYTES {
+            return None;
+        }
         let path = self
             .directory()
             .join(format!("{}.{extension}", crate::ids::sha256_hex(&bytes)));
@@ -80,6 +97,23 @@ impl ToolMediaStore {
             });
         }
         Some(path)
+    }
+
+    pub(crate) async fn keep_copy(&self, source: &Path) -> Result<Option<PathBuf>> {
+        let Some(mime_type) = source.to_str().and_then(media_type_for_path) else {
+            return Ok(None);
+        };
+        let metadata = tokio::fs::metadata(source).await?;
+        if !metadata.is_file() || metadata.len() > MAX_MEDIA_BYTES as u64 {
+            return Ok(None);
+        }
+        let mut batch = MediaBatch::default();
+        let Some(path) = self.stage_bytes(&mut batch, mime_type, tokio::fs::read(source).await?)
+        else {
+            return Ok(None);
+        };
+        self.admit(batch).await?;
+        Ok(Some(path))
     }
 
     pub(crate) async fn admit(&self, batch: MediaBatch) -> Result<()> {
@@ -168,6 +202,14 @@ mod tests {
         store.stage(&mut again, "image/png", "YWJj").unwrap();
         store.write(again).unwrap();
         assert!(std::fs::metadata(&path).unwrap().modified().unwrap() > old);
+    }
+
+    #[test]
+    fn media_types_ignore_extension_case_and_accept_jpeg() {
+        assert_eq!(media_type_for_path("/u/IMG_7742.jpeg"), Some("image/jpeg"));
+        assert_eq!(media_type_for_path("/u/IMG_0001.JPG"), Some("image/jpeg"));
+        assert_eq!(media_type_for_path("/u/shot.PNG"), Some("image/png"));
+        assert_eq!(media_type_for_path("/u/notes.txt"), None);
     }
 
     #[test]

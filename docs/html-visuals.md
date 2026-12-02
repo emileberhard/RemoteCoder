@@ -31,7 +31,8 @@ including HEIC. The embedded page is limited to 2 MiB. Versions share a
 256 MiB / 4,096-file bound with the existing retention policy. A version
 removed by retention stays listed in history and opens as unavailable. The tool
 returns a stored read-only copy, a light and dark preview and its errors when
-the helper is available. A known caller also receives the publication count or
+the helper is available. Clients show that preview as the tool's media, like
+any image a tool returns to the model. A known caller also receives the publication count or
 a list of up to eight other titles and the state path. An unavailable record
 allows the publish to succeed without that metadata. The canonical tool item
 continues to carry `rcVisual: {digest, title}`.

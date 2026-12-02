@@ -465,6 +465,10 @@ These hold across the app and the gateway. Each is detailed in the area files.
 - **Unknown stays unknown.** An unavailable or unread value (usage, question
   coverage, external activity, timestamps, settings readback, token usage) is
   reported as unknown or absent, never as zero, empty, idle or a guess.
+- **Images the model sees reach the user.** Every image a tool returns to the
+  model, from any provider, MCP or built-in, appears in the transcript as
+  `imageView` or the tool item's `rcMedia` (`wire/tool_media.rs`, each
+  provider's translator).
 - **Identity is exact.** Thread ids are unique only within one gateway, so the
   app addresses conversations by host and thread (`ConversationAddress`). A
   Claude launch never falls through to a fresh session, a history read never
