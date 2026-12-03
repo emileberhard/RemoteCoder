@@ -72,14 +72,17 @@ Dictation keeps a local recovery recording until its transcribed text is saved.
 The recovery store retains at most five recordings for seven days. When the
 device's iCloud account has a dictation profile, which is set up in Mumla,
 RemoteCoder uses its dictation settings from the configured CloudKit container,
-and its model and language controls edit them there. While the profile's archive
-setting is on, the shared dictation library separately uploads original
+and its model, language and Sync Dictations Between Apps controls edit them
+there. While that sync setting is on, the shared dictation library separately uploads original
 recordings and transcript text to that container, including original and
 filtered transcript versions with their producing models. Without a profile
 RemoteCoder neither archives nor uploads library copies and never creates a
 profile. A recording made before the device has confirmed its account waits on
-the device and uploads once that same account is confirmed; if a different
-account is confirmed first, it stays on the device until you assign it. Library copies have
+the device and uploads once that same account is confirmed; under a different
+account it stays on the device until its own account returns. Recordings from
+earlier versions without a recorded account upload to the confirmed account
+unless the device switched accounts after they were made, in which case they
+stay on the device. Library copies have
 a separate lifetime from recovery recordings; deleting a recovery copy does not
 delete a library entry.
 

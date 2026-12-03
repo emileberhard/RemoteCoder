@@ -37,10 +37,10 @@ final class DictationFixtureBackground: BackgroundExecution {
         #expect(fixture.background.releases == 1)
         #expect(await fixture.cloud.resultCount == 1)
         #expect(await fixture.cloud.profileReads == 1)
-        #expect(fixture.library.status == "Synced to iCloud")
+        #expect(try await fixture.store.status().pendingCaptureCount == 0)
     }
 
-    @Test func expirationCancelsTheCurrentPassWithoutReplacingTheStatusWithAFailure() async throws {
+    @Test func expirationCancelsTheCurrentPassAndKeepsTheCapturePending() async throws {
         let fixture = try await fixture()
         defer { fixture.cleanUp() }
         let capture = try #require(try await fixture.library.prepare(configuration: .init(model: .elevenLabsScribeV2, language: .english)))
@@ -49,7 +49,6 @@ final class DictationFixtureBackground: BackgroundExecution {
         fixture.library.finish(capture)
         await fixture.cloud.waitUntilHeld()
         await fixture.library.finishArchiving()
-        let statusBefore = fixture.library.status
         let started = AsyncStream<Void>.makeStream()
         let waiting = Task {
             started.continuation.yield(())
@@ -66,7 +65,6 @@ final class DictationFixtureBackground: BackgroundExecution {
         #expect(status.failures.isEmpty)
         #expect(fixture.background.holds == 1)
         #expect(fixture.background.releases == 1)
-        #expect(fixture.library.status == statusBefore)
     }
 
     @Test func expirationDuringSealingDoesNotStartAnotherPass() async throws {
@@ -89,14 +87,12 @@ final class DictationFixtureBackground: BackgroundExecution {
         #expect(fixture.background.releases == 1)
     }
 
-    @Test func anEmptyDictationLeavesTheStatusAlone() async throws {
+    @Test func anEmptyDictationLeavesNothingPending() async throws {
         let fixture = try await fixture()
         defer { fixture.cleanUp() }
         let capture = try #require(try await fixture.library.prepare(configuration: .init(model: .elevenLabsScribeV2, language: .english)))
-        let status = fixture.library.status
         fixture.library.finish(capture)
         await fixture.library.finishArchiving()
-        #expect(fixture.library.status == status)
         #expect(try await fixture.store.status().pendingCaptureCount == 0)
         #expect(fixture.background.holds == 1)
         #expect(fixture.background.releases == 1)
@@ -132,7 +128,6 @@ final class DictationFixtureBackground: BackgroundExecution {
         #expect(status.heldCaptureCount == 0)
         #expect(try await store.entries().isEmpty)
         #expect(library.profile == nil)
-        #expect(library.status == "Set up your profile in Mumla")
         #expect(await cloud.profileSaves == 0)
         #expect(await cloud.createCount == 0)
     }
@@ -169,10 +164,20 @@ final class DictationFixtureBackground: BackgroundExecution {
         #expect(try await store.ownership(ofCapture: capture.id) == .current)
         #expect(try await store.status().pendingCaptureCount == 0)
         #expect(await cloud.resultCount == 1)
-        #expect(library.status == "Synced to iCloud")
     }
 
-    @Test(.timeLimit(.minutes(1))) func aFailedPublishIsRetriedByTheStoreWhoseOutcomeTheHostApplies() async throws {
+    @Test func theSyncToggleWritesArchivingToTheSharedProfile() async throws {
+        let fixture = try await fixture()
+        defer { fixture.cleanUp() }
+        #expect(fixture.library.profile?.archiveEnabled == true)
+        fixture.library.setArchiveEnabled(false)
+        for await saving in Observations({ @MainActor in fixture.library.isSavingSettings }) where !saving { break }
+        #expect(await fixture.cloud.savedProfiles.last?.archiveEnabled == false)
+        #expect(fixture.library.profile?.archiveEnabled == false)
+        #expect(fixture.library.profile?.languages == DictationProfile.synthetic.languages)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aFailedPublishIsRetriedByTheStore() async throws {
         let root = URL.temporaryDirectory.appending(path: "SyntheticStoreRetry.\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let cloud = DictationPublicationCloud()
@@ -204,7 +209,6 @@ final class DictationFixtureBackground: BackgroundExecution {
         #expect(retried.error == nil)
         #expect(retried.status?.pendingCaptureCount == 0)
         #expect(await cloud.createCount > attempts)
-        for await status in Observations({ @MainActor in library.status }) where status == "Synced to iCloud" { break }
     }
 
     @MainActor private struct Fixture {
@@ -253,7 +257,8 @@ func syntheticLibraryStore(at directory: URL, cloud: DictationPublicationCloud, 
 actor DictationPublicationCloud: LibraryCloud {
     private let value: DictationProfile?
     private(set) var profileReads = 0
-    private(set) var profileSaves = 0
+    private(set) var savedProfiles: [DictationProfile] = []
+    var profileSaves: Int { savedProfiles.count }
     private(set) var resultCount = 0
     private(set) var createCount = 0
     private var reachable = true
@@ -269,7 +274,7 @@ actor DictationPublicationCloud: LibraryCloud {
         return "synthetic-account"
     }
     func profile() -> DictationProfile? { profileReads += 1; return value }
-    func saveProfile(_ profile: DictationProfile) { profileSaves += 1 }
+    func saveProfile(_ profile: DictationProfile) { savedProfiles.append(profile) }
     func holdNextCreate() { holdNext = true }
     func create(_ record: CKRecord) async throws {
         createCount += 1
