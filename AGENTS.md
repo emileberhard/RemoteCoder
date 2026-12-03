@@ -462,6 +462,10 @@ measurably beat SwiftUI.
 
 These hold across the app and the gateway. Each is detailed in the area files.
 
+- **Automatic under the hood.** Whatever the app or SpeechKit can do
+  automatically (dictation sync, ownership, uploads, storage, retries) happens
+  without a control; keep a control only for a genuine user decision, such as
+  the Sync Dictations Between Apps toggle or retrying and deleting a recording.
 - **Unknown stays unknown.** An unavailable or unread value (usage, question
   coverage, external activity, timestamps, settings readback, token usage) is
   reported as unknown or absent, never as zero, empty, idle or a guess.
