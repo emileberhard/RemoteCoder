@@ -5,6 +5,7 @@ import WebKit
 enum HTMLVisualEvent {
     case layout(height: Double)
     case interaction(active: Bool)
+    case typing(active: Bool)
     case settled
 }
 
@@ -185,6 +186,31 @@ final class HTMLVisualWebContent {
     static func setPointing(_ pointing: Bool, pins: [[String: String]], on page: WebPage) async {
         _ = try? await page.callJavaScript("globalThis.rcPoint?.(pointing,pins)",
             arguments: ["pointing": pointing, "pins": pins], contentWorld: .page)
+    }
+
+    static func scrollOffset(of page: WebPage) async -> CGPoint? {
+        guard let offset = try? await page.callJavaScript("return [scrollX, scrollY]", contentWorld: .defaultClient)
+            as? [Double], offset.count == 2 else { return nil }
+        return CGPoint(x: offset[0], y: offset[1])
+    }
+
+    static func scroll(_ page: WebPage, to offset: CGPoint) async {
+        _ = try? await page.callJavaScript("""
+            const go = () => scrollTo({left: x, top: y, behavior: 'instant'});
+            const there = () => Math.abs(scrollX - x) <= 1 && Math.abs(scrollY - y) <= 1;
+            go();
+            if (there()) return;
+            const gestures = ['pointerdown','touchstart','wheel','keydown'];
+            const stop = () => {
+                observer.disconnect();
+                clearTimeout(timer);
+                for (const gesture of gestures) removeEventListener(gesture, stop, true);
+            };
+            const observer = new ResizeObserver(() => { go(); if (there()) stop(); });
+            const timer = setTimeout(stop, 2000);
+            for (const gesture of gestures) addEventListener(gesture, stop, true);
+            observer.observe(document.documentElement);
+            """, arguments: ["x": offset.x, "y": offset.y], contentWorld: .defaultClient)
     }
 
     static func awaitPaint(_ page: WebPage) async throws {
@@ -406,7 +432,12 @@ final class HTMLVisualWebContent {
             const send = value => window.webkit.messageHandlers.rcVisual.postMessage(value);
             let height = -1, scheduled = false, focused = false, selected = false;
             const pointers = new Set();
-            let interacting = false;
+            let interacting = false, typing = false;
+            const textless = new Set(['button','checkbox','color','file','hidden','image','radio','range','reset','submit']);
+            const takesText = element => element instanceof HTMLTextAreaElement
+                || element instanceof HTMLInputElement && !textless.has(element.type)
+                || element instanceof HTMLElement && element.isContentEditable;
+            const type = active => { if (active !== typing) { typing = active; send({kind:'typing',active}); } };
             const interaction = () => {
                 const active = focused || selected || pointers.size > 0;
                 if (active !== interacting) { interacting = active; send({kind:'interaction',active}); }
@@ -428,9 +459,10 @@ final class HTMLVisualWebContent {
             document.addEventListener('load',settle,true);
             window.addEventListener('load',settle);
             document.fonts.addEventListener('loadingdone',settle);
-            document.addEventListener('focusin', () => { focused = true; interaction(); },true);
+            document.addEventListener('focusin', event => { focused = true; type(takesText(event.target)); interaction(); },true);
             document.addEventListener('focusout', () => queueMicrotask(() => {
                 focused = document.activeElement !== document.body && document.activeElement !== document.documentElement;
+                type(focused && takesText(document.activeElement));
                 interaction();
             }),true);
             document.addEventListener('pointerdown', event => { if (event.isTrusted && pointers.size < 16) { pointers.add(event.pointerId); interaction(); } },true);
@@ -438,7 +470,7 @@ final class HTMLVisualWebContent {
             document.addEventListener('pointerup',release,true);
             document.addEventListener('pointercancel',release,true);
             document.addEventListener('selectionchange',() => { selected = document.getSelection()?.isCollapsed === false; interaction(); });
-            window.addEventListener('blur',() => { focused = false; selected = false; pointers.clear(); interaction(); });
+            window.addEventListener('blur',() => { focused = false; selected = false; pointers.clear(); type(false); interaction(); });
             document.addEventListener('input',settle,true);
             document.addEventListener('change',settle,true);
             document.addEventListener('rcvisualstateapplied',settle);
@@ -518,7 +550,7 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
               let allowed = Self.keys[op], value.keys.allSatisfy(allowed.contains) else {
             return replyHandler(nil, "Unauthorized visual message.")
         }
-        if ["layout", "interaction", "settled", "link", "open"].contains(op) {
+        if ["layout", "interaction", "typing", "settled", "link", "open"].contains(op) {
             receive(op, value)
             return replyHandler(nil, nil)
         }
@@ -607,7 +639,7 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
     }
 
     private static let keys: [String: Set<String>] = [
-        "layout": ["kind","height"], "interaction": ["kind","active"], "settled": ["kind"],
+        "layout": ["kind","height"], "interaction": ["kind","active"], "typing": ["kind","active"], "settled": ["kind"],
         "link": ["kind","url"], "open": ["kind","url","name","frame"],
         "send": ["kind","text"], "load": ["kind"], "save": ["kind","json"], "run": ["kind","argv","cwd","timeoutMs"],
         "error": ["kind","message"], "pin": ["kind","label","selector"], "unpin": ["kind","n"],
@@ -623,6 +655,9 @@ private final class HTMLVisualBridge: NSObject, WKScriptMessageHandlerWithReply 
             guard let active = value["active"] as? Bool, active != lastInteraction else { return }
             lastInteraction = active
             onEvent(.interaction(active: active))
+        case "typing":
+            guard let active = value["active"] as? Bool else { return }
+            onEvent(.typing(active: active))
         case "settled": onEvent(.settled)
         case "link":
             guard let raw = value["url"] as? String, raw.utf8.count <= 4096,

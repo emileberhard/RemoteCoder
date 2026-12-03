@@ -63,7 +63,12 @@ Mode, then slides up at the bottom and stays while the draft holds pins on this
 visual or dictation records or transcribes; its sheets, camera and alerts present over the
 cover. The viewer stays open after a send. The
 viewer shows what was chosen: on Latest it follows new versions, and an
-earlier version stays shown until the version menu says otherwise. A swipe
+earlier version stays shown until the version menu says otherwise. While a
+text field in the page has focus, `VisualViewerModel` holds the shown version
+and a new one waits until the field loses focus; choosing a version releases
+the hold. A page that replaces another starts at the scroll offset the earlier
+one had and keeps reaching for it for two seconds, or until the user scrolls,
+while its content grows. A swipe
 down from the top of the page, or the close button, dismisses it, and the
 closing cover keeps what it showed last. The chat counts as
 not visible while the cover is up. Mac uses the chat inspector beside its
@@ -85,7 +90,9 @@ frame's window with an opaque origin, and sends only while the browser reports
 transient user activation. Point runs inside the frame: it captures trusted
 clicks, builds the selector and label there and reports `pin`/`unpin` over the
 port, which only the viewer's frame accepts while Point is on for the shown
-version; the parent never evaluates a selector.
+version; the parent never evaluates a selector. The frame also reports its
+scroll offset and whether a text field has focus (`place`), so the web viewer
+holds the shown version and carries the scroll offset the same way.
 
 ### Visuals list
 

@@ -211,6 +211,14 @@ describe("visual page requests", () => {
       id: 5,
       error: "Visual state exceeds 256 KiB.",
     });
+    expect(visualRequest({ id: 7, kind: "place", x: 0, y: 240, typing: true })).toEqual({
+      id: 7,
+      request: { kind: "place", x: 0, y: 240, typing: true },
+    });
+    expect(visualRequest({ id: 8, kind: "place", x: 0, y: "240", typing: true })).toEqual({
+      id: 8,
+      error: "place requires a scroll offset and typing.",
+    });
     expect(visualRequest({ id: 1.5, kind: "load" })).toBeUndefined();
   });
 

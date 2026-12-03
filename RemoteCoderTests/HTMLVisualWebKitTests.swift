@@ -159,15 +159,17 @@ struct HTMLVisualWebKitTests {
 
     @Test(.timeLimit(.minutes(1)))
     func reportsIntrinsicHeightGrowthAndShrinkAndAppliesThemeWithoutReload() async throws {
-        let source = "<title>Layout</title><body><div id='content' style='height:80px'>Content</div><input id='input'><script>window.loads=(window.loads||0)+1</script></body>"
+        let source = "<title>Layout</title><body><div id='content' style='height:80px'>Content</div><input id='input'><button id='button'>Go</button><script>window.loads=(window.loads||0)+1</script></body>"
         let reference = try reference(source)
         var heights: [Double] = []
         var interaction: [Bool] = []
+        var typing: [Bool] = []
         var settled = 0
         let page = try await webContent.make(reference: reference, theme: theme, channel: nil, onEvent: {
             switch $0 {
             case .layout(let height): heights.append(height)
             case .interaction(let active): interaction.append(active)
+            case .typing(let active): typing.append(active)
             case .settled: settled += 1
             }
         }, open: { _ in })
@@ -196,13 +198,43 @@ struct HTMLVisualWebKitTests {
         #expect(try await page.callJavaScript("return getComputedStyle(document.getElementById('input')).accentColor;", contentWorld: .defaultClient) as? String == "rgb(255, 165, 0)")
         #expect(try await page.callJavaScript("return window.loads;", contentWorld: .page) as? Int == 1)
         _ = try await page.callJavaScript("document.getElementById('input').focus();", contentWorld: .page)
-        try await wait { interaction.last == true }
+        try await wait { interaction.last == true && typing == [true] }
         _ = try await page.callJavaScript("document.getElementById('input').blur();document.getElementById('input').dispatchEvent(new Event('change',{bubbles:true}));", contentWorld: .page)
-        try await wait { interaction.last == false && settled > 0 }
+        try await wait { interaction.last == false && typing == [true, false] && settled > 0 }
+        _ = try await page.callJavaScript("document.getElementById('button').focus();", contentWorld: .page)
+        try await wait { interaction.last == true }
+        _ = try await page.callJavaScript("document.getElementById('button').blur();", contentWorld: .page)
+        try await wait { interaction.last == false }
+        #expect(typing == [true, false])
         _ = try await page.callJavaScript("const range=document.createRange();range.selectNodeContents(document.getElementById('content'));document.getSelection().addRange(range);", contentWorld: .page)
         try await wait { interaction.last == true }
         _ = try await page.callJavaScript("document.getSelection().removeAllRanges();", contentWorld: .page)
         try await wait { interaction.last == false }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func carriesTheScrollOffsetToAPageThatReachesItsHeightLate() async throws {
+        let earlier = "<body><div style='height:3000px'>Earlier</div></body>"
+        let earlierReference = try reference(earlier)
+        let first = try await webContent.make(reference: earlierReference, theme: theme, channel: nil, onEvent: { _ in }, open: { _ in })
+        let firstHost = try await host(first, opacity: 1)
+        defer { firstHost.close(); first.stopLoading() }
+        try await HTMLVisualWebContent.load(first, html: earlier, reference: earlierReference)
+        try await HTMLVisualWebContent.apply(first, theme: theme, scrolling: true)
+        _ = try await first.callJavaScript("scrollTo(0, 1200);", contentWorld: .page)
+        let offset = try #require(await HTMLVisualWebContent.scrollOffset(of: first))
+        #expect(offset == CGPoint(x: 0, y: 1200))
+        firstHost.close()
+
+        let later = "<body><div id='content' style='height:100px'>Later</div><script>setTimeout(()=>document.getElementById('content').style.height='3000px',300)</script></body>"
+        let laterReference = try reference(later)
+        let second = try await webContent.make(reference: laterReference, theme: theme, channel: nil, onEvent: { _ in }, open: { _ in })
+        let secondHost = try await host(second, opacity: 1)
+        defer { secondHost.close(); second.stopLoading() }
+        try await HTMLVisualWebContent.load(second, html: later, reference: laterReference)
+        try await HTMLVisualWebContent.apply(second, theme: theme, scrolling: true)
+        await HTMLVisualWebContent.scroll(second, to: offset)
+        try await wait { await HTMLVisualWebContent.scrollOffset(of: second) == offset }
     }
 
     @Test(.timeLimit(.minutes(1)))
