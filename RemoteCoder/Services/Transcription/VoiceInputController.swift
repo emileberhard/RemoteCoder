@@ -73,7 +73,7 @@ final class VoiceInputController {
     private let captureOwner = UUID()
     private let logger = AppLogger(category: "VoiceInput")
 
-    private(set) var failedTranscription: (id: UUID, message: String)?
+    private(set) var failedTranscription: (id: UUID, error: any Error)?
     private(set) var isRecording = false
     private(set) var isTranscribing = false
     private(set) var recordingStartTime: Date?
@@ -261,7 +261,7 @@ final class VoiceInputController {
             return result
         } catch {
             if !(error is CancellationError) {
-                failedTranscription = (stopped.recordingID, error.localizedDescription)
+                failedTranscription = (stopped.recordingID, error)
                 logger.error("dictation failed id=\(stopped.recordingID) error=\(error.localizedDescription)")
             }
             await recordAttempt(recordingID: stopped.recordingID, audio: stopped.audio,

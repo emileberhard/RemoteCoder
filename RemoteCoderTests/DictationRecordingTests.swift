@@ -299,6 +299,41 @@ struct DictationRecordingTests {
         #expect(try await recordings.listedIDs() == [recordingID])
     }
 
+    @Test func aFailedDictationRetriesItselfOnTheScheduleAndKeepsItsManualRetry() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let recordings = try TemporaryDictationRecordings()
+        defer { recordings.cleanUp() }
+        let model = try #require(fixture.workspace.selectedScreen)
+        #expect(await model.prepareDraft())
+        let transcriber = ScriptedTranscriber(realtime: UnreachableRealtimeSession(), batchText: nil)
+        model.target.voice = VoiceInputController(access: .fixture, owner: model.executionTarget, transcriber: transcriber,
+                                           recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
+        let delays = Mutex<[Duration]>([])
+        model.dictation.sleep = { delay in delays.withLock { $0.append(delay) } }
+
+        model.micTapStart()
+        await model.micTapStartAsync()
+        model.micTapStopImmediate()
+        await model.micTapStopAsync()
+
+        let recordingID = try #require(transcriber.batchRecordingIDs.first)
+        model.target.voiceError = nil
+        #expect(await waitUntil {
+            guard transcriber.batchRecordingIDs.count == 1 + DictationRetrySchedule.delays.count else { return false }
+            if case .failed = model.recoverableDictations.first?.status { return true }
+            return false
+        })
+        #expect(delays.withLock { $0 } == DictationRetrySchedule.delays)
+        #expect(Set(transcriber.batchRecordingIDs) == [recordingID])
+        #expect(model.target.voiceError == nil)
+
+        model.transcribeRecoverableDictation(recordingID)
+        #expect(await waitUntil { transcriber.batchRecordingIDs.count == 2 + DictationRetrySchedule.delays.count })
+        #expect(await waitUntil { model.target.voiceError != nil })
+        #expect(try await recordings.listedIDs() == [recordingID])
+    }
+
     @Test func aTileWhoseRecordingIsGoneIsDroppedInsteadOfOfferingRetry() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
