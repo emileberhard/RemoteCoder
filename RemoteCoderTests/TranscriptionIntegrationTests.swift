@@ -134,10 +134,12 @@ struct TranscriptionIntegrationTests {
             defer { recordings.cleanUp() }
             let directory = URL.temporaryDirectory.appending(path: "azure-stop-latency-\(UUID())")
             defer { try? FileManager.default.removeItem(at: directory) }
-            let library = SharedDictationLibrary(defaults: fixture.defaults, directory: directory, background: DictationFixtureBackground())
-            library.isEnabled = archived
-            library.cancelPublication()
-            defer { library.cancelPublication(); await library.finishArchiving() }
+            let profile = DictationProfile(archiveEnabled: true, preferredModel: TranscriptionModel.azureMAITranscribe2.libraryID,
+                languages: TranscriptionLanguage.englishAndSwedish.hints, dictionary: [], cleanupEnabled: false, outputLanguage: nil, thinkingLevel: "minimal")
+            let store = try syntheticLibraryStore(at: directory, cloud: DictationPublicationCloud(profile: profile))
+            let library = archived ? SharedDictationLibrary(directory: directory, background: DictationFixtureBackground(), openStore: { _ in store }) : nil
+            defer { library?.cancelPublication(); await library?.finishArchiving() }
+            await library?.publish()
             let screen = try #require(fixture.workspace.selectedScreen)
             try #require(await screen.prepareDraft())
             let recorder = ProgressiveFixtureRecorder()
@@ -149,7 +151,6 @@ struct TranscriptionIntegrationTests {
             await screen.micTapStartAsync()
             try #require(screen.target.voice.isRecording)
             try await recorder.feed(pcm)
-            library.isEnabled = false
             let start = ContinuousClock.now
             screen.micTapStopImmediate()
             await screen.micTapStopAsync()

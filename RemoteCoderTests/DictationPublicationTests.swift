@@ -103,29 +103,112 @@ final class DictationFixtureBackground: BackgroundExecution {
     }
 
     @Test func voiceHistoryVerifiesTheAccountAtAColdLaunch() async throws {
-        let name = "SyntheticVoiceHistory.\(UUID())"
-        let root = URL.temporaryDirectory.appending(path: name)
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer {
-            try? FileManager.default.removeItem(at: root)
-            defaults.removePersistentDomain(forName: name)
-        }
-        defaults.set(true, forKey: "dictation.sharedLibrary.enabled")
-        let store = try DictationLibraryStore(directory: root, source: "synthetic", capacityBytes: 16 * 1_024 * 1_024,
-                                             cloud: DictationPublicationCloud(profile: Self.profile))
-        let library = SharedDictationLibrary(defaults: defaults, directory: root, background: DictationFixtureBackground(), openStore: { _ in store })
+        let root = URL.temporaryDirectory.appending(path: "SyntheticVoiceHistory.\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try syntheticLibraryStore(at: root, cloud: DictationPublicationCloud())
+        let library = SharedDictationLibrary(directory: root, background: DictationFixtureBackground(), openStore: { _ in store })
         #expect(store.accountSession() == nil)
         let history = try #require(try await library.localVoiceHistory())
         #expect(history.recordings.isEmpty)
         try await history.validate()
     }
 
-    private static let profile = DictationProfile(archiveEnabled: true, preferredModel: TranscriptionModel.elevenLabsScribeV2.libraryID, languages: ["en"], dictionary: [], cleanupEnabled: false, outputLanguage: nil, thinkingLevel: "minimal")
+    @Test func anAbsentProfileArchivesNothingAndCreatesNoProfile() async throws {
+        let root = URL.temporaryDirectory.appending(path: "SyntheticAbsentProfile.\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cloud = DictationPublicationCloud(profile: nil)
+        let store = try syntheticLibraryStore(at: root, cloud: cloud)
+        let library = SharedDictationLibrary(directory: root, background: DictationFixtureBackground(), openStore: { _ in store })
+        defer { library.cancelPublication() }
+        await library.publish()
+        #expect(await store.profileState() == .absent)
+
+        #expect(try await library.prepare(configuration: .init(model: .elevenLabsScribeV2, language: .english)) == nil)
+        await library.finishArchiving()
+        await library.publish()
+
+        let status = try await store.status()
+        #expect(status.pendingCaptureCount == 0)
+        #expect(status.heldCaptureCount == 0)
+        #expect(try await store.entries().isEmpty)
+        #expect(library.profile == nil)
+        #expect(library.status == "Set up your profile in Mumla")
+        #expect(await cloud.profileSaves == 0)
+        #expect(await cloud.createCount == 0)
+    }
+
+    @Test func aCachedProfileCapturesBeforeVerificationAsPendingWorkForThatAccount() async throws {
+        let root = URL.temporaryDirectory.appending(path: "SyntheticCachedProfile.\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cloud = DictationPublicationCloud()
+        _ = try await syntheticLibraryStore(at: root, cloud: cloud).refresh()
+        await cloud.setReachable(false)
+        let store = try syntheticLibraryStore(at: root, cloud: cloud)
+        let library = SharedDictationLibrary(directory: root, background: DictationFixtureBackground(), openStore: { _ in store })
+        defer { library.cancelPublication() }
+
+        let capture = try #require(try await library.prepare(configuration: .init(model: .azureMAITranscribe2, language: .english)))
+        #expect(capture.account == nil)
+        #expect(capture.plan.effectiveModel == DictationProfile.synthetic.preferredModel)
+        try appendAudio(to: capture)
+        library.finish(capture)
+        _ = library.result(DictationTranscript(text: "Synthetic result", model: "synthetic"), recordingID: capture.id, plan: capture.plan)
+        await library.finishArchiving()
+        await library.publish()
+
+        #expect(try await store.ownership(ofCapture: capture.id) == .awaitingVerification)
+        let waiting = try await store.status()
+        #expect(waiting.pendingCaptureCount == 1)
+        #expect(waiting.heldCaptureCount == 0)
+        let resolved = try #require(try await library.plan(for: capture.id))
+        #expect(resolved.account == nil)
+        #expect(resolved.plan == capture.plan)
+
+        await cloud.setReachable(true)
+        await library.publish()
+        #expect(try await store.ownership(ofCapture: capture.id) == .current)
+        #expect(try await store.status().pendingCaptureCount == 0)
+        #expect(await cloud.resultCount == 1)
+        #expect(library.status == "Synced to iCloud")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aFailedPublishIsRetriedByTheStoreWhoseOutcomeTheHostApplies() async throws {
+        let root = URL.temporaryDirectory.appending(path: "SyntheticStoreRetry.\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cloud = DictationPublicationCloud()
+        let sleeper = DictationRetrySleeper()
+        let schedule = PublicationSchedule(sleep: { _ in await sleeper.sleep() }, jitter: { 1 }, networkPaths: { AsyncStream { _ in } })
+        let store = try syntheticLibraryStore(at: root, cloud: cloud, schedule: schedule)
+        let library = SharedDictationLibrary(directory: root, background: DictationFixtureBackground(), openStore: { _ in store })
+        defer { library.cancelPublication() }
+        var outcomes = await store.publicationOutcomes().makeAsyncIterator()
+        await library.publish()
+        #expect(await outcomes.next()?.error == nil)
+
+        let capture = try #require(try await library.prepare(configuration: .init(model: .elevenLabsScribeV2, language: .english)))
+        try appendAudio(to: capture)
+        await cloud.failCreates(true)
+        library.finish(capture)
+        let failed = try #require(await outcomes.next())
+        #expect(failed.trigger == .request)
+        #expect(failed.error == .cloudFailure(domain: CKErrorDomain, code: CKError.networkFailure.rawValue))
+        #expect(failed.nextAttempt != nil)
+        await library.finishArchiving()
+        let attempts = await cloud.createCount
+        #expect(try await store.status().pendingCaptureCount == 1)
+
+        await cloud.failCreates(false)
+        await sleeper.release()
+        let retried = try #require(await outcomes.next())
+        #expect(retried.trigger == .retry)
+        #expect(retried.error == nil)
+        #expect(retried.status?.pendingCaptureCount == 0)
+        #expect(await cloud.createCount > attempts)
+        for await status in Observations({ @MainActor in library.status }) where status == "Synced to iCloud" { break }
+    }
 
     @MainActor private struct Fixture {
         let root: URL
-        let defaults: UserDefaults
-        let defaultsName: String
         let library: SharedDictationLibrary
         let store: DictationLibraryStore
         let cloud: DictationPublicationCloud
@@ -133,22 +216,18 @@ final class DictationFixtureBackground: BackgroundExecution {
         func cleanUp() {
             library.cancelPublication()
             try? FileManager.default.removeItem(at: root)
-            defaults.removePersistentDomain(forName: defaultsName)
         }
     }
 
     private func fixture(finalize: @escaping @Sendable (DictationCaptureWriter) async throws -> Void = { _ = try await $0.finish() }) async throws -> Fixture {
-        let name = "SyntheticPublication.\(UUID())"
-        let root = URL.temporaryDirectory.appending(path: name)
-        let defaults = try #require(UserDefaults(suiteName: name))
-        let cloud = DictationPublicationCloud(profile: Self.profile)
-        let store = try DictationLibraryStore(directory: root, source: "synthetic", capacityBytes: 16 * 1_024 * 1_024, cloud: cloud)
+        let root = URL.temporaryDirectory.appending(path: "SyntheticPublication.\(UUID())")
+        let cloud = DictationPublicationCloud()
+        let store = try syntheticLibraryStore(at: root, cloud: cloud)
         let background = DictationFixtureBackground()
-        let library = SharedDictationLibrary(defaults: defaults, directory: root, background: background, openStore: { _ in store }, finalize: finalize)
-        library.isEnabled = true
+        let library = SharedDictationLibrary(directory: root, background: background, openStore: { _ in store }, finalize: finalize)
         await library.publish()
         background.reset()
-        return Fixture(root: root, defaults: defaults, defaultsName: name, library: library, store: store, cloud: cloud, background: background)
+        return Fixture(root: root, library: library, store: store, cloud: cloud, background: background)
     }
 
     private func appendAudio(to capture: SharedDictationLibrary.Capture) throws {
@@ -163,18 +242,34 @@ final class DictationFixtureBackground: BackgroundExecution {
     }
 }
 
-private actor DictationPublicationCloud: LibraryCloud {
-    private let value: DictationProfile
+extension DictationProfile {
+    static let synthetic = DictationProfile(archiveEnabled: true, preferredModel: TranscriptionModel.elevenLabsScribeV2.libraryID, languages: ["en"], dictionary: [], cleanupEnabled: false, outputLanguage: nil, thinkingLevel: "minimal")
+}
+
+func syntheticLibraryStore(at directory: URL, cloud: DictationPublicationCloud, schedule: PublicationSchedule? = nil) throws -> DictationLibraryStore {
+    try DictationLibraryStore(directory: directory, source: "synthetic", capacityBytes: 16 * 1_024 * 1_024, cloud: cloud, schedule: schedule)
+}
+
+actor DictationPublicationCloud: LibraryCloud {
+    private let value: DictationProfile?
     private(set) var profileReads = 0
+    private(set) var profileSaves = 0
     private(set) var resultCount = 0
     private(set) var createCount = 0
+    private var reachable = true
+    private var failsCreates = false
     private var holdNext = false
     private var held: CheckedContinuation<Void, Never>?
     private var waiter: CheckedContinuation<Void, Never>?
-    init(profile: DictationProfile) { value = profile }
-    func accountIdentifier() -> String? { "synthetic-account" }
+    init(profile: DictationProfile? = .synthetic) { value = profile }
+    func setReachable(_ value: Bool) { reachable = value }
+    func failCreates(_ value: Bool) { failsCreates = value }
+    func accountIdentifier() throws -> String? {
+        guard reachable else { throw CKError(.networkUnavailable) }
+        return "synthetic-account"
+    }
     func profile() -> DictationProfile? { profileReads += 1; return value }
-    func saveProfile(_ profile: DictationProfile) {}
+    func saveProfile(_ profile: DictationProfile) { profileSaves += 1 }
     func holdNextCreate() { holdNext = true }
     func create(_ record: CKRecord) async throws {
         createCount += 1
@@ -183,6 +278,7 @@ private actor DictationPublicationCloud: LibraryCloud {
             await withCheckedContinuation { held = $0; waiter?.resume(); waiter = nil }
         }
         if Task.isCancelled { throw CancellationError() }
+        if failsCreates { throw CKError(.networkFailure) }
         if record.recordType == DictationLibrarySchema.resultRecordType { resultCount += 1 }
     }
     func waitUntilHeld() async {
@@ -194,6 +290,20 @@ private actor DictationPublicationCloud: LibraryCloud {
     func records(_ ids: [CKRecord.ID], desiredKeys: [String]) -> [CKRecord.ID: CKRecord] { [:] }
     func changes(since token: Data?, desiredKeys: [String]) -> LibraryCloudPage { LibraryCloudPage(records: [], deletedCount: 0, token: Data(), moreComing: false) }
     func originalChunk(_ id: CKRecord.ID) throws -> Data { throw DictationLibraryError.invalidRecord(id.recordName) }
+}
+
+private actor DictationRetrySleeper {
+    private var released = false
+    private var sleeping: [CheckedContinuation<Void, Never>] = []
+    func sleep() async {
+        guard !released else { return }
+        await withCheckedContinuation { sleeping.append($0) }
+    }
+    func release() {
+        released = true
+        sleeping.forEach { $0.resume() }
+        sleeping = []
+    }
 }
 
 private actor DictationSealingGate {
