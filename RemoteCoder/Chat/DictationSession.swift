@@ -1,3 +1,4 @@
+import DictationLibrary
 import Foundation
 import Observation
 import OSLog
@@ -20,11 +21,16 @@ final class DictationSession {
     private enum OwnedTask: Hashable {
         case finish, handOff, refresh
         case recovery(UUID)
+        case retry(UUID)
     }
 
     private(set) var recoverable: [RecoverableDictation] = []
     @ObservationIgnored private var captureDraft: ComposerDraft?
     @ObservationIgnored private var deleting: Set<UUID> = []
+    @ObservationIgnored private var failures: [UUID: Int] = [:]
+    @ObservationIgnored private var dictatedDrafts: [UUID: ComposerDraft] = [:]
+    @ObservationIgnored var currentDraft: @MainActor () -> ComposerDraft? = { nil }
+    @ObservationIgnored var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     @ObservationIgnored private var isRetired = false
     @ObservationIgnored private let ownedTasks = OwnedTasks<OwnedTask>()
     @ObservationIgnored private weak var host: (any DictationHost)?
@@ -59,7 +65,12 @@ final class DictationSession {
         captureDraft = nil
         do {
             try await voice.stopRecording(onCaptureEnded: { feedback?(.commit) })
-            let dictation = try await voice.transcribe()
+            let dictation: Dictation
+            do { dictation = try await voice.transcribe() }
+            catch {
+                if !(error is CancellationError), let draft, let failed = voice.failedTranscription?.id { dictatedDrafts[failed] = draft }
+                throw error
+            }
             guard !isRetired, let draft else { return .nothing }
             try await receive(dictation.transcript, recordingID: dictation.recordingID, recording: dictation.recording, into: draft)
             let spoke = !dictation.transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -104,6 +115,10 @@ final class DictationSession {
     }
 
     func transcribe(_ id: UUID, into draft: ComposerDraft, feedback: @escaping (HapticEvent) -> Void) {
+        attempt(id, into: draft, feedback: feedback)
+    }
+
+    private func attempt(_ id: UUID, into draft: ComposerDraft, feedback: ((HapticEvent) -> Void)?) {
         guard !isRetired, drafts.acceptsInput, let index = recoverable.firstIndex(where: { $0.id == id }),
               recoverable[index].status != .transcribing else { return }
         recoverable[index].status = .transcribing
@@ -115,7 +130,7 @@ final class DictationSession {
                 guard let self, !Task.isCancelled, !self.isRetired else { return }
                 do {
                     try await self.receive(transcript, recordingID: recording.id, recording: recording, into: draft)
-                    feedback(.success)
+                    feedback?(.success)
                 } catch {
                     self.recoveryFailed(id, error: error, feedback: feedback)
                 }
@@ -131,6 +146,7 @@ final class DictationSession {
               recoverable[index].status != .transcribing else { return }
         let recording = recoverable.remove(at: index).recording
         feedback(.commit)
+        forgetRetry(id)
         deleting.insert(id)
         ownedTasks.start(.recovery(id)) { [weak self] in
             guard let voice = self?.host?.voice else { return }
@@ -164,6 +180,8 @@ final class DictationSession {
     func retire() -> [Task<Void, Never>] {
         isRetired = true
         deleting.removeAll()
+        failures.removeAll()
+        dictatedDrafts.removeAll()
         return ownedTasks.cancelAll()
     }
 
@@ -176,6 +194,7 @@ final class DictationSession {
         }
         catch { throw DictationError.notAddedToDraft(error) }
         recoverable.removeAll { $0.id == recordingID }
+        forgetRetry(recordingID)
         guard await drafts.flush(), let recording, let voice = host?.voice else { return }
         await voice.discard(recording)
     }
@@ -188,9 +207,9 @@ final class DictationSession {
                 if try await drafts.hasSavedReceipt(for: recording.id) {
                     received.append(recording)
                 } else {
-                    let failure = voice.failedTranscription.flatMap { $0.id == recording.id ? $0.message : nil }
+                    let failure = voice.failedTranscription.flatMap { $0.id == recording.id ? $0.error : nil }
                     let status = recoverable.first { $0.id == recording.id }?.status
-                        ?? failure.map { .failed($0) } ?? .waiting
+                        ?? failure.map { .failed($0.localizedDescription) } ?? .waiting
                     pending.append(RecoverableDictation(recording: recording, status: status))
                 }
             }
@@ -201,18 +220,63 @@ final class DictationSession {
             return
         }
         recoverable = pending
+        if let failure = voice.failedTranscription, failures[failure.id] == nil,
+           let item = pending.first(where: { $0.id == failure.id }), case .failed = item.status {
+            scheduleRetry(failure.id, after: failure.error)
+        }
         for recording in received { await voice.discard(recording) }
     }
 
-    private func recoveryFailed(_ id: UUID, error: any Error, feedback: (HapticEvent) -> Void) {
+    private func recoveryFailed(_ id: UUID, error: any Error, feedback: ((HapticEvent) -> Void)?) {
         if case .recordingMissing = error as? DictationRecordingError {
             recoverable.removeAll { $0.id == id }
+            forgetRetry(id)
             return
         }
         if let index = recoverable.firstIndex(where: { $0.id == id }) {
             recoverable[index].status = .failed(error.localizedDescription)
         }
-        host?.dictationFailed(error.localizedDescription)
-        feedback(.error)
+        if let feedback {
+            host?.dictationFailed(error.localizedDescription)
+            feedback(.error)
+        }
+        scheduleRetry(id, after: error)
+    }
+
+    private func scheduleRetry(_ id: UUID, after error: any Error) {
+        guard Self.retryCanFix(error) else {
+            forgetRetry(id)
+            return
+        }
+        let count = (failures[id] ?? 0) + 1
+        failures[id] = count
+        guard let delay = DictationRetrySchedule.delay(afterFailures: count) else { return }
+        ownedTasks.start(.retry(id)) { [weak self] in
+            guard let sleep = self?.sleep else { return }
+            do { try await sleep(delay) } catch { return }
+            guard let self, !Task.isCancelled, !self.isRetired, let draft = self.retryDraft(for: id) else { return }
+            self.attempt(id, into: draft, feedback: nil)
+        }
+    }
+
+    private func retryDraft(for id: UUID) -> ComposerDraft? {
+        if let draft = dictatedDrafts[id], !draft.isDiscarded { return draft }
+        return currentDraft()
+    }
+
+    private func forgetRetry(_ id: UUID) {
+        failures[id] = nil
+        dictatedDrafts[id] = nil
+        ownedTasks.cancel(.retry(id))
+    }
+
+    private static func retryCanFix(_ error: any Error) -> Bool {
+        switch error {
+        case is CancellationError: false
+        case DictationLibraryError.accountUnavailable, DictationLibraryError.accountChanged,
+             DictationLibraryError.invalidConfiguration, DictationLibraryError.noAudio: false
+        case DictationError.recordingNotSaved: false
+        default: true
+        }
     }
 }

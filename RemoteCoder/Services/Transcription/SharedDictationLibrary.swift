@@ -14,9 +14,6 @@ final class SharedDictationLibrary {
         let account: DictationAccountSession?
     }
 
-    private(set) var status = "Not connected"
-    private(set) var unassignedCaptureCount = 0
-    private(set) var modelResolution: String?
     private(set) var profile: DictationProfile?
     private(set) var isSavingSettings = false
 
@@ -55,10 +52,9 @@ final class SharedDictationLibrary {
         let store: DictationLibraryStore
         do { store = try await self.store() }
         catch {
-            status = "Original archive unavailable · local recovery only: \(error.localizedDescription)"
+            logger.error("dictation library unavailable error=\(Self.diagnostic(error))")
             return nil
         }
-        modelResolution = nil
         let plan: DictationPlan
         let capabilities = try DictationCapabilities(models: Set(TranscriptionModel.allCases.map(\.libraryID)),
             fallbackModel: configuration.model.libraryID, supportsCleanup: false,
@@ -66,29 +62,21 @@ final class SharedDictationLibrary {
         do {
             plan = try await store.makePlan(context: .chat, capabilities: capabilities)
         } catch DictationLibraryError.notConfigured {
-            status = Self.setUpStatus
             return nil
         } catch {
-            status = "Original not archived · local recovery only: \(error.localizedDescription)"
+            logger.notice("dictation plan unavailable error=\(Self.diagnostic(error))")
             return nil
         }
-        if plan.usesFallbackModel {
-            modelResolution = "Mumla’s model is unavailable · using \(configuration.model.name)"
-        }
         guard plan.archiveEnabled else {
-            status = "Shared settings active · original archiving off"
             return Capture(id: UUID(), writer: nil, plan: plan, account: plan.accountSession)
         }
         do {
             let writer = try await store.beginCapture(plan: plan)
             return Capture(id: writer.id, writer: writer, plan: plan, account: plan.accountSession)
-        } catch DictationLibraryError.capacityExceeded {
-            status = "Library storage is full · this dictation uses local recovery only"
-            return nil
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            status = "Original not archived · local recovery only: \(error.localizedDescription)"
+            logger.error("dictation original not archived error=\(Self.diagnostic(error))")
             return nil
         }
     }
@@ -98,12 +86,11 @@ final class SharedDictationLibrary {
         startArchiving { [self] in
             do {
                 try await finalize(writer)
-                status = unsavedResults.isEmpty ? "Saved on this device" : unsavedResultsStatus
                 requestPublication()
             } catch DictationLibraryError.noAudio {
                 logger.notice("dictation ended without audio capture=\(capture.id.uuidString)")
             } catch {
-                status = "Recording retained for recovery: \(error.localizedDescription)"
+                logger.error("dictation recording retained for recovery capture=\(capture.id.uuidString) error=\(Self.diagnostic(error))")
             }
         }
     }
@@ -151,7 +138,7 @@ final class SharedDictationLibrary {
             defer { profileRefreshTask = nil }
             do { try await refreshProfile(in: store()) }
             catch is CancellationError {}
-            catch { status = "Shared settings unavailable: \(error.localizedDescription)" }
+            catch { logger.notice("dictation profile refresh failed error=\(Self.diagnostic(error))") }
         }
     }
 
@@ -197,20 +184,14 @@ final class SharedDictationLibrary {
             switch error {
             case DictationLibraryError.invalidCapture(_), DictationLibraryError.contentConflict(_):
                 unsavedResults[version.id] = nil
-                status = "Original retained · a transcript could not be saved to the library"
                 logger.error("dictation result cannot be saved: \(String(reflecting: error))")
             default:
                 if unsavedResults.updateValue(version, forKey: version.id) == nil {
                     logger.error("dictation result not saved; retained for retry: \(error.localizedDescription)")
                 }
-                status = unsavedResultsStatus
             }
         }
         return false
-    }
-
-    private var unsavedResultsStatus: String {
-        "Original retained · \(unsavedResults.count) transcripts not yet saved to the library"
     }
 
     func model(fallback: TranscriptionModel) -> TranscriptionModel {
@@ -226,12 +207,13 @@ final class SharedDictationLibrary {
         updateProfile { $0.languages = languages }
     }
 
+    func setArchiveEnabled(_ enabled: Bool) {
+        updateProfile { $0.archiveEnabled = enabled }
+    }
+
     private func updateProfile(_ update: @escaping @Sendable (inout DictationProfile) -> Void) {
         guard !isSavingSettings else { return }
-        guard let account = profileAccount else {
-            status = "Shared settings can be changed once iCloud confirms this account"
-            return
-        }
+        guard let account = profileAccount else { return }
         isSavingSettings = true
         settingsTask = Task {
             defer { isSavingSettings = false; settingsTask = nil }
@@ -249,7 +231,7 @@ final class SharedDictationLibrary {
                 profileAccount = account
                 profile = value
             } catch {
-                status = "Shared settings could not be saved: \(error.localizedDescription)"
+                logger.error("dictation profile not saved error=\(Self.diagnostic(error))")
             }
         }
     }
@@ -320,38 +302,9 @@ final class SharedDictationLibrary {
             let store = try await store()
             if store.accountSession() == nil { try await refreshProfile(in: store) }
             for version in unsavedResults.values { await save(version) }
-            let publication = try await store.publishPending()
-            apply(publication, profile: await store.profileState())
-        } catch is CancellationError {
-        } catch {
-            showPublicationFailure(error)
-        }
+            try await store.publishPending()
+        } catch {}
     }
-
-    private func apply(_ publication: DictationPublicationStatus, profile state: DictationProfileState) {
-        unassignedCaptureCount = publication.unverifiedCaptureCount
-        if !unsavedResults.isEmpty {
-            status = unsavedResultsStatus
-        } else if let failure = publication.failures.first {
-            status = "\(publication.failures.count) recordings need attention: \(failure.error.localizedDescription)"
-        } else if publication.heldCaptureCount > 0 {
-            status = "\(publication.heldCaptureCount) recordings held for account reconciliation"
-        } else if publication.pendingCaptureCount > 0 {
-            status = "\(publication.pendingCaptureCount) recordings waiting to upload"
-        } else if case .absent = state {
-            status = Self.setUpStatus
-        } else if let profile, !profile.archiveEnabled {
-            status = "Shared settings active · original archiving off"
-        } else {
-            status = "Synced to iCloud"
-        }
-    }
-
-    private func showPublicationFailure(_ error: any Error) {
-        status = unsavedResults.isEmpty ? "Saved on this device · upload pending: \(error.localizedDescription)" : unsavedResultsStatus
-    }
-
-    private static let setUpStatus = "Set up your profile in Mumla"
 
     private func record(_ outcome: DictationPublicationOutcome) {
         let held = outcome.status?.heldCaptureCount
@@ -390,39 +343,6 @@ final class SharedDictationLibrary {
             kind: .failure, text: String(reflecting: type(of: error)), model: plan.effectiveModel, contextWasUsed: false, parentResultID: nil, plan: plan))
     }
 
-    func accountForConfirmation() async -> DictationAccountSession? {
-        do {
-            let store = try await store()
-            _ = try await store.refresh()
-            guard let account = store.accountSession() else { throw DictationLibraryError.accountUnavailable }
-            return account
-        } catch {
-            status = "Local audio retained: \(error.localizedDescription)"
-            return nil
-        }
-    }
-
-    func freeUploadedLocalAudio(account: DictationAccountSession) async {
-        do {
-            let released = try await store().releasePublishedOriginals(finishedBefore: .now, session: account)
-            status = "Freed \(released.releasedCount) uploaded originals · unpublished audio retained"
-        } catch {
-            status = "Local audio retained: \(error.localizedDescription)"
-        }
-    }
-
-    func assignUnownedCaptures(account: DictationAccountSession) async {
-        do {
-            let store = try await store()
-            for held in try await store.heldCaptures() where held.reason == .unverifiedPlan {
-                try await store.reconcileHeldCapture(id: held.capture.id, session: account)
-            }
-            await publish()
-        } catch {
-            status = "Recordings remain held: \(error.localizedDescription)"
-        }
-    }
-
     func validateAccount(_ account: DictationAccountSession) async throws {
         try await store().validateAccountSession(account)
     }
@@ -448,7 +368,6 @@ final class SharedDictationLibrary {
 
     func accountChanged() {
         profile = nil
-        status = "iCloud account changed · recording retained for its original account"
     }
 
     private func store() async throws -> DictationLibraryStore {
@@ -485,11 +404,6 @@ final class SharedDictationLibrary {
                 record(outcome)
                 guard outcome.trigger != .request else { continue }
                 adopt(await Self.readyProfile(in: store), session: store.accountSession())
-                if let publication = outcome.status {
-                    apply(publication, profile: await store.profileState())
-                } else if let error = outcome.error {
-                    showPublicationFailure(error)
-                }
             }
         }
     }

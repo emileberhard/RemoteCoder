@@ -8,10 +8,6 @@ struct TranscriptionSettingsSection: View {
     private var voices: DictationVoiceProfiles { workspace.dictationVoices }
     private var hostID: UUID? { workspace.selectedScreen?.hostID }
     @State private var confirmsVoiceForget = false
-    @State private var confirmsAccountAssignment = false
-    @State private var confirmsLocalRelease = false
-    @State private var localReleaseAccount: DictationAccountSession?
-    @State private var assignmentAccount: DictationAccountSession?
 
     var body: some View {
         @Bindable var settings = workspace.transcriptionSettings
@@ -89,48 +85,15 @@ struct TranscriptionSettingsSection: View {
                     }
             }
 
-            if let library, library.profile != nil || library.unassignedCaptureCount > 0 {
-                LabeledContent("Mumla Library", value: library.status)
-                if let resolution = library.modelResolution { Text(resolution).foregroundStyle(.secondary) }
-                if library.unassignedCaptureCount > 0 {
-                    Button("Assign \(library.unassignedCaptureCount) Held Recordings to This iCloud Account") {
-                        Task {
-                            assignmentAccount = await library.accountForConfirmation()
-                            confirmsAccountAssignment = assignmentAccount != nil
-                        }
-                    }
-                    .confirmationDialog("Assign held recordings to this iCloud account?", isPresented: $confirmsAccountAssignment) {
-                        if let assignmentAccount {
-                            Button("Assign Recordings") { Task { await library.assignUnownedCaptures(account: assignmentAccount) } }
-                        }
-                    } message: {
-                        Text("Their owner could not be confirmed when they were recorded. Assign them only if they belong to the current account.")
-                    }
-                }
-                if library.profile != nil {
-                    Button("Free Uploaded Local Audio") {
-                        Task {
-                            localReleaseAccount = await library.accountForConfirmation()
-                            confirmsLocalRelease = localReleaseAccount != nil
-                        }
-                    }
-                    .confirmationDialog("Remove uploaded audio from this device?", isPresented: $confirmsLocalRelease) {
-                        if let localReleaseAccount {
-                            Button("Free Uploaded Local Audio") {
-                                Task { await library.freeUploadedLocalAudio(account: localReleaseAccount) }
-                            }
-                        }
-                    } message: {
-                        Text("Only RemoteCoder originals acknowledged by iCloud are removed. Unpublished audio stays here. iCloud sync does not confirm an independent backup.")
-                    }
-                }
+            if let library, let profile = library.profile {
+                Toggle("Sync Dictations Between Apps", isOn: Binding(
+                    get: { profile.archiveEnabled },
+                    set: { library.setArchiveEnabled($0) }
+                ))
+                .disabled(library.isSavingSettings)
             }
         } header: {
             Text("Dictation")
-        } footer: {
-            if library?.profile != nil {
-                Text("Shared settings and archived recordings use your private iCloud library.")
-            }
         }
         .task(id: HistoryInputs(voices: workspace.dictationVoiceSelection, usesLibrary: library?.profile != nil)) {
             workspace.refreshDictationVoices()

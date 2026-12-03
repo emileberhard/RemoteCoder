@@ -4,18 +4,19 @@ RemoteCoder's built-in iOS and macOS dictation uses SpeechKit's
 `DictationLibrary` product whenever the iCloud account has a dictation profile.
 `SharedDictationLibrary`, owned by the workspace, keeps its producer spool under
 the device's `dictation-library` directory. There is no device setting:
-participation follows the account's shared profile. A ready profile, verified
+participation follows the account's shared profile, whose `archiveEnabled` the
+Sync Dictations Between Apps toggle edits. A ready profile, verified
 or cached from the last verified account, plans every capture, and its
 `archiveEnabled` decides whether originals and results are archived. An absent
 profile, or no usable profile at all, means RemoteCoder works without the library
 for that dictation, protected by its local recovery recording; RemoteCoder never
-creates a profile. Mumla is the main editor of the personal profile and dictionary. RemoteCoder's model and language controls edit that same account-bound profile once the account is confirmed; local preferences apply without a profile. The displayed model is the same resolved model the capture uses. Settings shows the Mumla Library status and its actions only while the account has a profile or recordings are held.
+creates a profile. Mumla is the main editor of the personal profile and dictionary. RemoteCoder's model and language controls edit that same account-bound profile once the account is confirmed; local preferences apply without a profile. The displayed model is the same resolved model the capture uses. Settings shows the toggle only while the account has a profile and shows no library status, ownership or storage controls: sync needs no decisions.
 
 A capture freezes the effective model, ordered languages, dictionary and cleanup
 plan with explicit `chat` context. Retained RemoteCoder model preference raw
 values remain unchanged; removed OpenAI/Gemini selections use the available default. Shared model keys identify provider, native model and
-transport; an unsupported preference uses the local model and shows that
-resolution without changing the shared preference. RemoteCoder no longer advertises cleanup because its Gemini vendor path has no
+transport; an unsupported preference uses the local model without changing the
+shared preference. RemoteCoder no longer advertises cleanup because its Gemini vendor path has no
 upstream. Existing cleanup results remain readable; new captures archive the
 selected provider output and any speaker-filtered result. Shared language and
 dictionary settings remain effective when original archiving is off.
@@ -32,19 +33,16 @@ The producer spool has a 512 MiB budget. Unpublished originals are never evicted
 to make space. Each publication pass releases the oldest originals iCloud has
 acknowledged and still holds until the spool is at most half full, so a full
 spool of uploaded audio never stops archiving; an original iCloud cannot
-confirm stays local and shows as a publication failure. Settings offers an explicit Free Uploaded Local
-Audio action for the remaining acknowledged originals; its confirmation
-distinguishes iCloud acknowledgment from independent backup. Account confirmations freeze the confirmed
-lease so an account change cannot redirect assignment or deletion. A full/unwritable spool is visible and leaves ordinary local
+confirm stays local and is logged as a publication failure. That automatic
+release is the only one. A full or unwritable spool is logged and leaves ordinary local
 recovery dictation usable; it does not claim the capture was archived. Before
 the account is confirmed, `makePlan` freezes the last verified account's cached
 profile; that capture is awaiting verification, counts as pending work for that
 account, takes results and a saved-recording retry without an account lease, and
-publishes once SpeechKit verifies the same account. Only a different verified
-account makes it held. Known other-account captures remain fenced. Settings
-keeps an explicit current-account assignment for unowned held captures, from
-earlier builds or recorded before a different account was verified, with a
-confirmation explaining its consequence.
+publishes once SpeechKit verifies the same account; under a different account
+it waits locally for its own. Known other-account captures remain fenced.
+SpeechKit assigns unowned captures from earlier builds to the confirmed account
+itself unless it recorded an account switch after they started.
 
 Provider output and any speaker-filtered Azure output are separately identified
 immutable versions. The raw selected-provider result is the parent of the
@@ -105,7 +103,7 @@ independent. Termination drains the tasks. A process kill leaves the
 microphone-rate PCM journal recoverable but loses a result not yet written, so
 that original stays in the library without its transcript. A failed result
 write stays queued in memory for the next publication pass, and its count stays
-in the library status without failing the dictation; a write that can never
+in the log without failing the dictation; a write that can never
 succeed, for a missing capture or a conflicting version, is logged and dropped.
 
 The blocked-encoder regression test delivers and durably receipts composer text
@@ -120,7 +118,7 @@ and [structured concurrency](https://developer.apple.com/videos/play/wwdc2023/10
 
 Shared-settings edits retain the account lease of the displayed controls. Controls
 showing a cached profile before the account is confirmed have no lease, so an
-edit then reports that it waits for that confirmation. A late
+edit then does nothing until that confirmation. A late
 profile refresh cannot undo a completed local preference write. Producer
 publication is requested after sealing, and workspace termination drains pending
 original finalizations even when no gateway targets remain.
@@ -197,9 +195,8 @@ only when it has no verified account session, and never runs its own recovery.
 SpeechKit owns recovery, the sealed/current-account pending predicate,
 newest-first publication, chunk-before-capture-before-result ordering, bounded
 transient retries within a pass and automatic retries across passes. Its own
-passes run outside RemoteCoder's background hold. RemoteCoder applies the status
-of the passes it requests and of SpeechKit's automatic passes. An empty
-dictation logs a notice without replacing the status with a recovery warning.
+passes run outside RemoteCoder's background hold. RemoteCoder adopts the profile
+after SpeechKit's automatic passes. An empty dictation logs a notice.
 
 `publicationOutcomes()` is the only log source. Each outcome that failed,
 reported capture failures or changed the held count emits one `AppLogger` notice
