@@ -42,7 +42,7 @@ struct TranscriptionSettingsSection: View {
             .drillDownPickerStyle()
             .disabled(library?.isSavingSettings == true)
 
-            if let library, library.isEnabled, let profile = library.profile {
+            if let library, let profile = library.profile {
                 Picker("Language", selection: Binding(
                     get: { profile.languages },
                     set: { value in library.setLanguages(value) }
@@ -89,60 +89,57 @@ struct TranscriptionSettingsSection: View {
                     }
             }
 
-            if let library {
-                @Bindable var library = library
-                Toggle("Use WisprClone Library", isOn: $library.isEnabled)
-                if library.isEnabled {
-                    Text(library.status).foregroundStyle(.secondary)
-                    if let resolution = library.modelResolution { Text(resolution).foregroundStyle(.secondary) }
-                    if library.unassignedCaptureCount > 0 {
-                        Button("Assign \(library.unassignedCaptureCount) Held Recordings to This iCloud Account") {
-                            Task {
-                                assignmentAccount = await library.accountForConfirmation()
-                                confirmsAccountAssignment = assignmentAccount != nil
-                            }
-                        }
-                        .confirmationDialog("Assign held recordings to this iCloud account?", isPresented: $confirmsAccountAssignment) {
-                            if let assignmentAccount {
-                                Button("Assign Recordings") { Task { await library.assignUnownedCaptures(account: assignmentAccount) } }
-                            }
-                        } message: {
-                            Text("Their owner could not be confirmed when they were recorded. Assign them only if they belong to the current account.")
+            if let library, library.profile != nil || library.unassignedCaptureCount > 0 {
+                LabeledContent("Mumla Library", value: library.status)
+                if let resolution = library.modelResolution { Text(resolution).foregroundStyle(.secondary) }
+                if library.unassignedCaptureCount > 0 {
+                    Button("Assign \(library.unassignedCaptureCount) Held Recordings to This iCloud Account") {
+                        Task {
+                            assignmentAccount = await library.accountForConfirmation()
+                            confirmsAccountAssignment = assignmentAccount != nil
                         }
                     }
-                    Button("Retry Uploads") { Task { await library.publish() } }
+                    .confirmationDialog("Assign held recordings to this iCloud account?", isPresented: $confirmsAccountAssignment) {
+                        if let assignmentAccount {
+                            Button("Assign Recordings") { Task { await library.assignUnownedCaptures(account: assignmentAccount) } }
+                        }
+                    } message: {
+                        Text("Their owner could not be confirmed when they were recorded. Assign them only if they belong to the current account.")
+                    }
+                }
+                if library.profile != nil {
                     Button("Free Uploaded Local Audio") {
                         Task {
                             localReleaseAccount = await library.accountForConfirmation()
                             confirmsLocalRelease = localReleaseAccount != nil
                         }
                     }
-                        .confirmationDialog("Remove uploaded audio from this device?", isPresented: $confirmsLocalRelease) {
-                            if let localReleaseAccount {
-                                Button("Free Uploaded Local Audio") {
-                                    Task { await library.freeUploadedLocalAudio(account: localReleaseAccount) }
-                                }
+                    .confirmationDialog("Remove uploaded audio from this device?", isPresented: $confirmsLocalRelease) {
+                        if let localReleaseAccount {
+                            Button("Free Uploaded Local Audio") {
+                                Task { await library.freeUploadedLocalAudio(account: localReleaseAccount) }
                             }
-                        } message: {
-                            Text("Only RemoteCoder originals acknowledged by iCloud are removed. Unpublished audio stays here. iCloud sync does not confirm an independent backup.")
                         }
+                    } message: {
+                        Text("Only RemoteCoder originals acknowledged by iCloud are removed. Unpublished audio stays here. iCloud sync does not confirm an independent backup.")
+                    }
                 }
             }
         } header: {
             Text("Dictation")
         } footer: {
-            if library?.isEnabled == true {
+            if library?.profile != nil {
                 Text("Shared settings and archived recordings use your private iCloud library.")
             }
         }
-        .task(id: HistoryInputs(voices: workspace.dictationVoiceSelection, libraryEnabled: library?.isEnabled == true)) {
+        .task(id: HistoryInputs(voices: workspace.dictationVoiceSelection, usesLibrary: library?.profile != nil)) {
             workspace.refreshDictationVoices()
         }
     }
 
     private struct HistoryInputs: Equatable {
         let voices: DictationVoiceSelection
-        let libraryEnabled: Bool
+        let usesLibrary: Bool
     }
 
     private var selectedModel: TranscriptionModel {
@@ -151,7 +148,7 @@ struct TranscriptionSettingsSection: View {
 
     private var modelSelection: Binding<TranscriptionModel> {
         Binding(get: { selectedModel }, set: { value in
-            if let library, library.isEnabled { library.setModel(value) }
+            if let library, library.profile != nil { library.setModel(value) }
             else { settings.model = value }
         })
     }

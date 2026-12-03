@@ -405,11 +405,13 @@ them immediately. No transcript, request headers or credentials enter these
 records. A failed live dictation followed by a failed saved-audio attempt retains
 the recording and shows its retry tile immediately.
 
-Shared dictation publication emits one app-owned `DictationLibrary` notice for
-work or failure: background state, duration, pending before/after, held count,
-outcome and at most three UUID/case/domain/code capture failures. These pass
-summaries use `AppLogger`, so they reach the normal app-log upload; SpeechKit
-emits no publication log. Capture identifiers are random UUIDs and summaries
+Shared dictation publication emits one app-owned `DictationLibrary` notice per
+SpeechKit publication outcome that failed, reported capture failures or changed
+the held count, whether RemoteCoder requested the pass or SpeechKit retried it:
+trigger, background state, duration, pending and held counts, outcome, error,
+next scheduled attempt and at most three UUID/case/domain/code capture failures.
+These summaries use `AppLogger`, so they reach the normal app-log upload;
+SpeechKit emits no publication log. Capture identifiers are random UUIDs and summaries
 exclude account identifiers and dictation content.
 
 **Log levels.** `AppLogger` offers `notice`, `info`, `error` and `fault`, and

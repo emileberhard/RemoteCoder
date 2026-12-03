@@ -942,11 +942,12 @@ save failures are visible and retryable; a failed load disables editing rather
 than replacing unread data. Dictation and file imports capture their
 originating draft and finish there after navigation.
 
-Opted-in built-in dictation also uses the workspace-owned `SharedDictationLibrary`
-for account-fenced personal settings, original microphone journaling and immutable
-result publication. One library-owned background execution covers sealing,
-result writes and publication until idle, with cancellation on expiration.
-Foreground profile refresh is separate from publication.
+When the iCloud account has a dictation profile, built-in dictation also uses the
+workspace-owned `SharedDictationLibrary` for account-fenced personal settings,
+original microphone journaling and immutable result publication. One
+library-owned background execution covers sealing, result writes and requested
+publication until idle, with cancellation on expiration. Foreground profile
+refresh is separate from publication, and SpeechKit retries failed passes itself.
 `docs/unified-dictation.md` owns that contract. Draft receipts
 remove only the provider recovery copy, never the separate archival original.
 

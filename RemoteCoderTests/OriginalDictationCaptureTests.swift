@@ -15,13 +15,13 @@ struct OriginalDictationCaptureTests {
         let directory = URL.temporaryDirectory.appending(path: "original-dictation-\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
         let seal = OriginalFinalizationGate()
-        let library = SharedDictationLibrary(defaults: fixture.defaults, directory: directory, background: DictationFixtureBackground(), finalize: { writer in
+        let store = try syntheticLibraryStore(at: directory, cloud: DictationPublicationCloud())
+        let library = SharedDictationLibrary(directory: directory, background: DictationFixtureBackground(), openStore: { _ in store }, finalize: { writer in
             await seal.wait()
             _ = try await writer.finish()
         })
-        library.isEnabled = true
-        library.cancelPublication()
         defer { library.cancelPublication(); await seal.release(); await library.finishArchiving() }
+        await library.publish()
         let screen = try #require(fixture.workspace.selectedScreen)
         try #require(await screen.prepareDraft())
         let transcriber = ArchiveFixtureTranscriber()
@@ -29,7 +29,6 @@ struct OriginalDictationCaptureTests {
             transcriber: transcriber, recorder: NativeFixtureVoiceRecorder(), recordings: recordings.store, library: library, voices: recordings.voiceProfiles)
         screen.micTapStart()
         await screen.micTapStartAsync()
-        library.isEnabled = false
         screen.micTapStopImmediate()
         await screen.micTapStopAsync()
         #expect(screen.target.voiceError == nil)
@@ -41,10 +40,7 @@ struct OriginalDictationCaptureTests {
         #expect(try await waitUntil { try archivedResultTexts(in: directory, capture: id) == ["Synthetic archival dictation"] })
         await seal.release()
         await library.finishArchiving()
-        let container = try #require(Bundle.main.object(forInfoDictionaryKey: "RemoteCoderDictationContainer") as? String)
-        let archive = try DictationLibraryStore(directory: directory, source: "fixture-inspection", capacityBytes: 536_870_912,
-                                               containerIdentifier: container)
-        let retained = try #require(try await archive.heldCaptures().first { $0.id == id })
+        let retained = try #require(try await store.entries().first { $0.capture.id == id })
         let original = try #require(retained.originalURL)
         #expect(FileManager.default.fileExists(atPath: original.path))
         #expect(retained.capture.sampleRate == 48_000)
@@ -54,17 +50,13 @@ struct OriginalDictationCaptureTests {
     @Test @MainActor func filteredLibraryVersionsKeepEachModelsTextAndParent() async throws {
         let fixture = try await VoiceFixture(trusted: true)
         defer { fixture.cleanUp() }
-        let defaultsName = "FilteredLibrary.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: defaultsName))
-        defer { defaults.removePersistentDomain(forName: defaultsName) }
-        let directory = URL.temporaryDirectory.appending(path: defaultsName)
+        let directory = URL.temporaryDirectory.appending(path: "FilteredLibrary.\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
-        let library = SharedDictationLibrary(defaults: defaults, directory: directory, background: DictationFixtureBackground())
-        library.isEnabled = true
-        library.cancelPublication()
+        let store = try syntheticLibraryStore(at: directory, cloud: DictationPublicationCloud())
+        let library = SharedDictationLibrary(directory: directory, background: DictationFixtureBackground(), openStore: { _ in store })
         defer { library.cancelPublication(); await library.finishArchiving() }
+        await library.publish()
         let capture = try #require(try await library.prepare(configuration: .init(model: .elevenLabsScribeV2, language: .english)))
-        library.isEnabled = false
         let session = DictationVoiceSession(state: .active(fixture.check))
         let requested = AsyncStream<Void>.makeStream()
         session.append(fixture.mix)

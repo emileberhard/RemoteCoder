@@ -88,7 +88,7 @@ final class RemoteCoderAppModel {
             deviceTools: deviceTools,
             gatewayPolicy: PerfBuild.isHarness ? .isolated : .production,
             storage: scope.hostStorage,
-            dictationLibrary: PerfBuild.isHarness ? nil : SharedDictationLibrary(defaults: defaults,
+            dictationLibrary: PerfBuild.isHarness ? nil : SharedDictationLibrary(
                 directory: scope.hostStorage.directory(for: .device).appending(path: "dictation-library"), background: makeBackgroundExecution())
         )
         return RemoteCoderAppModel(workspace: workspace, voiceCalls: voiceCalls, scenes: scenes,

@@ -19,15 +19,7 @@ final class SharedDictationLibrary {
     private(set) var modelResolution: String?
     private(set) var profile: DictationProfile?
     private(set) var isSavingSettings = false
-    var isEnabled: Bool {
-        didSet {
-            defaults.set(isEnabled, forKey: Self.enabledKey)
-            if isEnabled { requestPublication() } else { cancelPublication() }
-        }
-    }
 
-    private static let enabledKey = "dictation.sharedLibrary.enabled"
-    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let directory: URL
     @ObservationIgnored private let background: any BackgroundExecution
     @ObservationIgnored private var backgroundHeld = false
@@ -40,6 +32,8 @@ final class SharedDictationLibrary {
     @ObservationIgnored private var publicationGeneration: UInt64 = 0
     @ObservationIgnored private var settingsTask: Task<Void, Never>?
     @ObservationIgnored private var accountTask: Task<Void, Never>?
+    @ObservationIgnored private var outcomeTask: Task<Void, Never>?
+    @ObservationIgnored private var loggedHeldCount: Int?
     @ObservationIgnored private var profileAccount: DictationAccountSession?
     @ObservationIgnored private var archiving: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var unsavedResults: [UUID: DictationResultVersion] = [:]
@@ -48,19 +42,16 @@ final class SharedDictationLibrary {
     @ObservationIgnored private let finalize: @Sendable (DictationCaptureWriter) async throws -> Void
     @ObservationIgnored private var storeTask: Task<DictationLibraryStore, any Error>?
 
-    init(defaults: UserDefaults, directory: URL, background: any BackgroundExecution,
+    init(directory: URL, background: any BackgroundExecution,
          openStore: @escaping @Sendable (URL) async throws -> DictationLibraryStore = { try await SharedDictationLibrary.open(directory: $0) },
          finalize: @escaping @Sendable (DictationCaptureWriter) async throws -> Void = { _ = try await $0.finish() }) {
         self.background = background
         self.openStore = openStore
         self.finalize = finalize
-        self.defaults = defaults
         self.directory = directory
-        isEnabled = defaults.bool(forKey: Self.enabledKey)
     }
 
     func prepare(configuration: TranscriptionConfiguration) async throws -> Capture? {
-        guard isEnabled else { return nil }
         let store: DictationLibraryStore
         do { store = try await self.store() }
         catch {
@@ -69,41 +60,28 @@ final class SharedDictationLibrary {
         }
         modelResolution = nil
         let plan: DictationPlan
-        var account: DictationAccountSession?
         let capabilities = try DictationCapabilities(models: Set(TranscriptionModel.allCases.map(\.libraryID)),
             fallbackModel: configuration.model.libraryID, supportsCleanup: false,
             modelOptions: Dictionary(uniqueKeysWithValues: TranscriptionModel.allCases.map { ($0.libraryID, $0.libraryOptions) }))
         do {
-            switch await store.profileState() {
-            case .ready: break
-            case .absent:
-                status = "Set up your profile in WisprClone"
-                return nil
-            case .unverified, .unavailable: throw DictationLibraryError.accountUnavailable
-            }
             plan = try await store.makePlan(context: .chat, capabilities: capabilities)
-            account = plan.accountSession
-        } catch is CancellationError {
-            throw CancellationError()
+        } catch DictationLibraryError.notConfigured {
+            status = Self.setUpStatus
+            return nil
         } catch {
-            try Task.checkCancellation()
-            account = nil
-            let profile = DictationProfile(archiveEnabled: true, preferredModel: configuration.model.libraryID,
-                languages: configuration.languageHints, dictionary: [], cleanupEnabled: false,
-                outputLanguage: nil, thinkingLevel: "minimal")
-            plan = DictationPlan(unverifiedProfile: profile, context: .chat, capabilities: capabilities)
-            status = "Library unavailable · new recordings held on this device: \(error.localizedDescription)"
+            status = "Original not archived · local recovery only: \(error.localizedDescription)"
+            return nil
         }
         if plan.usesFallbackModel {
-            modelResolution = "WisprClone’s model is unavailable · using \(configuration.model.name)"
+            modelResolution = "Mumla’s model is unavailable · using \(configuration.model.name)"
         }
         guard plan.archiveEnabled else {
             status = "Shared settings active · original archiving off"
-            return Capture(id: UUID(), writer: nil, plan: plan, account: account)
+            return Capture(id: UUID(), writer: nil, plan: plan, account: plan.accountSession)
         }
         do {
             let writer = try await store.beginCapture(plan: plan)
-            return Capture(id: writer.id, writer: writer, plan: plan, account: account)
+            return Capture(id: writer.id, writer: writer, plan: plan, account: plan.accountSession)
         } catch DictationLibraryError.capacityExceeded {
             status = "Library storage is full · this dictation uses local recovery only"
             return nil
@@ -167,15 +145,13 @@ final class SharedDictationLibrary {
     func applicationDidBecomeActive() {
         isInBackground = false
         backgroundExpired = false
-        guard isEnabled, profileRefreshTask == nil else { return }
+        guard profileRefreshTask == nil else { return }
         profileRefreshTask = Task { [weak self] in
             guard let self else { return }
             defer { profileRefreshTask = nil }
             do { try await refreshProfile(in: store()) }
-            catch is CancellationError { return }
+            catch is CancellationError {}
             catch { status = "Shared settings unavailable: \(error.localizedDescription)" }
-            guard !Task.isCancelled else { return }
-            requestPublication()
         }
     }
 
@@ -184,13 +160,25 @@ final class SharedDictationLibrary {
     }
 
     private func refreshProfile(in store: DictationLibraryStore) async throws {
-        _ = try await store.refresh()
-        let state = await store.profileState()
-        let account = store.accountSession()
-        if case .ready(let snapshot) = state, snapshot.accountIdentifier == account?.accountIdentifier {
-            profileAccount = account
-            profile = snapshot.profile
-        } else { profile = nil; profileAccount = nil }
+        do { adopt(try await store.refresh(), session: store.accountSession()) }
+        catch {
+            adopt(await Self.readyProfile(in: store), session: store.accountSession())
+            throw error
+        }
+    }
+
+    private func adopt(_ snapshot: DictationProfileSnapshot?, session: DictationAccountSession?) {
+        guard let snapshot, session.map({ $0.accountIdentifier == snapshot.accountIdentifier }) ?? true else {
+            profile = nil
+            profileAccount = nil
+            return
+        }
+        profile = snapshot.profile
+        profileAccount = session
+    }
+
+    private static func readyProfile(in store: DictationLibraryStore) async -> DictationProfileSnapshot? {
+        if case .ready(let snapshot) = await store.profileState() { snapshot } else { nil }
     }
 
     private func archive(_ version: DictationResultVersion) {
@@ -226,7 +214,7 @@ final class SharedDictationLibrary {
     }
 
     func model(fallback: TranscriptionModel) -> TranscriptionModel {
-        guard isEnabled, let profile else { return fallback }
+        guard let profile else { return fallback }
         return TranscriptionModel.allCases.first { $0.libraryID == profile.preferredModel } ?? fallback
     }
 
@@ -239,7 +227,11 @@ final class SharedDictationLibrary {
     }
 
     private func updateProfile(_ update: @escaping @Sendable (inout DictationProfile) -> Void) {
-        guard isEnabled, !isSavingSettings, let account = profileAccount else { return }
+        guard !isSavingSettings else { return }
+        guard let account = profileAccount else {
+            status = "Shared settings can be changed once iCloud confirms this account"
+            return
+        }
         isSavingSettings = true
         settingsTask = Task {
             defer { isSavingSettings = false; settingsTask = nil }
@@ -254,7 +246,6 @@ final class SharedDictationLibrary {
                 update(&value)
                 try await store.saveProfile(value, session: account)
                 try store.validateAccountSession(account)
-                guard isEnabled else { return }
                 profileAccount = account
                 profile = value
             } catch {
@@ -263,7 +254,7 @@ final class SharedDictationLibrary {
         }
     }
 
-    func plan(for id: UUID) async throws -> (plan: DictationPlan, account: DictationAccountSession)? {
+    func plan(for id: UUID) async throws -> (plan: DictationPlan, account: DictationAccountSession?)? {
         let store = try await store()
         do { return try await verifiedPlan(for: id, store: store) }
         catch DictationLibraryError.accountUnavailable {
@@ -272,9 +263,10 @@ final class SharedDictationLibrary {
         }
     }
 
-    private func verifiedPlan(for id: UUID, store: DictationLibraryStore) async throws -> (plan: DictationPlan, account: DictationAccountSession)? {
+    private func verifiedPlan(for id: UUID, store: DictationLibraryStore) async throws -> (plan: DictationPlan, account: DictationAccountSession?)? {
         let account = store.accountSession()
         guard let capture = try await store.capture(id: id) else { return nil }
+        guard capture.account != nil else { return (capture.plan, nil) }
         guard let account else { throw DictationLibraryError.accountUnavailable }
         try store.validateAccountSession(account)
         return (capture.plan, account)
@@ -302,7 +294,7 @@ final class SharedDictationLibrary {
     }
 
     func requestPublication() {
-        guard isEnabled, !backgroundExpired else { return }
+        guard !backgroundExpired else { return }
         holdBackgroundExecution()
         guard !backgroundExpired else { return }
         publicationRequested = true
@@ -324,55 +316,59 @@ final class SharedDictationLibrary {
     }
 
     private func performPublication() async {
-        guard isEnabled else { return }
-        let started = ContinuousClock.now
-        var before: DictationPublicationStatus?
-        var after: DictationPublicationStatus?
-        var stopped: (any Error)?
-        defer {
-            logPublication(started: started, before: before, after: after, error: stopped)
-        }
         do {
             let store = try await store()
             if store.accountSession() == nil { try await refreshProfile(in: store) }
-            before = try await store.status()
             for version in unsavedResults.values { await save(version) }
-            let pending = try await store.publishPending()
-            after = pending
-            unassignedCaptureCount = pending.unverifiedCaptureCount
-            if !unsavedResults.isEmpty {
-                status = unsavedResultsStatus
-            } else if let failure = pending.failures.first {
-                status = "\(pending.failures.count) recordings need attention: \(failure.error.localizedDescription)"
-            } else if pending.heldCaptureCount > 0 {
-                status = "\(pending.heldCaptureCount) recordings held for account reconciliation"
-            } else if pending.pendingCaptureCount > 0 {
-                status = "\(pending.pendingCaptureCount) recordings waiting to upload"
-            } else if case .absent = await store.profileState() {
-                status = "Set up your profile in WisprClone"
-            } else if let profile, !profile.archiveEnabled {
-                status = "Shared settings active · original archiving off"
-            } else {
-                status = "Synced to iCloud"
-            }
+            let publication = try await store.publishPending()
+            apply(publication, profile: await store.profileState())
+        } catch is CancellationError {
         } catch {
-            stopped = error
-            if let storeTask, let store = try? await storeTask.value { after = try? await store.status() }
-            if !(error is CancellationError) {
-                status = unsavedResults.isEmpty ? "Saved on this device · upload pending: \(error.localizedDescription)" : unsavedResultsStatus
-            }
+            showPublicationFailure(error)
         }
     }
 
-    private func logPublication(started: ContinuousClock.Instant, before: DictationPublicationStatus?, after: DictationPublicationStatus?, error: (any Error)?) {
-        guard error != nil || (before?.pendingCaptureCount ?? 0) > 0 || before != after || !(after?.failures.isEmpty ?? true) else { return }
-        let elapsed = started.duration(to: .now)
-        let milliseconds = elapsed.components.seconds * 1_000 + elapsed.components.attoseconds / 1_000_000_000_000_000
-        let outcome = error.map { $0 is CancellationError ? "cancelled" : "failed" } ?? ((after?.failures.isEmpty ?? true) ? "completed" : "capture_failures")
-        let failures = (after?.failures ?? before?.failures ?? []).prefix(3).map {
-            "\($0.captureID.uuidString):\(Self.diagnostic($0.error))"
-        }.joined(separator: ",")
-        logger.notice("publication background=\(isInBackground) duration_ms=\(milliseconds) pending_before=\(before.map { String($0.pendingCaptureCount) } ?? "unknown") pending_after=\(after.map { String($0.pendingCaptureCount) } ?? "unknown") held=\(after.map { String($0.heldCaptureCount) } ?? "unknown") outcome=\(outcome) error=\(error.map(Self.diagnostic) ?? "none") failures=[\(failures)]")
+    private func apply(_ publication: DictationPublicationStatus, profile state: DictationProfileState) {
+        unassignedCaptureCount = publication.unverifiedCaptureCount
+        if !unsavedResults.isEmpty {
+            status = unsavedResultsStatus
+        } else if let failure = publication.failures.first {
+            status = "\(publication.failures.count) recordings need attention: \(failure.error.localizedDescription)"
+        } else if publication.heldCaptureCount > 0 {
+            status = "\(publication.heldCaptureCount) recordings held for account reconciliation"
+        } else if publication.pendingCaptureCount > 0 {
+            status = "\(publication.pendingCaptureCount) recordings waiting to upload"
+        } else if case .absent = state {
+            status = Self.setUpStatus
+        } else if let profile, !profile.archiveEnabled {
+            status = "Shared settings active · original archiving off"
+        } else {
+            status = "Synced to iCloud"
+        }
+    }
+
+    private func showPublicationFailure(_ error: any Error) {
+        status = unsavedResults.isEmpty ? "Saved on this device · upload pending: \(error.localizedDescription)" : unsavedResultsStatus
+    }
+
+    private static let setUpStatus = "Set up your profile in Mumla"
+
+    private func record(_ outcome: DictationPublicationOutcome) {
+        let held = outcome.status?.heldCaptureCount
+        let heldChanged = held != nil && held != loggedHeldCount
+        if let held { loggedHeldCount = held }
+        let failures = outcome.status?.failures ?? []
+        guard outcome.error != nil || !failures.isEmpty || heldChanged else { return }
+        let result = outcome.error == nil ? (failures.isEmpty ? "completed" : "capture_failures") : "failed"
+        let failureList = failures.prefix(3).map { "\($0.captureID.uuidString):\(Self.diagnostic($0.error))" }.joined(separator: ",")
+        let pending = outcome.status.map { String($0.pendingCaptureCount) } ?? "unknown"
+        let heldText = held.map(String.init) ?? "unknown"
+        let next = outcome.nextAttempt.map { String(Self.milliseconds($0)) } ?? "none"
+        logger.notice("publication trigger=\(String(describing: outcome.trigger)) background=\(isInBackground) duration_ms=\(Self.milliseconds(outcome.duration)) pending=\(pending) held=\(heldText) outcome=\(result) error=\(outcome.error.map(Self.diagnostic) ?? "none") next_attempt_ms=\(next) failures=[\(failureList)]")
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int {
+        Int((duration / .milliseconds(1)).rounded())
     }
 
     private static func diagnostic(_ error: any Error) -> String {
@@ -432,10 +428,10 @@ final class SharedDictationLibrary {
     }
 
     func localVoiceHistory() async throws -> DictationVoiceHistory? {
-        guard isEnabled else { return nil }
         let store = try await store()
-        if store.accountSession() == nil { _ = try await store.refresh() }
-        guard let account = store.accountSession() else { throw DictationLibraryError.accountUnavailable }
+        do { if store.accountSession() == nil { _ = try await store.refresh() } }
+        catch DictationLibraryError.accountUnavailable { return nil }
+        guard let account = store.accountSession() else { return nil }
         let entries = try await store.entries()
         try store.validateAccountSession(account)
         return DictationVoiceHistory(recordings: entries.compactMap { entry in
@@ -460,7 +456,9 @@ final class SharedDictationLibrary {
         let directory = directory
         let task = Task {
             let store = try await openStore(directory)
+            adopt(await Self.readyProfile(in: store), session: store.accountSession())
             await followAccount(of: store)
+            await followOutcomes(of: store)
             return store
         }
         storeTask = task
@@ -474,12 +472,29 @@ final class SharedDictationLibrary {
             for await session in sessions {
                 guard let self else { return }
                 accountRevision &+= 1
-                if session != profileAccount { profile = nil; profileAccount = nil }
+                if session != profileAccount { adopt(await Self.readyProfile(in: store), session: session) }
             }
         }
     }
 
-    deinit { accountTask?.cancel(); settingsTask?.cancel(); profileRefreshTask?.cancel() }
+    private func followOutcomes(of store: DictationLibraryStore) async {
+        let outcomes = await store.publicationOutcomes()
+        outcomeTask = Task { [weak self] in
+            for await outcome in outcomes {
+                guard let self else { return }
+                record(outcome)
+                guard outcome.trigger != .request else { continue }
+                adopt(await Self.readyProfile(in: store), session: store.accountSession())
+                if let publication = outcome.status {
+                    apply(publication, profile: await store.profileState())
+                } else if let error = outcome.error {
+                    showPublicationFailure(error)
+                }
+            }
+        }
+    }
+
+    deinit { accountTask?.cancel(); outcomeTask?.cancel(); settingsTask?.cancel(); profileRefreshTask?.cancel() }
 
     @concurrent private static func open(directory: URL) async throws -> DictationLibraryStore {
         guard let container = Bundle.main.object(forInfoDictionaryKey: "RemoteCoderDictationContainer") as? String,
