@@ -46,8 +46,8 @@ Dictation sends microphone audio through the configured gateway speech relay
 to the selected speech provider. Supported configurations include OpenAI, Google Gemini,
 ElevenLabs, AssemblyAI and Azure Speech. Provider keys stay on the host/router.
 
-Only Mine learns a voice template silently from dictations on this device and,
-when the shared library is enabled, recent originals already stored locally.
+Only Mine learns a voice template silently from dictations on this device and
+from recent shared-library originals already stored locally.
 The template is separate from the shared dictation profile: it never leaves the
 device, enters diagnostics, syncs to iCloud or enters device backups. Each app
 and device keeps its own template. Everyone stops using and learning it.
@@ -69,12 +69,19 @@ Filtered dictations keep everyone's text with the local draft until restored,
 sent or replaced, allowing Restore Everyone without another provider request.
 
 Dictation keeps a local recovery recording until its transcribed text is saved.
-The recovery store retains at most five recordings for seven days. If explicitly
-enabled, the shared dictation library separately uploads original recordings,
-text and dictation settings to the configured CloudKit container, including
-original and filtered transcript versions with their producing models. Its copies
-have a separate lifetime from recovery recordings; deleting a recovery copy does
-not delete a library entry.
+The recovery store retains at most five recordings for seven days. When the
+device's iCloud account has a dictation profile, which is set up in Mumla,
+RemoteCoder uses its dictation settings from the configured CloudKit container,
+and its model and language controls edit them there. While the profile's archive
+setting is on, the shared dictation library separately uploads original
+recordings and transcript text to that container, including original and
+filtered transcript versions with their producing models. Without a profile
+RemoteCoder neither archives nor uploads library copies and never creates a
+profile. A recording made before the device has confirmed its account waits on
+the device and uploads once that same account is confirmed; if a different
+account is confirmed first, it stays on the device until you assign it. Library copies have
+a separate lifetime from recovery recordings; deleting a recovery copy does not
+delete a library entry.
 
 Realtime Voice Mode sends audio directly between the client and OpenAI over
 WebRTC. Signaling and control pass through the gateway; transcripts and agent
@@ -127,7 +134,8 @@ sounds are capped at 4 MiB.
 Gateway endpoints, host names, operator credentials and deletion tombstones can
 sync between the user's devices through iCloud Keychain. Installation tokens,
 incoming-call identity and the active host stay in each device's protected
-Keychain storage. CloudKit dictation storage is a separate opt-in feature.
+Keychain storage. CloudKit dictation storage applies only to an iCloud account with a dictation
+profile.
 Apple's account, backup and service policies apply to these services.
 
 ## Diagnostics, retention and deletion

@@ -40,7 +40,9 @@ Finished uploads follow UploadStore retention, which has no supported removal
 operation for finished entries.
 
 The host downloads through `files/download` and runs the native library plan,
-original archive, voice filtering, batch transcription and result archive. Its
+original archive, voice filtering, batch transcription and result archive. The
+library steps apply only when the Mac's iCloud account has a dictation profile;
+otherwise the host transcribes with its local settings. Its
 recovery recordings are separate from composer recordings and discarded after
 the operation. The host owns the process activity and background socket
 liveness while the role is enabled and until admitted work drains after it is

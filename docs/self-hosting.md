@@ -68,7 +68,8 @@ shows the shape. Keep tokens and API keys out of distributable builds.
   capability. Missing or unread capabilities remain unavailable.
 - Push/VoIP/location and Live Activities need a broker authorized for your bundle
   IDs and Apple signing capabilities. Native chat does not need that broker.
-- Shared dictation requires your own CloudKit container and explicit opt-in.
+- Shared dictation requires your own CloudKit container and a dictation profile
+  in the user's iCloud account; RemoteCoder never creates that profile.
 - Custom notification sounds require explicit HTTPS origins in
   `RC_NOTIFICATION_SOUND_ORIGINS`; use only origins you control.
 

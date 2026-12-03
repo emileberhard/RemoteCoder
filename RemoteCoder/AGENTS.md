@@ -1964,20 +1964,32 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
   Every supported provider uses SpeechKit `.router`; no provider credential or
   gateway inference key enters the app. The legacy `speechAvailable` capability
   describes the gateway relay and does not gate native dictation.
-- **Shared library opt-in.** The workspace owns `SharedDictationLibrary`; the
-  device-local choice is off by default. It freezes a shared chat plan and
-  journals original microphone buffers before provider resampling. Connected model/language controls edit the shared profile; composer UI contains no library status. The workspace owns and drains utility-priority original sealing and result writes independently of each other and of stop-to-text delivery, which checks the account through the store's synchronous session snapshot and never waits on the store actor. Failed result writes stay queued for the next publication pass and keep their status visible. The shared
+- **Shared library participation.** The workspace owns `SharedDictationLibrary`;
+  participation follows the account's shared profile, with no device setting.
+  `prepare` plans only through `makePlan`: a ready profile, cached before
+  verification, freezes a shared chat plan whose `archiveEnabled` decides
+  archiving, and any `makePlan` error, including an absent profile, means no
+  library for that dictation. RemoteCoder never creates a profile or an unverified
+  plan. A capture awaiting verification is pending work for its account, never
+  held. The library journals original microphone buffers before provider resampling. Connected model/language controls edit the shared profile; composer UI contains no library status. The workspace owns and drains utility-priority original sealing and result writes independently of each other and of stop-to-text delivery, which checks the account through the store's synchronous session snapshot and never waits on the store actor. Failed result writes stay queued for the next publication pass and keep their status visible. The shared
   library holds one `BackgroundExecution` before sealing, result archiving or
-  publication starts and releases it only when all are idle. Expiration cancels
-  publication; scene backgrounding keeps it running. Foreground activation
-  refreshes the profile explicitly, and a pass refreshes only if no account
-  session exists; SpeechKit owns interrupted-capture recovery. A non-idle pass
-  emits one `AppLogger` notice with background state, duration, pending counts,
-  held count, outcome and at most three capture UUID/case/domain/code failures.
+  requested publication starts and releases it only when all are idle. Expiration
+  cancels publication; scene backgrounding keeps it running. RemoteCoder requests
+  one pass at launch and one after each finished capture or result; SpeechKit
+  retries failed passes itself, so the host has no retry timer, loop or control.
+  Foreground activation refreshes the profile explicitly, and a requested pass
+  refreshes only if no account session exists; SpeechKit owns interrupted-capture
+  recovery. `publicationOutcomes()` is the only publication log: each outcome that
+  failed, reported capture failures or changed the held count emits one
+  `AppLogger` notice with trigger, background state, duration, pending and held
+  counts, outcome, error, next attempt and at most three capture
+  UUID/case/domain/code failures. Automatic outcomes also update the status.
   Empty capture finalization logs a notice without changing the status line.
   The shared capture and provider recovery recording use one UUID but separate lifetimes:
-  draft receipts never authorize archival deletion. Unconfirmed owners remain
-  held; recovery of a known other-account capture is fenced. The 512 MiB spool
+  draft receipts never authorize archival deletion. Unowned held captures, from
+  earlier builds or recorded before a different account was verified, stay held
+  until the explicit assignment; recovery of a known other-account capture is
+  fenced. The 512 MiB spool
   never evicts unpublished originals. See `docs/unified-dictation.md` for
   ownership, signing and delivery gates.
 - **Dictation.** Composer dictation streams PCM16 mono to the selected realtime

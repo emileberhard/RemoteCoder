@@ -52,7 +52,7 @@ Generated HTML visuals may access external HTTPS resources. See
 | Realtime Voice Mode | Compatible Codex realtime access, provider login and microphone permission; native system-call integration is iOS-only |
 | Notifications, incoming calls, Live Activities and location wake-ups | An APNs broker authorized for your own bundle IDs, signing capabilities and device registration |
 | Maps and navigation | Your own restricted Google Maps/Navigation credentials, enabled APIs and location permission |
-| Shared dictation library | Your own CloudKit container and signing configuration; explicit opt-in |
+| Shared dictation library | Your own CloudKit container and signing configuration; a dictation profile in the user's iCloud account |
 | Telephone calls | Your own 46elks account/numbers, carrier worker, private media credential and HTTPS/WSS ingress |
 | Maintainer deployment | Private operator configuration for signing, device delivery, ingress and fleet services |
 
