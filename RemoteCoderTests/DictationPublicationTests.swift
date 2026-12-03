@@ -191,6 +191,7 @@ private actor DictationPublicationCloud: LibraryCloud {
     }
     func release() { held?.resume(); held = nil }
     func missing(_ ids: [CKRecord.ID]) -> Set<CKRecord.ID> { [] }
+    func records(_ ids: [CKRecord.ID], desiredKeys: [String]) -> [CKRecord.ID: CKRecord] { [:] }
     func changes(since token: Data?, desiredKeys: [String]) -> LibraryCloudPage { LibraryCloudPage(records: [], deletedCount: 0, token: Data(), moreComing: false) }
     func originalChunk(_ id: CKRecord.ID) throws -> Data { throw DictationLibraryError.invalidRecord(id.recordName) }
 }
