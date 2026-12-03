@@ -9,7 +9,10 @@ export type VisualPageHandler = Readonly<{
   reportError(message: string): void;
   pin?(label: string, selector: string): void;
   unpin?(selector: string): void;
+  place?(place: VisualPlace): void;
 }>;
+export type VisualScroll = Readonly<{ x: number; y: number }>;
+export type VisualPlace = VisualScroll & Readonly<{ typing: boolean }>;
 export type VisualPointState = Readonly<{ point: boolean; pins: readonly { n: number; selector: string }[] }>;
 type Bridge = { port: MessagePort; running: number; sending: boolean };
 type Visual = {
@@ -23,6 +26,7 @@ type Visual = {
   page: VisualPageHandler;
   tall?: () => void;
   pointState?: VisualPointState;
+  scroll?: VisualScroll;
   frame?: HTMLIFrameElement;
   handshake?: "awaiting" | "done";
   bridge?: Bridge;
@@ -80,8 +84,19 @@ export class BrowserVisualFrames {
     url: string,
     title: string,
     page: VisualPageHandler,
+    scroll?: VisualScroll,
   ): { dispose(): void; deliverState(json: string | null): void; point(state: VisualPointState): void } {
-    const visual: Visual = { block, root: null, url, title, height: 0, near: true, onscreen: true, page };
+    const visual: Visual = {
+      block,
+      root: null,
+      url,
+      title,
+      height: 0,
+      near: true,
+      onscreen: true,
+      page,
+      scroll,
+    };
     this.viewers.add(visual);
     this.listen();
     this.create(visual);
@@ -234,6 +249,7 @@ export class BrowserVisualFrames {
     };
     frame.contentWindow.postMessage({ rcVisualBridge: true }, "*", [channel.port2]);
     if (visual.pointState) bridge.port.postMessage(visual.pointState);
+    if (visual.scroll) bridge.port.postMessage({ scroll: [visual.scroll.x, visual.scroll.y] });
   }
 
   private async answer(page: VisualPageHandler, bridge: Bridge, request: VisualRequest): Promise<unknown> {
@@ -267,6 +283,8 @@ export class BrowserVisualFrames {
       case "unpin":
         if (!page.unpin) throw new Error("Unauthorized visual message.");
         return page.unpin(request.selector);
+      case "place":
+        return page.place?.(request);
     }
   }
 }

@@ -1,7 +1,7 @@
 import { Crosshair, Download, Maximize2, Wrench, X } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { webBuild } from "../../../gateway";
-import { browserVisuals, type VisualPointState } from "../../../platform/visuals";
+import { browserVisuals, type VisualPointState, type VisualScroll } from "../../../platform/visuals";
 import { type Address, addressKey } from "../../../protocol/boundary";
 import { pinnedVisual, unpinnedVisual, type VisualPin } from "../../../workspace/visual-context";
 import type { VisualIdentity } from "../../../workspace/visual-pages";
@@ -122,9 +122,11 @@ export function VisualViewer({
   const frames = useRef<ReturnType<typeof browserVisuals.present>>(undefined);
   const pointState = useRef<VisualPointState>({ point: false, pins: [] });
   const [point, setPoint] = useState(false);
+  const [held, setHeld] = useState<string>();
+  const scroll = useRef<VisualScroll>(undefined);
   const title = entry.title;
-  const digest =
-    selection === "latest" || !entry.versions.includes(selection) ? entry.latestDigest : selection;
+  const chosen = selection === "latest" ? held : selection;
+  const digest = chosen && entry.versions.includes(chosen) ? chosen : entry.latestDigest;
   const { errors, supported } = useVisualErrors(address, title);
   useSnapshot();
   const allPins = workspace.draft.visualPins ?? [];
@@ -146,28 +148,39 @@ export function VisualViewer({
     );
     const updatePins = (change: (pins: readonly VisualPin[]) => VisualPin[]) =>
       workspace.updateDraft({ visualPins: change(workspace.draft.visualPins ?? []) });
-    mounted = browserVisuals.present(block, visualURL(address.hostId, digest), title, {
-      ...page,
-      pin: (label, selector) => {
-        if (!allowed()) throw new Error("Unauthorized visual message.");
-        try {
-          updatePins((pins) => pinnedVisual(pins, { title, version: digest, label, selector }));
-        } catch (error) {
-          workspace.report(error);
-          throw error;
-        }
+    mounted = browserVisuals.present(
+      block,
+      visualURL(address.hostId, digest),
+      title,
+      {
+        ...page,
+        place: ({ x, y, typing }) => {
+          scroll.current = { x, y };
+          setHeld(typing ? digest : undefined);
+        },
+        pin: (label, selector) => {
+          if (!allowed()) throw new Error("Unauthorized visual message.");
+          try {
+            updatePins((pins) => pinnedVisual(pins, { title, version: digest, label, selector }));
+          } catch (error) {
+            workspace.report(error);
+            throw error;
+          }
+        },
+        unpin: (selector) => {
+          if (!allowed()) throw new Error("Unauthorized visual message.");
+          updatePins((pins) => unpinnedVisual(pins, title, selector));
+        },
       },
-      unpin: (selector) => {
-        if (!allowed()) throw new Error("Unauthorized visual message.");
-        updatePins((pins) => unpinnedVisual(pins, title, selector));
-      },
-    });
+      scroll.current,
+    );
     mounted.point(pointState.current);
     frames.current = mounted;
     return () => {
       frames.current = undefined;
       mounted?.dispose();
       page.dispose();
+      setHeld(undefined);
     };
   }, [workspace, conversation, title, digest]);
   const pointing = point && supported;

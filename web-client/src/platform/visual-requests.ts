@@ -6,6 +6,7 @@ export type VisualRequest = Readonly<
   | { kind: "error"; message: string }
   | { kind: "pin"; label: string; selector: string }
   | { kind: "unpin"; selector: string }
+  | { kind: "place"; x: number; y: number; typing: boolean }
 >;
 export type ParsedVisualRequest = Readonly<{ id: number } & ({ request: VisualRequest } | { error: string })>;
 
@@ -68,6 +69,18 @@ function request(message: Record<string, unknown>): VisualRequest | string {
       const label = message.label;
       if (typeof label !== "string") return "pin requires a label.";
       return { kind: "pin", label: [...label].slice(0, 80).join(""), selector };
+    }
+    case "place": {
+      const { x, y, typing } = message;
+      if (
+        typeof x !== "number" ||
+        typeof y !== "number" ||
+        !Number.isFinite(x) ||
+        !Number.isFinite(y) ||
+        typeof typing !== "boolean"
+      )
+        return "place requires a scroll offset and typing.";
+      return { kind: "place", x, y, typing };
     }
     default:
       return "Unauthorized visual message.";

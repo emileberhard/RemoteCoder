@@ -1,6 +1,6 @@
 ---
 name: remotecoder-visuals
-description: How to animate, save state in, wire up and update inline HTML visuals in RemoteCoder (publish_visual). Read before a page that animates, saves state, sends, runs commands or updates an earlier visual.
+description: How to animate, save state in, wire up and update inline HTML visuals in RemoteCoder (publish_visual). Read before your first visual in a conversation.
 ---
 
 # Visuals in RemoteCoder
@@ -18,6 +18,8 @@ The publish result tells you whether you updated a visual or made a new one, and
 other titles in the conversation. If it says "new" and the title you meant is in that
 list, publish again with that exact title. Within one turn the user sees only your last
 publish of a title. Add a new title only for a different subject.
+When the user has the visual open, an update keeps their scroll position and waits while
+they type in a field.
 Say in one sentence what changed; do not repeat the content in text.
 
 ## Work from a file
@@ -32,6 +34,8 @@ inline view stops and the rest shows in the viewer. Size text in em or var(--rc-
 and use --rc-font-family. The viewer shows the same page full size, so one layout must
 work at both sizes. The viewer loads a fresh copy of the page: only what you save() carries
 over from the inline copy.
+Inside a page, change parts in place. Replacing a whole container collapses its height for
+a moment and the view jumps.
 
 ## Motion and snapshots
 JS and CSS animation runs on live pages. A still snapshot stands in while scrolling or

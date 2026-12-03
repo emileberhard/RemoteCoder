@@ -50,6 +50,7 @@ final class HTMLVisualInstance: Identifiable {
     }
     var waiting: Bool { status == .waiting }
     var interacting = false
+    var typing = false
     var userSelected = false
     var isResizing = false
     @ObservationIgnored var inlineHeightLimit = HTMLVisualInlineHeight.limit(interfaceScale: 1)
@@ -526,6 +527,7 @@ final class HTMLVisualRenderer {
             instance.requestID = nil
             instance.measured = false
             instance.interacting = false
+            instance.typing = false
             instance.capture = nil
             instance.update = nil
             instance.needsSnapshot = false
@@ -673,6 +675,8 @@ final class HTMLVisualRenderer {
                     instance.interacting = active
                     pin(instance)
                     if !active { capture(instance) }
+                case .typing(let active):
+                    instance.typing = active
                 case .settled:
                     instance.activity?.settledEvents += 1
                     instance.capturedImage = nil

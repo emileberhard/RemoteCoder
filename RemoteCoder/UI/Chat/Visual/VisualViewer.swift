@@ -15,6 +15,7 @@ struct VisualViewerContent: View {
     @State private var rendering: VisualVersion?
     @State private var shown: VisualVersion?
     @State private var lastPage: WebPage?
+    @State private var scrollOffset: CGPoint?
     @State private var still: CGImage?
     @State private var cardStill = CardStill()
     @State private var width: Int?
@@ -28,7 +29,7 @@ struct VisualViewerContent: View {
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewport = $0 }
             if let rendering, let width {
                 VisualViewerPage(screen: screen, visual: visual, version: rendering, width: width,
-                                 pointing: pointing) { page in
+                                 pointing: pointing, scrollOffset: scrollOffset) { page in
                     lastPage = page
                     shown = rendering
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2).delay(0.2)) {
@@ -82,6 +83,11 @@ struct VisualViewerContent: View {
         }
         .task(id: version) {
             guard rendering != version else { return }
+            if let page = lastPage {
+                let offset = await HTMLVisualWebContent.scrollOffset(of: page)
+                guard !Task.isCancelled else { return }
+                scrollOffset = offset
+            }
             if let page = lastPage, !reduceMotion, viewport.width > 0, viewport.height > 0 {
                 let region = CGRect(origin: .zero, size: viewport)
                 if let data = try? await page.exported(as: .image(region: .rect(region), snapshotWidth: min(viewport.width, 800))) {
@@ -121,6 +127,7 @@ struct VisualViewerPage: View {
     let version: VisualVersion
     let width: Int
     let pointing: Bool
+    let scrollOffset: CGPoint?
     let ready: (WebPage?) -> Void
     @Environment(\.htmlVisualTheme) private var theme
     @Environment(\.openURL) private var openURL
@@ -149,12 +156,19 @@ struct VisualViewerPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onChange(of: instance.status) { _, status in
-            switch status {
-            case .live: ready(instance.page)
+        .task(id: instance.status) {
+            switch instance.status {
+            case .live:
+                if let page = instance.page, let scrollOffset {
+                    await HTMLVisualWebContent.scroll(page, to: scrollOffset)
+                }
+                ready(instance.page)
             case .unavailable: ready(nil)
             default: break
             }
+        }
+        .onChange(of: instance.typing) { _, typing in
+            screen.viewer.hold(typing ? version : nil, of: visual)
         }
         .onChange(of: layoutKey) { _, key in
             if let key { screen.htmlVisualRenderer.update(instance, key: key) }
