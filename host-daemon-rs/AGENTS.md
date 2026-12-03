@@ -2274,8 +2274,8 @@ carries a pinned `agy`; other hosts leave the variable unset.
   `command.name` is present and not `usage`. Otherwise a nonzero exit or a
   `status` other than `SUCCESS` fails only that read, and a successful run
   must also prove `command.name == "usage"`, `num_turns == 0` and
-  `usage.total_tokens == 0`, or reads stop. Only `gemini-*` buckets count, an
-  unused window's 1970 reset becomes `null`, and errors are fixed short
+  `usage.total_tokens == 0`, or reads stop. Only `gemini-*` buckets count, a
+  missing, null or epoch-zero reset becomes `null`, and errors are fixed short
   reasons, never `agy` output, because the status notification is journaled.
   Nothing persists. Each finished read, failed or not, updates
   `health().quota` (`{windows, error, revision}`, with `revision` counting

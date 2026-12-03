@@ -218,17 +218,21 @@ pub(super) fn parse_usage(
             .and_then(Value::as_f64)
             .filter(|fraction| (0.0..=1.0).contains(fraction))
             .ok_or(QuotaError::Unexpected("invalid remaining_fraction"))?;
-        let reset = bucket
-            .get("reset_time")
-            .and_then(Value::as_str)
-            .and_then(|time| crate::time::parse_rfc3339_unix_seconds(time).ok())
-            .ok_or(QuotaError::Unexpected("invalid reset_time"))?;
+        let resets_at = match bucket.get("reset_time") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(time)) => Some(
+                crate::time::parse_rfc3339_unix_seconds(time)
+                    .map_err(|_| QuotaError::Unexpected("invalid reset_time"))?,
+            )
+            .filter(|reset| *reset > 0.0),
+            Some(_) => return Err(QuotaError::Unexpected("invalid reset_time")),
+        };
         windows.push(UsageWindow {
             id: id.to_owned(),
             label: label.to_owned(),
             duration_minutes: Some(duration_minutes),
             used_percent: (1.0 - remaining) * 100.0,
-            resets_at: (reset > 0.0).then_some(reset),
+            resets_at,
             model: None,
             observed_at: Some(observed_at),
         });
@@ -548,6 +552,24 @@ mod tests {
                     "resetsAt": null, "model": null, "observedAt": 1_796_052_600.0},
             ])
         );
+    }
+
+    #[test]
+    fn quota_without_a_five_hour_reset_keeps_both_windows() {
+        let output = usage(|output| {
+            let buckets = output["command"]["data"]["groups"][0]["buckets"]
+                .as_array_mut()
+                .unwrap();
+            buckets[0]["remaining_fraction"] = json!(0);
+            buckets[1]["remaining_fraction"] = json!(0.95);
+            buckets[1].as_object_mut().unwrap().remove("reset_time");
+        });
+        let windows = parse_usage(&output, Some(0), 1.0).unwrap();
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].used_percent, 100.0);
+        assert_eq!(windows[0].resets_at, Some(1_796_594_119.0));
+        assert!((windows[1].used_percent - 5.0).abs() < 1e-10);
+        assert_eq!(windows[1].resets_at, None);
     }
 
     #[test]
