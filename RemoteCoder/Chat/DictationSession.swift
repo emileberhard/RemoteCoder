@@ -28,7 +28,8 @@ final class DictationSession {
     @ObservationIgnored private var captureDraft: ComposerDraft?
     @ObservationIgnored private var deleting: Set<UUID> = []
     @ObservationIgnored private var failures: [UUID: Int] = [:]
-    @ObservationIgnored var retryDraft: @MainActor () -> ComposerDraft? = { nil }
+    @ObservationIgnored private var dictatedDrafts: [UUID: ComposerDraft] = [:]
+    @ObservationIgnored var currentDraft: @MainActor () -> ComposerDraft? = { nil }
     @ObservationIgnored var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     @ObservationIgnored private var isRetired = false
     @ObservationIgnored private let ownedTasks = OwnedTasks<OwnedTask>()
@@ -64,7 +65,12 @@ final class DictationSession {
         captureDraft = nil
         do {
             try await voice.stopRecording(onCaptureEnded: { feedback?(.commit) })
-            let dictation = try await voice.transcribe()
+            let dictation: Dictation
+            do { dictation = try await voice.transcribe() }
+            catch {
+                if !(error is CancellationError), let draft, let failed = voice.failedTranscription?.id { dictatedDrafts[failed] = draft }
+                throw error
+            }
             guard !isRetired, let draft else { return .nothing }
             try await receive(dictation.transcript, recordingID: dictation.recordingID, recording: dictation.recording, into: draft)
             let spoke = !dictation.transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -175,6 +181,7 @@ final class DictationSession {
         isRetired = true
         deleting.removeAll()
         failures.removeAll()
+        dictatedDrafts.removeAll()
         return ownedTasks.cancelAll()
     }
 
@@ -247,13 +254,19 @@ final class DictationSession {
         ownedTasks.start(.retry(id)) { [weak self] in
             guard let sleep = self?.sleep else { return }
             do { try await sleep(delay) } catch { return }
-            guard let self, !Task.isCancelled, !self.isRetired, let draft = self.retryDraft() else { return }
+            guard let self, !Task.isCancelled, !self.isRetired, let draft = self.retryDraft(for: id) else { return }
             self.attempt(id, into: draft, feedback: nil)
         }
     }
 
+    private func retryDraft(for id: UUID) -> ComposerDraft? {
+        if let draft = dictatedDrafts[id], !draft.isDiscarded { return draft }
+        return currentDraft()
+    }
+
     private func forgetRetry(_ id: UUID) {
         failures[id] = nil
+        dictatedDrafts[id] = nil
         ownedTasks.cancel(.retry(id))
     }
 

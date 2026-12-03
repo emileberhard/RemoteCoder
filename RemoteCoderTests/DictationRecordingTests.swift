@@ -334,6 +334,40 @@ struct DictationRecordingTests {
         #expect(try await recordings.listedIDs() == [recordingID])
     }
 
+    @Test func anAutomaticRetryLandsInTheDraftItWasDictatedInto() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let recordings = try TemporaryDictationRecordings()
+        defer { recordings.cleanUp() }
+        let model = try #require(fixture.workspace.selectedScreen)
+        #expect(await model.prepareDraft())
+        let dictated = try #require(model.currentDraft)
+        let transcriber = ScriptedTranscriber(realtime: UnreachableRealtimeSession(), batchText: nil)
+        model.target.voice = VoiceInputController(access: .fixture, owner: model.executionTarget, transcriber: transcriber,
+                                           recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
+        let (wakes, wake) = AsyncStream<Void>.makeStream()
+        model.dictation.sleep = { _ in for await _ in wakes { return } }
+
+        model.micTapStart()
+        await model.micTapStartAsync()
+        model.micTapStopImmediate()
+        await model.micTapStopAsync()
+        #expect(await waitUntil {
+            if case .failed = model.recoverableDictations.first?.status { return true }
+            return false
+        })
+
+        model.selectDraft(.thread("elsewhere"))
+        #expect(await model.prepareDraft())
+        #expect(model.currentDraft !== dictated)
+        transcriber.succeed(with: "said in the first chat")
+        wake.yield()
+
+        #expect(await waitUntil { model.recoverableDictations.isEmpty })
+        #expect(model.drafts.document(for: dictated).content.expandedText == "said in the first chat")
+        #expect(model.input.isEmpty)
+    }
+
     @Test func aTileWhoseRecordingIsGoneIsDroppedInsteadOfOfferingRetry() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
@@ -552,13 +586,15 @@ private final class ScriptedTranscriber: TranscriptionService {
     struct Failure: Error {}
 
     private let session: (any RealtimeTranscriptionSession)?
-    private let batchText: String?
+    private let batchText: Mutex<String?>
     private let batchCalls = Mutex<[UUID]>([])
 
     init(realtime session: (any RealtimeTranscriptionSession)?, batchText: String?) {
         self.session = session
-        self.batchText = batchText
+        self.batchText = Mutex(batchText)
     }
+
+    func succeed(with text: String) { batchText.withLock { $0 = text } }
 
     var batchRecordingIDs: [UUID] { batchCalls.withLock { $0 } }
 
@@ -570,8 +606,8 @@ private final class ScriptedTranscriber: TranscriptionService {
     func transcribe(_ recording: DictationRecording<ExecutionTarget>, configuration: TranscriptionConfiguration) async throws -> DictationTranscript {
         batchCalls.withLock { $0.append(recording.id) }
         _ = try await recording.transcriptionAudio(maximumByteCount: 1_000_000)
-        guard let batchText else { throw Failure() }
-        return DictationTranscript(text: batchText, model: configuration.model.batchLibraryID)
+        guard let text = batchText.withLock({ $0 }) else { throw Failure() }
+        return DictationTranscript(text: text, model: configuration.model.batchLibraryID)
     }
 }
 

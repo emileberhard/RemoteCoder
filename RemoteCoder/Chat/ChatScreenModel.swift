@@ -137,7 +137,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             selectDraft(draftDestination)
         }
         htmlVisualPreparation.onBackgroundPreparationReady = { [weak target] in target?.warmConversationsIfIdle() }
-        dictation.retryDraft = { [weak self] in
+        dictation.currentDraft = { [weak self] in
             guard let self, self.target.acceptsWork else { return nil }
             return self.currentDraft
         }
