@@ -398,6 +398,7 @@ impl JobOwner {
             updated_at_ms: at_ms,
             revision: 0,
             previous_job_id: None,
+            inherit_claude_selection: false,
             provider_retries: Vec::new(),
             source: JobSource::Runtime,
             admitted_membership,
@@ -609,6 +610,8 @@ impl JobOwner {
             ),
             "Continue requires an exact recorded provider conversation and home"
         );
+        let inherit_claude_selection =
+            request.settings.is_none() && original_settings.provider() == Provider::Claude;
         let settings = request
             .settings
             .unwrap_or_else(|| original_settings.clone());
@@ -654,6 +657,7 @@ impl JobOwner {
             updated_at_ms: at_ms,
             revision: 0,
             previous_job_id: Some(previous.job_id),
+            inherit_claude_selection,
             provider_retries: Vec::new(),
             source: JobSource::Runtime,
             admitted_membership: match &request.caller {

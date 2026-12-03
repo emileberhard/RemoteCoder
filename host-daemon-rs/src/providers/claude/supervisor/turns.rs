@@ -136,20 +136,6 @@ impl ClaudeSupervisor {
         &self,
         thread_id: &str,
     ) -> Result<Option<(ClaudeSelection, String, Option<String>)>, TurnStartError> {
-        let runtime = self
-            .runtimes
-            .lock()
-            .await
-            .get(thread_id)
-            .map(|runtime| (runtime.cwd.clone(), runtime.claude_account.clone()));
-        if let Some((cwd, account)) = runtime
-            && let Some(selection) = self
-                .observed_runtime_settings(thread_id)
-                .await
-                .map_err(TurnStartError::unresponsive)?
-        {
-            return Ok(Some((selection, cwd, account)));
-        }
         let parent = self
             .conversation_index
             .parent(thread_id)
@@ -159,11 +145,25 @@ impl ClaudeSupervisor {
                 code: RpcCode::Unavailable,
                 message: format!("Claude selection could not be read: {error:#}"),
             })?;
-        Ok(parent.selection.map(|selection| {
+        if let Some(selection) = parent.selection {
             let cwd = selection.cwd.clone();
             let account = selection.claude_account.clone();
-            (selection.selection(), cwd, account)
-        }))
+            return Ok(Some((selection.selection(), cwd, account)));
+        }
+        let runtime = self
+            .runtimes
+            .lock()
+            .await
+            .get(thread_id)
+            .map(|runtime| (runtime.cwd.clone(), runtime.claude_account.clone()));
+        let Some((cwd, account)) = runtime else {
+            return Ok(None);
+        };
+        let selection = self
+            .observed_runtime_settings(thread_id)
+            .await
+            .map_err(TurnStartError::unresponsive)?;
+        Ok(selection.map(|selection| (selection, cwd, account)))
     }
 
     pub(super) async fn start_turn_locked(
@@ -277,7 +277,8 @@ impl ClaudeSupervisor {
             .await
             .get(&request.thread_id)
             .is_some_and(|runtime| {
-                runtime.session_uuid == request.session_uuid
+                runtime.launch == policy
+                    && runtime.session_uuid == request.session_uuid
                     && runtime.cwd == request.cwd
                     && !runtime
                         .settings

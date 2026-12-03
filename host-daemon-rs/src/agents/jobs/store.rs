@@ -855,7 +855,19 @@ impl Inner {
 
     fn write_job(&self, job: &JobRecord) -> Result<()> {
         validate_job(job)?;
-        let bytes = serde_json::to_vec(job)?;
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct StoredJob<'a> {
+            #[serde(flatten)]
+            job: &'a JobRecord,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            inherit_claude_selection: bool,
+        }
+
+        let bytes = serde_json::to_vec(&StoredJob {
+            job,
+            inherit_claude_selection: job.inherit_claude_selection,
+        })?;
         ensure!(
             bytes.len() as u64 <= MAX_JOB_BYTES,
             "job exceeds its reserved 1 MiB record budget"

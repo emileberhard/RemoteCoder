@@ -137,12 +137,12 @@ impl ClaudeSupervisor {
 
     pub(crate) async fn start_job(
         self: &Arc<Self>,
-        job_id: &JobId,
+        handle: JobHandle,
         conversation: &ConversationIdentity,
         spec: &JobSpec,
+        inherit_selection: bool,
         input_id: &str,
         coordination_socket: &Path,
-        evidence_path: &Path,
     ) -> Result<ExecutionBinding> {
         self.validate_job_conversation(conversation)?;
         let ExecutionSettings::Claude {
@@ -157,10 +157,7 @@ impl ClaudeSupervisor {
             .context("Claude session is missing")?
             .to_owned();
         let _lifecycle = self.lifecycles.lock(&conversation.thread_id).await;
-        let handle = JobHandle {
-            job_id: job_id.clone(),
-            evidence_path: evidence_path.to_owned(),
-        };
+        let job_id = &handle.job_id;
         let generation = self.stop_generation(&conversation.thread_id).await?;
         let evidence = self
             .conversation_index
@@ -225,6 +222,13 @@ impl ClaudeSupervisor {
                 "Claude continuation history is missing; only the exact job that created an unexecuted session may launch it fresh"
             );
         }
+        let selection = if inherit_selection {
+            self.recorded_selection(&conversation.thread_id)
+                .await
+                .map_err(|error| anyhow::anyhow!(error.message))?
+        } else {
+            None
+        };
         let scope = spec.tool_scope.clone();
         let parent_handle = handle.clone();
         self.conversation_index
@@ -241,8 +245,19 @@ impl ClaudeSupervisor {
                 Ok(())
             })
             .await?;
+        let (selection, claude_account) = match selection {
+            Some((selection, _, account)) => (selection, account),
+            None => (
+                ClaudeSelection {
+                    model: model.clone(),
+                    effort: effort.clone(),
+                    fast: *fast,
+                },
+                None,
+            ),
+        };
         let request = ClaudeTurnRequest {
-            claude_account: None,
+            claude_account,
             thread_id: conversation.thread_id.clone(),
             session_uuid,
             first_turn,
@@ -250,11 +265,7 @@ impl ClaudeSupervisor {
                 client_id: Some(input_id.to_owned()),
                 ..ClaudeUserInput::text(spec.prompt.clone())
             },
-            selection: ClaudeSelection {
-                model: model.clone(),
-                effort: effort.clone(),
-                fast: *fast,
-            },
+            selection,
             cwd: spec.cwd.to_string_lossy().into_owned(),
         };
         self.start_turn_with_policy(
@@ -455,6 +466,22 @@ impl ClaudeSupervisor {
         else {
             anyhow::bail!("Claude job has settings for another provider");
         };
+        let _lifecycle = self.lifecycles.lock(&conversation.thread_id).await;
+        let (selection, claude_account) = match self
+            .recorded_selection(&conversation.thread_id)
+            .await
+            .map_err(|error| anyhow::anyhow!(error.message))?
+        {
+            Some((selection, _, account)) => (selection, account),
+            None => (
+                ClaudeSelection {
+                    model: model.clone(),
+                    effort: effort.clone(),
+                    fast: *fast,
+                },
+                None,
+            ),
+        };
         let handle = JobHandle {
             job_id: job_id.clone(),
             evidence_path: evidence_path.to_owned(),
@@ -476,16 +503,16 @@ impl ClaudeSupervisor {
             })
             .await?;
         let item = crate::providers::claude::restart::Item {
-            claude_account: None,
+            claude_account,
             recovery_id: recovery_input_id.to_owned(),
             thread_id: conversation.thread_id.clone(),
             session_uuid: session_uuid_from_thread_id(&conversation.thread_id)
                 .context("Claude session is missing")?
                 .to_owned(),
             cwd: spec.cwd.to_string_lossy().into_owned(),
-            model: model.clone(),
-            effort: effort.clone(),
-            fast: *fast,
+            model: selection.model,
+            effort: selection.effort,
+            fast: selection.fast,
             cause: crate::providers::claude::restart::Cause::Restart,
             interrupted_turn_id: evidence.turn_id,
             agent_initiated: false,
@@ -507,7 +534,7 @@ impl ClaudeSupervisor {
             resumed_turn_id: None,
             error: None,
         };
-        self.resume_with_notice(&item)
+        self.resume_with_notice_locked(&item)
             .await
             .map_err(|error| anyhow::anyhow!(error.message))
     }

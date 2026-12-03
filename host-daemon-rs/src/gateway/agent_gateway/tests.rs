@@ -511,6 +511,7 @@ fn seed_origin(
         updated_at_ms: 1,
         revision: 0,
         previous_job_id: None,
+        inherit_claude_selection: false,
         provider_retries: Vec::new(),
         source: JobSource::Imported,
         admitted_membership: None,

@@ -562,6 +562,8 @@ pub(crate) struct JobRecord {
     pub updated_at_ms: i64,
     pub revision: u64,
     pub previous_job_id: Option<JobId>,
+    #[serde(default, skip_serializing)]
+    pub inherit_claude_selection: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provider_retries: Vec<ProviderRetry>,
     pub source: JobSource,

@@ -361,6 +361,19 @@ settings are resolved for the new invocation from native history; standard mode
 is the new invocation default unless explicitly overridden, rather than an
 assertion about the old run's speed setting.
 
+## Claude continuation settings and rollback
+
+A continuation with no explicit settings keeps the conversation's recorded
+model, effort and Fast selection at dispatch, including on retries after a busy
+turn. Claude reads it under the conversation lifecycle lock. The old job spec
+supplies a fallback for conversations without a recorded selection. Once a job
+has run, recovery also uses the conversation selection.
+
+The store persists the implicit-selection intent as `inheritClaudeSelection`
+on those job records. Older gateways reject a store with that field. Keep a
+matching reader or roll forward after accepting such a continuation. The job
+RPC wire shape stays compatible.
+
 ## Retry-state rollout and rollback
 
 A nonempty `providerRetries` record and the `retryWaiting` execution state require
