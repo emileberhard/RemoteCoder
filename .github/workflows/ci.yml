@@ -35,14 +35,13 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          APP_SOURCES: RemoteCoder RemoteCoder.xcodeproj RemoteCoderLiveActivities RemoteCoderLocationPushService RemoteCoderNotificationService RemoteCoderShareExtension RemoteCoderTests RemoteCoderUITests Core Shared Config web-client
           GATEWAY_SOURCES: host-daemon-rs .cargo rust-toolchain.toml web-client agent-calls relay dev-tools docs AGENTS.md CLAUDE.md README.md CONTRIBUTING.md SECURITY.md PRIVACY.md
         run: |
           set -euo pipefail
           inputs() {
             git ls-tree HEAD | awk -F '\t' -v excluded="$1" 'BEGIN { split(excluded, names, " "); for (i in names) skip[names[i]] = 1 } !($2 in skip)' | sha256sum | cut -c1-40
           }
-          gateway=$(inputs "$APP_SOURCES")
+          gateway=$(inputs "$(python3 scripts/gateway-check.py app-sources)")
           apps=$(inputs "$GATEWAY_SOURCES")
           for lane in gateway:$gateway gateway-lint:$gateway gateway-linux:$gateway swift:$(inputs '') apps-ios:$apps apps-mac:$apps; do
             name=ci-lane-${lane%%:*}-${lane#*:}

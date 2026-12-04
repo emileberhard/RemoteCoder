@@ -23,7 +23,7 @@ import build_hosts
 import gateway_bundle
 from maintainer_config import configure
 from bench_lab import reject_unsafe_location
-from build_artifacts import tree_digest
+from build_artifacts import fingerprint, tree_digest
 from build_cache import (
     cargo_seed_key,
     compilation_admission,
@@ -171,22 +171,6 @@ def validate_lab_request(arguments: list[str], shell: list[str]) -> None:
                             input=json.dumps(payload), capture_output=True, text=True, timeout=30, check=False)
     if result.returncode != 0 or result.stdout.strip() != '{"validated": true}':
         raise ValueError("Bench host lab validation failed; start the isolated gateway owner and check the private configuration.")
-
-
-def fingerprint(root: Path, files: list[str]) -> str:
-    digest = hashlib.sha256()
-    for name in files:
-        path = root / name
-        digest.update(name.encode() + b"\0")
-        digest.update(str(path.lstat().st_mode & 0o111).encode() + b"\0")
-        if path.is_symlink():
-            digest.update(b"link\0" + os.readlink(path).encode())
-        else:
-            with path.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
-        digest.update(b"\0")
-    return digest.hexdigest()
 
 
 def source_manifest(root: Path, kind: str, arguments: list[str]) -> dict:
@@ -788,7 +772,7 @@ def worker(run: Path) -> dict:
             for stage in receipt["stages"]:
                 if stage.get("stage") == "gatewayChecks":
                     evidence = stage["evidence"]
-                    receipt["checks"] = {
+                    receipt.setdefault("checks", {})[stage["lane"]] = {
                         "reused": stage["reused"],
                         "evidenceBuildId": evidence["buildId"],
                         "inputKey": evidence["inputKey"],
