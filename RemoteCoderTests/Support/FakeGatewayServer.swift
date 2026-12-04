@@ -85,6 +85,7 @@ actor FakeGatewayServer {
     private var claudeReadArrival: CheckedContinuation<Void, Never>?
     private(set) var routerHTTPRequests: [(method: String, path: String, body: Data)] = []
     private var directory: AccountDirectoryResponse?
+    private var httpFixtures: [String: (status: String, body: Data)] = [:]
     private var holdsAgents = false
     private var heldAgents: CheckedContinuation<Void, Never>?
 
@@ -216,6 +217,10 @@ actor FakeGatewayServer {
         holdsClaudeRead = false
         heldClaudeRead?.resume()
         heldClaudeRead = nil
+    }
+
+    func serveHTTP(method: String, path: String, status: String, body: String) {
+        httpFixtures["\(method) \(path)"] = (status, Data(body.utf8))
     }
 
     func setClaudeAccounts(_ accounts: ClaudeRouterAccountList, selection: ClaudeRouterAccountList?, failsSelection: Bool) {
@@ -497,7 +502,10 @@ actor FakeGatewayServer {
             }
         case ("GET", "/accounts"):
             body = try? directory.map { try JSONEncoder().encode($0) }
-        default: break
+        default:
+            if let path = request.url?.path, let fixture = httpFixtures["\(request.method) \(path)"] {
+                (status, body) = (fixture.status, fixture.body)
+            }
         }
         peers[ObjectIdentifier(connection)] = nil
         guard let body else { connection.cancel(); return }

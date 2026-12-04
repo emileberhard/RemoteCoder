@@ -30,7 +30,7 @@ struct ConversationSidebarRow: Identifiable, Equatable, Sendable {
     var isProbablyDone = false
     var needsInput = false
     var notifications: Notifications = .unavailable
-    var inferenceProvider: RouterRoute? = nil
+    var inferenceProvider: String? = nil
     var canChooseInferenceProvider = false
 
     enum Settlement: Equatable, Sendable {
@@ -334,7 +334,7 @@ enum ConversationSidebarProjection {
                     isProbablyDone: !live.isLive && !isSettled && host.marks.isProbablyDone(thread),
                     needsInput: live.tier == .needsYou,
                     notifications: !host.marks.offersMute ? .unavailable : host.marks.isMuted(thread.id) ? .muted : .enabled,
-                    inferenceProvider: host.providers?.routes[thread.id],
+                    inferenceProvider: host.providers?.routeName(for: thread.id),
                     canChooseInferenceProvider: host.providers?.offersChoice(for: thread) == true
                 )
                 slots.append(Slot(

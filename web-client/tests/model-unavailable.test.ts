@@ -58,3 +58,40 @@ test("a conversation without model settings retries by reading the thread", asyn
   await workspace.retryModelSettings();
   expect(workspace.draft.model).toBe("test-model");
 });
+
+test("retired Claude Gemini history opens but its model cannot submit another turn", async () => {
+  const { workspace, harness } = await setup();
+  const address = { hostId: "mini", threadId: "claude_gemini" };
+  const oldChat = {
+    ...header(address.threadId),
+    model: "router/google/gemini-3.8-flash",
+    modelProvider: "router",
+  };
+  harness.handler = (method) => {
+    if (method === "claude/thread/list") return { data: [oldChat], nextCursor: null };
+    if (method === "thread/read") return { thread: oldChat };
+    if (method === "thread/items/list")
+      return {
+        data: [
+          {
+            turnId: "done",
+            isComplete: true,
+            startedAtOrdinal: 1,
+            item: { type: "agentMessage", id: "old-answer", text: "Readable Gemini answer" },
+          },
+        ],
+        nextCursor: null,
+      };
+  };
+  await workspace.refreshHost("mini");
+  expect(workspace.selectedHost?.threads.some((thread) => thread.id === address.threadId)).toBe(true);
+  await workspace.selectConversation(address);
+  expect(workspace.selectedConversation?.rows.map((row) => row.entry.item.id)).toContain("old-answer");
+  const option = workspace.choices().find((choice) => choice.id === oldChat.model);
+  const reason = "This host no longer offers this Gemini model in Claude Code.";
+  expect(workspace.modelUnavailable(option)?.reason).toBe(reason);
+  workspace.updateDraft({ text: "Continue" });
+  await expect(workspace.send()).rejects.toThrow("Choose a model");
+  await expect(workspace.prepareVoiceConversation()).rejects.toThrow(reason);
+  expect(harness.calls.some((call) => call.method === "turn/start")).toBe(false);
+});

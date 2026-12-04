@@ -5,31 +5,35 @@ import {
   type ExecutionTarget,
   sameBinding,
 } from "../execution-context";
-import { api } from "../gateway";
+import { api, BridgeHttpError } from "../gateway";
 import { array, identifier, object, type Provider, string } from "../protocol/boundary";
 import { type AccountResets, parseResets } from "./account-resets";
 import type { HostState } from "./host-services";
 import { failure, type Load } from "./load-state";
 import {
+  type AntigravityCredits,
   activeCodexRoute,
   type ClaudeChoice,
   type ConversationProviderChoices,
+  type ConversationRouteChange,
   type CopilotAccount,
   claudeChoice,
   conversationProviderChoices,
   conversationRouteOptions,
+  conversationRouteSelection,
   copilotNotice,
+  editableRouteBudgets,
   formatDollars,
   preferenceBody,
-  type RouterRoute,
+  preserveConversationRouterChoices,
   type RouterRoutes,
   type RouterSelection,
   routerRoutes,
   sameChoice,
   selectableClaudeRoutes,
   selectableCodexRoutes,
-  selectionUnavailable,
 } from "./router-routes";
+import { type UsageWindow, usageWindows } from "./usage-window";
 
 export type UsageRow = Readonly<{
   id: string;
@@ -57,6 +61,7 @@ export type UsageAccount = Readonly<{
   cyberVerified?: boolean;
   resets?: AccountResets;
   redeemable?: boolean;
+  credits?: AntigravityCredits;
 }>;
 export type ProviderUsage = Readonly<{
   provider: Provider;
@@ -77,23 +82,14 @@ export type AccountUsageSnapshot = Readonly<{
       preference?: string | null;
       models?: readonly ClaudeModelAutomaticChoice[];
       choice?: ClaudeChoice;
-      claudeRoutes: readonly RouterRoute[];
-      codexRoutes: readonly RouterRoute[];
-      codexRoute?: RouterRoute;
+      claudeRoutes: readonly string[];
+      codexRoutes: readonly string[];
+      codexRoute?: string;
       copilot?: Readonly<{ account: CopilotAccount; rows: readonly UsageRow[]; notice?: string }>;
       selecting: boolean;
       canSelect: boolean;
     }>;
 }>;
-export type UsageWindow = {
-  id: string;
-  label: string;
-  durationMinutes?: number;
-  usedPercent: number;
-  resetsAt?: number;
-  model?: string;
-  observedAt?: number;
-};
 type Sample = { windows: UsageWindow[]; observedAt?: number; plan?: string; resets?: AccountResets };
 export type CodexUsageSample = Sample & { choice: CodexChoice; stale: boolean };
 export type ClaudeUsageSample = Sample & {
@@ -142,33 +138,7 @@ function flag(value: unknown): boolean {
 function optionalText(value: unknown): string | undefined {
   return value == null ? undefined : string(value);
 }
-export function usageWindows(value: unknown): UsageWindow[] {
-  const seen = new Set<string>();
-  return array(value, 32).map((value) => {
-    const window = object(value);
-    const id = identifier(window.id);
-    const usedPercent = optionalNumber(window.usedPercent);
-    const durationMinutes = optionalNumber(window.durationMinutes);
-    if (
-      seen.has(id) ||
-      usedPercent === undefined ||
-      usedPercent < 0 ||
-      usedPercent > 100 ||
-      (durationMinutes !== undefined && !Number.isSafeInteger(durationMinutes))
-    )
-      throw new Error("Invalid account usage window");
-    seen.add(id);
-    return {
-      id,
-      label: string(window.label),
-      usedPercent,
-      durationMinutes,
-      resetsAt: optionalNumber(window.resetsAt),
-      model: optionalText(window.model),
-      observedAt: optionalNumber(window.observedAt),
-    };
-  });
-}
+
 function accountUsageDirectory(
   hostId: string,
   value: unknown,
@@ -755,7 +725,7 @@ export class AccountUsageStore {
     if (this.claudeOperation?.selecting) throw new Error("An account selection is already in progress.");
     const automatic = selection.provider === "claude" && selection.choice.kind === "automatic";
     if (this.claude ? !offers(this.claude, selection) : !automatic)
-      throw new Error(selectionUnavailable(selection));
+      throw new Error(this.selectionUnavailable(selection));
     this.claudeOperation?.controller.abort();
     return this.runClaude(false, true, async (controller) => {
       const hosts = [...this.hosts.keys()].sort(
@@ -769,7 +739,7 @@ export class AccountUsageStore {
           this.claude = available;
           this.claudeHost = host;
           if (!offers(available, selection)) {
-            failures.push(`${host.host.name}: ${selectionUnavailable(selection)}`);
+            failures.push(`${host.host.name}: ${this.selectionUnavailable(selection)}`);
             continue;
           }
         } catch (error) {
@@ -839,40 +809,103 @@ export class AccountUsageStore {
           const read = {};
           this.providerReads.set(host, read);
           try {
-            const choices = conversationProviderChoices(await this.http(host, "conversation/provider"));
+            const wire = await this.http(host, "conversation/provider").catch((error: unknown) => {
+              if (error instanceof BridgeHttpError) return error.body;
+              throw error;
+            });
+            const choices = conversationProviderChoices(wire);
+            if (
+              choices.error !== undefined &&
+              !choices.antigravity.some((route) => route.id === "subscription")
+            )
+              return;
             if (this.providerReads.get(host) !== read || !this.present(host)) return;
-            if (JSON.stringify(this.providers.get(host)) === JSON.stringify(choices)) return;
-            this.providers.set(host, choices);
+            const previous = this.providers.get(host);
+            const snapshot = preserveConversationRouterChoices(choices, previous);
+            if (JSON.stringify(previous) === JSON.stringify(snapshot)) return;
+            this.providers.set(host, snapshot);
             changed = true;
           } catch {}
         }),
     );
     if (changed) this.publish();
   }
-  async setConversationProvider(hostId: string, threadId: string, route: RouterRoute | null): Promise<void> {
+  async setConversationProvider(hostId: string, threadId: string, route: string | null): Promise<void> {
     const host = [...this.hosts.keys()].find((host) => host.host.id === hostId);
     const current = host && this.providers.get(host);
-    if (!host || !current || (route !== null && !conversationRouteOptions(current, threadId).includes(route)))
+    if (
+      !host ||
+      !current ||
+      (route !== null && !conversationRouteOptions(current, threadId).some((option) => option.id === route))
+    )
       throw new Error("This provider is unavailable for the conversation.");
     if (this.providerWrites.has(host))
       throw new Error("A provider selection is already in progress on this gateway.");
     this.providerWrites.add(host);
     this.providerReads.delete(host);
     try {
-      const confirmed = conversationProviderChoices(
-        await this.http(host, "conversation/provider", undefined, {
-          method: "PUT",
-          body: JSON.stringify({ threadId, route }),
-        }),
-      );
+      const change: ConversationRouteChange = { threadId, route };
       if (!this.present(host)) return;
-      this.providers.set(host, confirmed);
-      this.publish();
-      if ((confirmed.routes[threadId] ?? null) !== route)
-        throw new Error("The gateway did not confirm the inference provider.");
+      if (host.conversationRoutes) {
+        const response = object(
+          await host.rpc.call("conversation/settings/update", change, {
+            timeout: 90000,
+            signal: host.controller.signal,
+          }),
+        );
+        if (!this.present(host)) return;
+        if (response.route !== route) throw new Error("The gateway did not confirm the inference provider.");
+        const routes = { ...current.routes, [threadId]: route };
+        this.providers.set(host, { ...current, routes });
+        this.publish();
+      } else {
+        const confirmed = conversationProviderChoices(
+          await this.http(host, "conversation/provider", undefined, {
+            method: "PUT",
+            body: JSON.stringify(change),
+          }),
+        );
+        if (!this.present(host)) return;
+        this.providers.set(host, confirmed);
+        this.publish();
+        if (conversationRouteSelection(confirmed, threadId) !== route)
+          throw new Error("The gateway did not confirm the inference provider.");
+      }
     } finally {
       this.providerWrites.delete(host);
     }
+  }
+  async setMonthlyBudget(hostId: string, route: string, limit: number) {
+    const host = [...this.hosts.keys()].find((host) => host.host.id === hostId);
+    if (
+      !host ||
+      !Number.isFinite(limit) ||
+      limit <= 0 ||
+      !editableRouteBudgets(this.providers.get(host)).some((option) => option.id === route)
+    )
+      throw new Error("This budget is unavailable.");
+    await this.http(host, `accounts/budgets/${encodeURIComponent(route)}`, undefined, {
+      method: "PUT",
+      body: JSON.stringify({ limit_usd: limit }),
+    });
+    if (!this.present(host)) throw new DOMException("Host changed", "AbortError");
+    await this.refreshConversationProviders();
+    if (!this.present(host)) throw new DOMException("Host changed", "AbortError");
+    const updated = editableRouteBudgets(this.providers.get(host)).find((option) => option.id === route);
+    if (updated?.budget?.limitUsd !== limit)
+      throw new Error("Saved the limit, but couldn't refresh the budget.");
+  }
+  accountRouteName(route: string, provider: "claude" | "codex"): string {
+    const host = this.claudeHost;
+    const directory = host && this.providers.get(host);
+    return directory?.[provider].find((option) => option.id === route)?.name ?? route;
+  }
+  private selectionUnavailable(selection: RouterSelection): string {
+    if (selection.provider === "codex")
+      return `${this.accountRouteName(selection.route, "codex")} unavailable.`;
+    return selection.choice.kind === "route"
+      ? `${this.accountRouteName(selection.choice.route, "claude")} unavailable.`
+      : "Claude account unavailable.";
   }
   startForeground() {
     if (this.disposed || this.foreground) return;

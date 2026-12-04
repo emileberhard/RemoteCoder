@@ -115,9 +115,13 @@ struct ModelOption: Identifiable, Hashable, Sendable {
         }
     }
 
+    var isMissingClaudeGemini: Bool {
+        provider == .claude && !isListed && id.split(separator: "/").last?.hasPrefix("gemini-") == true
+    }
+
     var pickerTitle: String {
         if let modelProvider { return "\(displayName) · \(modelProvider.name)" }
-        return provider == .antigravity ? "\(displayName) · \(provider.displayName)" : displayName
+        return displayName
     }
 
     var automaticCyberAccessProgram: CodexAppServerV2.CyberAccessProgram? {

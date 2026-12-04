@@ -121,21 +121,21 @@ struct ClaudeRouterAccountTests {
     @Test
     func routeOptionsAreProviderSpecificAndCanContainNewRoutes() throws {
         var directory = list(selected: "one", observed: 10, used: 20)
-        let other = RouterRoute(rawValue: "another-provider")
-        directory.claudeRouteOptions = [.subscription, .anthropic, other]
-        directory.codexRouteOptions = [.subscription, .chatgpt, .openrouter]
+        let other = "another-provider"
+        directory.claudeRouteOptions = ["subscription", "anthropic", other]
+        directory.codexRouteOptions = ["subscription", "chatgpt", "openrouter"]
         directory.claudeRouteId = other
-        directory.codexRouteId = .openrouter
+        directory.codexRouteId = "openrouter"
 
         let decoded = try JSONDecoder().decode(ClaudeRouterAccountList.self, from: JSONEncoder().encode(directory))
         #expect(decoded.confirms(.claude(.route(other))))
         #expect(decoded.offers(.claude(.route(other))))
         #expect(!decoded.offers(.codex(other)))
-        #expect(decoded.offers(.codex(.openrouter)))
-        #expect(decoded.confirms(.codex(.openrouter)))
+        #expect(decoded.offers(.codex("openrouter")))
+        #expect(decoded.confirms(.codex("openrouter")))
         #expect(!decoded.offers(.claude(.openrouter)))
         let request = try JSONEncoder().encode(ClaudeAccountPreference(.route(other)))
-        #expect(try JSONDecoder().decode([String: String].self, from: request) == ["route": other.rawValue])
+        #expect(try JSONDecoder().decode([String: String].self, from: request) == ["route": other])
     }
 
     @Test(arguments: [(.automatic, .null), (.account("one"), .string("one")), (.copilot, .string("copilot"))] as [(ClaudeChoice, JSONValue)])
@@ -153,7 +153,7 @@ struct ClaudeRouterAccountTests {
         #expect(older.copilot == nil)
         #expect(older.offers(.claude(.automatic)))
         #expect(!older.offers(.claude(.copilot)))
-        #expect(!older.offers(.codex(.copilot)))
+        #expect(!older.offers(.codex("copilot")))
         let current = try JSONDecoder().decode(ClaudeRouterAccountList.self, from: Data(#"""
         {"automatic":"one","models":[{"model":"fable","automatic":null,"availableAt":1796083200}],
          "preference":null,"route":"copilot","codexRoute":"subscription","accounts":[\#(account)],
@@ -165,8 +165,8 @@ struct ClaudeRouterAccountTests {
         #expect(current.choice == .copilot)
         #expect(current.confirms(.claude(.copilot)))
         #expect(!current.confirms(.claude(.automatic)))
-        #expect(current.confirms(.codex(.subscription)))
-        #expect(current.offers(.codex(.copilot)))
+        #expect(current.confirms(.codex("subscription")))
+        #expect(current.offers(.codex("copilot")))
         let copilot = try #require(current.copilot)
         let row = try #require(copilot.usageRows(now: Date(timeIntervalSince1970: 1796000000)).first)
         #expect(row.kind == .monthly)
@@ -179,7 +179,7 @@ struct ClaudeRouterAccountTests {
             budget: .init(limitUsd: 150, spentUsd: nil, remainingUsd: nil, resetsAt: nil))
         #expect(unknown.usageRows(now: .now).isEmpty)
         #expect(unknown.notice == "GitHub Copilot usage is unknown")
-        #expect(unknown.menuTitle == "Copilot")
+        #expect(unknown.menuTitle(named: "Stretch Copilot") == "Stretch Copilot")
         var negative = current
         negative.copilot = CopilotRouterAccount(label: "octo", plan: "business", availability: .available, availableAt: nil,
             error: nil, budget: .init(limitUsd: 150, spentUsd: -1, remainingUsd: 151, resetsAt: nil))

@@ -1,5 +1,10 @@
 import Foundation
 
+struct AntigravityCredits: Decodable, Equatable, Sendable {
+    let remainingCredits: Double
+    let observedAt: Double
+}
+
 struct AntigravityStatus: Decodable, Equatable, Sendable {
     enum Health: Equatable, Sendable {
         case ready
@@ -21,6 +26,7 @@ struct AntigravityStatus: Decodable, Equatable, Sendable {
     let modelAvailable: Bool?
     let error: String?
     let quota: Quota?
+    let credits: AntigravityCredits?
     private let status: String?
 
     var health: Health {

@@ -9,6 +9,7 @@ struct ClaudeUsageRingButton: View {
         let selected = directory.effectiveAccount
         let copilot = directory.state.choice == .copilot ? directory.copilot : nil
         let status = workspace.providerStatus(of: .claude)
+        let usageName = copilot == nil ? selected?.label ?? "no account selected" : directory.routeName("copilot", provider: .claude)
         UsageRingButtonShell(
             workspace: workspace,
             mark: copilot == nil ? .provider(.claude) : .copilot,
@@ -16,7 +17,7 @@ struct ClaudeUsageRingButton: View {
             status: status,
             diameter: diameter,
             tooltip: "Show Claude usage",
-            accessibilityLabel: "Claude usage, \(copilot == nil ? selected?.label ?? "no account selected" : "GitHub Copilot")",
+            accessibilityLabel: "Claude usage, \(usageName)",
             accessibilityIdentifier: "usage-claude",
             refreshTrigger: .presentingDetails,
             refresh: { await directory.refresh(interactive: true) }
@@ -58,7 +59,7 @@ struct ClaudeUsageDetailsView: View {
         switch directory.state.choice {
         case .automatic?, nil: "Automatic"
         case .account?: directory.effectiveAccount?.label ?? "Choose Account"
-        case .route(let route)?: route.title
+        case .route(let route)?: directory.routeName(route, provider: .claude)
         }
     }
 
@@ -74,16 +75,16 @@ struct ClaudeUsageDetailsView: View {
                     }
                     ForEach(directory.state.claudeRoutes, id: \.self) { route in
                         Group {
-                            if route == .copilot, let copilot = directory.copilot {
-                                Label(copilot.menuTitle, image: "CopilotMark")
+                            if route == "copilot", let copilot = directory.copilot {
+                                Label(copilot.menuTitle(named: directory.routeName(route, provider: .claude)), image: "CopilotMark")
                             } else {
-                                Text(route.title)
+                                Text(directory.routeName(route, provider: .claude))
                             }
                         }
                         .tag(ClaudeChoice?.some(.route(route)))
                     }
                     if case .route(let active)? = directory.state.choice, !directory.state.claudeRoutes.contains(active) {
-                        Text(active.title).tag(ClaudeChoice?.some(.route(active))).disabled(true)
+                        Text(directory.routeName(active, provider: .claude)).tag(ClaudeChoice?.some(.route(active))).disabled(true)
                     }
                 }
                 .pickerStyle(.inline)
@@ -116,10 +117,10 @@ struct ClaudeUsageDetailsView: View {
             }
             if let copilot {
                 UsageDetailsContent(rows: copilot.usageRows(now: .now), notice: copilot.notice, isLoading: directory.isRefreshing)
-            } else if case .route(let route)? = directory.state.choice, route != .anthropic {
+            } else if case .route(let route)? = directory.state.choice, route != "anthropic" {
                 UsageDetailsContent(rows: [], notice: "Usage unavailable", isLoading: directory.isRefreshing)
             } else if let list = directory.state.list, list.accounts.count > 1,
-                      directory.state.choice == .automatic || directory.state.choice == .route(.anthropic),
+                      directory.state.choice == .automatic || directory.state.choice == .route("anthropic"),
                       list.models != nil {
                 ClaudeAutomaticUsageView(list: list)
             } else {
@@ -335,6 +336,7 @@ struct CopilotAccountSummaryRow: View {
     let account: CopilotRouterAccount
 
     var body: some View {
+        let title = directory.routeName("copilot", provider: .claude)
         VStack(alignment: .leading, spacing: 10) {
             Button {
                 HapticService.shared.play(.selection)
@@ -343,7 +345,7 @@ struct CopilotAccountSummaryRow: View {
                 HStack(spacing: 10) {
                     RadioMark(isSelected: isSelected)
                     Image("CopilotMark").resizable().scaledToFit().scaledFrame(width: 16, height: 16)
-                    Text("GitHub Copilot").scaledFont(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    Text(title).scaledFont(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                     Spacer(minLength: 0)
                 }
                 .frame(minHeight: ControlMetrics.minimumTarget)
@@ -351,7 +353,7 @@ struct CopilotAccountSummaryRow: View {
             }
             .buttonStyle(.plain)
             .disabled(!directory.canSelect)
-            .accessibilityLabel("GitHub Copilot, \(account.label)")
+            .accessibilityLabel("\(title), \(account.label)")
             .accessibilityValue(isSelected ? "Selected" : "Not selected")
             .accessibilityIdentifier("select-claude-copilot")
             Text([account.label, account.plan.capitalized, account.availabilityText].joined(separator: " · "))

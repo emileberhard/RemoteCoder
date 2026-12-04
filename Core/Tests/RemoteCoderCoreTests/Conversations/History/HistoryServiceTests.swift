@@ -493,6 +493,7 @@ struct HistoryServiceTests {
         case .activity(let event): "activity:\(event.title)"
         case .historyEdge(let edge): "edge:\(edge.id)"
         case .turnOutcome(let outcome): "outcome:\(outcome.turnID)"
+        case .turnInferenceRoute(let turnID, let route): "inference-route:\(turnID):\(route.id)"
         case .viewedMedia(let media): "viewed-media:\(media.path)"
         case .visual(let visual): "published-visual:\(visual.version.reference.digest)"
         case .compaction(let marker): "compaction:\(marker.compaction.itemID ?? marker.id)"

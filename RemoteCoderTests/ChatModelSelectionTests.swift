@@ -34,6 +34,30 @@ struct ChatModelSelectionTests {
         #expect(screen.target.newChatDefaultModel().model?.provider == .claude)
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: [AgentProvider.claude, .antigravity])
+    func refreshUpdatesTheSelectedHarnessModel(provider: AgentProvider) async throws {
+        let modelID = provider == .claude ? ClaudeModelCatalog.opusModelID : "antigravity/gemini-4-argon"
+        var model = Fixtures.wireModel(modelID, name: "Original model name", efforts: ["high"])
+        model["agentProvider"] = provider.rawValue
+        let server = try FakeGatewayServer()
+        try await server.serveModels(Fixtures.models([model]))
+        let fixture = await WorkspaceFixture(miniGatewayPort: try await server.start())
+        defer { await fixture.cleanUp(); await server.stop() }
+        let screen = try #require(fixture.workspace.selectedScreen)
+        await screen.target.prepareIfNeeded()
+        await screen.target.refreshCodexModels()
+        screen.selectModel(try #require(screen.target.configuredModel(id: modelID).model), for: nil)
+        #expect(screen.selectedModel?.displayName == "Original model name")
+
+        model["displayName"] = "Updated model name"
+        try await server.serveModels(Fixtures.models([model]))
+        await screen.target.refreshCodexModels()
+
+        #expect(screen.selectedModel?.displayName == "Updated model name")
+        #expect(screen.selectedModel?.id == modelID)
+        #expect(screen.selectedModel?.provider == provider)
+    }
+
     @Test func selectingAModelDuringAnExistingRunningTurnKeepsTheConversation() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }

@@ -77,8 +77,8 @@ struct UsageRingButton: View {
         let account = workspace.codexAccount
         let router = workspace.accountDirectory.router
         let route = router.state.codexRoute
-        let copilot = route == .copilot ? router.copilot : nil
-        let external = route.flatMap { ($0 == .subscription || $0 == .chatgpt) ? nil : $0 }
+        let copilot = route == "copilot" ? router.copilot : nil
+        let external = route.flatMap { ($0 == "subscription" || $0 == "chatgpt") ? nil : router.routeName($0, provider: .codex) }
         let rows = external == nil ? account?.sample.usageRows ?? [] : copilot?.usageRows(now: .now) ?? []
         UsageRingButtonShell(
             workspace: workspace,
@@ -87,7 +87,7 @@ struct UsageRingButton: View {
             status: workspace.providerStatus(of: .codex),
             diameter: diameter,
             tooltip: "Show Codex usage",
-            accessibilityLabel: "Codex usage, \(external?.title ?? account?.title ?? "no account selected")",
+            accessibilityLabel: "Codex usage, \(external ?? account?.title ?? "no account selected")",
             accessibilityIdentifier: "usage-codex",
             refreshTrigger: .showingUsage,
             refresh: { await workspace.accountDirectory.refreshCodex(interactive: true) }
@@ -144,8 +144,8 @@ struct GeminiUsageDetailsView: View {
             if let reason = host.antigravityStatus?.providerStatus?.reason {
                 ProviderWarningLabel(text: reason).scaledFont(.footnote)
             }
-            if let status = host.antigravityStatus, let quota = status.quota {
-                if let notice = quota.error ?? (quota.windows == nil && status.providerStatus == nil ? "Not checked yet" : nil) {
+            if let status = host.antigravityStatus {
+                if let notice = status.quota?.error ?? (status.quota?.windows == nil && status.providerStatus == nil ? "Not checked yet" : nil) {
                     Text(notice)
                         .scaledFont(.footnote)
                         .foregroundStyle(.secondary)
@@ -346,11 +346,11 @@ struct UsageDetailsView: View {
     private var content: some View {
         let account = workspace.codexAccount
         let route = router.state.codexRoute
-        let copilot = route == .copilot ? router.copilot : nil
-        let external = route.flatMap { ($0 == .subscription || $0 == .chatgpt) ? nil : $0 }
+        let copilot = route == "copilot" ? router.copilot : nil
+        let external = route.flatMap { ($0 == "subscription" || $0 == "chatgpt") ? nil : router.routeName($0, provider: .codex) }
         return VStack(alignment: .leading, spacing: 6) {
             Button(action: onShowAllAccounts) {
-                Label(external?.title ?? account?.title ?? "Codex", systemImage: "person.2")
+                Label(external ?? account?.title ?? "Codex", systemImage: "person.2")
                     .scaledFont(.headline)
             }
             .buttonStyle(.plain)
@@ -384,7 +384,7 @@ struct UsageDetailsView: View {
 struct CodexRoutePicker: View {
     var router: RouterAccountDirectory
 
-    private var selection: Binding<RouterRoute?> {
+    private var selection: Binding<String?> {
         Binding(get: { router.state.codexRoute }, set: { route in
             guard let route else { return }
             Task { await router.select(.codex(route)) }
@@ -394,10 +394,10 @@ struct CodexRoutePicker: View {
     var body: some View {
         Picker("Codex runs on", selection: selection.nativeSelectionFeedback()) {
             ForEach(router.state.codexRoutes, id: \.self) { route in
-                Text(route.title).tag(Optional(route))
+                Text(router.routeName(route, provider: .codex)).tag(Optional(route))
             }
             if let active = router.state.codexRoute, !router.state.codexRoutes.contains(active) {
-                Text(active.title).tag(Optional(active)).disabled(true)
+                Text(router.routeName(active, provider: .codex)).tag(Optional(active)).disabled(true)
             }
         }
         .pickerStyle(.menu)

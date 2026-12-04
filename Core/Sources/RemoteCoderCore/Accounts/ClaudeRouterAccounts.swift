@@ -1,57 +1,15 @@
 import Foundation
 
-struct RouterRoute: RawRepresentable, Codable, Hashable, Sendable {
-    let rawValue: String
-
-    static let subscription = Self(rawValue: "subscription")
-    static let chatgpt = Self(rawValue: "chatgpt")
-    static let anthropic = Self(rawValue: "anthropic")
-    static let copilot = Self(rawValue: "copilot")
-    static let openrouter = Self(rawValue: "openrouter")
-
-    var title: String {
-        switch self {
-        case .subscription: "Automatic"
-        case .chatgpt: "ChatGPT"
-        case .copilot: "Copilot"
-        case .openrouter: "OpenRouter"
-        case .anthropic: "Anthropic"
-        default: rawValue.replacingOccurrences(of: "-", with: " ").capitalized
-        }
-    }
-}
-
 enum ClaudeChoice: Hashable, Sendable {
-    case automatic, account(String), route(RouterRoute)
+    case automatic, account(String), route(String)
 
-    static let copilot = Self.route(.copilot)
-    static let openrouter = Self.route(.openrouter)
+    static let copilot = Self.route("copilot")
+    static let openrouter = Self.route("openrouter")
 }
 
 enum RouterSelection: Equatable, Sendable {
     case claude(ClaudeChoice)
-    case codex(RouterRoute)
-}
-
-struct ConversationProviderChoices: Codable, Equatable, Sendable {
-    let routes: [String: RouterRoute]
-    let claude: [RouterRoute]
-    let codex: [RouterRoute]
-
-    func offersChoice(for thread: ConversationHeader) -> Bool {
-        if routes[thread.id] != nil { return true }
-        let nativeProvider = AgentProvider.provider(forThreadID: thread.id) == .claude ? "claude" : "openai"
-        return (thread.modelProvider == nil || thread.modelProvider == nativeProvider)
-            && !options(for: thread.id).isEmpty
-    }
-
-    func options(for threadID: String) -> [RouterRoute] {
-        switch AgentProvider.provider(forThreadID: threadID) {
-        case .codex: codex
-        case .claude: claude
-        case .antigravity: []
-        }
-    }
+    case codex(String)
 }
 
 struct ClaudeRouterAccountList: Codable, Equatable, Sendable {
@@ -59,30 +17,30 @@ struct ClaudeRouterAccountList: Codable, Equatable, Sendable {
     let preference: String?
     let accounts: [ClaudeRouterAccount]
     var models: [ClaudeModelAutomaticChoice]? = nil
-    var route: RouterRoute? = nil
-    var claudeRouteId: RouterRoute? = nil
-    var codexRoute: RouterRoute? = nil
-    var codexRouteId: RouterRoute? = nil
-    var claudeRouteOptions: [RouterRoute]? = nil
-    var codexRouteOptions: [RouterRoute]? = nil
+    var route: String? = nil
+    var claudeRouteId: String? = nil
+    var codexRoute: String? = nil
+    var codexRouteId: String? = nil
+    var claudeRouteOptions: [String]? = nil
+    var codexRouteOptions: [String]? = nil
     var copilot: CopilotRouterAccount? = nil
 
     var choice: ClaudeChoice {
-        if let route = claudeRouteId ?? route, route != .subscription { return .route(route) }
+        if let route = claudeRouteId ?? route, route != "subscription" { return .route(route) }
         return preference.map(ClaudeChoice.account) ?? .automatic
     }
 
-    var activeCodexRoute: RouterRoute? { codexRouteId ?? codexRoute }
+    var activeCodexRoute: String? { codexRouteId ?? codexRoute }
 
     var reportsRouteOptions: Bool { claudeRouteOptions != nil || codexRouteOptions != nil }
 
-    var selectableClaudeRoutes: [RouterRoute] {
-        let routes = claudeRouteOptions ?? (copilot != nil && route != nil ? [.copilot] : [])
-        return routes.filter { $0 != .subscription }
+    var selectableClaudeRoutes: [String] {
+        let routes = claudeRouteOptions ?? (copilot != nil && route != nil ? ["copilot"] : [])
+        return routes.filter { $0 != "subscription" }
     }
 
-    var selectableCodexRoutes: [RouterRoute] {
-        codexRouteOptions ?? (copilot != nil && codexRoute != nil ? [.subscription, .copilot] : [])
+    var selectableCodexRoutes: [String] {
+        codexRouteOptions ?? (copilot != nil && codexRoute != nil ? ["subscription", "copilot"] : [])
     }
 
     func automaticMarks(for accountID: String) -> [String] {
@@ -167,9 +125,9 @@ struct CopilotRouterAccount: Codable, Equatable, Sendable {
             valueText: "\(remaining.formatted(Self.dollars)) left")]
     }
 
-    var menuTitle: String {
-        guard let remaining = budget?.remainingUsd else { return "Copilot" }
-        return "Copilot · \(remaining.formatted(Self.dollars)) left"
+    func menuTitle(named name: String) -> String {
+        guard let remaining = budget?.remainingUsd else { return name }
+        return "\(name) · \(remaining.formatted(Self.dollars)) left"
     }
 
     private static let dollars = FloatingPointFormatStyle<Double>.Currency(code: "USD").precision(.fractionLength(0))
@@ -254,9 +212,9 @@ struct ClaudeRouterAccountState {
     var automatic: String? { list?.automatic }
     var preference: String? { list?.preference }
     var choice: ClaudeChoice? { list?.choice }
-    var codexRoute: RouterRoute? { list?.activeCodexRoute }
-    var codexRoutes: [RouterRoute] { list?.selectableCodexRoutes ?? [] }
-    var claudeRoutes: [RouterRoute] { list?.selectableClaudeRoutes ?? [] }
+    var codexRoute: String? { list?.activeCodexRoute }
+    var codexRoutes: [String] { list?.selectableCodexRoutes ?? [] }
+    var claudeRoutes: [String] { list?.selectableClaudeRoutes ?? [] }
     var copilot: CopilotRouterAccount? { list?.copilot }
 
     func offers(_ selection: RouterSelection) -> Bool { list?.offers(selection) ?? (selection == .claude(.automatic)) }
@@ -278,13 +236,13 @@ struct ClaudeRouterAccountState {
 struct ClaudeAccountPreference: Encodable, Sendable {
     let account: String?
 
-    let route: RouterRoute?
+    let route: String?
 
     init(_ choice: ClaudeChoice) {
         switch choice {
         case .automatic: (account, route) = (nil, nil)
         case .account(let id): (account, route) = (id, nil)
-        case .route(.copilot): (account, route) = ("copilot", nil)
+        case .route("copilot"): (account, route) = ("copilot", nil)
         case .route(let route): (account, self.route) = (nil, route)
         }
     }

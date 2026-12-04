@@ -29,6 +29,7 @@ struct ComposerSendControl: View {
         if screen.hasUnfinishedFileUploads { return "Wait for files to finish uploading" }
         if let block = screen.currentConversationDispatchBlock { return block.label }
         if !screen.areConversationSettingsReady { return "Wait for conversation settings to load" }
+        if let reason = screen.missingClaudeGeminiReason { return reason }
         if screen.selectedModel == nil { return screen.newChatModelUnavailableReason ?? "Choose a model before sending" }
         if state == .idle && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "Add a message or attachment before sending"

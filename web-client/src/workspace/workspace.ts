@@ -89,7 +89,7 @@ import { HostServices, type HostState, type ModelChoice, type RpcFactory } from 
 import { KeyboardShortcuts, type ShortcutOverrides, type StoredShortcut } from "./keyboard-shortcuts";
 import { failure } from "./load-state";
 import { modelImpaired } from "./provider-health";
-import type { RouterRoute, RouterSelection } from "./router-routes";
+import { editableRouteBudgets, type RouterSelection } from "./router-routes";
 import { SyncedPreferenceExchange } from "./synced-preference-exchange";
 import { TurnDispatcher } from "./turn-dispatcher";
 import { type VisualIdentity, VisualPages } from "./visual-pages";
@@ -938,6 +938,12 @@ export class Workspace {
     return this.settings.chooseSpeed(speed);
   }
   prepareVoiceConversation(): Promise<Conversation> {
+    const draft = this.draft;
+    const choice = this.choices().find(
+      (model) => model.id === draft.model && model.provider === draft.provider,
+    );
+    const unavailable = this.settings.missingClaudeGemini(choice);
+    if (unavailable) return Promise.reject(new Error(unavailable.reason));
     return this.dispatcher.prepareVoiceConversation();
   }
   async send(mode: "send" | "queue" = "send", override?: string) {
@@ -1649,7 +1655,17 @@ export class Workspace {
   refreshConversationProviders() {
     return this.accountUsageStore.refreshConversationProviders();
   }
-  setConversationProvider(address: Address, route: RouterRoute | null) {
+  accountRouteName(route: string, provider: "claude" | "codex") {
+    return this.accountUsageStore.accountRouteName(route, provider);
+  }
+  routeBudgets(hostId: string) {
+    const host = this.hosts.snapshot.find((host) => host.host.id === hostId && !host.target.enrollment);
+    return editableRouteBudgets(host && this.accountUsageStore.conversationProviders(host));
+  }
+  setMonthlyBudget(hostId: string, route: string, limit: number) {
+    return this.accountUsageStore.setMonthlyBudget(hostId, route, limit);
+  }
+  setConversationProvider(address: Address, route: string | null) {
     if (address.enrollment) throw new Error("This provider is unavailable for the conversation.");
     return this.accountUsageStore.setConversationProvider(address.hostId, address.threadId, route);
   }

@@ -1,13 +1,8 @@
 import { object, optionalString } from "../protocol/boundary";
-import {
-  type ProviderUsage,
-  presentation,
-  type UsageAccount,
-  type UsageWindow,
-  usageRows,
-  usageWindows,
-} from "./account-usage-store";
+import { type ProviderUsage, presentation, type UsageAccount, usageRows } from "./account-usage-store";
 import type { HostState } from "./host-services";
+import { type AntigravityCredits, antigravityCredits } from "./router-routes";
+import { type UsageWindow, usageWindows } from "./usage-window";
 
 export type AntigravityStatus = Readonly<{
   enabled: boolean;
@@ -16,6 +11,7 @@ export type AntigravityStatus = Readonly<{
   plan: string | null;
   modelAvailable: boolean | null;
   error: string | null;
+  credits?: AntigravityCredits;
   quota?: Readonly<{ windows: readonly UsageWindow[] | null; error: string | null; revision: number }>;
 }>;
 
@@ -40,6 +36,7 @@ export function antigravityStatus(value: unknown): AntigravityStatus {
       revision: Number(raw.revision),
     };
   }
+  const credits = status.credits == null ? undefined : object(status.credits);
   return {
     enabled,
     steersRunningTurns: optionalFlag(status.steersRunningTurns) === true,
@@ -48,6 +45,7 @@ export function antigravityStatus(value: unknown): AntigravityStatus {
     modelAvailable: optionalFlag(status.modelAvailable),
     error: optionalString(status.error),
     quota,
+    credits: credits && antigravityCredits(credits.remainingCredits, credits.observedAt),
   };
 }
 
@@ -68,8 +66,8 @@ function notice(status: AntigravityStatus): string | undefined {
 export function geminiUsage(hosts: readonly HostState[], now: number): ProviderUsage | undefined {
   const accounts = hosts.flatMap((host): UsageAccount[] => {
     const status = host.antigravity;
-    if (!status?.enabled || !status.quota) return [];
-    const windows = (status.quota.windows ?? []).map((window) =>
+    if (!status?.enabled || (!status.quota && !status.credits)) return [];
+    const windows = (status.quota?.windows ?? []).map((window) =>
       window.resetsAt !== undefined && window.resetsAt <= now
         ? { ...window, usedPercent: 0, resetsAt: undefined }
         : window,
@@ -78,7 +76,7 @@ export function geminiUsage(hosts: readonly HostState[], now: number): ProviderU
       window.observedAt === undefined ? [] : [window.observedAt],
     );
     const observedAt = observed.length ? Math.max(...observed) : undefined;
-    const stale = status.quota.error !== null;
+    const stale = status.quota?.error != null;
     return [
       {
         id: host.host.id,
@@ -87,6 +85,7 @@ export function geminiUsage(hosts: readonly HostState[], now: number): ProviderU
         targets: [host.target],
         rows: usageRows({ windows, observedAt }, () => stale, now),
         observedAt,
+        credits: status.credits,
         notice: notice(status),
       },
     ];

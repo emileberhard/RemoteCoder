@@ -85,6 +85,12 @@ extension CodexAppServerV2 {
         let completedAt: Int64?
         let status: TurnStatus
         let error: TurnError?
+        var rcInferenceRoute: InferenceRoute? = nil
+    }
+
+    struct InferenceRoute: Codable, Equatable, Sendable {
+        let id: String
+        let name: String
     }
 
     struct TurnError: Codable, Equatable, Sendable {
@@ -329,6 +335,7 @@ extension CodexAppServerV2.Turn: Codable {
         case completedAt
         case status
         case error
+        case rcInferenceRoute
     }
 
     init(from decoder: Decoder) throws {
@@ -339,6 +346,7 @@ extension CodexAppServerV2.Turn: Codable {
         self.completedAt = try container.decodeIfPresent(Int64.self, forKey: .completedAt)
         self.status = try container.decode(CodexAppServerV2.TurnStatus.self, forKey: .status)
         self.error = try container.decodeIfPresent(CodexAppServerV2.TurnError.self, forKey: .error)
+        self.rcInferenceRoute = try container.decodeIfPresent(CodexAppServerV2.InferenceRoute.self, forKey: .rcInferenceRoute)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -349,6 +357,7 @@ extension CodexAppServerV2.Turn: Codable {
         try container.encodeIfPresent(completedAt, forKey: .completedAt)
         try container.encode(status, forKey: .status)
         try container.encodeIfPresent(error, forKey: .error)
+        try container.encodeIfPresent(rcInferenceRoute, forKey: .rcInferenceRoute)
     }
 }
 

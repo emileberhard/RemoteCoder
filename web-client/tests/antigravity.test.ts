@@ -1,4 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import { turnOutcomes } from "../src/ui/chat/transcript/turn-outcomes";
 import { Workspace } from "../src/workspace/workspace";
 import {
   cleanupWorkspaces,
@@ -28,6 +29,7 @@ const status = {
   plan: "Google AI Pro",
   modelAvailable: true,
   error: null,
+  credits: { remainingCredits: 17.5, observedAt: 1_796_052_600 },
   quota: {
     windows: [
       {
@@ -52,8 +54,17 @@ test("an opted-in gateway lists Gemini history, offers Gemini and starts it with
   workspace.configureHosts([host("mini")]);
   if (!gateway) throw new Error("Missing gateway");
   const harness = gateway;
+  const argon = {
+    ...gemini,
+    id: "antigravity/gemini-4-argon",
+    model: "antigravity/gemini-4-argon",
+    displayName: "Gemini 4 Argon",
+    supportedReasoningEfforts: [],
+    defaultReasoningEffort: null,
+    isDefault: true,
+  };
   harness.handler = (method) => {
-    if (method === "model/list") return { data: [model, gemini], nextCursor: null };
+    if (method === "model/list") return { data: [model, gemini, argon], nextCursor: null };
     if (method === "antigravity/thread/list") return { data: [header("antigravity_old")], nextCursor: null };
     if (method === "thread/start") return { thread: header(`antigravity_${crypto.randomUUID()}`) };
   };
@@ -61,18 +72,78 @@ test("an opted-in gateway lists Gemini history, offers Gemini and starts it with
   await workspace.refreshHost("mini");
   expect(harness.calls.some((call) => call.method === "antigravity/thread/list")).toBe(true);
   const choice = workspace.choices().find((choice) => choice.provider === "antigravity");
-  expect(choice).toMatchObject({ name: "Gemini 4 Neon · Antigravity", fast: false, ultrafast: false });
+  expect(choice).toMatchObject({ name: "Gemini 4 Neon", fast: false, ultrafast: false });
   expect(workspace.getSnapshot().geminiUsage?.account).toMatchObject({
     title: "mini",
     plan: "Google AI Pro",
+    credits: { remainingCredits: 17.5 },
   });
-  await workspace.chooseModel(choice);
+  workspace.setModelVisible("antigravity", gemini.id, false);
+  const remaining = workspace.choices().filter((candidate) => candidate.provider === "antigravity");
+  expect(remaining).toMatchObject([{ id: argon.id, efforts: [], defaultEffort: "" }]);
+  await workspace.chooseModel(remaining[0]);
   workspace.updateDraft({ text: "Hello" });
   await workspace.send();
   const start = harness.calls.find((call) => call.method === "thread/start")?.params;
-  expect(start?.provider).toBe("antigravity");
+  expect(start).toMatchObject({ provider: "antigravity", model: argon.id });
+  expect(start).not.toHaveProperty("route");
   expect(start).not.toHaveProperty("acceptProviderFallback");
   expect(start).not.toHaveProperty("serviceTier");
+});
+
+test("Gemini failed turns retain their inference provider in paged history and live events", async () => {
+  const { workspace, harness } = await setup();
+  const address = { hostId: "mini", threadId: "antigravity_history" };
+  const failed = {
+    id: "history-turn",
+    status: "failed",
+    error: { message: "Quota exhausted" },
+    rcInferenceRoute: { id: "vertex", name: "Stretch Vertex" },
+  };
+  harness.handler = (method) => {
+    if (method === "thread/read") return { thread: { ...header(address.threadId), turns: [failed] } };
+    if (method === "thread/turns/list") return { data: [failed], nextCursor: null };
+    if (method === "thread/items/list")
+      return {
+        data: [
+          {
+            turnId: failed.id,
+            startedAtOrdinal: 1,
+            isComplete: true,
+            item: { type: "agentMessage", id: "partial", text: "Partial response" },
+          },
+        ],
+        nextCursor: null,
+      };
+  };
+  harness.emit("daemon/ready", {
+    capabilities: { antigravity: true, conversationRoutes: true },
+    antigravity: status,
+  });
+  await workspace.selectConversation(address);
+  const reopened = workspace.selectedConversation;
+  expect(reopened?.turns.get(failed.id)?.inferenceRoute).toEqual(failed.rcInferenceRoute);
+  expect(reopened && turnOutcomes(reopened).get(failed.id)).toEqual({
+    kind: "failed",
+    text: "Quota exhausted",
+  });
+
+  const live = {
+    id: "live-turn",
+    status: "inProgress",
+    rcInferenceRoute: { id: "subscription", name: "Google AI Pro" },
+  };
+  harness.emit("turn/started", { threadId: address.threadId, turn: live });
+  expect(workspace.selectedConversation?.turns.get(live.id)?.inferenceRoute).toEqual(live.rcInferenceRoute);
+  harness.emit("turn/completed", {
+    threadId: address.threadId,
+    turn: { ...failed, id: live.id, rcInferenceRoute: live.rcInferenceRoute },
+  });
+  expect(workspace.selectedConversation?.turns.get(live.id)).toMatchObject({
+    status: "failed",
+    error: "Quota exhausted",
+    inferenceRoute: live.rcInferenceRoute,
+  });
 });
 
 test("a Gemini window reads full with no reset once its reset passes, at the reset itself", () => {

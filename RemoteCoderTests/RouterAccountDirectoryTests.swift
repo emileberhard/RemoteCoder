@@ -183,22 +183,22 @@ struct RouterAccountDirectoryTests {
         await gateway.setClaudeAccounts(list(selected: "one"), selection: nil, failsSelection: false)
         await directory.refresh(interactive: false)
         await directory.select(.claude(.copilot))
-        #expect(directory.error == "Copilot unavailable.")
+        #expect(directory.error == "copilot unavailable.")
         var routed = list(selected: "one")
-        routed.route = .subscription
-        routed.codexRoute = .subscription
+        routed.route = "subscription"
+        routed.codexRoute = "subscription"
         routed.copilot = CopilotRouterAccount(label: "octo", plan: "business", availability: .available, availableAt: nil,
             error: nil, budget: .init(limitUsd: 150, spentUsd: 30, remainingUsd: 120, resetsAt: nil))
         var codex = routed
-        codex.codexRoute = .copilot
+        codex.codexRoute = "copilot"
         await gateway.setClaudeAccounts(routed, selection: codex, failsSelection: false)
         await directory.refresh(interactive: false)
-        await directory.select(.codex(.copilot))
+        await directory.select(.codex("copilot"))
         #expect(directory.error == nil)
-        #expect(directory.state.codexRoute == .copilot)
+        #expect(directory.state.codexRoute == "copilot")
         #expect(directory.state.choice == .account("one"))
         let claude = ClaudeRouterAccountList(automatic: "one", preference: nil, accounts: codex.accounts,
-            route: .copilot, codexRoute: .copilot, copilot: codex.copilot)
+            route: "copilot", codexRoute: "copilot", copilot: codex.copilot)
         await gateway.setClaudeAccounts(codex, selection: claude, failsSelection: false)
         await directory.select(.claude(.copilot))
         #expect(directory.error == nil)
@@ -208,6 +208,53 @@ struct RouterAccountDirectoryTests {
         #expect(selections.map(\.path) == ["/codex/route", "/claude/accounts/preference"])
         #expect(try JSONDecoder().decode([String: String].self, from: selections[0].body) == ["route": "copilot"])
         #expect(try JSONDecoder().decode([String: String].self, from: selections[1].body) == ["account": "copilot"])
+    }
+
+    @Test func routerOutagePreservesSelectionsAndUpdatesSubscriptionChoices() async throws {
+        let gateway = try FakeGatewayServer()
+        let port = try await gateway.start()
+        defer { await gateway.stop() }
+        let temporary = TemporaryHostStorage()
+        defer { temporary.cleanUp() }
+        let directory = RouterAccountDirectory(storage: temporary.storage, beginBackgroundExecution: { _ in {} },
+            routes: GatewayRoutes.isolated, isConnected: { _ in true })
+        let host = configuration(name: "Mini", port: port)
+        directory.reconcile([host])
+        let unavailable = #"""
+        {"routes":{},"route_options":{"gemini":[{"id":"subscription","name":"Google AI Pro"}]},
+         "error":{"code":"router_unavailable","message":"Router unavailable"}}
+        """#
+        await gateway.serveHTTP(method: "GET", path: "/conversation/provider", status: "503 Service Unavailable", body: unavailable)
+        await directory.refreshConversationProviders()
+        let cold = try #require(directory.conversationProviders[host.id])
+        #expect(cold.selection(for: "claude_pinned") == nil)
+        #expect(cold.options(for: .antigravity).map(\.id) == ["subscription"])
+
+        await gateway.serveHTTP(method: "GET", path: "/conversation/provider", status: "200 OK", body: #"""
+        {"routes":{"claude_pinned":"copilot","codex_pinned":"chatgpt"},
+         "route_options":{"claude":[{"id":"copilot","name":"Stretch Copilot"}],
+          "codex":[{"id":"chatgpt","name":"ChatGPT subscription"}],
+          "gemini":[{"id":"subscription","name":"Google AI Pro"},{"id":"vertex","name":"Stretch Vertex"}]}}
+        """#)
+        await directory.refreshConversationProviders()
+        await gateway.serveHTTP(method: "GET", path: "/conversation/provider", status: "503 Service Unavailable", body: unavailable)
+        await directory.refreshConversationProviders()
+        let retained = try #require(directory.conversationProviders[host.id])
+        #expect(retained.error == "Router unavailable")
+        #expect(retained.routeName(for: "claude_pinned") == "Stretch Copilot")
+        #expect(retained.routeName(for: "codex_pinned") == "ChatGPT subscription")
+        #expect(retained.selection(for: "claude_default") == .useDefault)
+        #expect(retained.options(for: .antigravity).map(\.id) == ["subscription"])
+    }
+
+    @Test func budgetWriteAcceptsSuccessWhileProviderUsageIsUnknown() async throws {
+        let gateway = try FakeGatewayServer()
+        let port = try await gateway.start()
+        defer { await gateway.stop() }
+        let host = configuration(name: "Mini", port: port)
+        await gateway.serveHTTP(method: "PUT", path: "/accounts/budgets/copilot", status: "200 OK", body: #"{"budget":null}"#)
+        let client = AccountAPIClient(host: host) { GatewayRoutes.isolated(host) }
+        try await client.setMonthlyBudget(62.5, route: "copilot")
     }
 
     private func configuration(name: String, port: Int) -> GatewayHostConfiguration {

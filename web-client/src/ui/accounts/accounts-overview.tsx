@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { claudeAutomaticMarks, type UsageAccount } from "../../workspace/account-usage-store";
-import { type ClaudeChoice, type CopilotAccount, routeTitle } from "../../workspace/router-routes";
+import { type ClaudeChoice, type CopilotAccount, creditsLabel } from "../../workspace/router-routes";
 import { Dialog } from "../design-system/dialog";
 import { IconButton } from "../design-system/icon-button";
 import { Menu, MenuItem } from "../design-system/menu";
@@ -114,10 +114,13 @@ export function AccountsOverview() {
     run(() => workspace.refreshAccountUsage("claude", true));
     run(() => workspace.refreshAccountUsage("codex", true));
     run(() => workspace.refreshGeminiQuota());
+    run(() => workspace.refreshConversationProviders());
   }, [workspace, run]);
   useEffect(refresh, [refresh]);
   const choose = (choice: ClaudeChoice) =>
     run(() => workspace.selectAccountRoute({ provider: "claude", choice }));
+  const routeName = (route: string, provider: "codex" | "claude") =>
+    workspace.accountRouteName(route, provider);
   const selectedAccount = (id: string) => claude.choice?.kind === "account" && claude.choice.id === id;
   const selectedRoute = (route: string) => claude.choice?.kind === "route" && claude.choice.route === route;
   const failed = [claude.error, codex.error].filter((error): error is string => Boolean(error));
@@ -183,12 +186,12 @@ export function AccountsOverview() {
                   type="button"
                   className="account-choice"
                   aria-pressed={selectedRoute(route)}
-                  aria-label={`GitHub Copilot, ${claude.copilot.account.label}`}
+                  aria-label={`${routeName(route, "claude")}, ${claude.copilot.account.label}`}
                   disabled={!claude.canSelect}
                   onClick={() => choose({ kind: "route", route })}
                 >
                   <SelectionMark selected={selectedRoute(route)} />
-                  <strong>GitHub Copilot</strong>
+                  <strong>{routeName(route, "claude")}</strong>
                 </button>
                 <div className="account-details">
                   <small className="subtle">
@@ -215,7 +218,7 @@ export function AccountsOverview() {
                 onClick={() => choose({ kind: "route", route })}
               >
                 <SelectionMark selected={selectedRoute(route)} />
-                <span>{routeTitle(route)}</span>
+                <span>{routeName(route, "claude")}</span>
               </button>
             ),
           )}
@@ -241,12 +244,12 @@ export function AccountsOverview() {
                 {claude.codexRoute === undefined && <option value="" disabled />}
                 {claude.codexRoutes.map((route) => (
                   <option key={route} value={route}>
-                    {routeTitle(route)}
+                    {routeName(route, "codex")}
                   </option>
                 ))}
                 {claude.codexRoute !== undefined && !claude.codexRoutes.includes(claude.codexRoute) && (
                   <option value={claude.codexRoute} disabled>
-                    {routeTitle(claude.codexRoute)}
+                    {routeName(claude.codexRoute, "codex")}
                   </option>
                 )}
               </select>
@@ -271,6 +274,7 @@ export function AccountsOverview() {
               <strong>{account.title}</strong>
               <div className="account-details">
                 {account.plan && <small className="subtle">{account.plan}</small>}
+                <small className="subtle">{creditsLabel(account.credits)}</small>
                 <UsageDetailsContent rows={account.rows} notice={account.notice} loading={false} />
               </div>
             </div>

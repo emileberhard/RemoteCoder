@@ -157,23 +157,26 @@ export function ChatSettings() {
           </small>
         )}
       </section>
-      {(["codex", "claude"] as const).map((provider) => {
+      {(["codex", "claude", "antigravity"] as const).map((provider) => {
         const choices = models.filter((choice) => choice.provider === provider);
         if (!choices.length) return null;
         const supported = reasoningLevels.filter((level) =>
           choices.some((choice) => choice.efforts.includes(level)),
         );
-        const visibleLevels = workspace.visibleReasoningLevels(provider);
+        const visibleLevels =
+          provider === "antigravity" ? undefined : workspace.visibleReasoningLevels(provider);
         return (
           <section className="settings-section" key={provider}>
             <div className="account-heading">
-              <h3>{provider === "claude" ? "Claude Code" : "Codex"}</h3>
+              <h3>
+                {provider === "claude" ? "Claude Code" : provider === "antigravity" ? "Gemini" : "Codex"}
+              </h3>
               <small className="subtle">
                 {choices.filter((choice) => choice.visible).length} of {choices.length}
               </small>
             </div>
             <CatalogSource />
-            {(provider === "codex"
+            {(provider !== "claude"
               ? [
                   { title: "Shown in Pickers", entries: choices.filter((choice) => !choice.hiddenUpstream) },
                   { title: "Hidden by the Host", entries: choices.filter((choice) => choice.hiddenUpstream) },
@@ -213,7 +216,7 @@ export function ChatSettings() {
                   </div>
                 ),
             )}
-            {supported.length > 0 && (
+            {supported.length > 0 && provider !== "antigravity" && visibleLevels && (
               <>
                 <h4>Reasoning Levels</h4>
                 <div className="model-toggles">

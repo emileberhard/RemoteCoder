@@ -34,7 +34,7 @@ final class RouterAccountDirectory {
     var copilot: CopilotRouterAccount? { state.copilot }
     var effectiveAccount: ClaudeRouterAccount? {
         switch state.choice {
-        case .route(let route)? where route != .anthropic: nil
+        case .route(let route)? where route != "anthropic": nil
         default: accounts.first { $0.id == (state.preference ?? state.automatic) }
         }
     }
@@ -82,15 +82,16 @@ final class RouterAccountDirectory {
             for await (host, readID, options) in group {
                 guard !Task.isCancelled else { return }
                 guard providerReadIDs[host] == readID, let options else { continue }
-                if conversationProviders[host] != options { conversationProviders[host] = options }
+                let snapshot = options.preservingRouterChoices(from: conversationProviders[host])
+                if conversationProviders[host] != snapshot { conversationProviders[host] = snapshot }
             }
         }
     }
 
-    func setConversationProvider(_ route: RouterRoute?, for address: ConversationAddress) async throws {
+    func setConversationProvider(_ route: String?, for address: ConversationAddress, gateway: GatewayClient) async throws {
         guard let client = clients[address.hostID],
               let current = conversationProviders[address.hostID],
-              route.map(current.options(for: address.threadID).contains) ?? true else {
+              route.map({ id in current.options(for: address.threadID).contains { $0.id == id } }) ?? true else {
             throw AccountServiceError.rejected("This provider is unavailable for the conversation.")
         }
         guard providerWrites.insert(address.hostID).inserted else {
@@ -98,10 +99,46 @@ final class RouterAccountDirectory {
         }
         providerReadIDs.removeValue(forKey: address.hostID)
         defer { providerWrites.remove(address.hostID) }
-        let confirmed = try await client.setConversationProvider(route, threadID: address.threadID)
-        guard clients[address.hostID] === client else { throw CancellationError() }
-        conversationProviders[address.hostID] = confirmed
-        guard confirmed.routes[address.threadID] == route else { throw AccountServiceError.invalidResponse }
+        let change = ConversationSettingsUpdate.RouteChange(route)
+        if let response = try await gateway.updateConversationRouteIfSupported(threadID: address.threadID, route: change) {
+            guard clients[address.hostID] === client else { throw CancellationError() }
+            guard response.route == change else { throw AccountServiceError.invalidResponse }
+            conversationProviders[address.hostID]?.recordRoute(route, for: address.threadID)
+        } else {
+            guard clients[address.hostID] === client else { throw CancellationError() }
+            let confirmed = try await client.setConversationProvider(route, threadID: address.threadID)
+            guard clients[address.hostID] === client else { throw CancellationError() }
+            conversationProviders[address.hostID] = confirmed
+            guard confirmed.selection(for: address.threadID) == change else { throw AccountServiceError.invalidResponse }
+        }
+    }
+
+    func setMonthlyBudget(_ limit: Double, route: String, hostID: UUID) async throws {
+        guard limit.isFinite, limit > 0, let client = clients[hostID],
+              conversationProviders[hostID]?.editableBudgets.contains(where: { $0.id == route }) == true else {
+            throw AccountServiceError.rejected("This budget is unavailable.")
+        }
+        try await client.setMonthlyBudget(limit, route: route)
+        guard clients[hostID] === client else { throw CancellationError() }
+        await refreshConversationProviders()
+        guard clients[hostID] === client else { throw CancellationError() }
+        guard conversationProviders[hostID]?.editableBudgets.first(where: { $0.id == route })?.budget?.limitUsd == limit else {
+            throw AccountServiceError.rejected("Saved the limit, but couldn't refresh the budget.")
+        }
+    }
+
+    func routeName(_ route: String, provider: AgentProvider, hostID: UUID? = nil) -> String {
+        (hostID ?? respondingHostID).flatMap {
+            conversationProviders[$0]?.options(for: provider).first { $0.id == route }?.name
+        } ?? route
+    }
+
+    private func unavailableMessage(for selection: RouterSelection, hostID: UUID? = nil) -> String {
+        switch selection {
+        case .claude(.route(let route)): "\(routeName(route, provider: .claude, hostID: hostID)) unavailable."
+        case .codex(let route): "\(routeName(route, provider: .codex, hostID: hostID)) unavailable."
+        case .claude: "Claude account unavailable."
+        }
     }
 
     func requestRead() {
@@ -183,7 +220,7 @@ final class RouterAccountDirectory {
     func select(_ selection: RouterSelection) async {
         guard !isSelecting else { error = "An account selection is already in progress."; return }
         guard state.offers(selection) else {
-            error = selection.unavailableMessage
+            error = unavailableMessage(for: selection)
             return
         }
         guard !hosts.isEmpty else { error = "No gateway is available for account selection."; return }
@@ -213,7 +250,7 @@ final class RouterAccountDirectory {
                 }
                 guard !Task.isCancelled, revision == fence else { return }
                 guard available.offers(selection) else {
-                    failures.insert("\(host.displayName): \(selection.unavailableMessage)")
+                    failures.insert("\(host.displayName): \(unavailableMessage(for: selection, hostID: host.id))")
                     continue
                 }
                 do { try state.accept(available) }
@@ -341,15 +378,6 @@ final class RouterAccountDirectory {
 
     private func client(for host: GatewayHostConfiguration) -> AccountAPIClient {
         AccountAPIClient(host: host) { [routes] in routes(host) }
-    }
-}
-
-private extension RouterSelection {
-    var unavailableMessage: String {
-        switch self {
-        case .claude(.route(let route)), .codex(let route): "\(route.title) unavailable."
-        case .claude: "Claude account unavailable."
-        }
     }
 }
 

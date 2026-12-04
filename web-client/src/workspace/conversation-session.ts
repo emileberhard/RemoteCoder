@@ -35,10 +35,17 @@ export type Row = {
   delivery?: "sending" | "admitted" | "uncertain" | "failed";
   error?: string;
 };
+type InferenceRoute = Readonly<{ id: string; name: string }>;
+function inferenceRoute(value: unknown): InferenceRoute | undefined {
+  if (value == null) return undefined;
+  const route = object(value);
+  return { id: identifier(route.id), name: string(route.name) };
+}
 export type TurnStatus = Readonly<{
-  status: "completed" | "failed" | "interrupted";
+  status: "completed" | "failed" | "interrupted" | "inProgress";
   error?: string;
   observedLive: boolean;
+  inferenceRoute?: InferenceRoute;
 }>;
 const turnStatusLimit = 512;
 const turnMetadataPages = 20;
@@ -770,7 +777,7 @@ export class ConversationSession {
     if (cursor && older === cursor) throw new Error("Turn history cursor did not advance");
     const turns = array(response.data, 100).flatMap((value) => {
       const turn = object(value);
-      const status = terminalTurn(turn);
+      const status = readTurnStatus(turn);
       return status ? [[identifier(turn.id), status] as const] : [];
     });
     return { turns, older };
@@ -798,12 +805,16 @@ export class ConversationSession {
     if (!updates.length) return;
     const turns = new Map(this.state.turns);
     for (const [turnId, update] of updates) {
-      const observedLive = update.observedLive === true || turns.get(turnId)?.observedLive === true;
+      const previous = turns.get(turnId);
+      if (update.status === "inProgress" && previous?.observedLive) continue;
+      const observedLive = update.observedLive === true || previous?.observedLive === true;
+      const route = update.inferenceRoute ?? previous?.inferenceRoute;
       turns.delete(turnId);
       turns.set(turnId, {
         status: update.status,
         ...(update.error === undefined ? {} : { error: update.error }),
         observedLive,
+        ...(route && { inferenceRoute: route }),
       });
     }
     for (const turnId of turns.keys()) {
@@ -1038,12 +1049,16 @@ export class ConversationSession {
       this.publish(true);
     } else if (notification.method === "turn/started") {
       this.hosts.beginActivityRead(host);
-      conversation.activeTurnId = identifier(object(params.turn).id);
+      const turn = object(params.turn);
+      conversation.activeTurnId = identifier(turn.id);
+      const route = inferenceRoute(turn.rcInferenceRoute);
       if (conversation.turns.get(conversation.activeTurnId)?.status === "interrupted") {
         const turns = new Map(conversation.turns);
         turns.delete(conversation.activeTurnId);
         conversation.turns = turns;
       }
+      if (route)
+        this.mergeTurns([[conversation.activeTurnId, { status: "inProgress", inferenceRoute: route }]]);
       this.publish();
     } else if (notification.method === "turn/completed") {
       this.hosts.beginActivityRead(host);
@@ -1056,7 +1071,7 @@ export class ConversationSession {
           conversation.header = { ...conversation.header, lastTurnCompletedAt: turn.completedAt };
       }
       this.finishSteers(identifier(turn.id));
-      const status = terminalTurn(turn);
+      const status = readTurnStatus(turn);
       if (status) this.mergeTurns([[identifier(turn.id), { ...status, observedLive: true }]]);
       conversation.requests = [];
       void this.refreshQueue();
@@ -1097,9 +1112,11 @@ export class ConversationSession {
   }
 }
 
-function terminalTurn(turn: Record<string, unknown>): Omit<TurnStatus, "observedLive"> | undefined {
+function readTurnStatus(turn: Record<string, unknown>): Omit<TurnStatus, "observedLive"> | undefined {
   const status = turn.status;
+  const route = inferenceRoute(turn.rcInferenceRoute);
+  if (status === "inProgress" && route) return { status, inferenceRoute: route };
   if (status !== "completed" && status !== "failed" && status !== "interrupted") return undefined;
   const error = turn.error == null ? undefined : optionalString(object(turn.error).message);
-  return error ? { status, error } : { status };
+  return { status, ...(error ? { error } : {}), ...(route && { inferenceRoute: route }) };
 }

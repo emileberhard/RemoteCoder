@@ -2050,7 +2050,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         ownedTasks.start(.codexModelCacheLoad) { [weak self] in
             await codexModels.restoreCachedCatalog()
             guard !Task.isCancelled, let self, !self.isRetired else { return }
-            for screen in self.screens { screen.applyModelCatalog(for: .codex, visibilityBefore: self.codexModelVisibility) }
+            self.applyRefreshedModelCatalog()
         }
     }
 
@@ -2062,7 +2062,15 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
             guard !Task.isCancelled else { return }
             await codexModels.refresh()
             guard !Task.isCancelled, let self, self.acceptsWork else { return }
-            for screen in self.screens { screen.applyModelCatalog(for: .codex, visibilityBefore: self.codexModelVisibility) }
+            self.applyRefreshedModelCatalog()
+        }
+    }
+
+    private func applyRefreshedModelCatalog() {
+        for screen in screens {
+            let model = screen.selectedModel
+            let provider = model?.modelProvider == nil ? model?.provider ?? .codex : .codex
+            screen.applyModelCatalog(for: provider, visibilityBefore: modelPickerPreferences.modelVisibility(for: provider))
         }
     }
 

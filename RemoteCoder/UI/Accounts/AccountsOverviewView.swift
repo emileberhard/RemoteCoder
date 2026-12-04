@@ -34,14 +34,14 @@ struct AccountsOverviewView: View {
                                                 onDetails: { detailClaudeAccountID = account.id })
                     }
                     ForEach(router.state.claudeRoutes, id: \.self) { route in
-                        if route == .copilot, let copilot = router.copilot {
+                        if route == "copilot", let copilot = router.copilot {
                             CopilotAccountSummaryRow(directory: router, account: copilot)
                         } else {
                             Button {
                                 HapticService.shared.play(.selection)
                                 Task { await router.select(.claude(.route(route))) }
                             } label: {
-                                Label(route.title, systemImage: router.state.choice == .route(route) ? "checkmark.circle.fill" : "circle")
+                                Label(router.routeName(route, provider: .claude), systemImage: router.state.choice == .route(route) ? "checkmark.circle.fill" : "circle")
                             }
                             .disabled(!router.canSelect)
                         }
@@ -81,10 +81,11 @@ struct AccountsOverviewView: View {
                 }
             }
             if !gemini.isEmpty {
-                Section(AgentProvider.antigravity.displayName) {
+                Section("Gemini") {
                     ForEach(gemini) { GeminiAccountRow(row: $0, status: workspace.model(for: $0.hostID)?.antigravityStatus) }
                 }
             }
+            RouteBudgetsSection(workspace: workspace)
             OrphanedAccountResetsView(redemptions: workspace.accountDirectory.resetRedemptions,
                 accountIDs: Set(workspace.accountDirectory.groups.map(\.id)),
                 onRetry: { id in Task { await workspace.accountDirectory.retryReset(groupID: id) } })
@@ -142,11 +143,13 @@ struct AccountsOverviewView: View {
     private func refresh() async {
         let directory = workspace.accountDirectory
         async let accounts: Void = directory.refresh(interactive: true)
+        async let routeOptions: Void = router.refreshConversationProviders()
         geminiRead += 1
         let read = geminiRead
         let rows = await GeminiHostStatus.read(workspace.models, known: Set(gemini.map(\.hostID)))
         if read == geminiRead { gemini = rows }
         await accounts
+        await routeOptions
     }
 }
 

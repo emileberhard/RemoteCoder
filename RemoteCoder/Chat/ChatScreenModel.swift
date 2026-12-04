@@ -701,7 +701,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     private var isSendBlocked: Bool {
         !areConversationSettingsReady || currentConversationDispatchBlock != nil
-            || hasUnfinishedFileUploads || selectedModel == nil
+            || hasUnfinishedFileUploads || selectedModel == nil || missingClaudeGeminiReason != nil
     }
 
     var canSendDictation: Bool {
@@ -1938,6 +1938,13 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         activeSessionID.map(AgentProvider.provider(forThreadID:)) ?? selectedModel?.provider ?? .codex
     }
 
+    var missingClaudeGeminiReason: String? {
+        guard activeSessionID != nil, selectedModel?.isMissingClaudeGemini == true else { return nil }
+        return target.dispatchModelCatalog == nil
+            ? "Load this host’s models before sending."
+            : "This host no longer offers this Gemini model in Claude Code."
+    }
+
     var newChatModelUnavailableReason: String? {
         guard activeSessionID == nil, selectedModel == nil else { return nil }
         if case .unavailable(let modelID, let lookup) = newChatModelSource {
@@ -2363,6 +2370,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     func beginVoicePreparation() throws -> RealtimeVoicePreparation.Target {
         guard areConversationSettingsReady else { throw RealtimeVoiceConversationContextError.settingsNotLoaded }
+        if let reason = missingClaudeGeminiReason {
+            throw RealtimeVoiceConversationContextError.settingsRejected(reason)
+        }
         refreshReasoningVisibility()
         let resumableThreadID = activeSessionID
         if resumableThreadID == nil && !messages.isEmpty { startNewConversation() }

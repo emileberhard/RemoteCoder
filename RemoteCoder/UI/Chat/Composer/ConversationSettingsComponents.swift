@@ -63,8 +63,15 @@ struct ConversationModelMenu: View {
     var body: some View {
         AppMenu {
             Picker("Model", selection: $selection.nativeSelectionFeedback()) {
-                ForEach(models) { option in
-                    ModelPickerRow(option: option).tag(option)
+                ForEach(AgentProvider.allCases, id: \.self) { provider in
+                    let options = models.filter { $0.provider == provider }
+                    if !options.isEmpty {
+                        Section(provider.settingsTitle) {
+                            ForEach(options) { option in
+                                ModelPickerRow(option: option).tag(option)
+                            }
+                        }
+                    }
                 }
             }
             .pickerStyle(.inline)
@@ -113,8 +120,15 @@ struct UnresolvedModelControls: View {
             if !models.isEmpty {
                 AppMenu {
                     Picker("Model", selection: $selection.nativeSelectionFeedback()) {
-                        ForEach(models) { option in
-                            ModelPickerRow(option: option).tag(Optional(option))
+                        ForEach(AgentProvider.allCases, id: \.self) { provider in
+                            let options = models.filter { $0.provider == provider }
+                            if !options.isEmpty {
+                                Section(provider.settingsTitle) {
+                                    ForEach(options) { option in
+                                        ModelPickerRow(option: option).tag(Optional(option))
+                                    }
+                                }
+                            }
                         }
                     }
                     .pickerStyle(.inline)

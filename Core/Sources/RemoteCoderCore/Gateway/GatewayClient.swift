@@ -153,6 +153,10 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         guard case .daemonReady(let ready) = connectionReady?.server else { return nil }
         return ready
     }
+    var supportsConversationRoutes: Bool { daemonReady?.conversationRoutes == true }
+
+    static let providerOptIn = "antigravity, antigravity-routes"
+
     var servesAntigravity: Bool { daemonReady?.antigravity ?? false }
     private var connectionInFlight: Task<Void, Error>?
     private var reconnect = GatewayReconnectPolicy()
@@ -466,7 +470,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         let timeout = await routes?.timeout(for: route) ?? 10
         request.timeoutInterval = timeout
         request.setValue("Bearer \(config.authToken)", forHTTPHeaderField: "Authorization")
-        request.setValue(AgentProvider.antigravity.rawValue, forHTTPHeaderField: "X-RemoteCoder-Agent-Providers")
+        request.setValue(Self.providerOptIn, forHTTPHeaderField: "X-RemoteCoder-Agent-Providers")
         let task: URLSessionWebSocketTask
         if route == .configured {
             task = session.webSocketTask(with: request)

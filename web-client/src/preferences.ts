@@ -13,6 +13,7 @@ export type ReasoningSelection = "automatic" | `effort-${Effort}` | Effort;
 export type PreferenceValues = {
   "codex.modelVisibility": string;
   "claude.modelVisibility": string;
+  "antigravity.modelVisibility": string;
   "reasoning.visibleLevels.codex": string;
   "reasoning.visibleLevels.claude": string;
   "codex.newChatModel": string;
@@ -33,6 +34,7 @@ export type PreferenceDocument = { entries: Partial<Record<PreferenceKey, Prefer
 const kinds: Record<PreferenceKey, "string" | "speed" | "names"> = {
   "codex.modelVisibility": "string",
   "claude.modelVisibility": "string",
+  "antigravity.modelVisibility": "string",
   "reasoning.visibleLevels.codex": "string",
   "reasoning.visibleLevels.claude": "string",
   "codex.newChatModel": "string",
@@ -205,11 +207,9 @@ export class SyncedPreferences {
     return this.get("appearance.selectedThemeID") ?? "caribbeanSunset";
   }
   modelVisible(provider: Provider, id: string, defaultVisibility: boolean) {
-    if (provider === "antigravity") return true;
     return visibility(this.get(`${provider}.modelVisibility`) ?? "").get(id) ?? defaultVisibility;
   }
   setModelVisible(provider: Provider, id: string, visible: boolean, defaultVisibility: boolean) {
-    if (provider === "antigravity") throw new Error("Gemini models are always shown");
     const merged = this.mergeStorage();
     const key = `${provider}.modelVisibility` as const;
     const overrides = visibility(this.get(key) ?? "");
