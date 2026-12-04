@@ -816,6 +816,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_codex_turn_delivered_to_two_clients_leaves_one_turn_record() {
+        let dir = temp_dir("codex-turn-record");
+        let turn_dir = dir.join("turns");
+        let journal = Journal::open_gateway(dir.join("journal"), turn_dir.clone(), 30);
+        let frames = [
+            r#"{"method":"turn/started","params":{"threadId":"codex-thread","turn":{"id":"turn-1","status":"inProgress"}}}"#,
+            r#"{"method":"item/completed","params":{"threadId":"codex-thread","turnId":"turn-1","item":{"id":"item-1","type":"commandExecution","command":"ls"}}}"#,
+            r#"{"method":"turn/completed","params":{"threadId":"codex-thread","turn":{"id":"turn-1","status":"completed"}}}"#,
+        ];
+        for frame in frames {
+            for client_id in [4, 9] {
+                journal.notify_client(Source::Codex, client_id, &Arc::from(frame));
+            }
+        }
+        journal.notify_client(
+            Source::Claude,
+            4,
+            &Arc::from(
+                r#"{"method":"turn/completed","params":{"threadId":"claude_resent","turn":{"id":"turn-2","status":"completed"}}}"#,
+            ),
+        );
+
+        journal.drain(Duration::from_secs(5)).await;
+
+        let records: Vec<Value> = std::fs::read_dir(&turn_dir)
+            .expect("turn directory")
+            .flat_map(|entry| {
+                let content = std::fs::read_to_string(entry.expect("entry").path()).expect("file");
+                content
+                    .lines()
+                    .map(|line| serde_json::from_str(line).expect("record"))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0]["provider"], "codex");
+        assert_eq!(records[0]["threadId"], "codex-thread");
+        assert_eq!(records[0]["toolCalls"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn drain_writes_the_queued_records_before_it_returns() {
         let dir = temp_dir("drain");
         let journal = Journal::open_in(dir.clone(), 30);

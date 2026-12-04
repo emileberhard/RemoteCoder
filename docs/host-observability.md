@@ -434,6 +434,9 @@ compactions come from the native checkpoint count. The record carries the
 Gemini activity limit and hidden step count when known. A value the stream
 cannot establish is absent, including pre-checkpoint Gemini compaction counts.
 If the writer loses stream coverage, whole-turn counts and extrema stay unknown.
+Codex notifications reach the journal once per attached client or job connection,
+so the writer counts each turn and item once, and a Codex turn nothing is attached
+to leaves no record.
 
 ```sh
 just gateway-turns --since 7d --provider antigravity --json

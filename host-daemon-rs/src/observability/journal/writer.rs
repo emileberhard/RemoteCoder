@@ -10,7 +10,7 @@ use super::payload::{
 use super::turn_log::TurnLog;
 use super::turn_record::TurnRecords;
 use super::{
-    Admitted, JOURNAL_CAP_BYTES, MAX_PENDING_REQUESTS, MAX_REVIEW_RECORD_BYTES, Record,
+    Admitted, JOURNAL_CAP_BYTES, MAX_PENDING_REQUESTS, MAX_REVIEW_RECORD_BYTES, Record, Source,
     WRITE_BATCH_RECORDS, civil_day, enforce_journal_cap, journal_file_name, sweep_retention,
     with_event,
 };
@@ -272,7 +272,7 @@ impl Writer {
                 payload,
             } => {
                 let mut parsed = parse(&payload);
-                if client_id.is_none()
+                if (client_id.is_none() || source == Source::Codex)
                     && let Some(record) = self
                         .turn_records
                         .as_mut()
