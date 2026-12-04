@@ -11,6 +11,11 @@ struct AccountsOverviewView: View {
     @State private var geminiRead = 0
     private var names: AccountNameStore { workspace.accountDirectory.names }
     private var router: RouterAccountDirectory { workspace.accountDirectory.router }
+    private var geminiDefault: (host: UUID, choices: ConversationProviderChoices)? {
+        guard let host = workspace.selectedHostID, let choices = router.conversationProviders[host],
+              choices.geminiRoute != nil else { return nil }
+        return (host, choices)
+    }
 
     private struct Rename: Identifiable {
         let provider: AgentProvider
@@ -80,9 +85,16 @@ struct AccountsOverviewView: View {
                     }
                 }
             }
-            if !gemini.isEmpty {
+            if !gemini.isEmpty || geminiDefault != nil {
                 Section("Gemini") {
-                    ForEach(gemini) { GeminiAccountRow(row: $0, status: workspace.model(for: $0.hostID)?.antigravityStatus) }
+                    if let geminiDefault {
+                        GeminiRouteChooser(directory: router, hostID: geminiDefault.host, choices: geminiDefault.choices,
+                                           account: gemini.first { $0.hostID == geminiDefault.host },
+                                           status: workspace.model(for: geminiDefault.host)?.antigravityStatus)
+                    }
+                    ForEach(gemini.filter { $0.hostID != geminiDefault?.host }) {
+                        GeminiAccountRow(row: $0, status: workspace.model(for: $0.hostID)?.antigravityStatus)
+                    }
                 }
             }
             RouteBudgetsSection(workspace: workspace)

@@ -26,6 +26,12 @@ actor AccountAPIClient {
         return try await claudeRequest(path: "codex/route", method: "PUT", body: JSONEncoder().encode(Input(route: route)))
     }
 
+    func setGeminiRoute(_ route: String) async throws {
+        let body = try JSONEncoder().encode(["route": route])
+        let (data, status) = try await requestData(path: "antigravity/route", method: "PUT", body: body, query: [])
+        guard (200..<300).contains(status) else { throw rejection(status: status, data: data) }
+    }
+
     func conversationProviders() async throws -> ConversationProviderChoices {
         try await request(path: "conversation/provider", method: "GET",
             acceptPartial: { $0.options(for: .antigravity).contains { $0.id == "subscription" } })
@@ -101,7 +107,7 @@ actor AccountAPIClient {
         if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else { throw AccountServiceError.invalidResponse }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
-                                 timeoutInterval: path.hasPrefix("claude/") || path == "codex/route" || path == "conversation/provider" ? 15 : 100)
+                                 timeoutInterval: path.hasPrefix("claude/") || path.hasSuffix("/route") || path == "conversation/provider" ? 15 : 100)
         request.httpShouldHandleCookies = false
         request.httpMethod = method
         request.httpBody = body

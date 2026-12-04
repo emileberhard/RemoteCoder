@@ -25,11 +25,13 @@ struct ConversationProviderChoices: Decodable, Equatable, Sendable {
     private var routes: [String: String?]
     private var options: [AgentProvider: [RouteOption]]
     private var routesAreComplete: Bool
+    private(set) var geminiRoute: String?
     let error: String?
 
     private enum CodingKeys: String, CodingKey {
         case routes, error
         case routeOptions = "route_options"
+        case geminiRoute = "gemini_route"
     }
 
     private struct Failure: Decodable {
@@ -46,6 +48,7 @@ struct ConversationProviderChoices: Decodable, Equatable, Sendable {
         }
         routes = try values.decode([String: String?].self, forKey: .routes)
         routesAreComplete = error == nil
+        geminiRoute = try values.decodeIfPresent(String.self, forKey: .geminiRoute)
         let wireOptions = try values.decode([String: [RouteOption]].self, forKey: .routeOptions)
         options = [
             .claude: wireOptions["claude"] ?? [],
@@ -93,4 +96,6 @@ struct ConversationProviderChoices: Decodable, Equatable, Sendable {
     }
 
     mutating func recordRoute(_ route: String?, for threadID: String) { routes[threadID] = .some(route) }
+
+    mutating func recordGeminiRoute(_ route: String) { geminiRoute = route }
 }

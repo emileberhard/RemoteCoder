@@ -5,7 +5,7 @@ import Testing
 struct ConversationProviderChoicesTests {
     @Test func readsNamedOptionsBudgetsAndSubscriptionUsage() throws {
         let wire = #"""
-        {"routes":{"antigravity_default":null,"antigravity_pinned":"future-route"},
+        {"routes":{"antigravity_default":null,"antigravity_pinned":"future-route"},"gemini_route":"subscription",
          "claude":["legacy-fetch"],"codex":["copilot"],
          "route_options":{
            "claude":[],
@@ -23,6 +23,7 @@ struct ConversationProviderChoicesTests {
         #expect(choices.options(for: .codex).map(\.name) == ["Stretch Copilot"])
         let gemini = choices.options(for: .antigravity)
         #expect(gemini.map(\.name) == ["Google AI Pro", "Future inference"])
+        #expect(choices.geminiRoute == "subscription")
         #expect(gemini.first?.quota?.first?.remainingPercent == 55)
         #expect(choices.editableBudgets.map(\.id) == ["future-route"])
         #expect(choices.editableBudgets.first?.budget?.limitUsd == 50)

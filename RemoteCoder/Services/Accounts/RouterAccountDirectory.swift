@@ -113,6 +113,21 @@ final class RouterAccountDirectory {
         }
     }
 
+    func setGeminiRoute(_ route: String, hostID: UUID) async throws {
+        guard let client = clients[hostID],
+              conversationProviders[hostID]?.options(for: .antigravity).contains(where: { $0.id == route }) == true else {
+            throw AccountServiceError.rejected("This provider is unavailable on this gateway.")
+        }
+        guard providerWrites.insert(hostID).inserted else {
+            throw AccountServiceError.rejected("A provider selection is already in progress on this gateway.")
+        }
+        providerReadIDs.removeValue(forKey: hostID)
+        defer { providerWrites.remove(hostID) }
+        try await client.setGeminiRoute(route)
+        guard clients[hostID] === client else { throw CancellationError() }
+        conversationProviders[hostID]?.recordGeminiRoute(route)
+    }
+
     func setMonthlyBudget(_ limit: Double, route: String, hostID: UUID) async throws {
         guard limit.isFinite, limit > 0, let client = clients[hostID],
               conversationProviders[hostID]?.editableBudgets.contains(where: { $0.id == route }) == true else {

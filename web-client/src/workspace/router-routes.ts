@@ -51,6 +51,7 @@ export type ConversationProviderChoices = Readonly<{
   claude: readonly RouteOption[];
   codex: readonly RouteOption[];
   antigravity: readonly RouteOption[];
+  geminiRoute?: string;
   error?: string;
 }>;
 export type ConversationRouteChange = Readonly<{ threadId: string; route?: string | null }>;
@@ -195,6 +196,7 @@ export function conversationProviderChoices(value: unknown): ConversationProvide
     claude: routeOptions(dynamic.claude),
     codex: routeOptions(dynamic.codex),
     antigravity: routeOptions(dynamic.gemini),
+    ...(choices.gemini_route == null ? {} : { geminiRoute: identifier(choices.gemini_route) }),
     error,
   };
 }

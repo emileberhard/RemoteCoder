@@ -24,8 +24,7 @@ struct ConversationProviderPicker: View {
                 if let snapshot = directory.conversationProviders[address.hostID] {
                     let selected = snapshot.selection(for: address.threadID)
                     let isGemini = AgentProvider.provider(forThreadID: address.threadID) == .antigravity
-                    choice(isGemini ? "Auto" : "Use Default",
-                           route: nil, selected: selected)
+                    choice("Use Default", route: nil, selected: selected)
                     ForEach(snapshot.options(for: address.threadID)) { route in
                         choice(route.name, route: route.id, selected: selected, details: route.details(showsGeminiUsage: isGemini && route.id == "subscription"))
                     }

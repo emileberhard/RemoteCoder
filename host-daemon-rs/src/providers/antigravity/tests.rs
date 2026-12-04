@@ -388,6 +388,48 @@ async fn wait_for_delta(harness: &mut Harness, turn_id: &str) {
 }
 
 #[tokio::test]
+async fn a_requested_auto_route_launches_native_while_quota_remains() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    harness
+        .provider
+        .set_route(&thread, Some(super::routes::AUTO.into()))
+        .await
+        .unwrap();
+    harness.turn(&thread, "hello").await;
+    let events = harness.until_completed().await;
+    let terminal = &events.last().unwrap()["params"]["turn"];
+    assert_eq!(terminal["status"], "completed");
+    assert_eq!(terminal["rcInferenceRoute"]["id"], "subscription");
+}
+
+#[tokio::test]
+async fn the_host_default_route_persists_and_offers_automatic_first() {
+    let harness = Harness::start("normal").await;
+    let mut choices = json!({"routes": {}});
+    harness.provider.add_thread_routes(&mut choices);
+    assert_eq!(choices["gemini_route"], "auto");
+    assert_eq!(
+        choices["route_options"]["gemini"][0],
+        json!({"id": "auto", "name": "Automatic"})
+    );
+    assert_eq!(choices["route_options"]["gemini"][1]["id"], "subscription");
+    harness
+        .provider
+        .set_default_route("subscription".into())
+        .await
+        .unwrap();
+    let error = harness
+        .provider
+        .set_default_route("vertex".into())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, RpcCode::Unavailable);
+    let store = super::store::Store::open(harness.root.join("threads"), 0).unwrap();
+    assert_eq!(store.default_route(), "subscription");
+}
+
+#[tokio::test]
 async fn a_steer_records_one_user_item_inside_the_exact_turn() {
     let mut harness = Harness::start("normal").await;
     let thread = harness.thread().await;

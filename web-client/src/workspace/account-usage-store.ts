@@ -873,6 +873,27 @@ export class AccountUsageStore {
       this.providerWrites.delete(host);
     }
   }
+  async setGeminiRoute(hostId: string, route: string): Promise<void> {
+    const host = [...this.hosts.keys()].find((host) => host.host.id === hostId);
+    const current = host && this.providers.get(host);
+    if (!host || !current?.antigravity.some((option) => option.id === route))
+      throw new Error("This provider is unavailable on this gateway.");
+    if (this.providerWrites.has(host))
+      throw new Error("A provider selection is already in progress on this gateway.");
+    this.providerWrites.add(host);
+    this.providerReads.delete(host);
+    try {
+      await this.http(host, "antigravity/route", undefined, {
+        method: "PUT",
+        body: JSON.stringify({ route }),
+      });
+      if (!this.present(host)) return;
+      this.providers.set(host, { ...current, geminiRoute: route });
+      this.publish();
+    } finally {
+      this.providerWrites.delete(host);
+    }
+  }
   async setMonthlyBudget(hostId: string, route: string, limit: number) {
     const host = [...this.hosts.keys()].find((host) => host.host.id === hostId);
     if (

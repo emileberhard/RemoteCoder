@@ -1,6 +1,5 @@
 import { Check } from "lucide-react";
 import { useState } from "react";
-import { providerForThread } from "../../protocol/agent-provider";
 import type { Address } from "../../protocol/boundary";
 import { failure } from "../../workspace/load-state";
 import {
@@ -31,7 +30,6 @@ export function ConversationProviderDialog({ address, close }: { address: Addres
       setSaving(false);
     }
   };
-  const isGemini = providerForThread(address.threadId) === "antigravity";
   const options = choices ? conversationRouteOptions(choices, address.threadId) : [];
   const option = (title: string, route: string | null, metadata?: RouteOption) => (
     <button
@@ -63,7 +61,7 @@ export function ConversationProviderDialog({ address, close }: { address: Addres
       <div className="provider-choices">
         {choices ? (
           <>
-            {option(isGemini ? "Auto" : "Use Default", null)}
+            {option("Use Default", null)}
             {options.map((route) => option(route.name, route.id, route))}
             {selected && !options.some((route) => route.id === selected) && (
               <p className="subtle">{selected} (unavailable)</p>

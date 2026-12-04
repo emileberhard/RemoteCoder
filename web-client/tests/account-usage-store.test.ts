@@ -711,6 +711,51 @@ test("a conversation's inference provider is confirmed by the gateway's readback
   services.dispose();
 });
 
+test("the host's default Gemini route reads from the route document and writes through its proxy", async () => {
+  const services = hosts();
+  let saved = "auto";
+  const writes: unknown[] = [];
+  const store = new AccountUsageStore(
+    () => services.snapshot,
+    () => {},
+    async (path, init) => {
+      if (path.endsWith("/antigravity/route") && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body));
+        writes.push(body);
+        saved = body.route;
+        return { route: saved };
+      }
+      if (!path.endsWith("/conversation/provider") || init?.method === "PUT")
+        throw new Error("Unexpected route request");
+      return {
+        routes: {},
+        gemini_route: saved,
+        route_options: {
+          gemini: [
+            { id: "auto", name: "Automatic" },
+            { id: "subscription", name: "Google AI Pro" },
+          ],
+        },
+      };
+    },
+  );
+  await store.refreshConversationProviders();
+  const [mini] = services.snapshot;
+  if (!mini) throw new Error("Missing host");
+  expect(store.conversationProviders(mini)?.geminiRoute).toBe("auto");
+  expect(store.conversationProviders(mini)?.antigravity.map((option) => option.id)).toEqual([
+    "auto",
+    "subscription",
+  ]);
+  await store.setGeminiRoute("mini", "subscription");
+  expect(writes).toEqual([{ route: "subscription" }]);
+  expect(store.conversationProviders(mini)?.geminiRoute).toBe("subscription");
+  await expect(store.setGeminiRoute("mini", "vertex")).rejects.toThrow("unavailable");
+  expect(writes).toHaveLength(1);
+  store.dispose();
+  services.dispose();
+});
+
 test("dynamic Gemini routes use the advertised RPC and editable budgets use their proxy", async () => {
   const gateway = new Harness(() => {});
   gateway.handler = (method, params) => {

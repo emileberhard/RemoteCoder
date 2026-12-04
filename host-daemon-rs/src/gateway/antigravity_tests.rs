@@ -341,11 +341,12 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
     .unwrap();
     let mut options = json!({"routes": {}, "route_options": {"gemini": [{"id":"vertex","name":"Fixture Vertex","budget":{"limit_usd":150,"used_usd":null,"resets_at":"2099-12-01T00:00:00Z","editable":true}}]}});
     provider.add_thread_routes(&mut options);
-    let subscription = &options["route_options"]["gemini"][0];
+    assert_eq!(options["route_options"]["gemini"][0]["id"], "auto");
+    let subscription = &options["route_options"]["gemini"][1];
     assert_eq!(subscription["id"], "subscription");
     assert!(subscription["quota"].is_array());
     assert!(subscription.get("credits").is_none());
-    assert!(options["route_options"]["gemini"][1]["budget"]["used_usd"].is_null());
+    assert!(options["route_options"]["gemini"][2]["budget"]["used_usd"].is_null());
     let rows = gateway.antigravity_model_rows(&client).await;
     assert!(
         rows.iter()
@@ -515,6 +516,30 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
     );
     assert_eq!(completed["params"]["turn"]["status"], "completed");
     assert_eq!(calls.lock().unwrap().len(), 1);
+
+    provider.set_default_route("vertex".into()).await.unwrap();
+    let mut choices = json!({"routes": {}});
+    provider.add_thread_routes(&mut choices);
+    assert_eq!(choices["gemini_route"], "vertex");
+    gateway
+        .handle_antigravity_rpc(
+            &client,
+            AntigravityMethod::TurnStart,
+            &object(json!({"threadId": thread, "input": [{"type":"text","text":"default"}]})),
+        )
+        .await
+        .unwrap();
+    let defaulted = next(&mut new_rx, |frame| {
+        frame["method"] == "turn/completed"
+            && frame["params"]["turn"]["id"] != turn["id"]
+            && frame["params"]["turn"]["id"] != job_turn
+    })
+    .await;
+    assert_eq!(
+        defaulted["params"]["turn"]["rcInferenceRoute"]["id"],
+        "vertex"
+    );
+    assert_eq!(calls.lock().unwrap().last().unwrap().0, "vertex");
     provider.shutdown().await;
     server.abort();
 }

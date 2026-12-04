@@ -37,7 +37,9 @@ mod jobs;
 pub(crate) use jobs::{JobRefusal, JobTurn};
 
 use super::outcome::SessionBaseline;
-use super::routes::{AUTO, GeminiRouter, InferenceRoute, Models, SUBSCRIPTION, TurnLaunch};
+use super::routes::{
+    AUTO, AUTO_NAME, GeminiRouter, InferenceRoute, Models, SUBSCRIPTION, TurnLaunch,
+};
 use super::store::TurnSelection;
 use crate::providers::router::Router;
 
@@ -468,7 +470,7 @@ impl Antigravity {
         if let Some(windows) = quota.windows {
             subscription["quota"] = json!(windows);
         }
-        let mut gemini = vec![subscription];
+        let mut gemini = vec![json!({"id": AUTO, "name": AUTO_NAME}), subscription];
         if let Some(options) = value
             .pointer_mut("/route_options/gemini")
             .and_then(Value::as_array_mut)
@@ -476,6 +478,7 @@ impl Antigravity {
             gemini.append(options);
         }
         value["route_options"]["gemini"] = json!(gemini);
+        value["gemini_route"] = json!(self.store.default_route());
         for (thread, route) in self.store.routes() {
             value["routes"][thread] = json!(route);
         }
@@ -530,8 +533,23 @@ impl Antigravity {
         Ok(())
     }
 
+    pub(crate) async fn set_default_route(&self, route: String) -> Result<(), RpcError> {
+        self.refuse_when_closing()?;
+        if !crate::providers::claude::valid_id(&route) {
+            return Err(invalid("Choose a valid Gemini route"));
+        }
+        self.validate_route(Some(&route)).await?;
+        let _admission = self.admission.lock().await;
+        self.refuse_when_closing()?;
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || store.set_default_route(&route))
+            .await
+            .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
+            .map_err(save_error)
+    }
+
     async fn validate_route(&self, route: Option<&str>) -> Result<(), RpcError> {
-        if let Some(route) = route.filter(|route| *route != SUBSCRIPTION) {
+        if let Some(route) = route.filter(|route| !matches!(*route, SUBSCRIPTION | AUTO)) {
             let options = self.gemini_router.options().await.map_err(|_| {
                 RpcError::new(RpcCode::Unavailable, "Gemini router routes are unavailable")
             })?;
@@ -1299,14 +1317,14 @@ impl Antigravity {
         &self,
         context: &TurnContext,
     ) -> Result<(TurnLaunch, InferenceRoute), String> {
-        let choice = match (
-            &context.recovered_launch,
-            context.requested_route.as_deref(),
-        ) {
-            (Some(TurnLaunch::Native), _) | (None, Some(SUBSCRIPTION)) => SUBSCRIPTION.to_owned(),
+        let (requested, host_default) = match &context.requested_route {
+            Some(route) => (route.clone(), false),
+            None => (self.store.default_route(), true),
+        };
+        let choice = match (&context.recovered_launch, requested.as_str()) {
+            (Some(TurnLaunch::Native), _) | (None, SUBSCRIPTION) => SUBSCRIPTION.to_owned(),
             (Some(TurnLaunch::Router { route }), _) => route.clone(),
-            (None, Some(route)) => route.to_owned(),
-            (None, None) => {
+            (None, AUTO) => {
                 let snapshot = self.quota.snapshot();
                 let decide = |snapshot: &quota::QuotaSnapshot| {
                     super::routes::native_available(snapshot, crate::time::unix_seconds())
@@ -1324,15 +1342,19 @@ impl Antigravity {
                 }
                 .to_owned()
             }
+            (None, route) => route.to_owned(),
         };
+        let from_host_default = host_default && context.recovered_launch.is_none();
         let route = match choice.as_str() {
             SUBSCRIPTION => return Ok((TurnLaunch::Native, InferenceRoute {
                 id: choice, name: self.subscription_name(),
             })),
-            AUTO => InferenceRoute { id: choice.clone(), name: "Auto".to_owned() },
+            AUTO => InferenceRoute { id: choice.clone(), name: AUTO_NAME.to_owned() },
             id => self.gemini_router.options().await.map_err(|_| {
                 format!("Could not verify the saved Gemini inference route {id}; check the router and retry")
-            })?.into_iter().find(|option| option.id == id).ok_or_else(|| {
+            })?.into_iter().find(|option| option.id == id).ok_or_else(|| if from_host_default {
+                format!("This host's default Gemini inference route {id} is no longer available. Choose another in Accounts & Usage.")
+            } else {
                 format!("The saved Gemini inference route {id} is no longer available. Choose another route.")
             })?,
         };

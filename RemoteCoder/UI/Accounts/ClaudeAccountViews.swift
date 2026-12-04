@@ -367,7 +367,7 @@ struct CopilotAccountSummaryRow: View {
     private var isSelected: Bool { directory.state.choice == .copilot }
 }
 
-private struct RadioMark: View {
+struct RadioMark: View {
     let isSelected: Bool
 
     var body: some View {

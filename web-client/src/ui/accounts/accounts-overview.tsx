@@ -7,9 +7,14 @@ import {
   RotateCw,
   ShieldCheck,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { claudeAutomaticMarks, type UsageAccount } from "../../workspace/account-usage-store";
-import type { ClaudeChoice, CopilotAccount } from "../../workspace/router-routes";
+import {
+  budgetReset,
+  budgetUsage,
+  type ClaudeChoice,
+  type CopilotAccount,
+} from "../../workspace/router-routes";
 import { Dialog } from "../design-system/dialog";
 import { IconButton } from "../design-system/icon-button";
 import { Menu, MenuItem } from "../design-system/menu";
@@ -108,7 +113,14 @@ function CodexAccount({ account }: { account: UsageAccount }) {
 export function AccountsOverview() {
   const workspace = useWorkspace();
   const run = useRun();
-  const { accountUsage, geminiUsage } = useSnapshot();
+  const { accountUsage, geminiUsage, selectedHostId } = useSnapshot();
+  const hostChoices = selectedHostId ? workspace.hostProviderChoices(selectedHostId) : undefined;
+  const geminiDefault = hostChoices?.geminiRoute === undefined ? undefined : hostChoices;
+  const subscription = geminiUsage?.accounts.find((account) => account.id === selectedHostId);
+  const chooseGemini = (route: string) =>
+    selectedHostId &&
+    route !== geminiDefault?.geminiRoute &&
+    run(() => workspace.setGeminiRoute(selectedHostId, route));
   const { claude, codex } = accountUsage;
   const refresh = useCallback(() => {
     run(() => workspace.refreshAccountUsage("claude", true));
@@ -266,21 +278,52 @@ export function AccountsOverview() {
           ...codex.accounts.map((account) => ({ provider: "codex" as const, id: account.id })),
         ]}
       />
-      {geminiUsage && (
+      {(geminiUsage || geminiDefault) && (
         <section className="settings-section account-section">
           <h3>Gemini</h3>
-          {geminiUsage.accounts.map((account) => (
-            <div key={account.id} className="account-card">
-              <strong>{account.title}</strong>
-              <div className="account-details">
-                {account.plan && <small className="subtle">{account.plan}</small>}
-                <UsageDetailsContent rows={account.rows} notice={account.notice} loading={false} />
+          {geminiDefault?.antigravity.map((option) => {
+            const choice = (
+              <button
+                type="button"
+                className="account-choice"
+                aria-pressed={geminiDefault.geminiRoute === option.id}
+                onClick={() => chooseGemini(option.id)}
+              >
+                <SelectionMark selected={geminiDefault.geminiRoute === option.id} />
+                <strong>{option.name}</strong>
+              </button>
+            );
+            const usage = option.id === "subscription" ? subscription : undefined;
+            if (!usage && !option.budget) return <Fragment key={option.id}>{choice}</Fragment>;
+            return (
+              <div key={option.id} className="account-card">
+                {choice}
+                <div className="account-details">
+                  {usage?.plan && <small className="subtle">{usage.plan}</small>}
+                  {usage && <UsageDetailsContent rows={usage.rows} notice={usage.notice} loading={false} />}
+                  {option.budget && (
+                    <small className="subtle">
+                      {budgetUsage(option.budget)} · {budgetReset(option.budget)}
+                    </small>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
+          {geminiUsage?.accounts
+            .filter((account) => !geminiDefault || account.id !== selectedHostId)
+            .map((account) => (
+              <div key={account.id} className="account-card">
+                <strong>{account.title}</strong>
+                <div className="account-details">
+                  {account.plan && <small className="subtle">{account.plan}</small>}
+                  <UsageDetailsContent rows={account.rows} notice={account.notice} loading={false} />
+                </div>
+              </div>
+            ))}
         </section>
       )}
-      {!claude.accounts.length && !codex.accounts.length && !geminiUsage && (
+      {!claude.accounts.length && !codex.accounts.length && !geminiUsage && !geminiDefault && (
         <p className="empty-card">
           {[claude.status, codex.status].some((status) => status === "unread" || status === "loading")
             ? "Loading accounts…"
