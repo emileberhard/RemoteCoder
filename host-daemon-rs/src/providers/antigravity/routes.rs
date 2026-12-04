@@ -135,8 +135,18 @@ impl GeminiRouter {
             .collect())
     }
 
-    pub(super) async fn outcome(&self, thread: &str, turn: &str) -> Option<RouterTurnOutcome> {
-        let result = self.router.as_ref()?.gemini_turn(thread, turn).await.ok()?;
+    pub(super) async fn outcome(
+        &self,
+        thread: &str,
+        turn: &str,
+        model: &str,
+    ) -> Option<RouterTurnOutcome> {
+        let result = self
+            .router
+            .as_ref()?
+            .gemini_turn(thread, turn, model)
+            .await
+            .ok()?;
         serde_json::from_value(result).ok()
     }
 }

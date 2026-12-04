@@ -273,6 +273,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
     async fn outcome(Query(query): Query<HashMap<String, String>>) -> Json<Value> {
         assert!(query["thread"].starts_with("antigravity_"));
         assert!(!query["turn"].is_empty());
+        assert_eq!(query["model"], "gemini-router-fixture");
         Json(json!({
             "provider": "vertex",
             "error": {"status": 429, "message": "Fixture quota exhausted", "resets_at": "2099-12-01T00:00:00Z"},

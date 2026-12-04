@@ -1542,7 +1542,7 @@ impl Antigravity {
                 if matches!(launch, TurnLaunch::Router { .. })
                     && let Some(result) = self
                         .gemini_router
-                        .outcome(&context.thread_id, &context.turn_id)
+                        .outcome(&context.thread_id, &context.turn_id, &context.selection.model)
                         .await
                 {
                     if let Some(id) = result.provider
