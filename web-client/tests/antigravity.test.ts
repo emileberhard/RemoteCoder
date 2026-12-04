@@ -91,7 +91,7 @@ test("an opted-in gateway lists Gemini history, offers Gemini and starts it with
   expect(start).not.toHaveProperty("serviceTier");
 });
 
-test("Gemini failed turns retain their inference provider in paged history and live events", async () => {
+test("Gemini failed turns keep their failure in paged history and live events", async () => {
   const { workspace, harness } = await setup();
   const address = { hostId: "mini", threadId: "antigravity_history" };
   const failed = {
@@ -122,7 +122,6 @@ test("Gemini failed turns retain their inference provider in paged history and l
   });
   await workspace.selectConversation(address);
   const reopened = workspace.selectedConversation;
-  expect(reopened?.turns.get(failed.id)?.inferenceRoute).toEqual(failed.rcInferenceRoute);
   expect(reopened && turnOutcomes(reopened).get(failed.id)).toEqual({
     kind: "failed",
     text: "Quota exhausted",
@@ -134,15 +133,14 @@ test("Gemini failed turns retain their inference provider in paged history and l
     rcInferenceRoute: { id: "subscription", name: "Google AI Pro" },
   };
   harness.emit("turn/started", { threadId: address.threadId, turn: live });
-  expect(workspace.selectedConversation?.turns.get(live.id)?.inferenceRoute).toEqual(live.rcInferenceRoute);
   harness.emit("turn/completed", {
     threadId: address.threadId,
     turn: { ...failed, id: live.id, rcInferenceRoute: live.rcInferenceRoute },
   });
-  expect(workspace.selectedConversation?.turns.get(live.id)).toMatchObject({
+  expect(workspace.selectedConversation?.turns.get(live.id)).toEqual({
     status: "failed",
     error: "Quota exhausted",
-    inferenceRoute: live.rcInferenceRoute,
+    observedLive: true,
   });
 });
 

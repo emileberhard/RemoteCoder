@@ -965,12 +965,6 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             #endif
             AgentTimelineHeader(timeline: timeline, onToggle: toggle)
             .frame(maxWidth: .infinity, alignment: .leading)
-        case .turnInferenceRoute(_, let route):
-            Label(route.name, systemImage: ConversationProviderMark.symbol)
-                .scaledFont(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityLabel("Inference provider, \(route.name)")
         case .turnOutcome(let outcome):
             TurnOutcomeRow(outcome: outcome)
                 .frame(maxWidth: .infinity, alignment: .leading)

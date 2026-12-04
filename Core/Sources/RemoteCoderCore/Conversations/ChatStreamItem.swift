@@ -7,7 +7,6 @@ enum ChatStreamItem: Identifiable, Sendable, Equatable {
     case activity(JobTimelineEvent)
     case historyEdge(HistoryEdge)
     case turnOutcome(TurnOutcome)
-    case turnInferenceRoute(turnID: String, route: CodexAppServerV2.InferenceRoute)
     case viewedMedia(ViewedMedia)
     case visual(VisualRow)
     case compaction(CompactionMarker)
@@ -26,7 +25,6 @@ enum ChatStreamItem: Identifiable, Sendable, Equatable {
             return "timeline-\(timeline.id)"
         case .activity(let event):
             return Self.activityRowID(eventID: event.id)
-        case .turnInferenceRoute(let turnID, _): return "inference-route-\(turnID)"
         case .turnOutcome(let outcome):
             return "outcome-\(outcome.turnID)"
         case .viewedMedia(let media):

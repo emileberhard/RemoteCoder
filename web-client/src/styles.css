@@ -1122,8 +1122,7 @@ button.primary:hover:not(:disabled) {
 .diff .hunk {
   color: var(--muted);
 }
-.turn-outcome,
-.turn-inference-route {
+.turn-outcome {
   display: flex;
   align-items: flex-start;
   gap: 7px;
@@ -1133,11 +1132,7 @@ button.primary:hover:not(:disabled) {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.turn-inference-route {
-  font-size: 12px;
-}
-.turn-outcome svg,
-.turn-inference-route svg {
+.turn-outcome svg {
   flex-shrink: 0;
   margin-top: 2px;
 }

@@ -435,26 +435,25 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(outcomes(restored) == outcomes(state))
     }
 
-    @Test func geminiTurnsShowTheirActualProviderAndFailureAfterReplayOrHistoryRead() throws {
+    @Test func geminiTurnFailuresSurviveReplayAndHistoryRead() throws {
         let threadID = "antigravity_thread"
         var state = ConversationState(conversationID: UUID(), threadID: threadID)
         let copilot: JSONValue = .object(["id": .string("copilot"), "name": .string("Stretch Copilot")])
         let failed: [String: JSONValue] = ["id": .string("turn"), "status": .string("failed"),
             "rcInferenceRoute": copilot, "error": .object(["message": .string("Quota exhausted")])]
         let started: JSONValue = .object(["id": .string("turn"), "status": .string("inProgress"), "rcInferenceRoute": copilot])
-        let label = ChatStreamItem.turnInferenceRoute(turnID: "turn", route: .init(id: "copilot", name: "Stretch Copilot"))
+        let failure = { (rows: [ChatStreamItem]) in
+            rows.contains { if case .turnOutcome(let outcome) = $0 { outcome.kind == .failed(message: "Quota exhausted") } else { false } }
+        }
         state.apply(try GatewayEventFixture.turn(.object(["threadId": .string(threadID), "turn": started]), method: "turn/started"))
-        #expect(ConversationProjection.project(state).items.contains(label))
         state.apply(try GatewayEventFixture.turn(.object(["threadId": .string(threadID), "turn": .object(failed)]), method: "turn/completed"))
-        #expect(ConversationProjection.project(state).items.contains(label))
+        #expect(failure(ConversationProjection.project(state).items))
 
         var reopened = ConversationState(conversationID: UUID(), threadID: threadID)
         let metadata = try JSONDecoder().decode(CodexAppServerV2.Turn.self, from: JSONEncoder().encode(failed))
         reopened.merge(.fixture(threadID: threadID,
             wire: entries([.agentMessage(id: "reply", text: "Partial response")], turnID: "turn"), turns: [metadata]))
-        let rows = ConversationProjection.project(reopened).items
-        #expect(rows.contains(label))
-        #expect(rows.contains { if case .turnOutcome(let outcome) = $0 { outcome.kind == .failed(message: "Quota exhausted") } else { false } })
+        #expect(failure(ConversationProjection.project(reopened).items))
     }
 
     @Test func olderOrIncompleteHistoryCannotReplaceStreamedOrDetailedContent() throws {
