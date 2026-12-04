@@ -605,13 +605,15 @@ verify-all:
 verify-local:
     python3 scripts/concurrent_lanes.py \
         --lane gateway 'just gateway-check-local' 'bun test dev-tools/tests/isolated-probes.test.mjs' \
-        --lane apps 'just verify-apps-local'
+        --lane apps 'just verify-apps-local' \
+        --lane core 'just core-test-local'
 
 [private]
 verify-all-local:
     python3 scripts/concurrent_lanes.py \
         --lane gateway 'just gateway-check-local' 'bun test dev-tools/tests/isolated-probes.test.mjs' \
-        --lane apps 'just verify-apps-local' 'just verify-simulator-local'
+        --lane apps 'just verify-apps-local' 'just verify-simulator-local' \
+        --lane core 'just core-test-local'
 
 [private]
 verify-apps-local:
@@ -623,7 +625,6 @@ verify-apps-local:
     ./scripts/lint-platform-imports
     just ios-build-local
     just mac-build-local
-    just core-test-local
     just mac-harness-build-local
 
 [private]
