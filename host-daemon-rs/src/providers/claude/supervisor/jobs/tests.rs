@@ -268,15 +268,26 @@ async fn final_result_waits_for_background_work_eof_and_reap_and_survives_replac
             .unwrap(),
         ClaudeJobInspection::Finished { .. }
     ));
+    let conversation_work = fixture.stub.item(SESSION, ItemStatus::Captured);
+    let job_work = crate::providers::claude::restart::Item {
+        job: Some(fixture.job_id.clone()),
+        ..conversation_work.clone()
+    };
+    assert!(matches!(
+        replacement.resume_with_notice(&job_work).await.unwrap(),
+        super::super::ResumeDelivery::Stopped
+    ));
+    assert_eq!(fixture.stub.log("launches.jsonl").len(), 1);
     assert!(matches!(
         replacement
-            .resume_with_notice(&fixture.stub.item(SESSION, ItemStatus::Captured))
+            .resume_with_notice(&conversation_work)
             .await
             .unwrap(),
         super::super::ResumeDelivery::Started(_)
     ));
     fixture.stub.wait_for_log("launches.jsonl", 2).await;
     assert!(fixture.stub.log("launches.jsonl")[1]["jobId"].is_null());
+    replacement.stop_all().await;
     assert!(!binding.turn_id.is_empty());
 }
 

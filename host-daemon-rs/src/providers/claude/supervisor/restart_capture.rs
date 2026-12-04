@@ -124,6 +124,7 @@ impl ClaudeSupervisor {
                     Some((
                         thread_id.clone(),
                         runtime.session_uuid.clone(),
+                        runtime.launch.job().map(|handle| handle.job_id.clone()),
                         runtime.cwd.clone(),
                         selection,
                         runtime.claude_account.clone(),
@@ -141,6 +142,7 @@ impl ClaudeSupervisor {
         for (
             thread_id,
             session_uuid,
+            job,
             cwd,
             selection,
             claude_account,
@@ -170,6 +172,7 @@ impl ClaudeSupervisor {
                 stop_generation: stop_generations.get(&thread_id).copied().flatten(),
                 thread_id,
                 session_uuid,
+                job,
                 cwd,
                 model: selection.model,
                 effort: selection.effort,
@@ -223,10 +226,13 @@ impl ClaudeSupervisor {
                     resume_error(format!("Claude job evidence could not be read: {error:#}"))
                 })?
                 .ok_or_else(|| resume_error("Claude job evidence is missing".into()))?;
-            if matches!(saved.phase, JobPhase::Stopping) {
+            let finished = matches!(saved.phase, JobPhase::Finished { .. });
+            if matches!(saved.phase, JobPhase::Stopping)
+                || (finished && item.job.as_ref() == Some(&handle.job_id))
+            {
                 return Ok(ResumeDelivery::Stopped);
             }
-            if !matches!(saved.phase, JobPhase::Finished { .. })
+            if !finished
                 && !self.has_runtime(&item.thread_id).await
                 && let Some(owner) = saved.owner
             {
