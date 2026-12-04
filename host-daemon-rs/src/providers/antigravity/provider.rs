@@ -1315,9 +1315,8 @@ impl Antigravity {
             (None, Some(route)) => route.to_owned(),
             (None, None) => {
                 let snapshot = self.quota.snapshot();
-                let enabled = super::routes::credits_enabled(&self.settings.profile_dir).await;
                 let decide = |snapshot: &quota::QuotaSnapshot| {
-                    super::routes::native_available(snapshot, enabled, crate::time::unix_seconds())
+                    super::routes::native_available(snapshot, crate::time::unix_seconds())
                 };
                 let available = match decide(&snapshot) {
                     Some(available) if !self.quota.refresh_pending(snapshot.revision) => {
@@ -1566,16 +1565,11 @@ impl Antigravity {
                         .await;
                     }
                     if let Some(error) = result.error {
-                        let mut message = if error.message.is_empty() {
+                        let message = if error.message.is_empty() {
                             format!("The Gemini inference router returned HTTP {}", error.status)
                         } else {
                             error.message
                         };
-                        if let Some(reset) = error.resets_at
-                            && crate::time::parse_rfc3339_unix_seconds(&reset).is_ok()
-                        {
-                            message.push_str(&format!(" (resets at {reset})"));
-                        }
                         return Some(message);
                     }
                 }

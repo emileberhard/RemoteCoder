@@ -19,18 +19,6 @@ static QUOTA_EXHAUSTED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b|\bQUOTA_EXHAUSTED \(code 429\)"#)
         .expect("Antigravity quota reason syntax")
 });
-static RESET_TIME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"\bquotaResetTimeStamp"?\s*:\s*"?([^\s"\],}]+)"#)
-        .expect("Antigravity reset time syntax")
-});
-static RESET_DELAY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"\b(?:quotaResetDelay"?\s*:\s*"?|Resets in )((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)"#)
-        .expect("Antigravity reset delay syntax")
-});
-
-static DURATION_PART: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|h|m|s)").expect("Go duration syntax")
-});
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Identity(u64, u64);
@@ -152,7 +140,7 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
 
 fn parse_failure(text: &str) -> NativeFailure {
     let quota_exhausted = QUOTA_EXHAUSTED.is_match(text);
-    let mut message = API_ERROR
+    let message = API_ERROR
         .captures(text)
         .and_then(|parts| parts.get(1).or_else(|| parts.get(2)))
         .map_or_else(
@@ -166,56 +154,15 @@ fn parse_failure(text: &str) -> NativeFailure {
             |part| part.as_str().trim(),
         )
         .to_owned();
-    if quota_exhausted && let Some(reset) = reset_at(text, time::OffsetDateTime::now_utc()) {
-        message.push_str(&format!(" (resets at {reset})"));
-    }
     NativeFailure {
         message,
         quota_exhausted,
     }
 }
 
-fn reset_at(text: &str, now: time::OffsetDateTime) -> Option<String> {
-    use time::format_description::well_known::Rfc3339;
-    if let Some(reset) = RESET_TIME.captures(text).and_then(|parts| parts.get(1)) {
-        let reset = reset.as_str();
-        if time::OffsetDateTime::parse(reset, &Rfc3339).is_ok() {
-            return Some(reset.to_owned());
-        }
-    }
-    let delay = RESET_DELAY.captures(text)?.get(1)?.as_str();
-    let seconds = DURATION_PART
-        .captures_iter(delay)
-        .try_fold(0.0, |sum, parts| {
-            let amount = parts.get(1)?.as_str().parse::<f64>().ok()?;
-            let scale = match parts.get(2)?.as_str() {
-                "ns" => 1e-9,
-                "us" | "µs" | "μs" => 1e-6,
-                "ms" => 1e-3,
-                "s" => 1.0,
-                "m" => 60.0,
-                "h" => 3600.0,
-                _ => return None,
-            };
-            Some(sum + amount * scale)
-        })?;
-    let duration = time::Duration::checked_seconds_f64(seconds)?;
-    (seconds > 0.0).then_some(())?;
-    now.checked_add(duration)?.format(&Rfc3339).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn native_quota_reset_delay_is_anchored_to_the_observation() {
-        let now = time::OffsetDateTime::UNIX_EPOCH;
-        assert_eq!(
-            reset_at("QUOTA_EXHAUSTED (code 429): Resets in 1h2m3s.", now).as_deref(),
-            Some("1970-01-01T01:02:03Z"),
-        );
-    }
 
     #[tokio::test]
     async fn only_a_new_last_error_in_the_same_native_session_counts() {
@@ -242,10 +189,7 @@ mod tests {
             .unwrap();
         let failure = next.failure().await.unwrap();
         assert!(failure.quota_exhausted);
-        assert_eq!(
-            failure.message,
-            "Gemini credits are exhausted (resets at 2099-12-01T04:05:06Z)"
-        );
+        assert_eq!(failure.message, "Gemini credits are exhausted");
         let recovered = SessionBaseline::capture(&directory, "fixture")
             .await
             .unwrap();

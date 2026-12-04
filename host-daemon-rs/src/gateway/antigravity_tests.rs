@@ -438,10 +438,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
     let completion = next(&mut new_rx, |frame| frame["method"] == "turn/completed").await;
     let turn = &completion["params"]["turn"];
     assert_eq!(turn["status"], "failed");
-    assert_eq!(
-        turn["error"]["message"],
-        "Fixture quota exhausted (resets at 2099-12-01T00:00:00Z)"
-    );
+    assert_eq!(turn["error"]["message"], "Fixture quota exhausted");
     assert_eq!(
         turn["rcInferenceRoute"],
         json!({"id":"vertex","name":"Fixture Vertex"})

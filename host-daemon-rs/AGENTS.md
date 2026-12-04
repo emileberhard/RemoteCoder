@@ -2139,10 +2139,10 @@ decision.
   through the configured inference origin's `/via/<route>` with the router
   credential, GenAI wire protocol and exact thread and turn headers. The
   launch never sets `AGY_LLM_GATEWAY_MODELS`; agy reads the route's actual
-  limits. Auto selects native with remaining Gemini quota or enabled AI
-  credits, refreshes unknown evidence once with a deadline, and uses the
-  router's `auto` when both sources are exhausted. Unknown after refresh
-  keeps native. Restart recovery preserves the saved launch and exact turn id.
+  limits. Auto selects native while Gemini quota remains, refreshes unknown
+  evidence once with a deadline, and uses the router's `auto` once quota is
+  exhausted. AI credits never count: agy's ACP mode does not spend them.
+  Unknown after refresh keeps native. Restart recovery preserves the saved launch and exact turn id.
 - **Effort and outcome.** The thread store retains the selected effort. A
   native turn applies it only when its session offers `thought_level`; routed
   turns omit it. The turn records its resolved route and updates it with the
@@ -2150,7 +2150,9 @@ decision.
   `/accounts/gemini-turns`. For native turns and router outcomes without an
   error, the bounded read-only native session check accepts only a new last
   error step in the same file. Proven failures use the v2 failed-turn shape.
-  A native quota error requests a coalesced quota refresh.
+  A native quota error requests a coalesced quota refresh. Failure text is
+  the provider's own message; reset times stay in the quota and budget status,
+  which clients format for the reader.
 - **Thinking timeline.** Thoughts stream as `reasoning`. ACP tool steps
   retain bounded titles, arguments and results. The wire projects shell
   commands as `commandExecution`, edits as `fileChange`, web searches as

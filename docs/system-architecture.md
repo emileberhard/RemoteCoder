@@ -666,8 +666,9 @@ field; gateway-only RPCs remain Codex-independent.
 
 Gemini uses the same Antigravity CLI and native session on every route.
 The gateway stores each Gemini conversation's route selection. An unset
-selection means Auto. Auto uses the signed-in plan while Gemini quota or enabled
-AI credits remain, and otherwise uses llm-router's pinned Auto chain. Unknown
+selection means Auto. Auto uses the signed-in plan while Gemini quota remains,
+and otherwise uses llm-router's pinned Auto chain. AI credits never count,
+because agy's ACP mode does not spend them. Unknown
 quota gets one bounded refresh, then uses the signed-in plan if still unknown.
 A saved router route that disappears fails with that route's identity. The
 gateway runs one ACP process per turn and gives it the selected route's GenAI
