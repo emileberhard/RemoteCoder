@@ -7,6 +7,8 @@ use regex::Regex;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 const ERROR_STEP: i64 = 17;
+const CHECKPOINT_STEP: i64 = 23;
+const MAX_CHECKPOINTS: i64 = 65_536;
 const MAX_PAYLOAD_BYTES: i64 = 16_384;
 const READ_TIMEOUT: Duration = Duration::from_millis(250);
 static API_ERROR: LazyLock<Regex> = LazyLock::new(|| {
@@ -23,6 +25,7 @@ static QUOTA_EXHAUSTED: LazyLock<Regex> = LazyLock::new(|| {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Identity(u64, u64);
 
+#[derive(Clone)]
 pub(super) struct SessionBaseline {
     path: PathBuf,
     identity: Option<Identity>,
@@ -34,84 +37,140 @@ pub(super) struct NativeFailure {
     pub(super) quota_exhausted: bool,
 }
 
+type ReadResult<T> = Result<T, &'static str>;
+
 impl SessionBaseline {
-    pub(super) async fn capture(profile: &Path, session: &str) -> Option<Self> {
+    pub(super) async fn capture(profile: &Path, session: &str) -> ReadResult<Self> {
         if session.is_empty()
             || session.len() > 128
             || !session
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
         {
-            return None;
+            return Err("invalid session identity");
         }
         let path = profile
             .join("antigravity-cli/conversations")
             .join(format!("{session}.db"));
         tokio::task::spawn_blocking(move || {
-            let identity = identity(&path).ok()?;
+            let identity =
+                identity(&path).map_err(|_| "cannot identify native session database")?;
             let last_step = if let Some(identity) = identity {
-                let db = open(&path).ok()?;
-                let has_steps = db
-                    .query_row(
-                        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'steps'",
-                        [],
-                        |_| Ok(()),
-                    )
-                    .optional()
-                    .ok()?
-                    .is_some();
-                let last_step = if has_steps {
-                    db.query_row("SELECT max(idx) FROM steps", [], |row| {
-                        row.get::<_, Option<i64>>(0)
-                    })
-                    .ok()?
+                let db =
+                    open(&path).map_err(|_| "cannot open native session database read-only")?;
+                let last_step = if has_steps(&db)? {
+                    db.query_row("SELECT max(idx) FROM steps", [], |row| row.get(0))
+                        .map_err(|_| "cannot read native session baseline")?
                 } else {
                     None
                 };
-                if self::identity(&path).ok()? != Some(identity) {
-                    return None;
-                }
+                verify_identity(&path, identity)?;
                 last_step
             } else {
                 None
             };
-            Some(Self {
+            Ok(Self {
                 path,
                 identity,
                 last_step,
             })
         })
         .await
-        .ok()
-        .flatten()
+        .map_err(|_| "native session baseline task failed")?
+    }
+
+    pub(super) fn initial_cursor(&self) -> i64 {
+        self.last_step.unwrap_or(i64::MIN)
+    }
+
+    pub(super) async fn checkpoints(&self, after: Option<i64>) -> ReadResult<Vec<i64>> {
+        let baseline = self.clone();
+        tokio::task::spawn_blocking(move || {
+            baseline.read(|db| {
+                let mut statement = db.prepare(
+                    "SELECT idx FROM steps WHERE step_type = ?1 AND idx > ?2 ORDER BY idx LIMIT ?3"
+                ).map_err(|_| "cannot prepare native checkpoint query")?;
+                let rows = statement
+                    .query_map(
+                        rusqlite::params![
+                            CHECKPOINT_STEP,
+                            after.unwrap_or_else(|| baseline.initial_cursor()),
+                            MAX_CHECKPOINTS + 1
+                        ],
+                        |row| row.get(0),
+                    )
+                    .map_err(|_| "cannot query native checkpoints")?;
+                let checkpoints = rows
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(|_| "cannot read native checkpoints within limits")?;
+                if checkpoints.len() > MAX_CHECKPOINTS as usize {
+                    return Err("native checkpoint count exceeds read limit");
+                }
+                Ok(checkpoints)
+            })
+        })
+        .await
+        .map_err(|_| "native checkpoint read task failed")?
     }
 
     pub(super) async fn failure(self) -> Option<NativeFailure> {
         tokio::task::spawn_blocking(move || {
-            let found = identity(&self.path).ok()??;
-            if self.identity.is_some_and(|identity| identity != found) {
-                return None;
-            }
-            let db = open(&self.path).ok()?;
-            let (step_type, payload): (i64, Option<Vec<u8>>) = db
-                .query_row(
-                    "SELECT step_type, CASE WHEN step_type = ?1 THEN substr(CAST(step_payload AS BLOB), 1, ?2) END
-                     FROM steps WHERE (?3 IS NULL OR idx > ?3) ORDER BY idx DESC LIMIT 1",
-                    rusqlite::params![ERROR_STEP, MAX_PAYLOAD_BYTES, self.last_step],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()
-                .ok()??;
-            if step_type != ERROR_STEP || identity(&self.path).ok()? != Some(found) {
-                return None;
-            }
-            let text = String::from_utf8_lossy(payload.as_deref().unwrap_or_default());
-            Some(parse_failure(&text))
+            self.read(|db| {
+                let last: Option<(i64, Option<Vec<u8>>)> = db
+                    .query_row(
+                        "SELECT step_type, CASE WHEN step_type = ?1 THEN substr(CAST(step_payload AS BLOB), 1, ?2) END
+                         FROM steps WHERE idx > ?3 ORDER BY idx DESC LIMIT 1",
+                        rusqlite::params![ERROR_STEP, MAX_PAYLOAD_BYTES, self.last_step.unwrap_or(i64::MIN)],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(|_| "cannot read native turn outcome")?;
+                Ok(last.filter(|(step_type, _)| *step_type == ERROR_STEP).map(|(_, payload)| {
+                    let text = String::from_utf8_lossy(payload.as_deref().unwrap_or_default());
+                    parse_failure(&text)
+                }))
+            })
+            .ok()
+            .flatten()
         })
         .await
         .ok()
         .flatten()
     }
+
+    fn read<T>(&self, query: impl FnOnce(&Connection) -> ReadResult<T>) -> ReadResult<T> {
+        let found = identity(&self.path)
+            .map_err(|_| "cannot identify native session database")?
+            .ok_or("native session database is missing")?;
+        if self.identity.is_some_and(|identity| identity != found) {
+            return Err("native session database changed identity");
+        }
+        let db = open(&self.path).map_err(|_| "cannot open native session database read-only")?;
+        if !has_steps(&db)? {
+            return Err("native session database has no steps table");
+        }
+        let result = query(&db)?;
+        verify_identity(&self.path, found)?;
+        Ok(result)
+    }
+}
+
+fn verify_identity(path: &Path, expected: Identity) -> ReadResult<()> {
+    match identity(path) {
+        Ok(Some(found)) if found == expected => Ok(()),
+        _ => Err("native session database changed identity"),
+    }
+}
+
+fn has_steps(db: &Connection) -> ReadResult<bool> {
+    db.query_row(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'steps'",
+        [],
+        |_| Ok(()),
+    )
+    .optional()
+    .map(|found| found.is_some())
+    .map_err(|_| "cannot inspect native session database schema")
 }
 
 fn identity(path: &Path) -> std::io::Result<Option<Identity>> {
@@ -165,6 +224,36 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn checkpoints_are_new_ordered_and_resume_after_the_cursor() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().canonicalize().unwrap();
+        let conversations = directory.join("antigravity-cli/conversations");
+        std::fs::create_dir_all(&conversations).unwrap();
+        let db = Connection::open(conversations.join("fixture.db")).unwrap();
+        let baseline = SessionBaseline::capture(&directory, "fixture")
+            .await
+            .unwrap();
+        assert_eq!(
+            baseline.checkpoints(None).await.unwrap_err(),
+            "native session database has no steps table"
+        );
+        db.execute_batch(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);
+             CREATE INDEX idx_steps_step_type ON steps (step_type);
+             INSERT INTO steps VALUES (1, 23, NULL), (2, 132, NULL);",
+        )
+        .unwrap();
+        let baseline = SessionBaseline::capture(&directory, "fixture")
+            .await
+            .unwrap();
+        db.execute_batch("INSERT INTO steps VALUES (6, 23, NULL), (3, 23, NULL), (4, 17, NULL)")
+            .unwrap();
+        assert_eq!(baseline.checkpoints(None).await.unwrap(), [3, 6]);
+        assert_eq!(baseline.checkpoints(Some(3)).await.unwrap(), [6]);
+        assert!(baseline.checkpoints(Some(6)).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn only_a_new_last_error_in_the_same_native_session_counts() {
         let home = tempfile::tempdir().unwrap();
         let directory = home.path().canonicalize().unwrap();
@@ -203,7 +292,7 @@ mod tests {
         assert!(
             SessionBaseline::capture(&directory, "../fixture")
                 .await
-                .is_none()
+                .is_err()
         );
     }
 }
