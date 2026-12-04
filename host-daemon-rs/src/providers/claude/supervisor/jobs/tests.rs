@@ -335,6 +335,9 @@ async fn a_callback_for_a_closing_job_waits_for_its_end_instead_of_killing_it() 
     let evidence: JobEvidence =
         serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
     assert!(matches!(evidence.phase, JobPhase::Closing));
+    let job_work = fixture.agent.capture().await;
+    assert_eq!(job_work.len(), 1);
+    assert_eq!(job_work[0].job.as_ref(), Some(&fixture.job_id));
     let message = || crate::providers::claude::supervisor::messages::ParentMessage {
         thread_id: THREAD.to_owned(),
         delivery_id: "child-completion".to_owned(),
@@ -371,6 +374,7 @@ async fn a_callback_for_a_closing_job_waits_for_its_end_instead_of_killing_it() 
     })
     .await
     .unwrap();
+    fs::remove_file(fixture.stub.state.join("release")).unwrap();
     fixture
         .agent
         .deliver_parent_message(message())
@@ -378,6 +382,10 @@ async fn a_callback_for_a_closing_job_waits_for_its_end_instead_of_killing_it() 
         .unwrap();
     fixture.stub.wait_for_log("launches.jsonl", 2).await;
     assert!(fixture.stub.log("launches.jsonl")[1]["jobId"].is_null());
+    fixture.stub.wait_for_log("ordinary.jsonl", 2).await;
+    let conversation_work = fixture.agent.capture().await;
+    assert_eq!(conversation_work.len(), 1);
+    assert!(conversation_work[0].job.is_none());
     assert!(fixture.stub.log("unexpected-input.jsonl").is_empty());
 }
 
