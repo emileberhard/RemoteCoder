@@ -237,7 +237,7 @@ async fn a_job_runs_once_in_its_own_workspace_with_agent_tools() {
             &thread,
             &binding.input_id,
             "Reply with exactly: pong",
-            (LEGACY_MODEL, None, None),
+            (LEGACY_MODEL, None),
             String::new(),
             host.gateway.jobs.coordination_socket().unwrap(),
         )

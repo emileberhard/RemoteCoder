@@ -491,7 +491,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         crate::providers::antigravity::Antigravity::job_thread_id("agent-antigravity-route-test");
     assert!(
         provider
-            .open_job_thread(&job, &root, None, "gemini-router-fixture", None)
+            .open_job_thread(&job, &root, None, "gemini-router-fixture", None, None)
             .await
             .is_ok()
     );
@@ -500,7 +500,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
             &job,
             "job-input",
             "hello",
-            ("gemini-router-fixture", None, None),
+            ("gemini-router-fixture", None),
             String::new(),
             root.join("fixture.sock"),
         )
@@ -528,6 +528,54 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
             .await
             .is_ok()
     );
+    let pinned =
+        crate::providers::antigravity::Antigravity::job_thread_id("agent-antigravity-vertex-test");
+    assert!(
+        provider
+            .open_job_thread(
+                &pinned,
+                &root,
+                None,
+                "gemini-router-fixture",
+                None,
+                Some("vertex")
+            )
+            .await
+            .is_ok()
+    );
+    let mut choices = json!({"routes": {}});
+    provider.add_thread_routes(&mut choices);
+    assert_eq!(choices["routes"][&pinned], "vertex");
+    let pinned_turn = provider
+        .dispatch_job(
+            &pinned,
+            "pinned-input",
+            "hello",
+            ("gemini-router-fixture", None),
+            String::new(),
+            root.join("fixture.sock"),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("vertex job failed to start"));
+    let started = next(&mut new_rx, |frame| {
+        frame["method"] == "turn/started" && frame["params"]["turn"]["id"] == pinned_turn
+    })
+    .await;
+    assert_eq!(
+        started["params"]["turn"]["rcInferenceRoute"]["id"],
+        "vertex"
+    );
+    next(&mut new_rx, |frame| {
+        frame["method"] == "turn/completed" && frame["params"]["turn"]["id"] == pinned_turn
+    })
+    .await;
+    assert_eq!(
+        calls.lock().unwrap().last().unwrap(),
+        &(
+            "vertex".to_owned(),
+            json!({"X-Llm-Router-Thread": pinned, "X-Llm-Router-Turn": pinned_turn})
+        )
+    );
 
     provider.set_default_route("vertex".into()).await.unwrap();
     let mut choices = json!({"routes": {}});
@@ -545,6 +593,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         frame["method"] == "turn/completed"
             && frame["params"]["turn"]["id"] != turn["id"]
             && frame["params"]["turn"]["id"] != job_turn
+            && frame["params"]["turn"]["id"] != pinned_turn
     })
     .await;
     assert_eq!(

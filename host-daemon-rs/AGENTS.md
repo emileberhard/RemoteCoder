@@ -2263,9 +2263,9 @@ decision.
   unavailable Gemini model ends the job failed. A job's turn resolves its
   inference route exactly like a conversation turn: the job conversation's
   route, else the host default, else Automatic. `spawn_agent antigravity …
-  --route <id>`, including `auto`, pins every turn of that job instead. A
-  recovered job turn keeps its saved launch; without one it resolves like any
-  other turn. A launcher forwards these jobs only to
+  --route <id>`, including `auto`, sets the job conversation's route when its
+  thread opens, like choosing that route in the chat; later turns,
+  continuation and recovery follow the conversation's route. A launcher forwards these jobs only to
   peers advertising `agent.jobs.antigravity.v1`. Stop cancels the job's turn.
   The job keeps its execution binding across a planned restart. Its open chat
   uses the same composer steering as any other Antigravity thread. Job Message

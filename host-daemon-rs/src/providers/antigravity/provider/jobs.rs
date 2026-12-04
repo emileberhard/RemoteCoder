@@ -85,6 +85,7 @@ impl Antigravity {
         title: Option<&str>,
         model: &str,
         effort: Option<&str>,
+        route: Option<&str>,
     ) -> Result<(), JobRefusal> {
         self.refuse_when_closing().map_err(classify)?;
         if !valid_thread_id(thread_id) {
@@ -125,6 +126,7 @@ impl Antigravity {
             record.title = Some(bounded_prefix(title, MAX_TITLE_BYTES).to_owned());
             record.renamed = true;
         }
+        record.route = route.map(str::to_owned);
         self.persist(record).await.map_err(classify)?;
         Ok(())
     }
@@ -134,7 +136,7 @@ impl Antigravity {
         thread_id: &str,
         input_id: &str,
         prompt: &str,
-        selection: (&str, Option<&str>, Option<&str>),
+        selection: (&str, Option<&str>),
         session_context: String,
         coordination_socket: std::path::PathBuf,
     ) -> Result<String, JobRefusal> {
@@ -150,7 +152,7 @@ impl Antigravity {
             | JobTurn::Interrupted { turn_id, .. } => return Ok(turn_id),
         }
         validate_text(prompt).map_err(|error| JobRefusal::Final(error.message))?;
-        let (model, effort, route) = selection;
+        let (model, effort) = selection;
         let request = TurnRequest {
             thread_id: thread_id.to_owned(),
             text: prompt.to_owned(),
@@ -160,7 +162,6 @@ impl Antigravity {
             coordination_socket: Some(coordination_socket),
             client_id: Some(input_id.to_owned()),
             model: Some(model.to_owned()),
-            route_override: route.map(str::to_owned),
             effort: effort.map(str::to_owned),
         };
         Ok(self.begin_turn(request, |_, _| {}).await?.id)
@@ -331,7 +332,7 @@ mod tests {
         let thread = Antigravity::job_thread_id("agent-antigravity-held");
         assert!(
             provider
-                .open_job_thread(&thread, &root, None, "gemini-4-neon", None)
+                .open_job_thread(&thread, &root, None, "gemini-4-neon", None, None)
                 .await
                 .is_ok()
         );
@@ -341,7 +342,7 @@ mod tests {
                     &thread,
                     "input-1",
                     "held",
-                    ("gemini-4-neon", None, None),
+                    ("gemini-4-neon", None),
                     String::new(),
                     root.join("caller.sock")
                 )
@@ -395,7 +396,7 @@ mod tests {
         let thread = Antigravity::job_thread_id("agent-antigravity-unsaved");
         assert!(
             provider
-                .open_job_thread(&thread, &root, None, "gemini-4-neon", None)
+                .open_job_thread(&thread, &root, None, "gemini-4-neon", None, None)
                 .await
                 .is_ok()
         );
@@ -405,7 +406,7 @@ mod tests {
                     &thread,
                     "input-1",
                     "held",
-                    ("gemini-4-neon", None, None),
+                    ("gemini-4-neon", None),
                     String::new(),
                     root.join("caller.sock")
                 )
@@ -437,7 +438,7 @@ mod tests {
         let second = Antigravity::job_thread_id("agent-antigravity-second");
         assert!(
             provider
-                .open_job_thread(&first, &root, None, "gemini-4-neon", None)
+                .open_job_thread(&first, &root, None, "gemini-4-neon", None, None)
                 .await
                 .is_ok()
         );
@@ -449,7 +450,7 @@ mod tests {
                     &first,
                     "input-1",
                     "pong",
-                    ("gemini-4-neon", None, None),
+                    ("gemini-4-neon", None),
                     String::new(),
                     root.join("caller.sock")
                 )
@@ -458,7 +459,7 @@ mod tests {
         ));
         assert!(matches!(
             provider
-                .open_job_thread(&second, &root, None, "gemini-4-neon", None)
+                .open_job_thread(&second, &root, None, "gemini-4-neon", None, None)
                 .await,
             Err(JobRefusal::Final(_))
         ));
