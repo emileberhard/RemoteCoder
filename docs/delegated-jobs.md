@@ -158,7 +158,10 @@ A Claude job can span several turns. Its initial dispatch must be consumed and
 an ordinary result must establish eligibility. Every top-level result, including
 a task-notification result, replaces the candidate. Non-ambient background work
 and pending recovery keep it open. Quiescence closes input, drains output and
-reaps the process before the final result is frozen. A saved final candidate is
+reaps the process before the final result is frozen. A parent callback that
+arrives during that drain is refused as busy and leaves the process alone;
+delivery keeps it pending and retries, so it starts an ordinary turn once the
+job has ended. A saved final candidate is
 finalized after a crash; otherwise exact-session recovery supplies a generic
 history-aware prompt. Code does not infer semantic completion from transcript
 wording. Prepared recovery input keeps its UUID and payload across retry.
