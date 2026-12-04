@@ -337,5 +337,16 @@ mod tests {
                 .unwrap()["thread"]["turns"][0]["status"],
             "interrupted"
         );
+        let roster = gateway
+            .cluster_agents_rpc(
+                "conversation/agents/action",
+                json!({"threadId":thread,"agentId":format!("thread:{thread}"),"action":"stop"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            roster.data,
+            RpcData::Kind(ErrorKind::TurnNotRunning { .. })
+        ));
     }
 }

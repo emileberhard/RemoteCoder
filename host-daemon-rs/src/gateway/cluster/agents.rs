@@ -24,11 +24,6 @@ impl Gateway {
                         .ok_or_else(|| cluster_error(ErrorClass::Usage, "action is required"))?
                 };
                 if action == "stop" {
-                    if crate::providers::antigravity::is_antigravity_thread_id(id) {
-                        return Err(RpcError::from(anyhow::anyhow!(
-                            "Use the operator conversation tools or the app to inspect or stop Antigravity"
-                        )));
-                    }
                     let result = self
                         .plain_conversation_operation(
                             PlainConversationAction::Stop,
