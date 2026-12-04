@@ -9,7 +9,12 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { claudeAutomaticMarks, type UsageAccount } from "../../workspace/account-usage-store";
-import { type ClaudeChoice, type CopilotAccount, routeTitle } from "../../workspace/router-routes";
+import {
+  type ClaudeChoice,
+  type CopilotAccount,
+  creditsLabel,
+  legacyRouteName,
+} from "../../workspace/router-routes";
 import { Dialog } from "../design-system/dialog";
 import { IconButton } from "../design-system/icon-button";
 import { Menu, MenuItem } from "../design-system/menu";
@@ -114,10 +119,13 @@ export function AccountsOverview() {
     run(() => workspace.refreshAccountUsage("claude", true));
     run(() => workspace.refreshAccountUsage("codex", true));
     run(() => workspace.refreshGeminiQuota());
+    run(() => workspace.refreshConversationProviders());
   }, [workspace, run]);
   useEffect(refresh, [refresh]);
   const choose = (choice: ClaudeChoice) =>
     run(() => workspace.selectAccountRoute({ provider: "claude", choice }));
+  const routeName = (route: string, provider: "codex" | "claude") =>
+    workspace.accountRouteOption(route, provider)?.name ?? legacyRouteName(route);
   const selectedAccount = (id: string) => claude.choice?.kind === "account" && claude.choice.id === id;
   const selectedRoute = (route: string) => claude.choice?.kind === "route" && claude.choice.route === route;
   const failed = [claude.error, codex.error].filter((error): error is string => Boolean(error));
@@ -215,7 +223,7 @@ export function AccountsOverview() {
                 onClick={() => choose({ kind: "route", route })}
               >
                 <SelectionMark selected={selectedRoute(route)} />
-                <span>{routeTitle(route)}</span>
+                <span>{routeName(route, "claude")}</span>
               </button>
             ),
           )}
@@ -241,12 +249,12 @@ export function AccountsOverview() {
                 {claude.codexRoute === undefined && <option value="" disabled />}
                 {claude.codexRoutes.map((route) => (
                   <option key={route} value={route}>
-                    {routeTitle(route)}
+                    {routeName(route, "codex")}
                   </option>
                 ))}
                 {claude.codexRoute !== undefined && !claude.codexRoutes.includes(claude.codexRoute) && (
                   <option value={claude.codexRoute} disabled>
-                    {routeTitle(claude.codexRoute)}
+                    {routeName(claude.codexRoute, "codex")}
                   </option>
                 )}
               </select>
@@ -271,6 +279,7 @@ export function AccountsOverview() {
               <strong>{account.title}</strong>
               <div className="account-details">
                 {account.plan && <small className="subtle">{account.plan}</small>}
+                <small className="subtle">{creditsLabel(account.credits)}</small>
                 <UsageDetailsContent rows={account.rows} notice={account.notice} loading={false} />
               </div>
             </div>

@@ -66,6 +66,7 @@ type HostContext = {
   catalogError?: string;
   catalogRefreshing: boolean;
   antigravity?: AntigravityStatus;
+  conversationRoutes?: boolean;
   providerHealth?: ProviderHealth;
   version: Load<GatewayVersion>;
   rpc: Rpc;
@@ -191,6 +192,7 @@ export class HostServices {
     const context = this.mutable(host);
     const gained = status?.enabled === true && !context.antigravity?.enabled;
     context.antigravity = status;
+    context.conversationRoutes = capabilities.conversationRoutes === true;
     context.providerHealth = providerHealth(params.providers);
     if (gained && context.history !== "unread") void this.refresh(host.target);
   }
@@ -513,15 +515,11 @@ export class HostServices {
             })
             .map((model) => ({
               id: model.model,
-              name: external(model)
-                ? `${model.displayName} · ${model.modelProviderName}`
-                : agentProvider(model) === "antigravity"
-                  ? `${model.displayName} · Antigravity`
-                  : model.displayName,
+              name: external(model) ? `${model.displayName} · ${model.modelProviderName}` : model.displayName,
               provider: agentProvider(model),
               modelProvider: external(model) ? model.modelProvider : undefined,
               efforts: model.supportedReasoningEfforts.map((effort) => effort.reasoningEffort),
-              defaultEffort: model.defaultReasoningEffort,
+              defaultEffort: model.defaultReasoningEffort ?? "",
               hiddenUpstream: model.hidden,
               summary: model.description || undefined,
               upstreamDefault: model.isDefault,

@@ -432,11 +432,13 @@ const server = Bun.serve<BridgeData>({
         const uploadId = action.match(
           /^uploads\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/,
         )?.[1];
+        const budget = /^accounts\/budgets\/(copilot|vertex|openrouter)$/.test(action);
         const method = uploadId
           ? ["GET", "PUT", "DELETE"].includes(request.method)
             ? request.method
             : undefined
-          : action === "conversation/provider" && (request.method === "GET" || request.method === "PUT")
+          : (action === "conversation/provider" || budget) &&
+              (request.method === "GET" || request.method === "PUT")
             ? request.method
             : action === "ws" ||
                 action === "health" ||
@@ -629,6 +631,8 @@ const server = Bun.serve<BridgeData>({
         else if (speech || action.startsWith("accounts") || action.startsWith("claude/accounts"))
           endpoint.search = url.search;
         const upstreamHeaders = new Headers({ Authorization: `Bearer ${token}` });
+        if (action === "conversation/provider")
+          upstreamHeaders.set("X-RemoteCoder-Agent-Providers", "antigravity, antigravity-routes");
         if (uploadPart) {
           const length = request.headers.get("content-length");
           const offset = request.headers.get("x-remotecoder-upload-offset");
@@ -780,7 +784,10 @@ const server = Bun.serve<BridgeData>({
         const upstream = new WebSocket(url, {
           headers: data.speech
             ? { Authorization: `Bearer ${token}` }
-            : { Authorization: `Bearer ${token}`, "X-RemoteCoder-Agent-Providers": "antigravity" },
+            : {
+                Authorization: `Bearer ${token}`,
+                "X-RemoteCoder-Agent-Providers": "antigravity, antigravity-routes",
+              },
         });
         upstream.binaryType = "arraybuffer";
         data.upstream = upstream;

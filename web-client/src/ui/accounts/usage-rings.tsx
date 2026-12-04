@@ -4,7 +4,12 @@ import { providerNames } from "../../protocol/agent-provider";
 import type { Provider } from "../../protocol/boundary";
 import type { AccountUsageSnapshot, ProviderUsage, UsageRow } from "../../workspace/account-usage-store";
 import { providerReason } from "../../workspace/provider-health";
-import { type ClaudeChoice, copilotMenuTitle, routeTitle } from "../../workspace/router-routes";
+import {
+  type ClaudeChoice,
+  copilotMenuTitle,
+  creditsLabel,
+  legacyRouteName,
+} from "../../workspace/router-routes";
 import { useAnchoredPopover } from "../design-system/anchored-popover";
 import { Menu, MenuChoice, MenuItem } from "../design-system/menu";
 import { ProviderMark } from "../design-system/provider-mark";
@@ -123,6 +128,7 @@ function UsageDetails({
       {content ?? (
         <UsageDetailsContent rows={account?.rows ?? []} notice={account?.notice} loading={usage.loading} />
       )}
+      {provider === "antigravity" && <small className="subtle">{creditsLabel(account?.credits)}</small>}
       {!content && provider !== "antigravity" && <AccountResetCount resets={account?.resets} />}
     </div>
   );
@@ -207,6 +213,7 @@ function ClaudeUsageDetails({
 }) {
   const workspace = useWorkspace();
   const run = useRun();
+  const routeName = (id: string) => workspace.accountRouteOption(id, "claude")?.name ?? legacyRouteName(id);
   const choice = usage.choice;
   const title =
     choice === undefined
@@ -214,7 +221,7 @@ function ClaudeUsageDetails({
       : choice.kind === "automatic"
         ? "Automatic"
         : choice.kind === "route"
-          ? routeTitle(choice.route)
+          ? routeName(choice.route)
           : (usage.account?.title ?? "Choose Account");
   const copilot = choice?.kind === "route" && choice.route === "copilot" ? usage.copilot : undefined;
   const select = (choice: ClaudeChoice) =>
@@ -262,13 +269,13 @@ function ClaudeUsageDetails({
               onSelect={() => select({ kind: "route", route })}
             >
               {route === "copilot" && usage.copilot
-                ? copilotMenuTitle(usage.copilot.account)
-                : routeTitle(route)}
+                ? copilotMenuTitle(usage.copilot.account, routeName(route))
+                : routeName(route)}
             </MenuChoice>
           ))}
           {choice?.kind === "route" && !usage.claudeRoutes.includes(choice.route) && (
             <MenuChoice selected disabled onSelect={() => undefined}>
-              {routeTitle(choice.route)}
+              {routeName(choice.route)}
             </MenuChoice>
           )}
           <hr />

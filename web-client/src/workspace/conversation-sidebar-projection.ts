@@ -16,7 +16,11 @@ import {
   isUnseenQuestion,
 } from "./conversation-marks";
 import type { ProjectIdentity } from "./conversation-projects";
-import { type ConversationProviderChoices, offersConversationRoute, type RouterRoute } from "./router-routes";
+import {
+  type ConversationProviderChoices,
+  conversationRouteName,
+  offersConversationRoute,
+} from "./router-routes";
 import { foldSearchText } from "./search-text";
 import { condensedPath } from "./working-directory-path";
 
@@ -65,7 +69,7 @@ export type ConversationSidebarRow = Readonly<{
   canRename: boolean;
   canRegenerateName: boolean;
   notifications: "unavailable" | "enabled" | "muted";
-  inferenceProvider?: RouterRoute;
+  inferenceProvider?: string;
   canChooseInferenceProvider: boolean;
 }>;
 export type ConversationSectionSummary = Readonly<{
@@ -356,7 +360,7 @@ export function projectConversationSidebar(
         workingDirectory: condensedPath(thread.cwd, host.homePath),
         ...markState,
         isAutomation: marks?.threads[thread.id]?.purpose === "automation",
-        ...(host.providers?.routes[thread.id] ? { inferenceProvider: host.providers.routes[thread.id] } : {}),
+        inferenceProvider: host.providers && conversationRouteName(host.providers, thread.id),
         canChooseInferenceProvider:
           host.providers !== undefined &&
           offersConversationRoute(host.providers, thread.id, thread.modelProvider),

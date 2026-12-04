@@ -1,4 +1,5 @@
 import { expect, jest, test } from "bun:test";
+import { BridgeHttpError } from "../src/gateway";
 import {
   AccountUsageStore,
   claudeAutomaticMarks,
@@ -6,8 +7,8 @@ import {
   parseClaudeUsageDirectory,
   parseCodexUsageDirectory,
 } from "../src/workspace/account-usage-store";
-import { HostServices } from "../src/workspace/host-services";
-import { deferred, host } from "./fixtures/workspace";
+import { HostServices, type RpcFactory } from "../src/workspace/host-services";
+import { deferred, Harness, host } from "./fixtures/workspace";
 
 const now = 2_000_000;
 const enrollment = "8dc8844a-15b0-4117-9c52-f61246c8012a";
@@ -55,8 +56,8 @@ const router = (extras = {}) => ({
   })),
   ...extras,
 });
-function hosts(ids = ["mini"], reader?: (hostId: string) => Promise<unknown>) {
-  const services = new HostServices(undefined, reader, {
+function hosts(ids = ["mini"], reader?: (hostId: string) => Promise<unknown>, rpc?: RpcFactory) {
+  const services = new HostServices(rpc, reader, {
     event() {},
     disconnected() {},
     async restore() {},
@@ -681,7 +682,10 @@ test("a conversation's inference provider is confirmed by the gateway's readback
   );
   await store.refreshConversationProviders();
   const [mini] = services.snapshot;
-  expect(mini && store.conversationProviders(mini)?.claude).toEqual(["copilot", "openrouter"]);
+  expect(mini && store.conversationProviders(mini)?.claude).toEqual([
+    { id: "copilot", name: "Copilot" },
+    { id: "openrouter", name: "OpenRouter" },
+  ]);
   await store.setConversationProvider("mini", "claude_a", "openrouter");
   expect(mini && store.conversationProviders(mini)?.routes).toEqual({ claude_a: "openrouter" });
   await expect(store.setConversationProvider("mini", "claude_a", "copilot")).rejects.toThrow(
@@ -692,6 +696,81 @@ test("a conversation's inference provider is confirmed by the gateway's readback
   );
   await store.setConversationProvider("mini", "claude_a", null);
   expect(mini && store.conversationProviders(mini)?.routes).toEqual({});
+  store.dispose();
+  services.dispose();
+});
+
+test("dynamic Gemini routes use the advertised RPC and editable budgets use their proxy", async () => {
+  const gateway = new Harness(() => {});
+  gateway.handler = (method, params) => {
+    if (method === "conversation/settings/update") return { status: "applied", route: params.route };
+  };
+  const services = hosts(["mini"], undefined, () => gateway);
+  const mini = services.get("mini");
+  services.applyReady(mini, { capabilities: { conversationRoutes: true } });
+  let limit = 50;
+  let routerOnline = true;
+  const threadId = "antigravity_a";
+  const subscription = {
+    id: "subscription",
+    name: "Google AI Pro",
+    quota: [window(10080, 25)],
+    credits: { remaining_credits: 0, observed_at: now },
+  };
+  const store = new AccountUsageStore(
+    () => services.snapshot,
+    () => {},
+    async (path, init) => {
+      if (path.endsWith("/accounts/budgets/openrouter") && init?.method === "PUT") {
+        limit = JSON.parse(String(init.body)).limit_usd;
+        return { budget: { limit_usd: limit } };
+      }
+      if (!path.endsWith("/conversation/provider") || init?.method === "PUT")
+        throw new Error("Unexpected route request");
+      if (!routerOnline)
+        throw new BridgeHttpError(503, {
+          error: { code: "router_unavailable", message: "Router unavailable" },
+          routes: {},
+          route_options: { gemini: [subscription] },
+        });
+      return {
+        routes: { [threadId]: null },
+        codex: ["legacy"],
+        route_options: {
+          codex: [],
+          claude: [],
+          gemini: [
+            subscription,
+            {
+              id: "openrouter",
+              name: "Stretch OpenRouter",
+              budget: { limit_usd: limit, used_usd: null, resets_at: "2027-01-01T00:00:00Z", editable: true },
+            },
+          ],
+        },
+      };
+    },
+  );
+  await store.refreshConversationProviders();
+  expect(store.conversationProviders(mini)?.codex).toEqual([]);
+  expect(store.conversationProviders(mini)?.antigravity).toMatchObject([
+    { name: "Google AI Pro", credits: { remainingCredits: 0 }, quota: [{ usedPercent: 25 }] },
+    { name: "Stretch OpenRouter", budget: { limitUsd: 50, usedUsd: undefined, editable: true } },
+  ]);
+  await store.setConversationProvider("mini", threadId, "openrouter");
+  await store.setConversationProvider("mini", threadId, null);
+  const writes = gateway.calls.filter((call) => call.method === "conversation/settings/update");
+  expect(writes.map((call) => call.params)).toEqual([
+    { threadId, route: "openrouter" },
+    { threadId, route: null },
+  ]);
+  await store.setMonthlyBudget("mini", "openrouter", 62.5);
+  expect(store.conversationProviders(mini)?.antigravity[1]?.budget?.limitUsd).toBe(62.5);
+  routerOnline = false;
+  await store.refreshConversationProviders();
+  expect(store.conversationProviders(mini)?.antigravity.map((option) => option.id)).toEqual(["subscription"]);
+  expect(store.conversationProviders(mini)?.error).toBe("Router unavailable");
+  await store.setConversationProvider("mini", threadId, "subscription");
   store.dispose();
   services.dispose();
 });

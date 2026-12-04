@@ -258,15 +258,22 @@ export class GatewayConnection implements Rpc {
 
 declare const RC_WEB_BUILD: string | undefined;
 export const webBuild = typeof RC_WEB_BUILD === "string" ? RC_WEB_BUILD : undefined;
+export class BridgeHttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly body: unknown,
+  ) {
+    const error = body && typeof body === "object" && "error" in body ? body.error : undefined;
+    const message = error && typeof error === "object" && "message" in error ? error.message : error;
+    super(typeof message === "string" ? message : `Browser bridge returned HTTP ${status}`);
+  }
+}
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
     headers: { "Content-Type": "application/json", ...init?.headers },
   });
   const result = await response.json();
-  if (!response.ok)
-    throw new Error(
-      typeof result.error === "string" ? result.error : `Browser bridge returned HTTP ${response.status}`,
-    );
+  if (!response.ok) throw new BridgeHttpError(response.status, result);
   return result as T;
 }

@@ -1,5 +1,6 @@
 import { type ExecutionTarget, persistentTargetKey, sameBinding, targetKey } from "../execution-context";
 import { canonicalModelID, clampedEffort, reasoningEffort, reasoningLevels } from "../preferences";
+import { antigravityModelPrefix } from "../protocol/agent-provider";
 import { type Address, addressKey, object, type Provider } from "../protocol/boundary";
 import nativeModelDefaults from "../protocol/native-model-defaults.json";
 import {
@@ -143,10 +144,13 @@ export class ConversationSettingsSelection {
     const host = current.host;
     if (choice || !host) return undefined;
     const draft = this.drafts.get(current.draftKey) ?? current.draft;
-    if (current.selected)
+    if (current.selected) {
+      const retired = this.missingClaudeGemini(undefined);
+      if (retired) return retired;
       return draft.model
         ? { reason: `This host doesn't offer ${draft.model}. Choose another model.` }
         : { reason: "Could not load this conversation’s model settings.", retry: "conversation" };
+    }
     if (host.choices.status === "loading") return { reason: "Loading Codex models…" };
     if (host.choices.status === "failed")
       return {
@@ -164,15 +168,28 @@ export class ConversationSettingsSelection {
     if (provider === "claude")
       return { reason: "No Claude Code models are shown. Choose models in Settings." };
     if (provider === "antigravity")
-      return { reason: "This host doesn't offer an Antigravity model right now." };
+      return {
+        reason: this.modelVisibilityChoices().some((choice) => choice.provider === "antigravity")
+          ? "No Gemini models are shown. Choose models in Settings."
+          : "This host doesn't offer a Gemini model right now.",
+      };
     return { reason: "No Codex models are shown. Choose models in Settings." };
+  }
+  missingClaudeGemini(choice: ModelChoice | undefined): { reason: string; retry?: "catalog" } | undefined {
+    const { selected, host, draft, draftKey } = this.current();
+    const currentDraft = this.drafts.get(draftKey) ?? draft;
+    if (choice || !host || !selected || !isClaudeGemini(currentDraft.provider, currentDraft.model))
+      return undefined;
+    return host.choices.status === "ready"
+      ? { reason: "This host no longer offers this Gemini model in Claude Code." }
+      : { reason: "Load this host’s models before sending.", retry: "catalog" };
   }
   async retryModelSettings() {
     const current = this.current();
     const host = current.host;
     if (!host) return;
     const address = current.selected;
-    if (!address) {
+    if (!address || isClaudeGemini(current.draft.provider, current.draft.model)) {
       await this.hosts.refreshCatalog(host);
       return;
     }
@@ -322,7 +339,8 @@ export class ConversationSettingsSelection {
     preferredProvider: Provider | undefined,
     providers: readonly Provider[],
   ) {
-    const wanted = preferredProvider ?? "codex";
+    const wanted =
+      preferredProvider ?? (preferred?.startsWith(antigravityModelPrefix) ? "antigravity" : "codex");
     const provider = providers.includes(wanted) ? wanted : (providers[0] ?? wanted);
     const visible = catalog.filter((choice) => choice.visible && choice.provider === provider);
     const choice =
@@ -330,7 +348,9 @@ export class ConversationSettingsSelection {
       (provider === "codex"
         ? (visible.find((choice) => choice.id === nativeModelDefaults.initialCodexModelID) ??
           visible.find((choice) => choice.upstreamDefault))
-        : undefined) ??
+        : provider === "antigravity"
+          ? visible.find((choice) => choice.upstreamDefault)
+          : undefined) ??
       visible[0];
     return { provider, choice };
   }
@@ -432,7 +452,7 @@ export class ConversationSettingsSelection {
           provider,
           efforts: listed.efforts.filter((effort) => this.preferences.visibleEfforts(provider).has(effort)),
         });
-      else if (conversation)
+      else if (conversation && !isClaudeGemini(provider, model))
         result.push({
           id: model,
           name: model,
@@ -696,4 +716,8 @@ export class ConversationSettingsSelection {
     }
     sync.running = false;
   }
+}
+
+function isClaudeGemini(provider: Provider, model: string) {
+  return provider === "claude" && model.split("/").at(-1)?.startsWith("gemini-") === true;
 }

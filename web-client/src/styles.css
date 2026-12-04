@@ -1122,7 +1122,8 @@ button.primary:hover:not(:disabled) {
 .diff .hunk {
   color: var(--muted);
 }
-.turn-outcome {
+.turn-outcome,
+.turn-inference-route {
   display: flex;
   align-items: flex-start;
   gap: 7px;
@@ -1132,7 +1133,11 @@ button.primary:hover:not(:disabled) {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-.turn-outcome svg {
+.turn-inference-route {
+  font-size: 12px;
+}
+.turn-outcome svg,
+.turn-inference-route svg {
   flex-shrink: 0;
   margin-top: 2px;
 }
@@ -2069,6 +2074,15 @@ button.primary:hover:not(:disabled) {
   border-radius: 10px;
   color: var(--foreground);
   text-align: left;
+}
+.provider-choice > span {
+  display: grid;
+  gap: 3px;
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+}
+.provider-choice svg {
+  flex-shrink: 0;
 }
 .provider-choice:hover:not(:disabled) {
   background: var(--row);
