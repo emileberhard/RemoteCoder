@@ -622,8 +622,8 @@ fn select_gemini_route(settings: &mut ExecutionSettings, route: &str) -> Result<
         bail!("--route is available for Antigravity jobs");
     };
     ensure!(
-        route != "auto" && crate::providers::claude::valid_id(route),
-        "Choose a specific Gemini inference route"
+        crate::providers::claude::valid_id(route),
+        "Choose a valid Gemini inference route"
     );
     *selected = Some(route.to_owned());
     Ok(())

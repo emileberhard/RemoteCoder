@@ -1174,10 +1174,10 @@ fn validate_job(job: &JobRecord) -> Result<()> {
                     "Invalid Gemini model"
                 );
                 ensure!(
-                    route.as_deref().is_none_or(|route| {
-                        route != "auto" && crate::providers::claude::valid_id(route)
-                    }),
-                    "Antigravity jobs require a specific inference route"
+                    route
+                        .as_deref()
+                        .is_none_or(crate::providers::claude::valid_id),
+                    "Invalid Gemini inference route"
                 );
             }
         }

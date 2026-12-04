@@ -505,17 +505,29 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
             root.join("fixture.sock"),
         )
         .await
-        .unwrap_or_else(|_| panic!("native job failed to start"));
-    let completed = next(&mut new_rx, |frame| {
+        .unwrap_or_else(|_| panic!("routeless job failed to start"));
+    let started = next(&mut new_rx, |frame| {
+        frame["method"] == "turn/started" && frame["params"]["turn"]["id"] == job_turn
+    })
+    .await;
+    assert_eq!(started["params"]["turn"]["rcInferenceRoute"]["id"], "auto");
+    next(&mut new_rx, |frame| {
         frame["method"] == "turn/completed" && frame["params"]["turn"]["id"] == job_turn
     })
     .await;
     assert_eq!(
-        completed["params"]["turn"]["rcInferenceRoute"]["id"],
-        "subscription"
+        calls.lock().unwrap().last().unwrap(),
+        &(
+            "auto".to_owned(),
+            json!({"X-Llm-Router-Thread": job, "X-Llm-Router-Turn": job_turn})
+        )
     );
-    assert_eq!(completed["params"]["turn"]["status"], "completed");
-    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert!(
+        provider
+            .validate_job("hello", "gemini-4-neon", None, Some("auto"))
+            .await
+            .is_ok()
+    );
 
     provider.set_default_route("vertex".into()).await.unwrap();
     let mut choices = json!({"routes": {}});

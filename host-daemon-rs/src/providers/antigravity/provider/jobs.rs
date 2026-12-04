@@ -1,7 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::super::routes::{AUTO, SUBSCRIPTION};
 use super::super::store::{MAX_CWD_BYTES, MAX_TITLE_BYTES, StepKind, ThreadRecord, TurnStatus};
 use super::super::{THREAD_PREFIX, bounded_prefix, valid_thread_id};
 use super::{Antigravity, Refusal, TurnRequest, validate_text};
@@ -70,11 +69,6 @@ impl Antigravity {
         route: Option<&str>,
     ) -> Result<(), RpcError> {
         self.refuse_when_closing()?;
-        if route == Some(AUTO) {
-            return Err(super::invalid(
-                "Antigravity jobs require a specific inference route",
-            ));
-        }
         let (model, route) = tokio::join!(self.validate_model(model), self.validate_route(route));
         model?;
         route?;
@@ -166,7 +160,7 @@ impl Antigravity {
             coordination_socket: Some(coordination_socket),
             client_id: Some(input_id.to_owned()),
             model: Some(model.to_owned()),
-            route_override: Some(route.unwrap_or(SUBSCRIPTION).to_owned()),
+            route_override: route.map(str::to_owned),
             effort: effort.map(str::to_owned),
         };
         Ok(self.begin_turn(request, |_, _| {}).await?.id)

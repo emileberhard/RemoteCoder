@@ -2260,9 +2260,12 @@ decision.
   and a job whose input has no saved turn was never sent. Slot conflicts, the
   active-turn cap and a closing gateway retry on the job driver's backoff; a
   full store or conversation, a storage failure, invalid input or an
-  unavailable Gemini model ends the job failed. Jobs default to `subscription`
-  and may request a specific router route in their settings through
-  `spawn_agent antigravity … --route <id>`. A launcher forwards these jobs only to
+  unavailable Gemini model ends the job failed. A job's turn resolves its
+  inference route exactly like a conversation turn: the job conversation's
+  route, else the host default, else Automatic. `spawn_agent antigravity …
+  --route <id>`, including `auto`, pins every turn of that job instead. A
+  recovered job turn keeps its saved launch; without one it resolves like any
+  other turn. A launcher forwards these jobs only to
   peers advertising `agent.jobs.antigravity.v1`. Stop cancels the job's turn.
   The job keeps its execution binding across a planned restart. Its open chat
   uses the same composer steering as any other Antigravity thread. Job Message

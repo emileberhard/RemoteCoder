@@ -394,7 +394,7 @@ impl Antigravity {
             client_id: None,
             model: None,
             effort: None,
-            route_override: restart.job.then(|| SUBSCRIPTION.to_owned()),
+            route_override: None,
         };
         self.launch_turn(record, turn, request, Some((ready, session_id)), |_, _| {})
             .await;
