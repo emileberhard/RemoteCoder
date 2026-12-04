@@ -18,10 +18,6 @@ const FAKE_AGENT: &str = r#"
 import json, os, sys, threading, queue, time
 if sys.argv[1:2] == ["probe"] or MODE == "exit_at_start":
     sys.exit(0)
-if sys.argv[1:3] == ["-p", "/credits"]:
-    print(json.dumps({"status": "SUCCESS", "num_turns": 0, "usage": {"total_tokens": 0},
-        "command": {"name": "credits", "data": {"remaining_credits": 12.5}}}))
-    sys.exit(0)
 if sys.argv[1:3] == ["-p", "/usage"]:
     with open(LOG + ".usage", "a") as usage_log:
         usage_log.write(" ".join(sys.argv[1:]) + "\n")

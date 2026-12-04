@@ -455,7 +455,6 @@ impl Antigravity {
             "plan": catalog.plan,
             "modelAvailable": catalog.configuration_seen.then_some(!catalog.models.is_empty()),
             "error": catalog.error,
-            "credits": quota.credits,
             "quota": quota,
         })
     }
@@ -465,9 +464,6 @@ impl Antigravity {
         let mut subscription = json!({
             "id": SUBSCRIPTION,
             "name": self.subscription_name(),
-            "credits": quota.credits.map(|credits| json!({
-                "remaining_credits": credits.remaining_credits, "observed_at": credits.observed_at,
-            })),
         });
         if let Some(windows) = quota.windows {
             subscription["quota"] = json!(windows);
@@ -551,9 +547,6 @@ impl Antigravity {
     pub(crate) fn client_health(&self, routes: bool) -> Value {
         let mut health = self.health();
         if !routes {
-            if let Some(fields) = health.as_object_mut() {
-                fields.remove("credits");
-            }
             let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
             health["modelAvailable"] = json!(
                 catalog

@@ -24,7 +24,6 @@ struct ConversationProviderChoicesTests {
         let gemini = choices.options(for: .antigravity)
         #expect(gemini.map(\.name) == ["Google AI Pro", "Future inference"])
         #expect(gemini.first?.quota?.first?.remainingPercent == 55)
-        #expect(gemini.first?.credits?.remainingCredits == 12.5)
         #expect(choices.editableBudgets.map(\.id) == ["future-route"])
         #expect(choices.editableBudgets.first?.budget?.limitUsd == 50)
         #expect(choices.editableBudgets.first?.budget?.usedUsd == nil)

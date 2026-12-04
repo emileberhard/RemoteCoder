@@ -8,7 +8,6 @@ import {
   budgetUsage,
   conversationRouteOptions,
   conversationRouteSelection,
-  creditsLabel,
   type RouteOption,
 } from "../../workspace/router-routes";
 import { Dialog } from "../design-system/dialog";
@@ -55,9 +54,6 @@ export function ConversationProviderDialog({ address, close }: { address: Addres
             {window.label} · {Math.round(100 - window.usedPercent)}% left
           </small>
         ))}
-        {isGemini && route === "subscription" && (
-          <small className="subtle">{creditsLabel(metadata?.credits)}</small>
-        )}
       </span>
       {selected === route && <Check size={16} aria-hidden="true" />}
     </button>

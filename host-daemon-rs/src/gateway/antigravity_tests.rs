@@ -333,7 +333,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
 
     let provider = gateway.antigravity().unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while provider.health()["credits"].is_null() {
+        while provider.health()["quota"]["revision"] == 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -341,10 +341,10 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
     .unwrap();
     let mut options = json!({"routes": {}, "route_options": {"gemini": [{"id":"vertex","name":"Fixture Vertex","budget":{"limit_usd":150,"used_usd":null,"resets_at":"2099-12-01T00:00:00Z","editable":true}}]}});
     provider.add_thread_routes(&mut options);
-    assert_eq!(
-        options["route_options"]["gemini"][0]["credits"]["remaining_credits"],
-        12.5
-    );
+    let subscription = &options["route_options"]["gemini"][0];
+    assert_eq!(subscription["id"], "subscription");
+    assert!(subscription["quota"].is_array());
+    assert!(subscription.get("credits").is_none());
     assert!(options["route_options"]["gemini"][1]["budget"]["used_usd"].is_null());
     let rows = gateway.antigravity_model_rows(&client).await;
     assert!(

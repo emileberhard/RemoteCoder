@@ -11,7 +11,6 @@ import { type AccountResets, parseResets } from "./account-resets";
 import type { HostState } from "./host-services";
 import { failure, type Load } from "./load-state";
 import {
-  type AntigravityCredits,
   activeCodexRoute,
   type ClaudeChoice,
   type ConversationProviderChoices,
@@ -61,7 +60,6 @@ export type UsageAccount = Readonly<{
   cyberVerified?: boolean;
   resets?: AccountResets;
   redeemable?: boolean;
-  credits?: AntigravityCredits;
 }>;
 export type ProviderUsage = Readonly<{
   provider: Provider;

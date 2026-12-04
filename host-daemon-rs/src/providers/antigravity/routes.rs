@@ -186,7 +186,6 @@ pub(super) fn gateway_headers(thread: &str, turn: &str) -> String {
 mod tests {
     use super::*;
     use crate::accounts::types::UsageWindow;
-    use crate::providers::antigravity::quota::Credits;
 
     #[tokio::test]
     async fn auto_models_coalesces_failed_refreshes_and_keeps_the_last_success() {
@@ -277,10 +276,6 @@ mod tests {
             ]),
             ..QuotaSnapshot::default()
         };
-        snapshot.credits = Some(Credits {
-            remaining_credits: 269.0,
-            observed_at: 100.0,
-        });
         assert_eq!(native_available(&snapshot, 100.0), Some(false));
         assert_eq!(native_available(&snapshot, 160.0), None);
         snapshot.windows.as_mut().unwrap().pop();

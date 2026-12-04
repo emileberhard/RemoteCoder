@@ -1,7 +1,6 @@
 import { object, optionalString } from "../protocol/boundary";
 import { type ProviderUsage, presentation, type UsageAccount, usageRows } from "./account-usage-store";
 import type { HostState } from "./host-services";
-import { type AntigravityCredits, antigravityCredits } from "./router-routes";
 import { type UsageWindow, usageWindows } from "./usage-window";
 
 export type AntigravityStatus = Readonly<{
@@ -11,7 +10,6 @@ export type AntigravityStatus = Readonly<{
   plan: string | null;
   modelAvailable: boolean | null;
   error: string | null;
-  credits?: AntigravityCredits;
   quota?: Readonly<{ windows: readonly UsageWindow[] | null; error: string | null; revision: number }>;
 }>;
 
@@ -36,7 +34,6 @@ export function antigravityStatus(value: unknown): AntigravityStatus {
       revision: Number(raw.revision),
     };
   }
-  const credits = status.credits == null ? undefined : object(status.credits);
   return {
     enabled,
     steersRunningTurns: optionalFlag(status.steersRunningTurns) === true,
@@ -45,7 +42,6 @@ export function antigravityStatus(value: unknown): AntigravityStatus {
     modelAvailable: optionalFlag(status.modelAvailable),
     error: optionalString(status.error),
     quota,
-    credits: credits && antigravityCredits(credits.remainingCredits, credits.observedAt),
   };
 }
 
@@ -66,7 +62,7 @@ function notice(status: AntigravityStatus): string | undefined {
 export function geminiUsage(hosts: readonly HostState[], now: number): ProviderUsage | undefined {
   const accounts = hosts.flatMap((host): UsageAccount[] => {
     const status = host.antigravity;
-    if (!status?.enabled || (!status.quota && !status.credits)) return [];
+    if (!status?.enabled || !status.quota) return [];
     const windows = (status.quota?.windows ?? []).map((window) =>
       window.resetsAt !== undefined && window.resetsAt <= now
         ? { ...window, usedPercent: 0, resetsAt: undefined }
@@ -85,7 +81,6 @@ export function geminiUsage(hosts: readonly HostState[], now: number): ProviderU
         targets: [host.target],
         rows: usageRows({ windows, observedAt }, () => stale, now),
         observedAt,
-        credits: status.credits,
         notice: notice(status),
       },
     ];

@@ -111,6 +111,5 @@ extension RouteOption {
         if let budget { return [budget.usageLabel, budget.resetLabel] }
         guard showsGeminiUsage else { return [] }
         return (quota ?? []).map { "\($0.label) · \($0.remainingPercent)% left" }
-            + ["AI credits \(credits?.remainingCredits.formatted() ?? "unknown")"]
     }
 }

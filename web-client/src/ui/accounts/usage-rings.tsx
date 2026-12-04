@@ -4,7 +4,7 @@ import { providerNames } from "../../protocol/agent-provider";
 import type { Provider } from "../../protocol/boundary";
 import type { AccountUsageSnapshot, ProviderUsage, UsageRow } from "../../workspace/account-usage-store";
 import { providerReason } from "../../workspace/provider-health";
-import { type ClaudeChoice, copilotMenuTitle, creditsLabel } from "../../workspace/router-routes";
+import { type ClaudeChoice, copilotMenuTitle } from "../../workspace/router-routes";
 import { useAnchoredPopover } from "../design-system/anchored-popover";
 import { Menu, MenuChoice, MenuItem } from "../design-system/menu";
 import { ProviderMark } from "../design-system/provider-mark";
@@ -123,7 +123,6 @@ function UsageDetails({
       {content ?? (
         <UsageDetailsContent rows={account?.rows ?? []} notice={account?.notice} loading={usage.loading} />
       )}
-      {provider === "antigravity" && <small className="subtle">{creditsLabel(account?.credits)}</small>}
       {!content && provider !== "antigravity" && <AccountResetCount resets={account?.resets} />}
     </div>
   );

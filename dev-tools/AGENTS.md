@@ -179,7 +179,7 @@ refresh inside the 60 s
 floor that starts no `agy` read, a refresh after it that pushes newer windows,
 one short Neon turn whose activity read lands within the 10–15 minute wait, the
 reconnect snapshot matching that push, an old client without the snapshot or
-refresh, no leftover `agy` processes and an unchanged `agy` binary. It runs three real quota refreshes. Each reads `/usage` and `/credits`,
+refresh, no leftover `agy` processes and an unchanged `agy` binary. It runs three real quota refreshes. Each reads `/usage`,
 so run it once per `agy` pin bump. The probes keep the legacy
 `antigravity` opt-in unless testing the route-aware contract.
 The shared client helpers both probes use live in `probes/antigravity-client.mjs`.

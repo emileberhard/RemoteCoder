@@ -38,7 +38,7 @@ pub(super) enum QuotaEvent {
     Requested,
     Exhausted,
     Deadline,
-    ReadFinished(Result<Vec<UsageWindow>, QuotaError>, Option<Credits>),
+    ReadFinished(Result<Vec<UsageWindow>, QuotaError>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,20 +71,11 @@ impl fmt::Display for QuotaError {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Credits {
-    pub(super) remaining_credits: f64,
-    pub(super) observed_at: f64,
-}
-
 #[derive(Debug, Clone, Default, Serialize)]
 pub(super) struct QuotaSnapshot {
     pub(super) windows: Option<Vec<UsageWindow>>,
     pub(super) error: Option<String>,
     pub(super) revision: u64,
-    #[serde(skip)]
-    pub(super) credits: Option<Credits>,
 }
 
 #[derive(Debug)]
@@ -93,7 +84,6 @@ pub(super) struct QuotaState {
     windows: Option<Vec<UsageWindow>>,
     error: Option<QuotaError>,
     last_read: Option<Instant>,
-    credits: Option<Credits>,
     revision: u64,
 }
 
@@ -104,7 +94,6 @@ impl Default for QuotaState {
             windows: None,
             error: None,
             last_read: None,
-            credits: None,
             revision: 0,
         }
     }
@@ -137,10 +126,9 @@ impl QuotaState {
                 self.read()
             }
             (Phase::Waiting { .. }, QuotaEvent::Deadline) => self.read(),
-            (Phase::Reading { again }, QuotaEvent::ReadFinished(result, credits)) => {
+            (Phase::Reading { again }, QuotaEvent::ReadFinished(result)) => {
                 self.last_read = Some(now);
                 self.revision += 1;
-                self.credits = credits;
                 match result {
                     Ok(windows) => {
                         self.windows = Some(windows);
@@ -181,7 +169,6 @@ impl QuotaState {
             windows: self.windows.clone(),
             error: self.error.as_ref().map(ToString::to_string),
             revision: self.revision,
-            credits: self.credits.clone(),
         }
     }
 }
@@ -338,38 +325,6 @@ pub(super) async fn read_usage(
     parse_usage(&output, status, crate::time::unix_seconds())
 }
 
-fn parse_credits(
-    status: Option<i32>,
-    output: &[u8],
-    observed_at: f64,
-) -> Result<Credits, QuotaError> {
-    let data = command_data("credits", output, status)?;
-    let remaining_credits = data
-        .get("remaining_credits")
-        .and_then(Value::as_f64)
-        .filter(|credits| *credits >= 0.0)
-        .ok_or(QuotaError::Unexpected("invalid remaining credits"))?;
-    Ok(Credits {
-        remaining_credits,
-        observed_at,
-    })
-}
-
-async fn read_snapshot(settings: AntigravitySettings, account: String) -> ReadResult {
-    let usage = read_usage(settings.clone(), account.clone()).await;
-    if matches!(usage, Err(QuotaError::RanModelTurn)) {
-        return (usage, None);
-    }
-    let credits = match read_command(&settings, &account, "/credits").await {
-        Ok((status, output)) => parse_credits(status, &output, crate::time::unix_seconds()),
-        Err(error) => Err(error),
-    };
-    match credits {
-        Err(QuotaError::RanModelTurn) => (Err(QuotaError::RanModelTurn), None),
-        result => (usage, result.ok()),
-    }
-}
-
 pub(super) struct QuotaHandle {
     activity: Arc<Notify>,
     request: Arc<Notify>,
@@ -418,7 +373,7 @@ impl QuotaHandle {
     }
 }
 
-type ReadResult = (Result<Vec<UsageWindow>, QuotaError>, Option<Credits>);
+type ReadResult = Result<Vec<UsageWindow>, QuotaError>;
 type ReadFuture = Pin<Box<dyn Future<Output = ReadResult> + Send>>;
 
 pub(super) fn spawn_actor(
@@ -443,9 +398,9 @@ pub(super) fn spawn_actor(
                 let event = tokio::select! {
                     biased;
                     () = closing.cancelled() => return,
-                    (result, credits) = finish(&mut read) => {
+                    result = finish(&mut read) => {
                         read = None;
-                        QuotaEvent::ReadFinished(result, credits)
+                        QuotaEvent::ReadFinished(result)
                     }
                     () = exhausted.notified() => QuotaEvent::Exhausted,
                     () = request.notified() => QuotaEvent::Requested,
@@ -455,7 +410,7 @@ pub(super) fn spawn_actor(
                 let finished = matches!(event, QuotaEvent::ReadFinished(..));
                 let jitter = getrandom::u32().expect("operating system entropy");
                 if state.on(event, Instant::now(), wait_for(jitter)) == Some(QuotaAction::Read) {
-                    read = Some(Box::pin(read_snapshot(settings.clone(), account.clone())));
+                    read = Some(Box::pin(read_usage(settings.clone(), account.clone())));
                 }
                 if finished {
                     snapshot_tx.send_replace(state.snapshot());
@@ -556,21 +511,13 @@ mod tests {
         assert_eq!(state.on(QuotaEvent::Activity, now, WAIT), None);
         let done = now + Duration::from_secs(2);
         assert_eq!(
-            state.on(
-                QuotaEvent::ReadFinished(Ok(vec![window()]), None),
-                done,
-                WAIT
-            ),
+            state.on(QuotaEvent::ReadFinished(Ok(vec![window()])), done, WAIT),
             None
         );
         assert_eq!(state.deadline(), Some(done + WAIT));
         let mut quiet = QuotaState::default();
         reading(&mut quiet, now);
-        quiet.on(
-            QuotaEvent::ReadFinished(Ok(vec![window()]), None),
-            done,
-            WAIT,
-        );
+        quiet.on(QuotaEvent::ReadFinished(Ok(vec![window()])), done, WAIT);
         assert_eq!(quiet.phase, Phase::Idle);
     }
 
@@ -582,11 +529,7 @@ mod tests {
             idle.on(QuotaEvent::Requested, now, WAIT),
             Some(QuotaAction::Read)
         );
-        idle.on(
-            QuotaEvent::ReadFinished(Ok(vec![window()]), None),
-            now,
-            WAIT,
-        );
+        idle.on(QuotaEvent::ReadFinished(Ok(vec![window()])), now, WAIT);
         let inside = now + READ_FLOOR - Duration::from_secs(1);
         assert_eq!(idle.on(QuotaEvent::Requested, inside, WAIT), None);
         assert_eq!(idle.phase, Phase::Idle);
@@ -605,15 +548,11 @@ mod tests {
         let now = Instant::now();
         let mut state = QuotaState::default();
         reading(&mut state, now);
-        state.on(
-            QuotaEvent::ReadFinished(Ok(vec![window()]), None),
-            now,
-            WAIT,
-        );
+        state.on(QuotaEvent::ReadFinished(Ok(vec![window()])), now, WAIT);
         let failed = now + READ_FLOOR * 2;
         state.on(QuotaEvent::Requested, failed, WAIT);
         state.on(
-            QuotaEvent::ReadFinished(Err(QuotaError::Exit(Some(1))), None),
+            QuotaEvent::ReadFinished(Err(QuotaError::Exit(Some(1)))),
             failed,
             WAIT,
         );
@@ -631,7 +570,7 @@ mod tests {
         reading(&mut state, now);
         state.on(QuotaEvent::Activity, now, WAIT);
         state.on(
-            QuotaEvent::ReadFinished(Err(QuotaError::RanModelTurn), None),
+            QuotaEvent::ReadFinished(Err(QuotaError::RanModelTurn)),
             now,
             WAIT,
         );
