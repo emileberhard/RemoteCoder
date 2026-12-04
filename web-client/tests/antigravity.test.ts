@@ -73,7 +73,10 @@ test("an opted-in gateway lists Gemini history, offers Gemini and starts it with
   expect(harness.calls.some((call) => call.method === "antigravity/thread/list")).toBe(true);
   const choice = workspace.choices().find((choice) => choice.provider === "antigravity");
   expect(choice).toMatchObject({ name: "Gemini 4 Neon", fast: false, ultrafast: false });
-  expect(workspace.getSnapshot().geminiUsage?.account).toMatchObject({ title: "mini", plan: "Google AI Pro" });
+  expect(workspace.getSnapshot().geminiUsage?.account).toMatchObject({
+    title: "mini",
+    plan: "Google AI Pro",
+  });
   expect(workspace.getSnapshot().geminiUsage?.account).not.toHaveProperty("credits");
   workspace.setModelVisible("antigravity", gemini.id, false);
   const remaining = workspace.choices().filter((candidate) => candidate.provider === "antigravity");
