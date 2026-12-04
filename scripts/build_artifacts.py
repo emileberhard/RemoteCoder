@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -26,6 +27,22 @@ def tree_digest(root: Path) -> str:
             continue
         digest.update(path.relative_to(root).as_posix().encode() + b"\0" + kind + b"\0")
         digest.update(str(path.stat().st_mode & 0o111).encode() + b"\0" + contents)
+    return digest.hexdigest()
+
+
+def fingerprint(root: Path, files: list[str]) -> str:
+    digest = hashlib.sha256()
+    for name in files:
+        path = root / name
+        digest.update(name.encode() + b"\0")
+        digest.update(str(path.lstat().st_mode & 0o111).encode() + b"\0")
+        if path.is_symlink():
+            digest.update(b"link\0" + os.readlink(path).encode())
+        else:
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+        digest.update(b"\0")
     return digest.hexdigest()
 
 

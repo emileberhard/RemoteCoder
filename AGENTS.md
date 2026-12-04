@@ -154,7 +154,12 @@ the private [operations entrypoint](https://github.com/emileberhard/RemoteCoder-
   `just core-test <filter>` is the fast Swift loop; `just gateway-check` and
   `just gateway-test <filter>` are gateway feedback. Successful
   gateway gates may be reused only for identical source, compiler/configuration
-  and command inputs; candidates record that evidence.
+  and command inputs; candidates record that evidence. The tooling lane's
+  source is the whole tree. The Rust lane's source is everything outside
+  `APP_SOURCES` in `scripts/gateway-check.py`, the one list CI's lane reuse
+  also reads, so an app-only change reruns no Rust gate. `just verify` and
+  `just verify-all` run the Swift logic suite in its own lane beside the app
+  builds.
 - Scale verification to the changed behavior. This list owns when checks run:
   - **Small app/UI changes:** compile with `just ios-build` or `just mac-build`
     and add the relevant Mac-native tests when changing logic they cover; the user

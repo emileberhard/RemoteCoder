@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run deterministic gateway gates, reusing a verified identical worker input. `cargo` runs the Rust gates alone on any host."""
+"""Run deterministic gateway gates, reusing each lane whose verified worker inputs are unchanged. `cargo` runs the Rust gates alone on any host; `app-sources` prints the top-level entries those gates never read."""
 
 import hashlib
 import json
@@ -11,9 +11,24 @@ import sys
 import time
 from pathlib import Path
 
+from build_artifacts import fingerprint
 from concurrent_lanes import run_lanes
 
 ROOT = Path(__file__).resolve().parents[1]
+APP_SOURCES = (
+    "RemoteCoder",
+    "RemoteCoder.xcodeproj",
+    "RemoteCoderLiveActivities",
+    "RemoteCoderLocationPushService",
+    "RemoteCoderNotificationService",
+    "RemoteCoderShareExtension",
+    "RemoteCoderTests",
+    "RemoteCoderUITests",
+    "Core",
+    "Shared",
+    "Config",
+    "web-client",
+)
 TOOLING = (
     ("scripts", ["just", "gateway-script-check"]),
     ("pythonTests", ["just", "scripts-test-local"]),
@@ -61,10 +76,10 @@ def tool_identities(environment):
     return identities
 
 
-def input_key(provenance, environment):
+def lane_keys(provenance, environment):
     # Only a worker-verified immutable snapshot can produce reusable evidence.
     if not provenance or not environment.get("CARGO_TARGET_DIR"):
-        return None
+        return {}
     manifest = json.loads(Path(provenance).read_text())
     cargo_home = Path(environment.get("CARGO_HOME", str(Path.home() / ".cargo")))
     configuration = []
@@ -92,10 +107,8 @@ def input_key(provenance, environment):
             "RC_SOURCE_MODIFIED",
         )
     }
-    payload = {
-        "source": manifest["sourceFingerprint"],
+    toolchain = {
         "tools": tool_identities(environment),
-        "commands": {"tooling": TOOLING, "cargo": CARGO},
         "python": sys.version,
         "platform": platform.platform(),
         "rustc": subprocess.check_output(["rustc", "-Vv"], text=True),
@@ -104,17 +117,35 @@ def input_key(provenance, environment):
         "configuration": configuration,
         "environment": compiler_environment,
     }
+    gateway_files = [
+        name for name in manifest["files"] if name.split("/", 1)[0] not in APP_SOURCES
+    ]
+    sources = {
+        "tooling": (manifest["sourceFingerprint"], TOOLING),
+        "cargo": (fingerprint(ROOT, gateway_files), CARGO),
+    }
     # Environment/configuration content never reaches a log or receipt.
-    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    return {
+        lane: hashlib.sha256(
+            json.dumps(
+                {"source": source, "commands": commands, **toolchain}, sort_keys=True
+            ).encode()
+        ).hexdigest()
+        for lane, (source, commands) in sources.items()
+    }
 
 
 def main(lane=None):
+    if lane == "app-sources":
+        print(" ".join(APP_SOURCES))
+        return 0
     if lane not in (None, "cargo"):
-        raise SystemExit("usage: gateway-check.py [cargo]")
+        raise SystemExit("usage: gateway-check.py [cargo|app-sources]")
     os.environ.setdefault("RUST_TEST_THREADS", os.environ.get("EMIL_BUILD_JOBS", "4"))
     if lane:
         return run_lanes({"cargo": CARGO}, ROOT)
-    key = input_key(os.environ.get("RC_BUILD_PROVENANCE"), os.environ)
+    lanes = {"tooling": TOOLING, "cargo": CARGO}
+    keys = lane_keys(os.environ.get("RC_BUILD_PROVENANCE"), os.environ)
     cache = (
         Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "host-daemon-rs/target"))
         / "gateway-check.json"
@@ -126,25 +157,40 @@ def main(lane=None):
             with Path(stages_path).open("a") as stream:
                 stream.write(json.dumps(value) + "\n")
 
+    def store(evidence):
+        if not evidence:
+            cache.unlink(missing_ok=True)
+            return
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        temporary = cache.with_suffix(".tmp")
+        temporary.write_text(json.dumps(evidence) + "\n")
+        temporary.replace(cache)
+
     try:
         previous = json.loads(cache.read_text())
     except (OSError, ValueError):
         previous = {}
-    if (
-        key
-        and os.environ.get("RC_FORCE_CHECKS") != "1"
-        and previous.get("inputKey") == key
-    ):
+    reused = {}
+    if os.environ.get("RC_FORCE_CHECKS") != "1":
+        for name in keys:
+            evidence = previous.get(name)
+            if isinstance(evidence, dict) and evidence.get("inputKey") == keys[name]:
+                reused[name] = evidence
+    for name, evidence in reused.items():
         print(
-            "Reusing successful gateway checks for this exact source and toolchain",
+            f"Reusing successful {name} checks: their source and toolchain are unchanged",
             flush=True,
         )
-        record({"stage": "gatewayChecks", "reused": True, "evidence": previous})
-        return 0
+        record(
+            {"stage": "gatewayChecks", "lane": name, "reused": True, "evidence": evidence}
+        )
     # A forced or changed-input failure must invalidate older success evidence.
-    cache.unlink(missing_ok=True)
+    store(reused)
+    pending = {name: steps for name, steps in lanes.items() if name not in reused}
+    if not pending:
+        return 0
     status = run_lanes(
-        {"tooling": TOOLING, "cargo": CARGO},
+        pending,
         ROOT,
         lambda name, seconds, code: record(
             {"stage": name, "seconds": seconds, "exitCode": code}
@@ -152,19 +198,21 @@ def main(lane=None):
     )
     if status:
         return status
-    if key:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        temporary = cache.with_suffix(".tmp")
-        evidence = {
-            "inputKey": key,
-            "passedAt": time.time(),
-            "buildId": json.loads(Path(os.environ["RC_BUILD_PROVENANCE"]).read_text())[
-                "buildId"
-            ],
-        }
-        temporary.write_text(json.dumps(evidence) + "\n")
-        temporary.replace(cache)
-        record({"stage": "gatewayChecks", "reused": False, "evidence": evidence})
+    build = (
+        json.loads(Path(os.environ["RC_BUILD_PROVENANCE"]).read_text())["buildId"]
+        if keys
+        else None
+    )
+    passed = {
+        name: {"inputKey": keys[name], "passedAt": time.time(), "buildId": build}
+        for name in pending
+        if name in keys
+    }
+    store(reused | passed)
+    for name, evidence in passed.items():
+        record(
+            {"stage": "gatewayChecks", "lane": name, "reused": False, "evidence": evidence}
+        )
     return 0
 
 
