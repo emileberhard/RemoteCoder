@@ -202,6 +202,24 @@ def _removed_mirror_source(
         return False
 
 
+def _warm_cargo_seeds(root: Path) -> set[str]:
+    newest: dict[str, tuple[float, str]] = {}
+    mirrors = root / "worktrees"
+    if not _real_directory(mirrors):
+        return set()
+    for mirror in mirrors.iterdir():
+        if not _real_directory(mirror):
+            continue
+        try:
+            key = (mirror / "gateway/cargo-seed-key").read_text().strip()
+            used = last_used(mirror, root, "worktrees")
+        except OSError:
+            continue
+        if key and used > newest.get(key, (float("-inf"), ""))[0]:
+            newest[key] = (used, "mirror:" + mirror.name)
+    return {worktree for _, worktree in newest.values()}
+
+
 def _real_directory(path: Path) -> bool:
     return path.is_dir() and not path.is_symlink() and path.absolute() == path.resolve()
 
@@ -1413,12 +1431,32 @@ def _compilation_admission(
                 }
             )
             ordered.append((entry, size, completion))
+        pressure = (
+            root_inventory_incomplete
+            or result["allocatedBytes"] > policy.compilation_budget_bytes
+            or result["freeBytesBefore"] < policy.eviction_target_free_bytes
+        )
+        removed = set()
+        representatives = {entry.worktree: entry for entry, _, _ in ordered}
+        for worktree, entry in representatives.items():
+            if time.monotonic() < deadline and _removed_mirror_source(
+                root, entry, check_remote=not pressure
+            ):
+                removed.add(worktree)
+        warm_cargo_seeds = _warm_cargo_seeds(root) if removed else set()
+
+        def held(entry: CompilationDirectory, completion: dict) -> bool:
+            return time.time() - completion["lastUsed"] < policy.compiler_protection_seconds and (
+                entry.worktree not in removed
+                or (entry.kind == "cargo" and entry.worktree in warm_cargo_seeds)
+            )
+
         owned_leases = {}
         for entry, size, completion in ordered:
             if (
                 size is None or completion is None
                 or canonical_path(entry.path) in current
-                or time.time() - completion["lastUsed"] < policy.compiler_protection_seconds
+                or held(entry, completion)
             ):
                 continue
             for lease in entry.leases:
@@ -1427,12 +1465,6 @@ def _compilation_admission(
         opened = _open_file_snapshot() if any(fd is not None for fd in owned_leases.values()) else ([], None)
         lease_names = {str(path).casefold() for path, fd in owned_leases.items() if fd is not None}
         opened = ([name for name in opened[0] if name not in lease_names], opened[1])
-        removed = set()
-        pressure = (
-            root_inventory_incomplete
-            or result["allocatedBytes"] > policy.compilation_budget_bytes
-            or result["freeBytesBefore"] < policy.eviction_target_free_bytes
-        )
         package_resolutions = {}
         if pressure:
             package_deadline = time.monotonic() + 20
@@ -1458,12 +1490,6 @@ def _compilation_admission(
         for path, resolution in package_resolutions.items():
             package_seeds.setdefault(resolution, []).append(path)
         retained_packages = {path for paths in package_seeds.values() for path in paths[:policy.retained_completed_directories]}
-        representatives = {entry.worktree: entry for entry, _, _ in ordered}
-        for worktree, entry in representatives.items():
-            if time.monotonic() < deadline and _removed_mirror_source(
-                root, entry, check_remote=not pressure
-            ):
-                removed.add(worktree)
         newest = {}
         for entry, size, completion in ordered:
             if completion is not None:
@@ -1525,8 +1551,7 @@ def _compilation_admission(
                 and projected <= policy.compilation_budget_bytes
                 and result["freeBytesBefore"] >= policy.eviction_target_free_bytes
                 else "recent"
-                if time.time() - completion["lastUsed"]
-                < policy.compiler_protection_seconds
+                if held(entry, completion)
                 else "current"
                 if canonical_path(entry.path) in current
                 else "unknown-size"

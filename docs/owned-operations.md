@@ -598,8 +598,9 @@ permit. An optional maintainer policy overrides these limits; its provisioning
 and activation live in the private RemoteCoder-deploy repository's AGENTS.md.
 Under pressure, those directories join the oldest-first eviction candidates. Mirror source records bind the hash to its originating host and
 canonical checkout; a missing checkout retires its completed compiler payloads
-after compiler protection, without requiring merged ancestry or the 24-hour
-retirement window. An unreachable source host remains unknown. After 48 hours
+without requiring merged ancestry or the 24-hour retirement window. Compiler
+protection does not hold them, except for the most recently used Cargo target per
+seed key, which stays the next worktree's warm seed until it ages out. An unreachable source host remains unknown. After 48 hours
 without use, the removed checkout’s mirror payload (including stale products and
 downloaded packages) expires through mirror reclamation, with its external and
 legacy leases held and no open files. Run evidence, source ownership records and
