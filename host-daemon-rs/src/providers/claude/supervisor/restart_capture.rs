@@ -2,6 +2,7 @@ use super::{
     CAPTURE_CONCURRENCY, ClaudeSupervisor, TurnOrigin, TurnPhase, TurnStartError, suspend,
 };
 use crate::ids::new_session_uuid;
+use crate::providers::claude::conversation_index::job::JobPhase;
 use crate::providers::claude::restart::{Cause, Item, ItemStatus, ScheduledWake};
 use crate::providers::claude::supervisor::input_writer::InputWriter;
 use crate::providers::claude::wake_hold::ScheduledWork;
@@ -222,14 +223,11 @@ impl ClaudeSupervisor {
                     resume_error(format!("Claude job evidence could not be read: {error:#}"))
                 })?
                 .ok_or_else(|| resume_error("Claude job evidence is missing".into()))?;
-            if matches!(
-                saved.phase,
-                crate::providers::claude::conversation_index::job::JobPhase::Stopping
-                    | crate::providers::claude::conversation_index::job::JobPhase::Finished { .. }
-            ) {
+            if matches!(saved.phase, JobPhase::Stopping) {
                 return Ok(ResumeDelivery::Stopped);
             }
-            if !self.has_runtime(&item.thread_id).await
+            if !matches!(saved.phase, JobPhase::Finished { .. })
+                && !self.has_runtime(&item.thread_id).await
                 && let Some(owner) = saved.owner
             {
                 let group = owner.pid;
