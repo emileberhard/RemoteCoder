@@ -182,6 +182,7 @@ export class BrowserVisualFrames {
     frame.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox");
     const source = new URL(visual.url, location.href);
     source.searchParams.set("theme", JSON.stringify(this.theme));
+    if (this.viewers.has(visual)) source.searchParams.set("margin", "16");
     frame.src = `${source.pathname}${source.search}`;
     visual.frame = frame;
     visual.handshake = "awaiting";

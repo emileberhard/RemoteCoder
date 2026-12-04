@@ -192,7 +192,7 @@ struct HTMLVisualWebKitTests {
         _ = try await page.callJavaScript("document.getElementById('content').style.height='20px';", contentWorld: .page)
         try await wait { (heights.last ?? 20_000) < initial }
         let next = HTMLVisualTheme(fontSize: 23, text: "rgb(80, 90, 100)", secondaryText: "gray", background: "black", surface: "#333", accent: "orange", isDark: true)
-        try await HTMLVisualWebContent.apply(page, theme: next, scrolling: false)
+        try await HTMLVisualWebContent.apply(page, theme: next, viewerMargin: nil)
         #expect(try await page.callJavaScript("return getComputedStyle(document.body).fontSize;", contentWorld: .defaultClient) as? String == "23px")
         #expect(try await page.callJavaScript("return getComputedStyle(document.body).color;", contentWorld: .defaultClient) as? String == "rgb(80, 90, 100)")
         #expect(try await page.callJavaScript("return getComputedStyle(document.getElementById('input')).accentColor;", contentWorld: .defaultClient) as? String == "rgb(255, 165, 0)")
@@ -220,7 +220,7 @@ struct HTMLVisualWebKitTests {
         let firstHost = try await host(first, opacity: 1)
         defer { firstHost.close(); first.stopLoading() }
         try await HTMLVisualWebContent.load(first, html: earlier, reference: earlierReference)
-        try await HTMLVisualWebContent.apply(first, theme: theme, scrolling: true)
+        try await HTMLVisualWebContent.apply(first, theme: theme, viewerMargin: 16)
         _ = try await first.callJavaScript("scrollTo(0, 1200);", contentWorld: .page)
         let offset = try #require(await HTMLVisualWebContent.scrollOffset(of: first))
         #expect(offset == CGPoint(x: 0, y: 1200))
@@ -232,9 +232,33 @@ struct HTMLVisualWebKitTests {
         let secondHost = try await host(second, opacity: 1)
         defer { secondHost.close(); second.stopLoading() }
         try await HTMLVisualWebContent.load(second, html: later, reference: laterReference)
-        try await HTMLVisualWebContent.apply(second, theme: theme, scrolling: true)
+        try await HTMLVisualWebContent.apply(second, theme: theme, viewerMargin: 16)
         await HTMLVisualWebContent.scroll(second, to: offset)
         try await wait { await HTMLVisualWebContent.scrollOffset(of: second) == offset }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func viewerPageKeepsItsMarginInsideAndNeverScrollsSideways() async throws {
+        let source = "<body><div id='content' style='height:3000px'>Content</div><div style='width:2000px;height:20px'>Wide</div></body>"
+        let reference = try reference(source)
+        let page = try await webContent.make(reference: reference, theme: theme, channel: nil, onEvent: { _ in }, open: { _ in })
+        let host = try await host(page, opacity: 1)
+        defer { host.close(); page.stopLoading() }
+        try await HTMLVisualWebContent.load(page, html: source, reference: reference)
+        try await HTMLVisualWebContent.apply(page, theme: theme, viewerMargin: 16)
+        let measure = "const box=document.getElementById('content').getBoundingClientRect();return [box.left, innerWidth - box.right, document.documentElement.getBoundingClientRect().height];"
+        let before = try #require(try await page.callJavaScript(measure, contentWorld: .page) as? [Double])
+        #expect(before[0] == 16)
+        #expect(before[1] == 16)
+
+        await HTMLVisualWebContent.setBottomInset(34, on: page)
+        let after = try #require(try await page.callJavaScript(measure, contentWorld: .page) as? [Double])
+        #expect(after[2] == before[2] + 34)
+
+        let style = try #require(try await page.callJavaScript(
+            "const style=getComputedStyle(document.documentElement);return [style.overflowX, style.overflowY, style.touchAction];",
+            contentWorld: .page) as? [String])
+        #expect(style == ["hidden", "auto", "pan-y pinch-zoom"])
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -254,7 +278,7 @@ struct HTMLVisualWebKitTests {
         _ = try await page.callJavaScript("document.querySelector('div').style.height='210px';", contentWorld: .page)
         try await wait { height == 210 }
         let before = reports
-        try await HTMLVisualWebContent.apply(page, theme: theme, scrolling: false)
+        try await HTMLVisualWebContent.apply(page, theme: theme, viewerMargin: nil)
         try await wait { reports > before }
         #expect(height == 210)
         #expect(try await page.callJavaScript("return typeof globalThis.rcVisualMeasure;", contentWorld: .page) as? String == "undefined")
@@ -275,10 +299,10 @@ struct HTMLVisualWebKitTests {
         let native = try #require(webView(in: controller.view))
         #expect(native.bounds.height == 600)
         #expect(try await page.callJavaScript("return getComputedStyle(document.documentElement).overflow;", contentWorld: .defaultClient) as? String == "clip")
-        try await HTMLVisualWebContent.apply(page, theme: theme, scrolling: true)
+        try await HTMLVisualWebContent.apply(page, theme: theme, viewerMargin: 16)
         _ = try await page.callJavaScript("window.scrollTo(0,1200);", contentWorld: .page)
         try await wait { try await page.callJavaScript("return window.scrollY;", contentWorld: .defaultClient) as? Int == 1200 }
-        try await HTMLVisualWebContent.apply(page, theme: theme, scrolling: false)
+        try await HTMLVisualWebContent.apply(page, theme: theme, viewerMargin: nil)
         #expect(try await page.callJavaScript("return window.scrollY;", contentWorld: .defaultClient) as? Int == 0)
         #expect(try await page.callJavaScript("return document.body.getBoundingClientRect().height;", contentWorld: .defaultClient) as? Int == 2000)
     }

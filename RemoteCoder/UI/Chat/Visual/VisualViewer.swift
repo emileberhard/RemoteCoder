@@ -20,16 +20,24 @@ struct VisualViewerContent: View {
     @State private var cardStill = CardStill()
     @State private var width: Int?
     @State private var viewport = CGSize.zero
+    @State private var safeBottom: CGFloat = 0
+    @State private var screenBottom: CGFloat = 0
     @State private var slow = false
 
     var body: some View {
         ZStack(alignment: .top) {
             Color.clear
+                .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).maxY }) { safeBottom = $0 }
+            Color.clear
+                .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).maxY }) { screenBottom = $0 }
+                .ignoresSafeArea(.container, edges: .bottom)
+            Color.clear
                 .ignoresSafeArea(.container, edges: .vertical)
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewport = $0 }
             if let rendering, let width {
                 VisualViewerPage(screen: screen, visual: visual, version: rendering, width: width,
-                                 pointing: pointing, scrollOffset: scrollOffset) { page in
+                                 pointing: pointing, scrollOffset: scrollOffset,
+                                 bottomInset: max(0, screenBottom - safeBottom).rounded()) { page in
                     lastPage = page
                     shown = rendering
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2).delay(0.2)) {
@@ -53,6 +61,7 @@ struct VisualViewerContent: View {
                     .frame(width: CGFloat(width), height: raster.raster.displayHeight)
                     .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
                     .clipped()
+                    .ignoresSafeArea(.container, edges: .bottom)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                     .transition(.opacity)
@@ -61,7 +70,6 @@ struct VisualViewerContent: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
-        .padding(.horizontal, TranscriptColumn.horizontalMargin)
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
             guard size.width > TranscriptColumn.horizontalMargin * 2 else { return }
             let width = Int((size.width - TranscriptColumn.horizontalMargin * 2).rounded())
@@ -128,6 +136,7 @@ struct VisualViewerPage: View {
     let width: Int
     let pointing: Bool
     let scrollOffset: CGPoint?
+    let bottomInset: CGFloat
     let ready: (WebPage?) -> Void
     @Environment(\.htmlVisualTheme) private var theme
     @Environment(\.openURL) private var openURL
@@ -159,13 +168,18 @@ struct VisualViewerPage: View {
         .task(id: instance.status) {
             switch instance.status {
             case .live:
-                if let page = instance.page, let scrollOffset {
-                    await HTMLVisualWebContent.scroll(page, to: scrollOffset)
+                if let page = instance.page {
+                    await HTMLVisualWebContent.setBottomInset(bottomInset, on: page)
+                    if let scrollOffset { await HTMLVisualWebContent.scroll(page, to: scrollOffset) }
                 }
                 ready(instance.page)
             case .unavailable: ready(nil)
             default: break
             }
+        }
+        .task(id: bottomInset) {
+            guard instance.status == .live, let page = instance.page else { return }
+            await HTMLVisualWebContent.setBottomInset(bottomInset, on: page)
         }
         .onChange(of: instance.typing) { _, typing in
             screen.viewer.hold(typing ? version : nil, of: visual)

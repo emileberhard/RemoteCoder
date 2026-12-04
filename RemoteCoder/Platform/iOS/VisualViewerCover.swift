@@ -50,7 +50,6 @@ struct VisualViewerCover: View {
                 if let shown = current ?? lastShown {
                     VisualViewerContent(screen: screen, visual: opened.visual, version: shown.version,
                                         pointing: shown.pointing)
-                        .ignoresSafeArea(.container, edges: .bottom)
                         .navigationTitle(shown.visual.title)
                         .toolbar { toolbar(shown) }
                 }

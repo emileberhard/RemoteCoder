@@ -78,6 +78,7 @@ final class HTMLVisualInstance: Identifiable {
     var occurrenceVisible: Bool? { admissionDemand?.occurrenceVisible }
 
     var pinned: Bool { interacting || surface == .viewer }
+    var viewerMargin: Double? { surface == .viewer ? Double(TranscriptColumn.horizontalMargin) : nil }
 
     init(surface: Surface) {
         self.surface = surface
@@ -570,7 +571,7 @@ final class HTMLVisualRenderer {
             do {
                 while let next = instance.key, instance.page === page {
                     let revision = instance.revision
-                    try await HTMLVisualWebContent.apply(page, theme: next.theme, scrolling: instance.surface == .viewer)
+                    try await HTMLVisualWebContent.apply(page, theme: next.theme, viewerMargin: instance.viewerMargin)
                     try Task.checkCancellation()
                     guard instance.page === page else { return }
                     if instance.revision == revision {
@@ -696,7 +697,7 @@ final class HTMLVisualRenderer {
         }
         try Task.checkCancellation()
         while let latest = instance.key {
-            try await HTMLVisualWebContent.apply(page, theme: latest.theme, scrolling: instance.surface == .viewer)
+            try await HTMLVisualWebContent.apply(page, theme: latest.theme, viewerMargin: instance.viewerMargin)
             if !instance.preparing { try await HTMLVisualWebContent.awaitPaint(page) }
             try Task.checkCancellation()
             if instance.key == latest { break }
