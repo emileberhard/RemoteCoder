@@ -20,19 +20,18 @@ import {
   claudeChoice,
   conversationProviderChoices,
   conversationRouteOptions,
+  conversationRouteSelection,
   copilotNotice,
-  decodeBudgetLimit,
   editableRouteBudgets,
   formatDollars,
   preferenceBody,
-  type RouteOption,
+  preserveConversationRouterChoices,
   type RouterRoutes,
   type RouterSelection,
   routerRoutes,
   sameChoice,
   selectableClaudeRoutes,
   selectableCodexRoutes,
-  selectionUnavailable,
 } from "./router-routes";
 import { type UsageWindow, usageWindows } from "./usage-window";
 
@@ -726,7 +725,7 @@ export class AccountUsageStore {
     if (this.claudeOperation?.selecting) throw new Error("An account selection is already in progress.");
     const automatic = selection.provider === "claude" && selection.choice.kind === "automatic";
     if (this.claude ? !offers(this.claude, selection) : !automatic)
-      throw new Error(selectionUnavailable(selection));
+      throw new Error(this.selectionUnavailable(selection));
     this.claudeOperation?.controller.abort();
     return this.runClaude(false, true, async (controller) => {
       const hosts = [...this.hosts.keys()].sort(
@@ -740,7 +739,7 @@ export class AccountUsageStore {
           this.claude = available;
           this.claudeHost = host;
           if (!offers(available, selection)) {
-            failures.push(`${host.host.name}: ${selectionUnavailable(selection)}`);
+            failures.push(`${host.host.name}: ${this.selectionUnavailable(selection)}`);
             continue;
           }
         } catch (error) {
@@ -815,10 +814,16 @@ export class AccountUsageStore {
               throw error;
             });
             const choices = conversationProviderChoices(wire);
-            if (choices.error && !choices.antigravity.some((route) => route.id === "subscription")) return;
+            if (
+              choices.error !== undefined &&
+              !choices.antigravity.some((route) => route.id === "subscription")
+            )
+              return;
             if (this.providerReads.get(host) !== read || !this.present(host)) return;
-            if (JSON.stringify(this.providers.get(host)) === JSON.stringify(choices)) return;
-            this.providers.set(host, choices);
+            const previous = this.providers.get(host);
+            const snapshot = preserveConversationRouterChoices(choices, previous);
+            if (JSON.stringify(previous) === JSON.stringify(snapshot)) return;
+            this.providers.set(host, snapshot);
             changed = true;
           } catch {}
         }),
@@ -863,7 +868,7 @@ export class AccountUsageStore {
         if (!this.present(host)) return;
         this.providers.set(host, confirmed);
         this.publish();
-        if ((confirmed.routes[threadId] ?? null) !== route)
+        if (conversationRouteSelection(confirmed, threadId) !== route)
           throw new Error("The gateway did not confirm the inference provider.");
       }
     } finally {
@@ -879,21 +884,28 @@ export class AccountUsageStore {
       !editableRouteBudgets(this.providers.get(host)).some((option) => option.id === route)
     )
       throw new Error("This budget is unavailable.");
-    const response = await this.http(host, `accounts/budgets/${encodeURIComponent(route)}`, undefined, {
+    await this.http(host, `accounts/budgets/${encodeURIComponent(route)}`, undefined, {
       method: "PUT",
       body: JSON.stringify({ limit_usd: limit }),
     });
     if (!this.present(host)) throw new DOMException("Host changed", "AbortError");
-    if (decodeBudgetLimit(response) !== limit) throw new Error("The gateway did not confirm the limit.");
     await this.refreshConversationProviders();
     if (!this.present(host)) throw new DOMException("Host changed", "AbortError");
     const updated = editableRouteBudgets(this.providers.get(host)).find((option) => option.id === route);
     if (updated?.budget?.limitUsd !== limit)
       throw new Error("Saved the limit, but couldn't refresh the budget.");
   }
-  accountRouteOption(route: string, provider: "claude" | "codex"): RouteOption | undefined {
+  accountRouteName(route: string, provider: "claude" | "codex"): string {
     const host = this.claudeHost;
-    return host ? this.providers.get(host)?.[provider].find((option) => option.id === route) : undefined;
+    const directory = host && this.providers.get(host);
+    return directory?.[provider].find((option) => option.id === route)?.name ?? route;
+  }
+  private selectionUnavailable(selection: RouterSelection): string {
+    if (selection.provider === "codex")
+      return `${this.accountRouteName(selection.route, "codex")} unavailable.`;
+    return selection.choice.kind === "route"
+      ? `${this.accountRouteName(selection.choice.route, "claude")} unavailable.`
+      : "Claude account unavailable.";
   }
   startForeground() {
     if (this.disposed || this.foreground) return;

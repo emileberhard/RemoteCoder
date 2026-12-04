@@ -3,7 +3,7 @@ import Testing
 @testable import RemoteCoderCore
 
 struct ConversationProviderChoicesTests {
-    @Test func gatewayNamesBudgetsAndSubscriptionUsageReplaceLegacyChoices() throws {
+    @Test func readsNamedOptionsBudgetsAndSubscriptionUsage() throws {
         let wire = #"""
         {"routes":{"antigravity_default":null,"antigravity_pinned":"future-route"},
          "claude":["legacy-fetch"],"codex":["copilot"],
@@ -29,15 +29,35 @@ struct ConversationProviderChoicesTests {
         #expect(choices.editableBudgets.first?.budget?.limitUsd == 50)
         #expect(choices.editableBudgets.first?.budget?.usedUsd == nil)
         #expect(choices.routeName(for: "antigravity_pinned") == "Future inference")
-        #expect(choices.routes["antigravity_default"] == nil)
+        #expect(choices.selection(for: "antigravity_default") == .useDefault)
     }
 
-    @Test func olderGatewayArraysKeepTheirNames() throws {
-        let wire = #"{"routes":{"claude_a":"openrouter"},"claude":["openrouter"],"codex":["subscription","copilot"]}"#
-        let choices = try JSONDecoder().decode(ConversationProviderChoices.self, from: Data(wire.utf8))
-        #expect(choices.routeName(for: "claude_a") == "OpenRouter")
-        #expect(choices.options(for: .codex).map(\.name) == ["Automatic", "Copilot"])
-        #expect(choices.options(for: .antigravity).isEmpty)
+    @Test func partialReadPreservesKnownRoutesAndOnlyReplacesGeminiChoices() throws {
+        let wire = #"""
+        {"routes":{"claude_pinned":"copilot","codex_pinned":"chatgpt","antigravity_pinned":"openrouter"},
+         "route_options":{
+           "claude":[{"id":"copilot","name":"Stretch Copilot"}],
+           "codex":[{"id":"chatgpt","name":"ChatGPT subscription"}],
+           "gemini":[{"id":"openrouter","name":"OpenRouter"}]
+         }}
+        """#
+        let outageWire = #"""
+        {"routes":{},"route_options":{"gemini":[{"id":"subscription","name":"Google AI Pro"}]},
+         "error":{"code":"router_unavailable","message":"Router unavailable"}}
+        """#
+        let previous = try JSONDecoder().decode(ConversationProviderChoices.self, from: Data(wire.utf8))
+        let outage = try JSONDecoder().decode(ConversationProviderChoices.self, from: Data(outageWire.utf8))
+
+        #expect(outage.preservingRouterChoices(from: nil).selection(for: "claude_pinned") == nil)
+        #expect(outage.selection(for: "antigravity_fresh") == nil)
+        #expect(outage.options(for: .codex).isEmpty)
+        let retained = outage.preservingRouterChoices(from: previous)
+        #expect(retained.error == "Router unavailable")
+        #expect(retained.routeName(for: "claude_pinned") == "Stretch Copilot")
+        #expect(retained.routeName(for: "codex_pinned") == "ChatGPT subscription")
+        #expect(retained.selection(for: "claude_default") == .useDefault)
+        #expect(retained.selection(for: "antigravity_pinned") == .select("openrouter"))
+        #expect(retained.options(for: .antigravity).map(\.id) == ["subscription"])
     }
 
     @Test func routeWritesDistinguishSelectUseDefaultAndLeaveAlone() throws {

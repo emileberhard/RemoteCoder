@@ -8,6 +8,7 @@ import {
   parseCodexUsageDirectory,
 } from "../src/workspace/account-usage-store";
 import { HostServices, type RpcFactory } from "../src/workspace/host-services";
+import { conversationRouteSelection } from "../src/workspace/router-routes";
 import { deferred, Harness, host } from "./fixtures/workspace";
 
 const now = 2_000_000;
@@ -658,7 +659,7 @@ test("route selections send the router's shapes and Copilot shows its dollar bud
   expect(after).toMatchObject({ choice: { kind: "route", route: "anthropic" }, codexRoute: "copilot" });
   expect(after.error).toBeUndefined();
   await expect(store.select({ provider: "codex", route: "openrouter" })).rejects.toThrow(
-    "OpenRouter unavailable.",
+    "openrouter unavailable.",
   );
   store.dispose();
   services.dispose();
@@ -677,13 +678,23 @@ test("a conversation's inference provider is confirmed by the gateway's readback
           ? { ...routes, [body.threadId]: body.route === "copilot" ? "openrouter" : body.route }
           : {};
       }
-      return { routes, claude: ["copilot", "openrouter"], codex: [] };
+      return {
+        routes,
+        route_options: {
+          claude: [
+            { id: "copilot", name: "Stretch Copilot" },
+            { id: "openrouter", name: "OpenRouter" },
+          ],
+          codex: [],
+          gemini: [],
+        },
+      };
     },
   );
   await store.refreshConversationProviders();
   const [mini] = services.snapshot;
   expect(mini && store.conversationProviders(mini)?.claude).toEqual([
-    { id: "copilot", name: "Copilot" },
+    { id: "copilot", name: "Stretch Copilot" },
     { id: "openrouter", name: "OpenRouter" },
   ]);
   await store.setConversationProvider("mini", "claude_a", "openrouter");
@@ -709,7 +720,7 @@ test("dynamic Gemini routes use the advertised RPC and editable budgets use thei
   const mini = services.get("mini");
   services.applyReady(mini, { capabilities: { conversationRoutes: true } });
   let limit = 50;
-  let routerOnline = true;
+  let routerOnline = false;
   const threadId = "antigravity_a";
   const subscription = {
     id: "subscription",
@@ -721,9 +732,9 @@ test("dynamic Gemini routes use the advertised RPC and editable budgets use thei
     () => services.snapshot,
     () => {},
     async (path, init) => {
-      if (path.endsWith("/accounts/budgets/openrouter") && init?.method === "PUT") {
+      if (path.endsWith("/accounts/budgets/copilot") && init?.method === "PUT") {
         limit = JSON.parse(String(init.body)).limit_usd;
-        return { budget: { limit_usd: limit } };
+        return { budget: null };
       }
       if (!path.endsWith("/conversation/provider") || init?.method === "PUT")
         throw new Error("Unexpected route request");
@@ -734,16 +745,15 @@ test("dynamic Gemini routes use the advertised RPC and editable budgets use thei
           route_options: { gemini: [subscription] },
         });
       return {
-        routes: { [threadId]: null },
-        codex: ["legacy"],
+        routes: { [threadId]: null, claude_pinned: "copilot", codex_pinned: "chatgpt" },
         route_options: {
-          codex: [],
-          claude: [],
+          codex: [{ id: "chatgpt", name: "ChatGPT subscription" }],
+          claude: [{ id: "copilot", name: "Stretch Copilot" }],
           gemini: [
             subscription,
             {
-              id: "openrouter",
-              name: "Stretch OpenRouter",
+              id: "copilot",
+              name: "Stretch Copilot",
               budget: { limit_usd: limit, used_usd: null, resets_at: "2027-01-01T00:00:00Z", editable: true },
             },
           ],
@@ -752,24 +762,38 @@ test("dynamic Gemini routes use the advertised RPC and editable budgets use thei
     },
   );
   await store.refreshConversationProviders();
-  expect(store.conversationProviders(mini)?.codex).toEqual([]);
+  const cold = store.conversationProviders(mini);
+  if (!cold) throw new Error("Missing partial conversation route document");
+  expect(conversationRouteSelection(cold, "claude_pinned")).toBeUndefined();
+  expect(cold.codex).toEqual([]);
+  expect(cold.antigravity.map((option) => option.id)).toEqual(["subscription"]);
+  routerOnline = true;
+  await store.refreshConversationProviders();
+  expect(store.conversationProviders(mini)?.codex).toEqual([{ id: "chatgpt", name: "ChatGPT subscription" }]);
   expect(store.conversationProviders(mini)?.antigravity).toMatchObject([
     { name: "Google AI Pro", credits: { remainingCredits: 0 }, quota: [{ usedPercent: 25 }] },
-    { name: "Stretch OpenRouter", budget: { limitUsd: 50, usedUsd: undefined, editable: true } },
+    { name: "Stretch Copilot", budget: { limitUsd: 50, usedUsd: undefined, editable: true } },
   ]);
-  await store.setConversationProvider("mini", threadId, "openrouter");
+  await store.setConversationProvider("mini", threadId, "copilot");
   await store.setConversationProvider("mini", threadId, null);
   const writes = gateway.calls.filter((call) => call.method === "conversation/settings/update");
   expect(writes.map((call) => call.params)).toEqual([
-    { threadId, route: "openrouter" },
+    { threadId, route: "copilot" },
     { threadId, route: null },
   ]);
-  await store.setMonthlyBudget("mini", "openrouter", 62.5);
+  await store.setMonthlyBudget("mini", "copilot", 62.5);
   expect(store.conversationProviders(mini)?.antigravity[1]?.budget?.limitUsd).toBe(62.5);
   routerOnline = false;
   await store.refreshConversationProviders();
   expect(store.conversationProviders(mini)?.antigravity.map((option) => option.id)).toEqual(["subscription"]);
-  expect(store.conversationProviders(mini)?.error).toBe("Router unavailable");
+  const retained = store.conversationProviders(mini);
+  if (!retained) throw new Error("Missing conversation route document");
+  expect(retained.error).toBe("Router unavailable");
+  expect(retained.claude.map((option) => option.name)).toEqual(["Stretch Copilot"]);
+  expect(retained.codex.map((option) => option.name)).toEqual(["ChatGPT subscription"]);
+  expect(conversationRouteSelection(retained, "claude_pinned")).toBe("copilot");
+  expect(conversationRouteSelection(retained, "codex_pinned")).toBe("chatgpt");
+  expect(conversationRouteSelection(retained, "codex_default")).toBeNull();
   await store.setConversationProvider("mini", threadId, "subscription");
   store.dispose();
   services.dispose();

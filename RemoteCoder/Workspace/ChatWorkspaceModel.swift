@@ -615,6 +615,13 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         targets.model(for: settings.canonicalHostID(hostID))
     }
 
+    func setConversationProvider(_ route: String?, for address: ConversationAddress) async throws {
+        guard let gateway = targets.model(for: address.hostID)?.gatewayClient else {
+            throw AccountServiceError.rejected("The conversation’s gateway is unavailable.")
+        }
+        try await accountDirectory.router.setConversationProvider(route, for: address, gateway: gateway)
+    }
+
     func routes(for host: GatewayHostConfiguration) -> GatewayRoutes? {
         targets.routes(for: host)
     }

@@ -45,49 +45,58 @@ struct RouteOption: Decodable, Equatable, Sendable, Identifiable {
             AntigravityCredits(remainingCredits: $0.remainingCredits, observedAt: $0.observedAt)
         }
     }
-
-    init(legacyID id: String) {
-        self.id = id
-        name = switch id {
-        case "subscription": "Automatic"
-        case "chatgpt": "ChatGPT"
-        case "copilot": "Copilot"
-        case "openrouter": "OpenRouter"
-        case "anthropic": "Anthropic"
-        default: id.replacingOccurrences(of: "-", with: " ").capitalized
-        }
-    }
 }
 
 struct ConversationProviderChoices: Decodable, Equatable, Sendable {
-    private(set) var routes: [String: String]
-    private let options: [AgentProvider: [RouteOption]]
+    private var routes: [String: String?]
+    private var options: [AgentProvider: [RouteOption]]
+    private var routesAreComplete: Bool
     let error: String?
 
     private enum CodingKeys: String, CodingKey {
-        case routes, claude, codex, error
+        case routes, error
         case routeOptions = "route_options"
     }
 
     private struct Failure: Decodable {
         let message: String?
+        let code: String?
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        error = (try? values.decode(Failure.self, forKey: .error))?.message
-            ?? (try? values.decode(String.self, forKey: .error))
-        routes = try values.decode([String: String?].self, forKey: .routes).compactMapValues { $0 }
-        let dynamic = try values.decodeIfPresent([String: [RouteOption]].self, forKey: .routeOptions)
+        if let failure = try? values.decode(Failure.self, forKey: .error) {
+            error = failure.message ?? failure.code ?? "Some inference routes are unavailable."
+        } else {
+            error = try values.decodeIfPresent(String.self, forKey: .error)
+        }
+        routes = try values.decode([String: String?].self, forKey: .routes)
+        routesAreComplete = error == nil
+        let wireOptions = try values.decode([String: [RouteOption]].self, forKey: .routeOptions)
         options = [
-            .claude: try dynamic?["claude"] ?? (values.decodeIfPresent([String].self, forKey: .claude) ?? []).map(RouteOption.init(legacyID:)),
-            .codex: try dynamic?["codex"] ?? (values.decodeIfPresent([String].self, forKey: .codex) ?? []).map(RouteOption.init(legacyID:)),
-            .antigravity: dynamic?["gemini"] ?? []
+            .claude: wireOptions["claude"] ?? [],
+            .codex: wireOptions["codex"] ?? [],
+            .antigravity: wireOptions["gemini"] ?? []
         ]
     }
 
+    func preservingRouterChoices(from previous: Self?) -> Self {
+        guard error != nil, let previous else { return self }
+        var snapshot = self
+        snapshot.routes = previous.routes
+        snapshot.routesAreComplete = previous.routesAreComplete
+        snapshot.options[.claude] = previous.options[.claude]
+        snapshot.options[.codex] = previous.options[.codex]
+        return snapshot
+    }
+
+    func selection(for threadID: String) -> ConversationSettingsUpdate.RouteChange? {
+        if let route = routes[threadID] { return .init(route) }
+        return routesAreComplete ? .useDefault : nil
+    }
+
     func offersChoice(for thread: ConversationHeader) -> Bool {
-        if routes[thread.id] != nil { return true }
+        if case .select? = selection(for: thread.id) { return true }
         return ThreadModelProvider(thread.modelProvider, threadID: thread.id)?.externalID == nil
             && !options(for: thread.id).isEmpty
     }
@@ -99,7 +108,7 @@ struct ConversationProviderChoices: Decodable, Equatable, Sendable {
     func options(for provider: AgentProvider) -> [RouteOption] { options[provider, default: []] }
 
     func routeName(for threadID: String) -> String? {
-        guard let route = routes[threadID] else { return nil }
+        guard case .select(let route)? = selection(for: threadID) else { return nil }
         return options(for: threadID).first { $0.id == route }?.name ?? route
     }
 
@@ -109,5 +118,5 @@ struct ConversationProviderChoices: Decodable, Equatable, Sendable {
             .filter { $0.budget?.editable == true && seen.insert($0.id).inserted }
     }
 
-    mutating func recordRoute(_ route: String?, for threadID: String) { routes[threadID] = route }
+    mutating func recordRoute(_ route: String?, for threadID: String) { routes[threadID] = .some(route) }
 }

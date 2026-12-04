@@ -1655,8 +1655,8 @@ export class Workspace {
   refreshConversationProviders() {
     return this.accountUsageStore.refreshConversationProviders();
   }
-  accountRouteOption(route: string, provider: "claude" | "codex") {
-    return this.accountUsageStore.accountRouteOption(route, provider);
+  accountRouteName(route: string, provider: "claude" | "codex") {
+    return this.accountUsageStore.accountRouteName(route, provider);
   }
   routeBudgets(hostId: string) {
     const host = this.hosts.snapshot.find((host) => host.host.id === hostId && !host.target.enrollment);

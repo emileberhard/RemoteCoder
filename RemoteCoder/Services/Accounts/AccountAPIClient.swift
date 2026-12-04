@@ -37,13 +37,9 @@ actor AccountAPIClient {
     }
 
     func setMonthlyBudget(_ limit: Double, route: String) async throws {
-        struct Response: Decodable {
-            struct Budget: Decodable { let limit_usd: Double }
-            let budget: Budget
-        }
-        let response: Response = try await request(path: "accounts/budgets/\(route)", method: "PUT",
-            body: JSONEncoder().encode(["limit_usd": limit]))
-        guard response.budget.limit_usd == limit else { throw AccountServiceError.invalidResponse }
+        let body = try JSONEncoder().encode(["limit_usd": limit])
+        let (data, status) = try await requestData(path: "accounts/budgets/\(route)", method: "PUT", body: body, query: [])
+        guard (200..<300).contains(status) else { throw rejection(status: status, data: data) }
     }
 
     func redeemCodexReset(account: ProviderAccountSnapshot, attempt: ResetRedemptionAttempt) async throws -> AccountResetRedemptionResult {
@@ -88,6 +84,15 @@ actor AccountAPIClient {
 
     private func request<T: Decodable & Sendable>(path: String, method: String, body: Data? = nil,
                                                  query: [URLQueryItem] = [], acceptPartial: ((T) -> Bool)? = nil) async throws -> T {
+        let (data, status) = try await requestData(path: path, method: method, body: body, query: query)
+        if (200..<300).contains(status) { return try JSONDecoder().decode(T.self, from: data) }
+        if let acceptPartial, let partial = try? JSONDecoder().decode(T.self, from: data), acceptPartial(partial) {
+            return partial
+        }
+        throw rejection(status: status, data: data)
+    }
+
+    private func requestData(path: String, method: String, body: Data?, query: [URLQueryItem]) async throws -> (Data, Int) {
         guard let routes = await routes() else { throw AccountServiceError.unavailable(host.displayName) }
         guard let base = host.gatewayHTTPBaseURL(),
               var components = URLComponents(url: base.appending(path: path), resolvingAgainstBaseURL: false) else {
@@ -112,17 +117,15 @@ actor AccountAPIClient {
         guard let response = rawResponse as? HTTPURLResponse, data.count <= 2 * 1_024 * 1_024 else {
             throw AccountServiceError.invalidResponse
         }
-        guard (200..<300).contains(response.statusCode) else {
-            if let acceptPartial, let partial = try? JSONDecoder().decode(T.self, from: data), acceptPartial(partial) {
-                return partial
-            }
-            if let failure = try? JSONDecoder().decode(RouterFailure.self, from: data) {
-                throw AccountServiceError.rejected(failure.error.message ?? failure.error.code)
-            }
-            if response.statusCode == 404 || response.statusCode == 503 { throw AccountServiceError.unavailable(host.displayName) }
-            throw AccountServiceError.rejected("Account request failed (\(response.statusCode)).")
+        return (data, response.statusCode)
+    }
+
+    private func rejection(status: Int, data: Data) -> AccountServiceError {
+        if let failure = try? JSONDecoder().decode(RouterFailure.self, from: data) {
+            return .rejected(failure.error.message ?? failure.error.code)
         }
-        return try JSONDecoder().decode(T.self, from: data)
+        if status == 404 || status == 503 { return .unavailable(host.displayName) }
+        return .rejected("Account request failed (\(status)).")
     }
 
     private func redemptionRequest(path: String, accountName: String, body: Data) async throws -> AccountResetRedemptionResult {

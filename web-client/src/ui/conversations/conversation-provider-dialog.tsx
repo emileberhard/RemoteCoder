@@ -7,6 +7,7 @@ import {
   budgetReset,
   budgetUsage,
   conversationRouteOptions,
+  conversationRouteSelection,
   creditsLabel,
   type RouteOption,
 } from "../../workspace/router-routes";
@@ -18,7 +19,7 @@ export function ConversationProviderDialog({ address, close }: { address: Addres
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const choices = workspace.conversationProviders(address);
-  const selected = choices?.routes[address.threadId] ?? null;
+  const selected = choices && conversationRouteSelection(choices, address.threadId);
   const choose = async (route: string | null) => {
     if (route === selected) return close();
     setSaving(true);

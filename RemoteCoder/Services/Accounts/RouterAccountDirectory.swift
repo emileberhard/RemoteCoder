@@ -82,7 +82,8 @@ final class RouterAccountDirectory {
             for await (host, readID, options) in group {
                 guard !Task.isCancelled else { return }
                 guard providerReadIDs[host] == readID, let options else { continue }
-                if conversationProviders[host] != options { conversationProviders[host] = options }
+                let snapshot = options.preservingRouterChoices(from: conversationProviders[host])
+                if conversationProviders[host] != snapshot { conversationProviders[host] = snapshot }
             }
         }
     }
@@ -108,7 +109,7 @@ final class RouterAccountDirectory {
             let confirmed = try await client.setConversationProvider(route, threadID: address.threadID)
             guard clients[address.hostID] === client else { throw CancellationError() }
             conversationProviders[address.hostID] = confirmed
-            guard confirmed.routes[address.threadID] == route else { throw AccountServiceError.invalidResponse }
+            guard confirmed.selection(for: address.threadID) == change else { throw AccountServiceError.invalidResponse }
         }
     }
 
@@ -126,9 +127,18 @@ final class RouterAccountDirectory {
         }
     }
 
-    func routeName(_ route: String, provider: AgentProvider) -> String {
-        respondingHostID.flatMap { conversationProviders[$0]?.options(for: provider).first { $0.id == route }?.name }
-            ?? RouteOption(legacyID: route).name
+    func routeName(_ route: String, provider: AgentProvider, hostID: UUID? = nil) -> String {
+        (hostID ?? respondingHostID).flatMap {
+            conversationProviders[$0]?.options(for: provider).first { $0.id == route }?.name
+        } ?? route
+    }
+
+    private func unavailableMessage(for selection: RouterSelection, hostID: UUID? = nil) -> String {
+        switch selection {
+        case .claude(.route(let route)): "\(routeName(route, provider: .claude, hostID: hostID)) unavailable."
+        case .codex(let route): "\(routeName(route, provider: .codex, hostID: hostID)) unavailable."
+        case .claude: "Claude account unavailable."
+        }
     }
 
     func requestRead() {
@@ -210,7 +220,7 @@ final class RouterAccountDirectory {
     func select(_ selection: RouterSelection) async {
         guard !isSelecting else { error = "An account selection is already in progress."; return }
         guard state.offers(selection) else {
-            error = selection.unavailableMessage
+            error = unavailableMessage(for: selection)
             return
         }
         guard !hosts.isEmpty else { error = "No gateway is available for account selection."; return }
@@ -240,7 +250,7 @@ final class RouterAccountDirectory {
                 }
                 guard !Task.isCancelled, revision == fence else { return }
                 guard available.offers(selection) else {
-                    failures.insert("\(host.displayName): \(selection.unavailableMessage)")
+                    failures.insert("\(host.displayName): \(unavailableMessage(for: selection, hostID: host.id))")
                     continue
                 }
                 do { try state.accept(available) }
@@ -368,15 +378,6 @@ final class RouterAccountDirectory {
 
     private func client(for host: GatewayHostConfiguration) -> AccountAPIClient {
         AccountAPIClient(host: host) { [routes] in routes(host) }
-    }
-}
-
-private extension RouterSelection {
-    var unavailableMessage: String {
-        switch self {
-        case .claude(.route(let route)), .codex(let route): "\(RouteOption(legacyID: route).name) unavailable."
-        case .claude: "Claude account unavailable."
-        }
     }
 }
 

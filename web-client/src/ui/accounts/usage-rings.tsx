@@ -4,12 +4,7 @@ import { providerNames } from "../../protocol/agent-provider";
 import type { Provider } from "../../protocol/boundary";
 import type { AccountUsageSnapshot, ProviderUsage, UsageRow } from "../../workspace/account-usage-store";
 import { providerReason } from "../../workspace/provider-health";
-import {
-  type ClaudeChoice,
-  copilotMenuTitle,
-  creditsLabel,
-  legacyRouteName,
-} from "../../workspace/router-routes";
+import { type ClaudeChoice, copilotMenuTitle, creditsLabel } from "../../workspace/router-routes";
 import { useAnchoredPopover } from "../design-system/anchored-popover";
 import { Menu, MenuChoice, MenuItem } from "../design-system/menu";
 import { ProviderMark } from "../design-system/provider-mark";
@@ -213,7 +208,7 @@ function ClaudeUsageDetails({
 }) {
   const workspace = useWorkspace();
   const run = useRun();
-  const routeName = (id: string) => workspace.accountRouteOption(id, "claude")?.name ?? legacyRouteName(id);
+  const routeName = (id: string) => workspace.accountRouteName(id, "claude");
   const choice = usage.choice;
   const title =
     choice === undefined

@@ -13,7 +13,7 @@ struct ConversationProviderMark: View {
 struct ConversationProviderPicker: View {
     let address: ConversationAddress
     let directory: RouterAccountDirectory
-    let gateway: GatewayClient
+    let save: (String?) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var isSaving = false
     @State private var error: String?
@@ -22,15 +22,15 @@ struct ConversationProviderPicker: View {
         NavigationStack {
             List {
                 if let snapshot = directory.conversationProviders[address.hostID] {
-                    let selected = snapshot.routes[address.threadID]
+                    let selected = snapshot.selection(for: address.threadID)
                     let isGemini = AgentProvider.provider(forThreadID: address.threadID) == .antigravity
                     choice(isGemini ? "Auto" : "Use Default",
                            route: nil, selected: selected)
                     ForEach(snapshot.options(for: address.threadID)) { route in
                         choice(route.name, route: route.id, selected: selected, details: route.details(showsGeminiUsage: isGemini && route.id == "subscription"))
                     }
-                    if let selected, !snapshot.options(for: address.threadID).contains(where: { $0.id == selected }) {
-                        Label("\(selected) (unavailable)", systemImage: "exclamationmark.triangle")
+                    if case .select(let route)? = selected, !snapshot.options(for: address.threadID).contains(where: { $0.id == route }) {
+                        Label("\(route) (unavailable)", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.secondary)
                     }
                     if let unavailable = snapshot.error { Text(unavailable).foregroundStyle(.secondary) }
@@ -56,15 +56,16 @@ struct ConversationProviderPicker: View {
         .interactiveDismissDisabled(isSaving)
     }
 
-    private func choice(_ title: String, route: String?, selected: String?, details: [String] = []) -> some View {
-        Button {
-            guard route != selected else { dismiss(); return }
+    private func choice(_ title: String, route: String?, selected: ConversationSettingsUpdate.RouteChange?, details: [String] = []) -> some View {
+        let isSelected = selected == ConversationSettingsUpdate.RouteChange(route)
+        return Button {
+            guard !isSelected else { dismiss(); return }
             isSaving = true
             error = nil
             Task { @MainActor in
                 defer { isSaving = false }
                 do {
-                    try await directory.setConversationProvider(route, for: address, gateway: gateway)
+                    try await save(route)
                     dismiss()
                 } catch is CancellationError {
                     dismiss()
@@ -81,13 +82,13 @@ struct ConversationProviderPicker: View {
                     }
                 }
                 Spacer()
-                if selected == route {
+                if isSelected {
                     Image(systemName: "checkmark")
                         .accessibilityHidden(true)
                 }
             }
         }
-        .accessibilityAddTraits(selected == route ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .disabled(isSaving)
     }
 }

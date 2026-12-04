@@ -183,7 +183,7 @@ struct RouterAccountDirectoryTests {
         await gateway.setClaudeAccounts(list(selected: "one"), selection: nil, failsSelection: false)
         await directory.refresh(interactive: false)
         await directory.select(.claude(.copilot))
-        #expect(directory.error == "Copilot unavailable.")
+        #expect(directory.error == "copilot unavailable.")
         var routed = list(selected: "one")
         routed.route = "subscription"
         routed.codexRoute = "subscription"
@@ -208,6 +208,53 @@ struct RouterAccountDirectoryTests {
         #expect(selections.map(\.path) == ["/codex/route", "/claude/accounts/preference"])
         #expect(try JSONDecoder().decode([String: String].self, from: selections[0].body) == ["route": "copilot"])
         #expect(try JSONDecoder().decode([String: String].self, from: selections[1].body) == ["account": "copilot"])
+    }
+
+    @Test func routerOutagePreservesSelectionsAndUpdatesSubscriptionChoices() async throws {
+        let gateway = try FakeGatewayServer()
+        let port = try await gateway.start()
+        defer { await gateway.stop() }
+        let temporary = TemporaryHostStorage()
+        defer { temporary.cleanUp() }
+        let directory = RouterAccountDirectory(storage: temporary.storage, beginBackgroundExecution: { _ in {} },
+            routes: GatewayRoutes.isolated, isConnected: { _ in true })
+        let host = configuration(name: "Mini", port: port)
+        directory.reconcile([host])
+        let unavailable = #"""
+        {"routes":{},"route_options":{"gemini":[{"id":"subscription","name":"Google AI Pro"}]},
+         "error":{"code":"router_unavailable","message":"Router unavailable"}}
+        """#
+        await gateway.serveHTTP(method: "GET", path: "/conversation/provider", status: "503 Service Unavailable", body: unavailable)
+        await directory.refreshConversationProviders()
+        let cold = try #require(directory.conversationProviders[host.id])
+        #expect(cold.selection(for: "claude_pinned") == nil)
+        #expect(cold.options(for: .antigravity).map(\.id) == ["subscription"])
+
+        await gateway.serveHTTP(method: "GET", path: "/conversation/provider", status: "200 OK", body: #"""
+        {"routes":{"claude_pinned":"copilot","codex_pinned":"chatgpt"},
+         "route_options":{"claude":[{"id":"copilot","name":"Stretch Copilot"}],
+          "codex":[{"id":"chatgpt","name":"ChatGPT subscription"}],
+          "gemini":[{"id":"subscription","name":"Google AI Pro"},{"id":"vertex","name":"Stretch Vertex"}]}}
+        """#)
+        await directory.refreshConversationProviders()
+        await gateway.serveHTTP(method: "GET", path: "/conversation/provider", status: "503 Service Unavailable", body: unavailable)
+        await directory.refreshConversationProviders()
+        let retained = try #require(directory.conversationProviders[host.id])
+        #expect(retained.error == "Router unavailable")
+        #expect(retained.routeName(for: "claude_pinned") == "Stretch Copilot")
+        #expect(retained.routeName(for: "codex_pinned") == "ChatGPT subscription")
+        #expect(retained.selection(for: "claude_default") == .useDefault)
+        #expect(retained.options(for: .antigravity).map(\.id) == ["subscription"])
+    }
+
+    @Test func budgetWriteAcceptsSuccessWhileProviderUsageIsUnknown() async throws {
+        let gateway = try FakeGatewayServer()
+        let port = try await gateway.start()
+        defer { await gateway.stop() }
+        let host = configuration(name: "Mini", port: port)
+        await gateway.serveHTTP(method: "PUT", path: "/accounts/budgets/copilot", status: "200 OK", body: #"{"budget":null}"#)
+        let client = AccountAPIClient(host: host) { GatewayRoutes.isolated(host) }
+        try await client.setMonthlyBudget(62.5, route: "copilot")
     }
 
     private func configuration(name: String, port: Int) -> GatewayHostConfiguration {

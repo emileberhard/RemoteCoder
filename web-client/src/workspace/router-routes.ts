@@ -49,27 +49,13 @@ export type RouteOption = Readonly<{
 }>;
 export type ConversationProviderChoices = Readonly<{
   routes: Readonly<Record<string, string | null>>;
+  routesAreComplete: boolean;
   claude: readonly RouteOption[];
   codex: readonly RouteOption[];
   antigravity: readonly RouteOption[];
   error?: string;
 }>;
 export type ConversationRouteChange = Readonly<{ threadId: string; route?: string | null }>;
-
-const legacyTitles: Record<string, string> = {
-  subscription: "Automatic",
-  chatgpt: "ChatGPT",
-  copilot: "Copilot",
-  openrouter: "OpenRouter",
-  anthropic: "Anthropic",
-};
-export const legacyRouteName = (route: string) =>
-  legacyTitles[route] ??
-  route
-    .replaceAll("-", " ")
-    .split(" ")
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
-    .join(" ");
 
 const dollars = new Intl.NumberFormat(undefined, {
   style: "currency",
@@ -145,13 +131,6 @@ export const sameChoice = (left: ClaudeChoice, right: ClaudeChoice) =>
   (left.kind !== "account" || left.id === (right as { id: string }).id) &&
   (left.kind !== "route" || left.route === (right as { route: string }).route);
 
-export function selectionUnavailable(selection: RouterSelection) {
-  if (selection.provider === "codex") return `${legacyRouteName(selection.route)} unavailable.`;
-  return selection.choice.kind === "route"
-    ? `${legacyRouteName(selection.choice.route)} unavailable.`
-    : "Claude account unavailable.";
-}
-
 export function preferenceBody(choice: ClaudeChoice) {
   switch (choice.kind) {
     case "automatic":
@@ -178,8 +157,8 @@ export function antigravityCredits(remaining: unknown, observedAt: unknown): Ant
   return { remainingCredits: count, observedAt: observation };
 }
 
-function routeOptions(value: unknown, legacy: unknown) {
-  if (value == null) return (routeList(legacy) ?? []).map((id) => ({ id, name: legacyRouteName(id) }));
+function routeOptions(value: unknown) {
+  if (value == null) return [];
   return array(value, 32).map((value): RouteOption => {
     const route = object(value);
     const raw = route.budget == null ? undefined : object(route.budget);
@@ -207,7 +186,15 @@ function routeOptions(value: unknown, legacy: unknown) {
 export function conversationProviderChoices(value: unknown): ConversationProviderChoices {
   const choices = object(value);
   const routes = object(choices.routes);
-  const dynamic = choices.route_options == null ? {} : object(choices.route_options);
+  const dynamic = object(choices.route_options);
+  const failure = choices.error;
+  const detail = failure == null || typeof failure === "string" ? undefined : object(failure);
+  const error =
+    typeof failure === "string"
+      ? failure
+      : detail
+        ? String(detail.message ?? detail.code ?? "Some inference routes are unavailable.")
+        : undefined;
   return {
     routes: Object.fromEntries(
       Object.entries(routes).map(([threadId, route]) => [
@@ -215,24 +202,42 @@ export function conversationProviderChoices(value: unknown): ConversationProvide
         route === null ? null : identifier(route),
       ]),
     ),
-    claude: routeOptions(dynamic.claude, choices.claude),
-    codex: routeOptions(dynamic.codex, choices.codex),
-    antigravity: routeOptions(dynamic.gemini, undefined),
-    error:
-      typeof choices.error === "string"
-        ? choices.error
-        : choices.error == null
-          ? undefined
-          : typeof object(choices.error).message === "string"
-            ? String(object(choices.error).message)
-            : "Some inference routes are unavailable.",
+    routesAreComplete: error === undefined,
+    claude: routeOptions(dynamic.claude),
+    codex: routeOptions(dynamic.codex),
+    antigravity: routeOptions(dynamic.gemini),
+    error,
   };
+}
+export function preserveConversationRouterChoices(
+  current: ConversationProviderChoices,
+  previous: ConversationProviderChoices | undefined,
+): ConversationProviderChoices {
+  return current.error === undefined || !previous
+    ? current
+    : {
+        ...current,
+        routes: previous.routes,
+        routesAreComplete: previous.routesAreComplete,
+        claude: previous.claude,
+        codex: previous.codex,
+      };
+}
+export function conversationRouteSelection(
+  choices: ConversationProviderChoices,
+  threadId: string,
+): string | null | undefined {
+  return Object.hasOwn(choices.routes, threadId)
+    ? choices.routes[threadId]
+    : choices.routesAreComplete
+      ? null
+      : undefined;
 }
 export function conversationRouteOptions(choices: ConversationProviderChoices, threadId: string) {
   return choices[providerForThread(threadId)];
 }
 export function conversationRouteName(choices: ConversationProviderChoices, threadId: string) {
-  const route = choices.routes[threadId];
+  const route = conversationRouteSelection(choices, threadId);
   return route
     ? (conversationRouteOptions(choices, threadId).find((option) => option.id === route)?.name ?? route)
     : undefined;
@@ -242,7 +247,7 @@ export function offersConversationRoute(
   threadId: string,
   modelProvider: string | undefined,
 ) {
-  if (choices.routes[threadId] != null) return true;
+  if (conversationRouteSelection(choices, threadId) != null) return true;
   const provider = providerForThread(threadId);
   const native: Record<Provider, readonly string[]> = {
     codex: ["openai"],
@@ -263,10 +268,6 @@ export function editableRouteBudgets(choices: ConversationProviderChoices | unde
     return true;
   });
 }
-export function decodeBudgetLimit(value: unknown) {
-  return optionalNumber(object(object(value).budget).limit_usd, "route budget");
-}
-
 const routeDollars = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
 export function budgetUsage(budget: RouteBudget) {
   const used = budget.usedUsd === undefined ? "Unknown" : routeDollars.format(budget.usedUsd);

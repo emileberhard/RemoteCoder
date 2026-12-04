@@ -9,12 +9,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { claudeAutomaticMarks, type UsageAccount } from "../../workspace/account-usage-store";
-import {
-  type ClaudeChoice,
-  type CopilotAccount,
-  creditsLabel,
-  legacyRouteName,
-} from "../../workspace/router-routes";
+import { type ClaudeChoice, type CopilotAccount, creditsLabel } from "../../workspace/router-routes";
 import { Dialog } from "../design-system/dialog";
 import { IconButton } from "../design-system/icon-button";
 import { Menu, MenuItem } from "../design-system/menu";
@@ -125,7 +120,7 @@ export function AccountsOverview() {
   const choose = (choice: ClaudeChoice) =>
     run(() => workspace.selectAccountRoute({ provider: "claude", choice }));
   const routeName = (route: string, provider: "codex" | "claude") =>
-    workspace.accountRouteOption(route, provider)?.name ?? legacyRouteName(route);
+    workspace.accountRouteName(route, provider);
   const selectedAccount = (id: string) => claude.choice?.kind === "account" && claude.choice.id === id;
   const selectedRoute = (route: string) => claude.choice?.kind === "route" && claude.choice.route === route;
   const failed = [claude.error, codex.error].filter((error): error is string => Boolean(error));
@@ -191,12 +186,12 @@ export function AccountsOverview() {
                   type="button"
                   className="account-choice"
                   aria-pressed={selectedRoute(route)}
-                  aria-label={`GitHub Copilot, ${claude.copilot.account.label}`}
+                  aria-label={`${routeName(route, "claude")}, ${claude.copilot.account.label}`}
                   disabled={!claude.canSelect}
                   onClick={() => choose({ kind: "route", route })}
                 >
                   <SelectionMark selected={selectedRoute(route)} />
-                  <strong>GitHub Copilot</strong>
+                  <strong>{routeName(route, "claude")}</strong>
                 </button>
                 <div className="account-details">
                   <small className="subtle">

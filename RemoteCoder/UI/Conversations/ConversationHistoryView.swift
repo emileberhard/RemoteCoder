@@ -45,8 +45,8 @@ struct ConversationHistoryView: View {
                     .chatPresentationDiagnostics("sheet-move-agent")
             }
             .sheet(item: $providerConversation) { row in
-                if let gateway = workspace.model(for: row.address.hostID)?.gatewayClient {
-                    ConversationProviderPicker(address: row.address, directory: workspace.accountDirectory.router, gateway: gateway)
+                ConversationProviderPicker(address: row.address, directory: workspace.accountDirectory.router) { route in
+                    try await workspace.setConversationProvider(route, for: row.address)
                 }
             }
             .task(id: Arrangement(isVisible: isVisible, windowActivations: windowActivations)) {
