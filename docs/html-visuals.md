@@ -46,10 +46,19 @@ refuses every page call.
 Tap the caption to open the viewer. On iPhone and iPad it is one full-screen
 cover per window that zooms from the caption's open button; with Reduce Motion
 it uses the default cover transition. The card keeps its still in place behind
-the cover, which closes back into the caption. The page fills the screen on
-the themed background with the transcript's 16-point margin, lands on the
-card's still when that raster matches its width and fades to the live page,
-and scrolls under floating glass controls: Close at the leading edge and Point,
+the cover, which closes back into the caption. The web view fills the screen
+edge to edge on the themed background. The transcript's 16-point margin is
+padding inside the page, so an outline or shadow at the page's edge draws into
+the margin instead of being cut by the web view. The page never scrolls
+sideways: its root clips horizontal overflow and, because iOS still pans a
+clipped root under a finger, takes `touch-action: pan-y pinch-zoom` until the
+user pinches in; a zoomed page pans both ways and returns to the left edge
+when the zoom ends. A scroller inside the page keeps its own direction. The
+page ends with
+padding equal to the bottom safe area, so its last element clears the home
+indicator, the rounded corners and the composer when that is up. The page
+lands on the card's still when that raster matches its width and fades to the
+live page, and scrolls under floating glass controls: Close at the leading edge and Point,
 Share and, with more than one version or a pinned earlier one, a version menu
 at the trailing edge.
 On iOS a page never zooms on its own: every viewport declaration, the page's own
@@ -92,7 +101,9 @@ clicks, builds the selector and label there and reports `pin`/`unpin` over the
 port, which only the viewer's frame accepts while Point is on for the shown
 version; the parent never evaluates a selector. The frame also reports its
 scroll offset and whether a text field has focus (`place`), so the web viewer
-holds the shown version and carries the scroll offset the same way.
+holds the shown version and carries the scroll offset the same way. No web
+frame scrolls sideways, and the viewer's frame carries the same 16-point margin
+inside the page.
 
 ### Visuals list
 

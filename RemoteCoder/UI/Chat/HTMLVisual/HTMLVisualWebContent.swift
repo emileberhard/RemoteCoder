@@ -167,15 +167,35 @@ final class HTMLVisualWebContent {
             """, contentWorld: .defaultClient)
     }
 
-    static func apply(_ page: WebPage, theme: HTMLVisualTheme, scrolling: Bool) async throws {
+    static func apply(_ page: WebPage, theme: HTMLVisualTheme, viewerMargin: Double?) async throws {
         let variables = await prepareVariables(theme)
         try Task.checkCancellation()
         try await page.callJavaScript("""
-            for (const [name,value] of Object.entries(variables)) document.documentElement.style.setProperty(name,value);
-            document.documentElement.style.setProperty('overflow',scrolling ? 'auto' : 'clip','important');
-            if (!scrolling) window.scrollTo(0,0);
+            const root = document.documentElement.style;
+            for (const [name,value] of Object.entries(variables)) root.setProperty(name,value);
+            root.setProperty('overflow',margin === null ? 'clip' : 'clip auto','important');
+            if (margin === null) window.scrollTo(0,0);
+            else {
+                root.setProperty('padding-inline',margin + 'px','important');
+                const lock = () => {
+                    const zoomed = visualViewport.scale > 1.01;
+                    root.setProperty('touch-action',zoomed ? 'auto' : 'pan-y pinch-zoom','important');
+                    if (!zoomed && scrollX !== 0) window.scrollTo({left: 0, top: scrollY, behavior: 'instant'});
+                };
+                if (!globalThis.rcVisualViewerLock) {
+                    globalThis.rcVisualViewerLock = true;
+                    visualViewport.addEventListener('resize', lock);
+                }
+                lock();
+            }
             globalThis.rcVisualMeasure?.(true);
-            """, arguments: ["variables": variables, "scrolling": scrolling], contentWorld: .defaultClient)
+            """, arguments: ["variables": variables, "margin": viewerMargin.map { $0 as Any } ?? NSNull()], contentWorld: .defaultClient)
+    }
+
+    static func setBottomInset(_ inset: Double, on page: WebPage) async {
+        _ = try? await page.callJavaScript("""
+            document.documentElement.style.setProperty('padding-bottom',inset + 'px','important');
+            """, arguments: ["inset": inset], contentWorld: .defaultClient)
     }
 
     static func deliverState(json: String?, to page: WebPage) async {
