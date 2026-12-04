@@ -406,8 +406,9 @@ async fn run(
         )
     });
     runtime::bootstrap(&codex, recovery_only).await?;
-    let journal = Journal::open_in(
+    let journal = Journal::open_gateway(
         settings.host_paths.logs("journal"),
+        settings.host_paths.logs("turns"),
         DEFAULT_LOG_RETENTION_DAYS,
     );
     #[cfg(target_os = "macos")]

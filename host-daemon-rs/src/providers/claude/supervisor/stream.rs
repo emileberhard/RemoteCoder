@@ -552,6 +552,10 @@ impl ClaudeSupervisor {
 
         let (turn_id, translator) = self.new_turn(thread_id, &runtime.cwd);
         let mut started = translator.turn_started();
+        if let Some(settings) = &runtime.settings {
+            started["params"]["turn"]["model"] = json!(settings.observed.model);
+            started["params"]["turn"]["reasoningEffort"] = json!(settings.observed.effort);
+        }
         annotate_agent_initiated(&mut started, wake_reason(value).as_ref());
         // The idle timer armed when the previous turn finished must not retire a
         // runtime that has just woken up.

@@ -25,6 +25,8 @@ use tracing::{info, warn};
 #[cfg(test)]
 mod harness;
 mod payload;
+mod turn_log;
+mod turn_record;
 mod writer;
 
 /// Any JSON string longer than this is replaced by a digest stub. Sized to let
@@ -177,7 +179,23 @@ pub(crate) struct Journal {
 
 impl Journal {
     pub(crate) fn open_in(dir: PathBuf, retention_days: u64) -> Journal {
-        if let Err(error) = std::fs::create_dir_all(&dir) {
+        Self::open(
+            Writer::new(dir.clone(), retention_days),
+            &dir,
+            retention_days,
+        )
+    }
+
+    pub(crate) fn open_gateway(dir: PathBuf, turn_dir: PathBuf, retention_days: u64) -> Journal {
+        Self::open(
+            Writer::new(dir.clone(), retention_days).with_turn_log(turn_dir),
+            &dir,
+            retention_days,
+        )
+    }
+
+    fn open(owner: Writer, dir: &Path, retention_days: u64) -> Journal {
+        if let Err(error) = std::fs::create_dir_all(dir) {
             warn!(dir = %dir.display(), %error, "gateway journal disabled: cannot create directory");
             return Journal::disabled();
         }
@@ -189,7 +207,7 @@ impl Journal {
         let writer = Arc::new(WriterHandle::default());
         writer.attach(tokio::spawn(run_writer(
             rx,
-            Writer::new(dir, retention_days),
+            owner,
             Arc::clone(&dropped),
             Arc::clone(&queued_bytes),
             writer.stop_signal(),

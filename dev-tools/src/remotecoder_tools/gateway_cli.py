@@ -25,6 +25,7 @@ from .diagnostics import (
     cmd_desktop_journal,
     cmd_e2e_journal_live,
     cmd_journal,
+    cmd_turns,
 )
 from .host_logs import LOG_ROOT_VARIABLE
 from .event_log import event_log
@@ -1173,6 +1174,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"journal directory on the gateway host (default: {DEFAULT_JOURNAL_DIR}, where {LOG_ROOT_VARIABLE} is the host's RemoteCoder log root)",
     )
     s.set_defaults(func=cmd_journal)
+
+    s = sub.add_parser("turns", help="read compact records of finished gateway turns")
+    s.add_argument("--since", help="30m / 6h / 3d, or an ISO timestamp (default: all retained records)")
+    s.add_argument("--thread", help="only this exact thread ID")
+    s.add_argument("--provider", choices=("codex", "claude", "antigravity"))
+    s.add_argument("--json", action="store_true", help="print raw JSONL instead of summaries")
+    s.add_argument("--turn-dir", help="read an alternate directory on the selected host")
+    s.set_defaults(func=cmd_turns)
 
     add_app_telemetry_parser(sub)
 

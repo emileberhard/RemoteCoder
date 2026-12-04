@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -29,6 +30,34 @@ class GatewayTransportTests(unittest.TestCase):
         self.assertEqual(secure.ws_url, "wss://example.test:443/ws")
         local = gateway_config.GatewayConfig("localhost", 8787, "synthetic", "ws")
         self.assertEqual(local.http_base, "http://localhost:8787")
+
+    def test_debug_websocket_advertises_all_gemini_capabilities(self) -> None:
+        config = gateway_config.GatewayConfig("localhost", 8787, "synthetic", "ws")
+        with patch.object(transport, "connect", new_callable=AsyncMock) as connect:
+            asyncio.run(transport.websocket(config))
+        headers = connect.call_args.kwargs["additional_headers"]
+        self.assertEqual(headers["X-RemoteCoder-Agent-Providers"], "antigravity, antigravity-routes")
+
+    def test_turn_record_reader_filters_by_end_time_thread_and_provider(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            entries = [
+                {"endedAt": "2026-10-01T10:00:00.000Z", "threadId": "thread", "provider": "antigravity"},
+                {"endedAt": "2026-11-02T10:00:00.000Z", "threadId": "thread", "provider": "claude"},
+                {"endedAt": "2026-11-03T10:00:00.000Z", "threadId": "thread-2", "provider": "antigravity"},
+                {"endedAt": "2026-11-03T11:00:00.000Z", "threadId": "thread", "provider": "antigravity"},
+            ]
+            for month, rows in (("202610", entries[:1]), ("202611", entries[1:])):
+                (Path(directory) / f"turns-{month}.jsonl").write_text(
+                    "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+                )
+            args = gateway_cli.build_parser().parse_args([
+                "turns", "--turn-dir", directory, "--since", "2026-10-15T00:00:00Z",
+                "--thread", "thread", "--provider", "antigravity", "--json",
+            ])
+            output = io.StringIO()
+            with patch.object(diagnostics, "_gateway_read_host", return_value=None), redirect_stdout(output):
+                self.assertEqual(asyncio.run(diagnostics.cmd_turns(args)), 0)
+            self.assertEqual(json.loads(output.getvalue()), entries[-1])
 
     def test_default_diagnostics_do_not_expose_credential_fragments(self) -> None:
         args = gateway_cli.build_parser().parse_args(["config"])
