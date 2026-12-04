@@ -38,7 +38,6 @@ pub(super) struct RouterTurnOutcome {
 pub(super) struct RouterTurnError {
     pub(super) status: u16,
     pub(super) message: String,
-    pub(super) resets_at: Option<String>,
 }
 
 pub(super) type Models = BTreeMap<String, String>;
@@ -151,12 +150,8 @@ impl GeminiRouter {
     }
 }
 
-pub(super) fn native_available(
-    snapshot: &QuotaSnapshot,
-    use_credits: Option<bool>,
-    now: f64,
-) -> Option<bool> {
-    let quota = snapshot.windows.as_ref().and_then(|windows| {
+pub(super) fn native_available(snapshot: &QuotaSnapshot, now: f64) -> Option<bool> {
+    snapshot.windows.as_ref().and_then(|windows| {
         let weekly = windows
             .iter()
             .find(|window| window.duration_minutes == Some(10080))?;
@@ -180,42 +175,7 @@ pub(super) fn native_available(
             (Some(true), Some(true)) => Some(true),
             _ => None,
         }
-    });
-    let credits = match (use_credits, &snapshot.credits) {
-        (Some(false), _) => Some(false),
-        (Some(true), Some(credits)) => Some(credits.remaining_credits > 0.0),
-        _ => None,
-    };
-    match (quota, credits) {
-        (Some(true), _) | (_, Some(true)) => Some(true),
-        (Some(false), Some(false)) => Some(false),
-        _ => None,
-    }
-}
-
-pub(super) async fn credits_enabled(profile_dir: &std::path::Path) -> Option<bool> {
-    let path = profile_dir.join("antigravity-cli/settings.json");
-    tokio::task::spawn_blocking(move || {
-        let file = match std::fs::File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(false),
-            Err(_) => return None,
-        };
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        file.take(64 * 1024 + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() > 64 * 1024 {
-            return None;
-        }
-        let settings: Value = serde_json::from_slice(&bytes).ok()?;
-        match settings.get("useG1Credits") {
-            Some(value) => value.as_bool(),
-            None => Some(false),
-        }
     })
-    .await
-    .ok()
-    .flatten()
 }
 
 pub(super) fn gateway_headers(thread: &str, turn: &str) -> String {
@@ -293,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_combines_proven_quota_and_credits_and_refreshes_unknowns() {
+    fn auto_decides_on_native_quota_alone_and_refreshes_unknowns() {
         let mut snapshot = QuotaSnapshot {
             windows: Some(vec![
                 UsageWindow {
@@ -317,15 +277,15 @@ mod tests {
             ]),
             ..QuotaSnapshot::default()
         };
-        assert_eq!(native_available(&snapshot, Some(false), 100.0), Some(false));
-        assert_eq!(native_available(&snapshot, Some(true), 100.0), None);
         snapshot.credits = Some(Credits {
-            remaining_credits: 1.0,
+            remaining_credits: 269.0,
             observed_at: 100.0,
         });
-        assert_eq!(native_available(&snapshot, Some(true), 100.0), Some(true));
-        assert_eq!(native_available(&snapshot, Some(false), 160.0), None);
+        assert_eq!(native_available(&snapshot, 100.0), Some(false));
+        assert_eq!(native_available(&snapshot, 160.0), None);
         snapshot.windows.as_mut().unwrap().pop();
-        assert_eq!(native_available(&snapshot, None, 100.0), Some(true));
+        assert_eq!(native_available(&snapshot, 100.0), Some(true));
+        snapshot.windows.as_mut().unwrap()[0].used_percent = 100.0;
+        assert_eq!(native_available(&snapshot, 100.0), Some(false));
     }
 }
