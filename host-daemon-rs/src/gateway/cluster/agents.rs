@@ -23,6 +23,29 @@ impl Gateway {
                         .as_str()
                         .ok_or_else(|| cluster_error(ErrorClass::Usage, "action is required"))?
                 };
+                if action == "stop" {
+                    if crate::providers::antigravity::is_antigravity_thread_id(id) {
+                        return Err(RpcError::from(anyhow::anyhow!(
+                            "Use the operator conversation tools or the app to inspect or stop Antigravity"
+                        )));
+                    }
+                    let result = self
+                        .plain_conversation_operation(
+                            PlainConversationAction::Stop,
+                            json!({"threadId":id}),
+                            Caller::Operator,
+                        )
+                        .await
+                        .map_err(RpcError::from)?;
+                    if result["stopped"] == false {
+                        return Err(RpcError::turn_not_running(
+                            "conversation has no known active turn",
+                            id,
+                            None,
+                        ));
+                    }
+                    return Ok(result);
+                }
                 return self.native_conversation_operation(json!({"threadId":id,"action":action,"input":{"text":params["text"],"deliveryId":params["mutationId"]}}),Caller::Operator).await.map_err(RpcError::from);
             }
             if let Some(id) = params["agentId"]

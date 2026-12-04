@@ -74,7 +74,7 @@ impl Gateway {
             "caller is unproven"
         );
         let action = request["action"].as_str().context("action is required")?;
-        if matches!(action, "message" | "stop" | "continue") {
+        if matches!(action, "message" | "continue") {
             self.authorize_conversation(&caller, &conversation).await?;
         }
         match action {
@@ -83,22 +83,10 @@ impl Gateway {
                 self.apply_parent_tags(&mut result).await?;
                 Ok(result)
             }
-            "items"=>self.cluster_history_page("thread/items/list",json!({"threadId":thread,"limit":100,"sortDirection":"asc"})).await,
             "message"=> {
                 let delivery_id=request["input"]["deliveryId"].as_str().context("deliveryId is required")?.to_owned();
                 let text=request["input"]["text"].as_str().context("text is required")?.to_owned();
                 self.job_message(agent_jobs::MessageParams {target:agent_jobs::MessageTarget::Conversation {conversation},caller,delivery_id,text}).await.map_err(Into::into)
-            }
-            "stop"=> {
-                if conversation.provider==crate::agents::jobs::model::Provider::Claude {
-                    let turn=self.claude_active_turn_id(thread).await.context("conversation has no known active turn")?;
-                    self.stop_claude_turn(thread,&turn).await?;
-                    Ok(json!({"stopped":true,"threadId":thread,"turnId":turn}))
-                } else {
-                    let turn=self.latest_codex_turn(thread,Some(std::time::Duration::from_secs(3))).await?.context("conversation has no known active turn")?;
-                    let turn=turn["id"].as_str().context("active turn has no identity")?;
-                    self.interrupt_codex_turn(json!({"threadId":thread,"turnId":turn})).await.map_err(Into::into)
-                }
             }
             "continue"=>Err(cluster_error(ErrorClass::Unsupported,"native conversation permission evidence is unavailable; continue through its owning native client").into()),
             _=>Err(cluster_error(ErrorClass::Usage,"unsupported native conversation action").into()),
@@ -234,25 +222,52 @@ mod tests {
         assert_eq!(items["conversation"]["threadId"], thread_id);
         assert_eq!(items["page"]["data"], json!([]));
 
-        let stop = gateway.cluster_rpc(&Grant::Operator, "agent/conversation/stop", params);
-        let answer = async {
-            let frame: Value =
-                serde_json::from_str(&native.requests.recv().await.unwrap()).unwrap();
-            assert_eq!(frame["method"], "thread/turns/list");
-            assert_eq!(frame["params"]["threadId"], thread_id);
-            gateway
-                .handle_control_text(
-                    json!({"id":frame["id"],"result":{"data":[{"id":"old","status":"completed"}]}})
-                        .to_string(),
-                    crate::gateway::tests::CONTROL,
+        for action in ["items", "stop"] {
+            let removed = gateway
+                .cluster_rpc(
+                    &Grant::Operator,
+                    "agent/conversation/operate",
+                    json!({"threadId":thread_id,"caller":{"kind":"operator"},"action":action}),
                 )
-                .await;
+                .await
+                .unwrap_err();
+            assert_eq!(removed.message, "unsupported native conversation action");
+        }
+
+        let stop = async {
+            let expected = json!({"stopped":false,"threadId":thread_id,"state":"no_running_turn"});
+            assert_eq!(
+                gateway
+                    .cluster_rpc(&Grant::Operator, "agent/conversation/stop", params)
+                    .await
+                    .unwrap(),
+                expected
+            );
+            let roster = gateway.cluster_agents_rpc(
+                "conversation/agents/action",
+                json!({"threadId":thread_id,"agentId":format!("thread:{thread_id}"),"action":"stop"}),
+            ).await.unwrap_err();
+            assert!(matches!(
+                roster.data,
+                RpcData::Kind(ErrorKind::TurnNotRunning { .. })
+            ));
         };
-        let (stop, ()) = tokio::join!(stop, answer);
-        assert_eq!(
-            stop.unwrap(),
-            json!({"stopped":false,"threadId":thread_id,"state":"no_running_turn"})
-        );
+        let answer = async {
+            for _ in 0..2 {
+                let frame: Value =
+                    serde_json::from_str(&native.requests.recv().await.unwrap()).unwrap();
+                assert_eq!(frame["method"], "thread/turns/list");
+                assert_eq!(frame["params"]["threadId"], thread_id);
+                gateway
+                    .handle_control_text(
+                        json!({"id":frame["id"],"result":{"data":[{"id":"old","status":"completed"}]}})
+                            .to_string(),
+                        crate::gateway::tests::CONTROL,
+                    )
+                    .await;
+            }
+        };
+        tokio::join!(stop, answer);
     }
     #[tokio::test]
     async fn operator_resolves_reads_and_stops_a_plain_antigravity_turn() {
