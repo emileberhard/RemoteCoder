@@ -21,6 +21,7 @@ enum ServerNotification: Sendable {
         let status: CodexAppServerV2.TurnStatus?
         let completedAt: Int64?
         let errorMessage: String?
+        var inferenceRoute: CodexAppServerV2.InferenceRoute? = nil
     }
 
     struct TextDelta: Sendable {
@@ -47,6 +48,7 @@ enum ServerNotification: Sendable {
         let sequence: UInt64
         let cancelRequest: Bool
         let antigravity: Bool
+        let conversationRoutes: Bool
         let dictationEveryone: Bool
         let providerHealth: ProviderHealth?
         let antigravityStatus: AntigravityStatus?
@@ -63,7 +65,7 @@ enum ServerNotification: Sendable {
         let limitBytes: Int?
     }
 
-    case turnStarted(TurnAddress)
+    case turnStarted(TurnAddress, route: CodexAppServerV2.InferenceRoute? = nil)
     case turnCompleted(TurnCompletion)
     case itemStarted(ItemEvent)
     case itemCompleted(ItemEvent)
@@ -103,7 +105,7 @@ enum ServerNotification: Sendable {
 extension ServerNotification {
     var turnAddress: TurnAddress? {
         switch self {
-        case .turnStarted(let address), .turnScoped(_, let address), .malformed(_, let address?, _): address
+        case .turnStarted(let address, _), .turnScoped(_, let address), .malformed(_, let address?, _): address
         case .turnCompleted(let completion): completion.address
         case .itemStarted(let event), .itemCompleted(let event): event.address
         case .agentMessageDelta(let delta), .reasoningSummaryDelta(let delta),
@@ -141,6 +143,7 @@ extension ServerNotification {
             let status: String?
             let completedAt: Int64?
             let error: Failure?
+            let rcInferenceRoute: CodexAppServerV2.InferenceRoute?
         }
         let turn: Turn?
     }
@@ -195,6 +198,7 @@ extension ServerNotification {
         let providers: ProviderHealth?
         let antigravity: AntigravityStatus?
         struct Capabilities: Decodable {
+            let conversationRoutes: Bool?
             let cancelRequest: Bool?
             let antigravity: Bool?
             let dictationEveryone: Bool?
@@ -290,6 +294,7 @@ extension ServerNotification {
             return .daemonReady(DaemonReady(epoch: payload.notificationEpoch, sequence: payload.notificationSequence,
                 cancelRequest: payload.capabilities?.cancelRequest == true,
                 antigravity: payload.capabilities?.antigravity == true,
+                conversationRoutes: payload.capabilities?.conversationRoutes == true,
                 dictationEveryone: payload.capabilities?.dictationEveryone == true, providerHealth: payload.providers,
                 antigravityStatus: payload.antigravity))
         case "calls/changed":
@@ -319,7 +324,7 @@ extension ServerNotification {
         do {
             switch method {
             case "turn/started":
-                return .turnStarted(address)
+                return .turnStarted(address, route: try? params(TurnPayload.self, in: frame).turn?.rcInferenceRoute)
             case "turn/completed":
                 let turn: TurnPayload.Turn?
                 do {
@@ -330,7 +335,7 @@ extension ServerNotification {
                 }
                 return .turnCompleted(TurnCompletion(address: address,
                     status: turn?.status.flatMap(CodexAppServerV2.TurnStatus.init(rawValue:)),
-                    completedAt: turn?.completedAt, errorMessage: turn?.error?.message))
+                    completedAt: turn?.completedAt, errorMessage: turn?.error?.message, inferenceRoute: turn?.rcInferenceRoute))
             case "item/started", "item/completed":
                 let payload = try params(ItemPayload.self, in: frame)
                 let event = ItemEvent(address: address, item: payload.item, startedAtOrdinal: payload.startedAtOrdinal,

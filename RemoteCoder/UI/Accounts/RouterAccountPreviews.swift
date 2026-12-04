@@ -6,17 +6,17 @@ private enum RouterAccountFixture {
     static let now = Date.now.timeIntervalSince1970
     enum AutomaticState { case split, unified, exhausted }
 
-    static func list(route: RouterRoute, codexRoute: RouterRoute) -> ClaudeRouterAccountList {
-        ClaudeRouterAccountList(automatic: "max", preference: route == .subscription ? "max" : nil, accounts: [
+    static func list(route: String, codexRoute: String) -> ClaudeRouterAccountList {
+        ClaudeRouterAccountList(automatic: "max", preference: route == "subscription" ? "max" : nil, accounts: [
             account(id: "max", label: "max@example.com", fiveHour: 38, weekly: 61),
             account(id: "pro", label: "pro@example.com", fiveHour: 4, weekly: 22),
-        ], route: route, codexRoute: codexRoute, claudeRouteOptions: [.subscription, .anthropic, .copilot, .openrouter],
-            codexRouteOptions: [.subscription, .chatgpt, .copilot, .openrouter], copilot: CopilotRouterAccount(
+        ], route: route, codexRoute: codexRoute, claudeRouteOptions: ["subscription", "anthropic", "copilot", "openrouter"],
+            codexRouteOptions: ["subscription", "chatgpt", "copilot", "openrouter"], copilot: CopilotRouterAccount(
             label: "octocat", plan: "business", availability: .available, availableAt: nil, error: nil,
             budget: .init(limitUsd: 150, spentUsd: 41.2, remainingUsd: 108.8, resetsAt: now + 21 * 86_400)))
     }
 
-    static func directory(route: RouterRoute, codexRoute: RouterRoute = .subscription) -> RouterAccountDirectory {
+    static func directory(route: String, codexRoute: String = "subscription") -> RouterAccountDirectory {
         let directory = RouterAccountDirectory(storage: HostStorage(root: .temporaryDirectory.appending(path: "router-account-preview")),
             beginBackgroundExecution: { _ in {} }, routes: { _ in nil }, isConnected: { _ in false })
         try! directory.showPreview(list(route: route, codexRoute: codexRoute))
@@ -43,7 +43,7 @@ private enum RouterAccountFixture {
         do {
             try directory.showPreview(ClaudeRouterAccountList(automatic: "emileberhard388", preference: nil,
                 accounts: accounts, models: [choice],
-                route: .subscription))
+                route: "subscription"))
         } catch { preconditionFailure("Invalid automatic account preview: \(error)") }
         return directory
     }
@@ -139,31 +139,31 @@ private struct PreviewFrame<Content: View>: View {
 
 #Preview("Claude on Copilot") {
     PreviewFrame {
-        ClaudeUsageDetailsView(directory: RouterAccountFixture.directory(route: .copilot), providerReason: nil, onShowAllAccounts: {})
+        ClaudeUsageDetailsView(directory: RouterAccountFixture.directory(route: "copilot"), providerReason: nil, onShowAllAccounts: {})
     }
 }
 
 #Preview("Claude on a subscription") {
     PreviewFrame {
-        ClaudeUsageDetailsView(directory: RouterAccountFixture.directory(route: .subscription), providerReason: nil, onShowAllAccounts: {})
+        ClaudeUsageDetailsView(directory: RouterAccountFixture.directory(route: "subscription"), providerReason: nil, onShowAllAccounts: {})
     }
 }
 
 #Preview("Accounts") {
     PreviewFrame {
-        RouterAccountsFixture(directory: RouterAccountFixture.directory(route: .copilot, codexRoute: .copilot))
+        RouterAccountsFixture(directory: RouterAccountFixture.directory(route: "copilot", codexRoute: "copilot"))
     }
 }
 
 #Preview("Codex on Copilot") {
     PreviewFrame {
-        CodexPopoverFixture(directory: RouterAccountFixture.directory(route: .subscription, codexRoute: .copilot))
+        CodexPopoverFixture(directory: RouterAccountFixture.directory(route: "subscription", codexRoute: "copilot"))
     }
 }
 
 #Preview("Usage rings") {
     PreviewFrame {
-        UsageRingsFixture(directory: RouterAccountFixture.directory(route: .copilot))
+        UsageRingsFixture(directory: RouterAccountFixture.directory(route: "copilot"))
     }
 }
 

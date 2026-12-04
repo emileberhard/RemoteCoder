@@ -84,6 +84,7 @@ enum NewChatModelResolution {
         codex: CodexModelCatalog?,
         codexVisibility: ModelVisibility,
         claudeVisibility: ModelVisibility,
+        geminiVisibility: ModelVisibility = .defaultValue,
         providers: Set<AgentProvider>
     ) -> ModelOption? {
         let preferredClaude = preferredID.flatMap { ClaudeModelCatalog.model(for: $0, in: codex) }
@@ -101,8 +102,8 @@ enum NewChatModelResolution {
                 ?? visible.first(where: \.isUpstreamDefault)
                 ?? visible.first)?.option
         case .antigravity:
-            let offered = codex?.entries.filter { $0.option.provider == .antigravity } ?? []
-            return (offered.first { $0.id == preferredID } ?? offered.first)?.option
+            let visible = codex?.entries.filter { $0.option.provider == .antigravity && geminiVisibility.isVisible($0) } ?? []
+            return (visible.first { $0.id == preferredID } ?? visible.first(where: \.isUpstreamDefault) ?? visible.first)?.option
         case nil:
             return nil
         }

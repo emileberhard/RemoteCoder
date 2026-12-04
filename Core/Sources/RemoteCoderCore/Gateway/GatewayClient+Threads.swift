@@ -159,6 +159,16 @@ extension GatewayClient {
     }
 
     func updateConversationSettings(_ settings: ConversationSettingsUpdate) async throws -> ConversationSettingsUpdateResponse {
+        try await submitConversationSettings(settings)
+    }
+
+    func updateConversationRouteIfSupported(threadID: String, route: ConversationSettingsUpdate.RouteChange) async throws -> ConversationSettingsUpdateResponse? {
+        try await connectIfNeeded()
+        guard supportsConversationRoutes else { return nil }
+        return try await submitConversationSettings(ConversationSettingsUpdate.RouteEdit(threadId: threadID, route: route))
+    }
+
+    private func submitConversationSettings(_ settings: some Encodable & Sendable) async throws -> ConversationSettingsUpdateResponse {
         try await callDecodable(
             method: "conversation/settings/update",
             params: encodeToJSONValue(settings),

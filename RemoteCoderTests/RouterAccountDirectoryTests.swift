@@ -185,20 +185,20 @@ struct RouterAccountDirectoryTests {
         await directory.select(.claude(.copilot))
         #expect(directory.error == "Copilot unavailable.")
         var routed = list(selected: "one")
-        routed.route = .subscription
-        routed.codexRoute = .subscription
+        routed.route = "subscription"
+        routed.codexRoute = "subscription"
         routed.copilot = CopilotRouterAccount(label: "octo", plan: "business", availability: .available, availableAt: nil,
             error: nil, budget: .init(limitUsd: 150, spentUsd: 30, remainingUsd: 120, resetsAt: nil))
         var codex = routed
-        codex.codexRoute = .copilot
+        codex.codexRoute = "copilot"
         await gateway.setClaudeAccounts(routed, selection: codex, failsSelection: false)
         await directory.refresh(interactive: false)
-        await directory.select(.codex(.copilot))
+        await directory.select(.codex("copilot"))
         #expect(directory.error == nil)
-        #expect(directory.state.codexRoute == .copilot)
+        #expect(directory.state.codexRoute == "copilot")
         #expect(directory.state.choice == .account("one"))
         let claude = ClaudeRouterAccountList(automatic: "one", preference: nil, accounts: codex.accounts,
-            route: .copilot, codexRoute: .copilot, copilot: codex.copilot)
+            route: "copilot", codexRoute: "copilot", copilot: codex.copilot)
         await gateway.setClaudeAccounts(codex, selection: claude, failsSelection: false)
         await directory.select(.claude(.copilot))
         #expect(directory.error == nil)

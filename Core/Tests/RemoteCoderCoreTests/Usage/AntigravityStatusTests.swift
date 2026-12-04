@@ -33,7 +33,7 @@ struct AntigravityStatusTests {
     }
 
     static let healthWithQuota = #"""
-    {"enabled":true,"status":"ok","plan":"Google AI Pro","modelAvailable":true,"error":null,"quota":{"windows":[
+    {"enabled":true,"status":"ok","plan":"Google AI Pro","modelAvailable":true,"error":null,"credits":{"remainingCredits":0,"observedAt":1796052600},"quota":{"windows":[
      {"id":"gemini-weekly","label":"Weekly","durationMinutes":10080,"usedPercent":1.7162799835205078,"resetsAt":1796594119.0,"model":null,"observedAt":1796052600.0},
      {"id":"gemini-5h","label":"5-hour","durationMinutes":300,"usedPercent":0.0,"resetsAt":null,"model":null,"observedAt":1796052600.0}],
      "error":null,"revision":1}}
@@ -47,6 +47,8 @@ struct AntigravityStatusTests {
 
         let read = try decode(Self.healthWithQuota)
         let now = Date(timeIntervalSince1970: 1_796_052_700)
+        #expect(unchecked.credits == nil)
+        #expect(read.credits == .init(remainingCredits: 0, observedAt: 1_796_052_600))
         #expect(read.quota?.observedAt == 1_796_052_600)
         #expect(read.resetDates == [Date(timeIntervalSince1970: 1_796_594_119)])
         let rows = read.usageRows(now: now, isStale: false)

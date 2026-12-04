@@ -16,7 +16,8 @@ enum CodexModelCatalogSourceState {
     }
 }
 
-struct CodexModelsSettingsRow: View {
+struct GatewayModelsSettingsRow: View {
+    let provider: AgentProvider
     let catalog: CodexModelCatalogSourceState
     let preferences: ModelPickerPreferences
 
@@ -24,35 +25,36 @@ struct CodexModelsSettingsRow: View {
         switch catalog {
         case .available(let source):
             NavigationLink {
-                CodexModelsSettingsPage(catalog: source, preferences: preferences)
+                GatewayModelsSettingsPage(provider: provider, catalog: source, preferences: preferences)
             } label: {
-                ProviderSettingsLabel(provider: .codex, value: shownCount(source) ?? "Not Loaded")
+                ProviderSettingsLabel(provider: provider, value: shownCount(source) ?? "Not Loaded")
             }
-            .accessibilityIdentifier("codex-models-settings")
+            .accessibilityIdentifier("\(provider.rawValue)-models-settings")
         case .noHosts:
-            ProviderSettingsLabel(provider: .codex, value: "No Host")
+            ProviderSettingsLabel(provider: provider, value: "No Host")
                 .foregroundStyle(.secondary)
         case .hostUnavailable:
-            ProviderSettingsLabel(provider: .codex, value: "Unavailable")
+            ProviderSettingsLabel(provider: provider, value: "Unavailable")
                 .foregroundStyle(.secondary)
         }
     }
 
     private func shownCount(_ source: CodexModelCatalogSource) -> String? {
-        guard let entries = source.service.catalog?.entries.filter({ $0.option.provider == .codex }) else { return nil }
-        return "\(entries.filter(preferences.codexModelVisibility.isVisible).count) of \(entries.count)"
+        guard let entries = source.service.catalog?.entries.filter({ $0.option.provider == provider }) else { return nil }
+        return "\(entries.filter(preferences.modelVisibility(for: provider).isVisible).count) of \(entries.count)"
     }
 }
 
-private struct CodexModelsSettingsPage: View {
+private struct GatewayModelsSettingsPage: View {
+    let provider: AgentProvider
     let catalog: CodexModelCatalogSource
     let preferences: ModelPickerPreferences
 
     private var service: CodexModelCatalogService { catalog.service }
-    private var entries: [CodexModelCatalog.Entry] { service.catalog?.entries.filter { $0.option.provider == .codex } ?? [] }
+    private var entries: [CodexModelCatalog.Entry] { service.catalog?.entries.filter { $0.option.provider == provider } ?? [] }
 
     var body: some View {
-        SettingsPage(title: "Codex") {
+        SettingsPage(title: LocalizedStringKey(provider.settingsTitle)) {
             Section {
                 LabeledContent("Source", value: catalog.sourceLabel)
                 LabeledContent("Updated") {
@@ -75,7 +77,7 @@ private struct CodexModelsSettingsPage: View {
                     }
                 }
                 .disabled(service.isRefreshing)
-                .accessibilityIdentifier("codex-models-refresh")
+                .accessibilityIdentifier("\(provider.rawValue)-models-refresh")
                 if let error = service.refreshError {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .scaledFont(.subheadline)
@@ -93,7 +95,9 @@ private struct CodexModelsSettingsPage: View {
             HostModelsSection(entries: entries.filter(\.isHiddenUpstream), header: "Hidden by the Host",
                               footer: "The host hides these by default. Turn one on to add it to the pickers.",
                               preferences: preferences)
-            ReasoningLevelsSection(provider: .codex, models: entries.map(\.option), preferences: preferences)
+            if provider == .codex {
+                ReasoningLevelsSection(provider: provider, models: entries.map(\.option), preferences: preferences)
+            }
         }
     }
 }
@@ -108,7 +112,7 @@ struct HostModelsSection: View {
         if !entries.isEmpty {
             Section {
                 ForEach(entries) { entry in
-                    Toggle(isOn: Binding(get: { preferences.codexModelVisibility.isVisible(entry) },
+                    Toggle(isOn: Binding(get: { preferences.modelVisibility(for: visibilityProvider(for: entry)).isVisible(entry) },
                                          set: { preferences.setModelVisible($0, for: entry) })) {
                         VStack(alignment: .leading, spacing: 4) {
                             ViewThatFits(in: .horizontal) {
@@ -126,7 +130,7 @@ struct HostModelsSection: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .accessibilityIdentifier("codex-model-visible-\(entry.id)")
+                    .accessibilityIdentifier("\(visibilityProvider(for: entry).rawValue)-model-visible-\(entry.id)")
                 }
             } header: {
                 Text(header)
@@ -134,6 +138,10 @@ struct HostModelsSection: View {
                 Text(footer)
             }
         }
+    }
+
+    private func visibilityProvider(for entry: CodexModelCatalog.Entry) -> AgentProvider {
+        entry.option.provider == .antigravity ? .antigravity : .codex
     }
 
     private func details(for entry: CodexModelCatalog.Entry) -> String {

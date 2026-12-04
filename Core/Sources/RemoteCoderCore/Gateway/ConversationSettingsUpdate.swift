@@ -105,9 +105,40 @@ struct ConversationSettingsUpdateResponse: Decodable, Sendable {
     let status: Status
     let currentTurnId: String?
     let warning: String?
+    let route: ConversationSettingsUpdate.RouteChange?
+
+    private enum CodingKeys: String, CodingKey { case status, currentTurnId, warning, route }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        status = try values.decode(Status.self, forKey: .status)
+        currentTurnId = try values.decodeIfPresent(String.self, forKey: .currentTurnId)
+        warning = try values.decodeIfPresent(String.self, forKey: .warning)
+        route = values.contains(.route) ? .init(try values.decodeIfPresent(String.self, forKey: .route)) : nil
+    }
 }
 
 struct ConversationSettingsUpdate: Encodable, Sendable, Equatable {
+    enum RouteChange: Encodable, Sendable, Equatable {
+        case useDefault
+        case select(String)
+
+        init(_ id: String?) { self = id.map(Self.select) ?? .useDefault }
+
+        func encode(to encoder: Encoder) throws {
+            var value = encoder.singleValueContainer()
+            switch self {
+            case .useDefault: try value.encodeNil()
+            case .select(let id): try value.encode(id)
+            }
+        }
+    }
+
+    struct RouteEdit: Encodable, Sendable {
+        let threadId: String
+        let route: RouteChange
+    }
+
     let threadId: String
     let model: String
     let effort: String?

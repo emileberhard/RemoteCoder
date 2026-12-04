@@ -196,6 +196,12 @@ struct ChatComposerView: View {
                 .buttonStyle(ResponsiveButtonStyle())
                 .composerControlHitRegion()
             }
+            if let reason = screen.missingClaudeGeminiReason {
+                Label(reason, systemImage: "exclamationmark.triangle")
+                    .scaledFont(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+            }
             ConversationSettingsStatus(screen: screen, threadID: screen.activeSessionID)
                 .padding(.horizontal, 12)
             if let notice = screen.providerNotice {

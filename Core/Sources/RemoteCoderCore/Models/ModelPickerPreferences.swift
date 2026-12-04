@@ -9,6 +9,7 @@ final class ModelPickerPreferences {
     private var claudeEfforts: ReasoningEffortVisibility
     private(set) var codexModelVisibility: ModelVisibility
     private(set) var claudeModelVisibility: ModelVisibility
+    private var geminiModelVisibility: ModelVisibility
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
@@ -16,18 +17,16 @@ final class ModelPickerPreferences {
         claudeEfforts = .load(for: .claude, defaults: defaults)
         codexModelVisibility = .load(for: .codex, defaults: defaults)
         claudeModelVisibility = .load(for: .claude, defaults: defaults)
+        geminiModelVisibility = .load(for: .antigravity, defaults: defaults)
     }
 
-    private static let configurableProviders: [AgentProvider] = [.codex, .claude]
-
-    static let syncedKeys = Set(configurableProviders.flatMap {
-        [ModelVisibility.key(for: $0), ReasoningEffortVisibility.key(for: $0)]
-    })
+    static let syncedKeys = Set(AgentProvider.allCases.map(ModelVisibility.key(for:))
+        + [.codex, .claude].map(ReasoningEffortVisibility.key(for:)))
 
     func reload() {
-        for provider in Self.configurableProviders {
+        for provider in AgentProvider.allCases {
             let previous = modelVisibility(for: provider)
-            let efforts = ReasoningEffortVisibility.load(for: provider, defaults: defaults)
+            let efforts = provider == .antigravity ? .offered : ReasoningEffortVisibility.load(for: provider, defaults: defaults)
             let visibility = ModelVisibility.load(for: provider, defaults: defaults)
             guard efforts != self.efforts(for: provider) || visibility != previous else { continue }
             switch provider {
@@ -38,7 +37,7 @@ final class ModelPickerPreferences {
                 claudeEfforts = efforts
                 claudeModelVisibility = visibility
             case .antigravity:
-                continue
+                geminiModelVisibility = visibility
             }
             onChange?(provider, previous)
         }
@@ -73,12 +72,12 @@ final class ModelPickerPreferences {
         switch provider {
         case .codex: codexModelVisibility
         case .claude: claudeModelVisibility
-        case .antigravity: .defaultValue
+        case .antigravity: geminiModelVisibility
         }
     }
 
     func setModelVisible(_ isVisible: Bool, for entry: CodexModelCatalog.Entry) {
-        setModelVisible(isVisible, id: entry.id, provider: .codex, defaultVisibility: !entry.isHiddenUpstream)
+        setModelVisible(isVisible, id: entry.id, provider: entry.option.provider == .antigravity ? .antigravity : .codex, defaultVisibility: !entry.isHiddenUpstream)
     }
 
     func setClaudeModelVisible(_ isVisible: Bool, id: String) {
@@ -93,7 +92,7 @@ final class ModelPickerPreferences {
         switch provider {
         case .codex: codexModelVisibility = updated
         case .claude: claudeModelVisibility = updated
-        case .antigravity: return
+        case .antigravity: geminiModelVisibility = updated
         }
         defaults.set(updated.rawValue, forKey: ModelVisibility.key(for: provider))
         onChange?(provider, previous)

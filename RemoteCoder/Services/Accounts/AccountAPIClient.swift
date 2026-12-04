@@ -21,18 +21,29 @@ actor AccountAPIClient {
         try await claudeRequest(path: "claude/accounts/preference", method: "PUT", body: JSONEncoder().encode(preference))
     }
 
-    func setCodexRoute(_ route: RouterRoute) async throws -> ClaudeRouterAccountList {
-        struct Input: Encodable { let route: RouterRoute }
+    func setCodexRoute(_ route: String) async throws -> ClaudeRouterAccountList {
+        struct Input: Encodable { let route: String }
         return try await claudeRequest(path: "codex/route", method: "PUT", body: JSONEncoder().encode(Input(route: route)))
     }
 
     func conversationProviders() async throws -> ConversationProviderChoices {
-        try await request(path: "conversation/provider", method: "GET")
+        try await request(path: "conversation/provider", method: "GET",
+            acceptPartial: { $0.options(for: .antigravity).contains { $0.id == "subscription" } })
     }
 
-    func setConversationProvider(_ route: RouterRoute?, threadID: String) async throws -> ConversationProviderChoices {
-        let body = try JSONEncoder().encode(["threadId": threadID, "route": route?.rawValue])
+    func setConversationProvider(_ route: String?, threadID: String) async throws -> ConversationProviderChoices {
+        let body = try JSONEncoder().encode(["threadId": threadID, "route": route])
         return try await request(path: "conversation/provider", method: "PUT", body: body)
+    }
+
+    func setMonthlyBudget(_ limit: Double, route: String) async throws {
+        struct Response: Decodable {
+            struct Budget: Decodable { let limit_usd: Double }
+            let budget: Budget
+        }
+        let response: Response = try await request(path: "accounts/budgets/\(route)", method: "PUT",
+            body: JSONEncoder().encode(["limit_usd": limit]))
+        guard response.budget.limit_usd == limit else { throw AccountServiceError.invalidResponse }
     }
 
     func redeemCodexReset(account: ProviderAccountSnapshot, attempt: ResetRedemptionAttempt) async throws -> AccountResetRedemptionResult {
@@ -76,7 +87,7 @@ actor AccountAPIClient {
     }
 
     private func request<T: Decodable & Sendable>(path: String, method: String, body: Data? = nil,
-                                                 query: [URLQueryItem] = []) async throws -> T {
+                                                 query: [URLQueryItem] = [], acceptPartial: ((T) -> Bool)? = nil) async throws -> T {
         guard let routes = await routes() else { throw AccountServiceError.unavailable(host.displayName) }
         guard let base = host.gatewayHTTPBaseURL(),
               var components = URLComponents(url: base.appending(path: path), resolvingAgainstBaseURL: false) else {
@@ -90,6 +101,9 @@ actor AccountAPIClient {
         request.httpMethod = method
         request.httpBody = body
         request.setValue("Bearer \(host.authToken)", forHTTPHeaderField: "Authorization")
+        if path == "conversation/provider" {
+            request.setValue(GatewayClient.providerOptIn, forHTTPHeaderField: "X-RemoteCoder-Agent-Providers")
+        }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         let (data, rawResponse) = try await routes.send(request, traffic: method == "GET" ? .exchange : .mutation) {
@@ -99,6 +113,9 @@ actor AccountAPIClient {
             throw AccountServiceError.invalidResponse
         }
         guard (200..<300).contains(response.statusCode) else {
+            if let acceptPartial, let partial = try? JSONDecoder().decode(T.self, from: data), acceptPartial(partial) {
+                return partial
+            }
             if let failure = try? JSONDecoder().decode(RouterFailure.self, from: data) {
                 throw AccountServiceError.rejected(failure.error.message ?? failure.error.code)
             }

@@ -68,9 +68,11 @@ struct ModelsInPickersSection: View {
 
     var body: some View {
         Section("Models in Pickers") {
-            CodexModelsSettingsRow(catalog: workspace.codexModelCatalog, preferences: workspace.modelPickerPreferences)
+            GatewayModelsSettingsRow(provider: .codex, catalog: workspace.codexModelCatalog, preferences: workspace.modelPickerPreferences)
             ClaudeModelsSettingsRow(catalog: workspace.codexModelCatalog.source?.service.catalog,
                                     preferences: workspace.modelPickerPreferences)
+            GatewayModelsSettingsRow(provider: .antigravity, catalog: workspace.codexModelCatalog,
+                                     preferences: workspace.modelPickerPreferences)
         }
     }
 }
@@ -102,7 +104,7 @@ extension AgentProvider {
         switch self {
         case .codex: "Codex"
         case .claude: "Claude Code"
-        case .antigravity: "Antigravity"
+        case .antigravity: "Gemini"
         }
     }
 

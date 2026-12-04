@@ -52,6 +52,7 @@ struct ConversationState: Sendable {
         var terminal = false
         var terminalStatus: CodexAppServerV2.TurnStatus?
         var terminalError: String?
+        var inferenceRoute: CodexAppServerV2.InferenceRoute?
         var completionObservedLive: Bool?
         var hasDiscardedLiveItems = false
 
@@ -380,6 +381,7 @@ struct ConversationState: Sendable {
                 }
             }
             turn.order.removeAll { turn.items[$0] == nil }
+            turn.inferenceRoute = turn.inferenceRoute ?? saved.inferenceRoute
             turn.startedAt = turn.startedAt ?? saved.startedAt
             turn.completedAt = turn.completedAt ?? saved.completedAt
             if turns[id] == nil {
@@ -719,7 +721,8 @@ struct ConversationState: Sendable {
         let knownItemCount = turn.order.count
         let observed = event.note.receivedAt ?? .now
         switch event.note.server {
-        case .turnStarted:
+        case .turnStarted(_, let route):
+            turn.inferenceRoute = route ?? turn.inferenceRoute
             turn.startedAt = turn.startedAt ?? observed
             if turn.terminalStatus != .completed && turn.terminalStatus != .failed, !replay || !turn.terminal {
                 turn.isActive = true; turn.terminal = false; turn.terminalStatus = nil; turn.terminalError = nil
@@ -730,6 +733,7 @@ struct ConversationState: Sendable {
             turn.terminal = true
             turn.terminalStatus = completion.status
             turn.terminalError = completion.errorMessage
+            turn.inferenceRoute = completion.inferenceRoute ?? turn.inferenceRoute
             turn.completionObservedLive = true
             turn.completedAt = turn.completedAt ?? observed
             recordTurnCompletion(at: completion.completedAt)
@@ -927,6 +931,7 @@ struct ConversationState: Sendable {
         for observed in window.turns {
             var turn = ensureTurn(identities[observed.id] ?? resolvedTurnID(observed.id))
             if let metadata = observed.metadata {
+                turn.inferenceRoute = metadata.rcInferenceRoute ?? turn.inferenceRoute
                 turn.startedAt = turn.startedAt ?? metadata.startedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 turn.completedAt = turn.completedAt ?? metadata.completedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 if metadata.status != .inProgress {
@@ -985,6 +990,7 @@ struct ConversationState: Sendable {
         let metadata = (checkpoint.activeTurn.map { [$0] } ?? []) + (history.update?.metadata.flatMap(\.page.elements) ?? [])
         for observed in metadata + history.turns {
             var turn = ensureTurn(resolvedTurnID(observed.id))
+            turn.inferenceRoute = observed.rcInferenceRoute ?? turn.inferenceRoute
             turn.startedAt = observed.startedAt.map { Date(timeIntervalSince1970: Double($0)) } ?? turn.startedAt
             if observed.status != .inProgress {
                 turn.terminal = true

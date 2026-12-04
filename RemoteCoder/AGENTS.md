@@ -1323,8 +1323,8 @@ entrypoint linked above.
     by default; Settings → Models in Pickers → Claude Code edits their alias IDs.
     Host-reported external Claude models keep Codex-catalog visibility and are listed on
     that same page. Native Claude rows use alias visibility.
-- **Gemini 4 Neon (Antigravity) conversations.**
-  `GatewayClient` opts in with `X-RemoteCoder-Agent-Providers: antigravity`
+- **Gemini (Antigravity) conversations.**
+  `GatewayClient` opts in with `X-RemoteCoder-Agent-Providers: antigravity, antigravity-routes`
   and lists `antigravity/thread/list` only while `daemon/ready` advertises
   `capabilities.antigravity`. Sends use the standard attachment, pin and visual
   context path. Opened turns replay from gateway history as Claude's do.
@@ -1333,11 +1333,10 @@ entrypoint linked above.
   Antigravity conversations have no roster of their own.
   When the host advertises `steersRunningTurns` in its Antigravity status,
   Composer Send steers the matching active turn through `turn/steer`, including
-  when the conversation belongs to a job. The Neon row ignores Codex model and effort visibility; `ModelPickerPreferences`
-  configures Codex and Claude only. Its id `antigravity/gemini-4-neon` stays
-  distinct from a routed Claude row of the same Google model, `pickerTitle`
-  names it `Gemini 4 Neon · Antigravity`, and
-  `AgentProvider.provider(forModelID:)` keeps a saved `antigravity/` id with
+  when the conversation belongs to a job. Gateway-discovered Gemini models use
+  the same model visibility policy as other harnesses. The `antigravity/` prefix
+  distinguishes them from models routed through Claude Code.
+  `AgentProvider.provider(forModelID:)` keeps a saved prefixed id with
   Antigravity before the catalog loads. `AgentProvider` owns which chat
   actions a provider supports (`forksConversations`, `compactsOnRequest`,
   `tracksChanges`, `regeneratesTitles`, `asksAsyncQuestions`); Antigravity
