@@ -32,6 +32,8 @@ One line per term, with the type that owns it and the document that holds its co
 | Conversation address | Host plus thread id; thread ids are unique only within one gateway | `ConversationAddress` | [System architecture](system-architecture.md#history-and-live-state) |
 | Thread | The provider's durable conversation, identified by a thread id | `ConversationSession` | [System architecture](system-architecture.md#history-and-live-state) |
 | Turn | One prompt and the agent's work until it ends, is interrupted or dies | `TurnRegistry`, `ActiveJob` | [Gateway](../host-daemon-rs/AGENTS.md) |
+| Finished turn record | Content-free JSONL record of a terminal turn's identity, outcome, and observed activity and usage | `observability::journal` | [Host observability](host-observability.md#finished-turn-records) |
+| Native Antigravity checkpoint | A persisted Gemini context compaction, shown as a compaction item in the conversation timeline | `providers::antigravity` | [Tracing a Gemini turn](host-observability.md#tracing-a-gemini-turn) |
 | Item | One element of a turn: a message, tool call, command, file change or question | `ServerNotification` | [System architecture](system-architecture.md#history-and-live-state) |
 | Conversation session | The single transcript owner for one conversation | `ConversationSession` | [System architecture](system-architecture.md#history-and-live-state) |
 | Change review | One Git comparison of a conversation's folder, shown per file with line comments that go into the composer | `ChangeReviewModel`, `UnifiedDiff`, `host-daemon-rs/src/changes` | [Change review](change-review.md) |
