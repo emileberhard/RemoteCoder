@@ -51,7 +51,7 @@ struct ReasoningEffortVisibilityTests {
                                provider: .antigravity, modelProvider: nil, isListed: true)
         #expect(preferences.reasoningEfforts(for: neon) == [.low, .medium, .high])
         #expect(preferences.clamped(.effort(.high), for: neon) == .effort(.high))
-        #expect(!ModelPickerPreferences.syncedKeys.contains { $0.contains("antigravity") })
+        #expect(!ModelPickerPreferences.syncedKeys.contains(ReasoningEffortVisibility.key(for: .antigravity)))
     }
 
     @Test func preferencesRoundTripIndependentlyAndAnEmptySelectionIsNotTheDefault() throws {
