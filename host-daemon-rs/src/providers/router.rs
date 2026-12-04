@@ -245,11 +245,11 @@ impl Router {
 
     pub(crate) async fn gemini_turn(&self, thread: &str, turn: &str, model: &str) -> Result<Value> {
         let url = self.config()?.accounts_url.join("accounts/gemini-turns")?;
-        self.response(
-            self.client
-                .get(url)
-                .query(&[("thread", thread), ("turn", turn), ("model", model)]),
-        )
+        self.response(self.client.get(url).query(&[
+            ("thread", thread),
+            ("turn", turn),
+            ("model", model),
+        ]))
         .await
     }
 
