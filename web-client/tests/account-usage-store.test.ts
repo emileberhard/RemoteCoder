@@ -743,7 +743,10 @@ test("the host's default Gemini route reads from the route document and writes t
   const [mini] = services.snapshot;
   if (!mini) throw new Error("Missing host");
   expect(store.conversationProviders(mini)?.geminiRoute).toBe("auto");
-  expect(store.conversationProviders(mini)?.antigravity.map((option) => option.id)).toEqual(["auto", "subscription"]);
+  expect(store.conversationProviders(mini)?.antigravity.map((option) => option.id)).toEqual([
+    "auto",
+    "subscription",
+  ]);
   await store.setGeminiRoute("mini", "subscription");
   expect(writes).toEqual([{ route: "subscription" }]);
   expect(store.conversationProviders(mini)?.geminiRoute).toBe("subscription");

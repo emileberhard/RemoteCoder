@@ -876,7 +876,7 @@ export class AccountUsageStore {
   async setGeminiRoute(hostId: string, route: string): Promise<void> {
     const host = [...this.hosts.keys()].find((host) => host.host.id === hostId);
     const current = host && this.providers.get(host);
-    if (!host || !current || !current.antigravity.some((option) => option.id === route))
+    if (!host || !current?.antigravity.some((option) => option.id === route))
       throw new Error("This provider is unavailable on this gateway.");
     if (this.providerWrites.has(host))
       throw new Error("A provider selection is already in progress on this gateway.");

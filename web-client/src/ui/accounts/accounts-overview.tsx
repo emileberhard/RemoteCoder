@@ -9,7 +9,12 @@ import {
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { claudeAutomaticMarks, type UsageAccount } from "../../workspace/account-usage-store";
-import { budgetReset, budgetUsage, type ClaudeChoice, type CopilotAccount } from "../../workspace/router-routes";
+import {
+  budgetReset,
+  budgetUsage,
+  type ClaudeChoice,
+  type CopilotAccount,
+} from "../../workspace/router-routes";
 import { Dialog } from "../design-system/dialog";
 import { IconButton } from "../design-system/icon-button";
 import { Menu, MenuItem } from "../design-system/menu";
@@ -306,14 +311,14 @@ export function AccountsOverview() {
           {geminiUsage?.accounts
             .filter((account) => !geminiDefault || account.id !== selectedHostId)
             .map((account) => (
-            <div key={account.id} className="account-card">
-              <strong>{account.title}</strong>
-              <div className="account-details">
-                {account.plan && <small className="subtle">{account.plan}</small>}
-                <UsageDetailsContent rows={account.rows} notice={account.notice} loading={false} />
+              <div key={account.id} className="account-card">
+                <strong>{account.title}</strong>
+                <div className="account-details">
+                  {account.plan && <small className="subtle">{account.plan}</small>}
+                  <UsageDetailsContent rows={account.rows} notice={account.notice} loading={false} />
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
         </section>
       )}
       {!claude.accounts.length && !codex.accounts.length && !geminiUsage && !geminiDefault && (
