@@ -220,7 +220,7 @@ struct ApnsSend {
     kind: AlertKind,
     collapse_id: String,
     title: String,
-    subtitle: String,
+    subtitle: Option<String>,
     body: String,
     payload: Value,
 }

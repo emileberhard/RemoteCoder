@@ -542,7 +542,7 @@ pub(super) fn completion_alert(
         kind: AlertKind::TurnCompletion,
         collapse_id: thread_id.into(),
         title,
-        subtitle,
+        subtitle: Some(subtitle),
         body,
         payload,
     }

@@ -823,7 +823,7 @@ impl Gateway {
                         kind: AlertKind::Question,
                         collapse_id: format!("question:{thread}:{}", record.item_id),
                         title: "Codex has a question".into(),
-                        subtitle: "".into(),
+                        subtitle: None,
                         body: title,
                         payload,
                     })

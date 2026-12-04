@@ -128,7 +128,7 @@ impl Gateway {
                 .send_task_completion(
                     &format!("job:{}", id.as_str()),
                     "Agent result needs attention",
-                    "",
+                    None,
                     reason,
                     &payload,
                 )

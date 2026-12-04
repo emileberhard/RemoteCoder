@@ -137,7 +137,7 @@ async fn a_completion_reaches_every_alert_device_stamped_with_its_own_host() {
         .send_task_completion(
             "thread",
             "Done",
-            "",
+            None,
             "Finished",
             &json!({"eventID":"thread:turn","sessionID":"thread","source":"claude","hostID":"unproven"}),
         )
@@ -153,6 +153,7 @@ async fn a_completion_reaches_every_alert_device_stamped_with_its_own_host() {
             .iter()
             .find(|request| request["device_token"] == alert_token(seed))
             .expect("request for device");
+        assert!(request["subtitle"].is_null());
         let payload: Value =
             serde_json::from_str(request["custom_data"][PAYLOAD_KEY].as_str().unwrap()).unwrap();
         assert_eq!(payload["source"], "claude");
