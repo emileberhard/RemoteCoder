@@ -118,7 +118,9 @@ export function AccountsOverview() {
   const geminiDefault = hostChoices?.geminiRoute === undefined ? undefined : hostChoices;
   const subscription = geminiUsage?.accounts.find((account) => account.id === selectedHostId);
   const chooseGemini = (route: string) =>
-    selectedHostId && run(() => workspace.setGeminiRoute(selectedHostId, route));
+    selectedHostId &&
+    route !== geminiDefault?.geminiRoute &&
+    run(() => workspace.setGeminiRoute(selectedHostId, route));
   const { claude, codex } = accountUsage;
   const refresh = useCallback(() => {
     run(() => workspace.refreshAccountUsage("claude", true));
