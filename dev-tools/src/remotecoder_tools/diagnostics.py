@@ -566,6 +566,72 @@ async def cmd_desktop_journal(args: argparse.Namespace) -> int:
     return 2 if degraded else 0
 
 
+async def cmd_turns(args: argparse.Namespace) -> int:
+    since = _parse_since(args.since) if args.since else None
+    directory = args.turn_dir
+    quoted = f'"${LOG_ROOT_VARIABLE}/turns"' if directory is None else shlex.quote(directory)
+    first = (
+        datetime.datetime.fromtimestamp(since, datetime.timezone.utc).strftime("%Y%m")
+        if since is not None else "0"
+    )
+    command = (
+        f'd={quoted}; [ -d "$d" ] || exit 3; '
+        f'for f in "$d"/turns-??????.jsonl; do [ -f "$f" ] || continue; '
+        f'month=${{f##*/turns-}}; month=${{month%.jsonl}}; '
+        f'case "$month" in *[!0-9]*) continue;; esac; '
+        f'[ "$month" -lt {first} ] || cat "$f" || exit 4; done'
+    )
+    process = await asyncio.create_subprocess_exec(
+        *_journal_shell(args, command), stdout=asyncio.subprocess.PIPE,
+    )
+    matched = invalid = 0
+    assert process.stdout is not None
+    try:
+        async with asyncio.timeout(60):
+            async for line in process.stdout:
+                try:
+                    record = json.loads(line)
+                    if not isinstance(record, dict):
+                        raise ValueError("expected a turn record")
+                    ended = datetime.datetime.fromisoformat(record["endedAt"])
+                    if ended.tzinfo is None:
+                        raise ValueError("end time must include a time zone")
+                except (KeyError, TypeError, ValueError):
+                    invalid += 1
+                    continue
+                if since is not None and ended.timestamp() < since:
+                    continue
+                if args.thread and record.get("threadId") != args.thread:
+                    continue
+                if args.provider and record.get("provider") != args.provider:
+                    continue
+                matched += 1
+                if args.json:
+                    print(line.decode().strip())
+                else:
+                    status = f"{record.get('outcome', 'unknown'):11s}"
+                    identity = f"{record.get('provider', 'unknown'):11s} {record.get('threadId', '?')} / {record.get('turnId', '?')}"
+                    counts = " ".join(
+                        f"{record[field]} {label}"
+                        for field, label in (("toolCalls", "calls"), ("distinctToolCalls", "distinct"), ("compactions", "compactions"), ("hiddenSteps", "hidden"))
+                        if field in record
+                    )
+                    print(f"{record['endedAt']}  {status} {identity}  {counts}".rstrip())
+            exit_code = await process.wait()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    if exit_code or invalid:
+        detail = f"reader exit {exit_code}" if exit_code else f"{invalid} invalid records"
+        print(f"turn records coverage is incomplete ({detail})", file=sys.stderr)
+        return 2
+    if not matched:
+        print("no matching turn records", file=sys.stderr)
+        return 1
+    return 0
+
+
 async def cmd_journal(args: argparse.Namespace) -> int:
     """Reads the gateway's observability journal (see AGENTS.md, Observability)."""
     since_epoch = _parse_since(args.since) if args.since else None

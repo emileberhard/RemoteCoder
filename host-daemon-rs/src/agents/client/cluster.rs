@@ -436,12 +436,15 @@ pub(super) async fn native_operation(
 ) -> Result<Value> {
     let (action, args, extra) = match command {
         AgentCommand::Read { caller, .. } => ("read", Some(caller), json!({})),
-        AgentCommand::Items { .. } => ("items", None, json!({})),
-        AgentCommand::Stop { mutation_id, .. } => (
-            "stop",
-            None,
-            json!({"mutationId":mutation_id.unwrap_or_else(crate::ids::new_session_uuid)}),
-        ),
+        AgentCommand::Items { .. } => return super::collect_items(endpoint, thread, None).await,
+        AgentCommand::Stop { .. } => {
+            return rpc(
+                endpoint,
+                "agent/conversation/stop",
+                json!({"threadId":thread,"caller":Caller::Operator}),
+            )
+            .await;
+        }
         AgentCommand::Message(args) => (
             "message",
             Some(args.caller),

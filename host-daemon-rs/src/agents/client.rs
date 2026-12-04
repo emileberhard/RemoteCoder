@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 use super::conversation::conversation_from_header;
 use super::envelope::{self, Sender};
 use super::jobs::model::{
-    ConversationBinding, ExecutionSettings, ExecutionState, JobId, JobRecord, JobSpec, Provider,
-    ProviderHome, SpecEvidence, ToolScope,
+    ConversationBinding, ConversationIdentity, ExecutionSettings, ExecutionState, JobId, JobRecord,
+    JobSpec, Provider, ProviderHome, SpecEvidence, ToolScope,
 };
 use crate::config::{ConfigSources, GatewayEndpoint, HostPaths};
 use crate::wire::agent_jobs::*;
@@ -48,6 +48,7 @@ pub(crate) enum AgentCommand {
         caller: CallerArgs,
     },
     Message(MessageArgs),
+    #[command(about = "Stop a job or the running turn of an exact conversation thread ID")]
     Stop {
         target: String,
         #[arg(long)]
@@ -73,6 +74,7 @@ pub(crate) enum AgentCommand {
         delivery_id: String,
     },
     NativeParent,
+    #[command(about = "Read items for a job or an exact conversation thread ID")]
     Items {
         target: String,
         #[arg(long)]
@@ -871,20 +873,59 @@ async fn items(endpoint: &Endpoint, target: &str) -> Result<Value> {
             "Conversation belongs to a different provider home"
         );
     }
+    collect_items(
+        endpoint,
+        &conversation.thread_id,
+        Some((view.job.job_id.clone(), conversation.clone())),
+    )
+    .await
+}
+
+async fn collect_items(
+    endpoint: &Endpoint,
+    thread: &str,
+    job: Option<(JobId, ConversationIdentity)>,
+) -> Result<Value> {
     let mut output = Vec::new();
     let mut bytes = 0;
     let mut cursor = Value::Null;
+    let mut identity = job.as_ref().map(|(_, conversation)| json!(conversation));
     for _ in 0..MAX_INVENTORY_PAGES {
-        let page: Value = if owner_paged {
-            rpc(
-                endpoint,
-                "agent/jobs/items",
-                json!({"jobId":view.job.job_id,"cursor":cursor}),
-            )
-            .await?
-        } else {
-            rpc(endpoint, "thread/items/list", json!({"threadId":conversation.thread_id,"limit":100,"sortDirection":"asc","cursor":cursor})).await?
-        };
+        let page: Value =
+            match &job {
+                Some((job_id, conversation)) if conversation.provider == Provider::Antigravity => {
+                    rpc(
+                        endpoint,
+                        "agent/jobs/items",
+                        json!({"jobId":job_id,"cursor":cursor}),
+                    )
+                    .await?
+                }
+                Some(_) => rpc(
+                    endpoint,
+                    "thread/items/list",
+                    json!({"threadId":thread,"limit":100,"sortDirection":"asc","cursor":cursor}),
+                )
+                .await?,
+                None => {
+                    let result: Value = rpc(
+                    endpoint, "agent/conversation/items",
+                    json!({"threadId":thread,"caller":Caller::Operator,"input":{"cursor":cursor}}),
+                ).await?;
+                    ensure!(
+                        result["conversation"]["threadId"] == thread,
+                        "Gateway returned a different conversation"
+                    );
+                    ensure!(
+                        identity
+                            .as_ref()
+                            .is_none_or(|value| *value == result["conversation"]),
+                        "Conversation identity changed between pages"
+                    );
+                    identity = Some(result["conversation"].clone());
+                    result["page"].clone()
+                }
+            };
         for entry in page["data"]
             .as_array()
             .context("Provider returned no item page")?
@@ -905,7 +946,7 @@ async fn items(endpoint: &Endpoint, target: &str) -> Result<Value> {
         cursor.is_null(),
         "Provider item history exceeds 5,000 items; inspect native pages directly"
     );
-    Ok(json!({"jobId":view.job.job_id,"conversation":conversation,"items":output}))
+    Ok(json!({"jobId":job.map(|(id, _)| id),"conversation":identity,"items":output}))
 }
 
 async fn execute(mut command: AgentCommand, env_file: Option<&Path>) -> Result<Value> {

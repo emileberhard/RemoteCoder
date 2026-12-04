@@ -567,6 +567,9 @@ relay-probe:
 gateway-journal *args:
     ./dev-tools/rc-gateway journal {{ args }}
 
+gateway-turns *args:
+    ./dev-tools/rc-gateway turns {{ args }}
+
 # App logs and MetricKit reports uploaded to the gateway hosts, as JSON.
 app-telemetry *args:
     ./dev-tools/rc-gateway app-telemetry {{ args }}

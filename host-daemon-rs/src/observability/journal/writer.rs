@@ -7,6 +7,8 @@ use super::payload::{
     Payload, elide_oversized_event, insert_kind, notification_identity, parse, parse_and_elide,
     redact_and_elide, redact_call_details, redact_rpc_payload, rpc_thread_id, string_field,
 };
+use super::turn_log::TurnLog;
+use super::turn_record::TurnRecords;
 use super::{
     Admitted, JOURNAL_CAP_BYTES, MAX_PENDING_REQUESTS, MAX_REVIEW_RECORD_BYTES, Record,
     WRITE_BATCH_RECORDS, civil_day, enforce_journal_cap, journal_file_name, sweep_retention,
@@ -46,6 +48,9 @@ pub(super) async fn run_writer(
         }
         let observed = dropped.load(Ordering::Relaxed);
         if observed > reported_drops {
+            if let Some(turns) = &mut writer.turn_records {
+                turns.note_loss();
+            }
             let line = writer.stamp(
                 json!({
                     "kind": "journal_drop",
@@ -64,6 +69,9 @@ pub(super) async fn run_writer(
             append_line(&mut lines, &line);
         }
         if let Some(line) = writer.correlation_loss() {
+            append_line(&mut lines, &line);
+        }
+        if let Some(line) = writer.flush_turn_records().await {
             append_line(&mut lines, &line);
         }
         writer.write(&lines).await;
@@ -154,6 +162,10 @@ pub(super) struct Writer {
     io_error_logged: bool,
     pending: PendingRequests,
     reported_correlation_losses: u64,
+    turn_records: Option<TurnRecords>,
+    turn_log: Option<TurnLog>,
+    turn_lines: Vec<u8>,
+    turn_write_error_reported: bool,
 }
 
 impl Writer {
@@ -165,6 +177,51 @@ impl Writer {
             io_error_logged: false,
             pending: PendingRequests::default(),
             reported_correlation_losses: 0,
+            turn_records: None,
+            turn_log: None,
+            turn_lines: Vec::new(),
+            turn_write_error_reported: false,
+        }
+    }
+
+    pub(super) fn with_turn_log(mut self, directory: PathBuf) -> Self {
+        let host = nix::unistd::gethostname()
+            .ok()
+            .and_then(|name| name.to_str()?.split('.').next().map(str::to_owned));
+        self.turn_records = Some(TurnRecords::new(host));
+        self.turn_log = Some(TurnLog::new(directory));
+        self
+    }
+
+    async fn flush_turn_records(&mut self) -> Option<Value> {
+        if self.turn_lines.is_empty() {
+            return None;
+        }
+        let log = self.turn_log.as_mut()?;
+        let lines = std::mem::take(&mut self.turn_lines);
+        match log.write(lines).await {
+            Ok(report) => {
+                self.turn_write_error_reported = false;
+                report.map(|cap| {
+                    warn!(
+                        event = cap.event(),
+                        files = cap.files,
+                        retained_bytes = cap.retained_bytes,
+                        cap_bytes = cap.cap_bytes,
+                        "finished turn records byte cap"
+                    );
+                    let mut fields = with_event(cap.event(), cap.fields());
+                    fields["resource"] = json!("turn_records");
+                    insert_kind(&mut fields, "journal");
+                    self.stamp(fields, unix_seconds())
+                })
+            }
+            Err(error) => {
+                if !std::mem::replace(&mut self.turn_write_error_reported, true) {
+                    warn!(%error, "finished turn records write failed; dropping records");
+                }
+                None
+            }
         }
     }
 
@@ -214,7 +271,16 @@ impl Writer {
                 client_id,
                 payload,
             } => {
-                let mut parsed = parse_and_elide(&payload);
+                let mut parsed = parse(&payload);
+                if client_id.is_none()
+                    && let Some(record) = self
+                        .turn_records
+                        .as_mut()
+                        .and_then(|turns| turns.observe(source, parsed.value(), at))
+                {
+                    append_line(&mut self.turn_lines, &record);
+                }
+                redact_and_elide(&mut parsed, payload.len());
                 let (method, thread_id, turn_id) = notification_identity(&parsed);
                 self.stamp(
                     json!({

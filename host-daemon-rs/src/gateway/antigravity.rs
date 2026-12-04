@@ -127,6 +127,7 @@ impl Gateway {
                 AntigravityEvent::Notification(message) => {
                     self.ingest_antigravity_notification(message).await;
                 }
+                AntigravityEvent::Journal { event, fields } => self.journal.runtime(event, fields),
                 AntigravityEvent::CompletionAlert {
                     thread_id,
                     turn_id,

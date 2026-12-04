@@ -410,6 +410,14 @@ impl Gateway {
         if found.is_some() {
             return Ok(found);
         }
+        if self
+            .antigravity()
+            .is_some_and(|provider| provider.owns_thread(target))
+        {
+            return Ok(Some(json!({
+                "ownerHostId": identity.host_id, "threadId": target, "jobId": null, "kind": "native",
+            })));
+        }
         let matches = self.session_thread_suffix(target).await?;
         ensure!(
             matches.len() < 2,

@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 
+use super::routes::{SUBSCRIPTION, TurnLaunch};
 use super::store::{
     Header, Step, StepKind, ThreadRecord, ToolDetails, ToolProjection, ToolStatus, TurnRecord,
     TurnStatus,
@@ -98,6 +99,12 @@ pub(super) fn step_item(turn: &TurnRecord, index: usize) -> Value {
                 .collect();
             json!({"type": "reasoning", "id": step.id, "summary": summary, "content": []})
         }
+        StepKind::Compaction => json!({"type": "contextCompaction", "id": step.id}),
+        StepKind::ActivityLimit => json!({
+            "type": "dynamicToolCall", "id": step.id, "namespace": Value::Null,
+            "tool": "Later activity in this turn is not shown",
+            "status": "completed", "arguments": {}, "success": true, "rcActivityLimit": true,
+        }),
         StepKind::Message { .. } => {
             json!({"type": "agentMessage", "id": step.id, "text": turn.message_text(index)})
         }
@@ -407,6 +414,11 @@ pub(super) fn turn_started(thread_id: &str, turn: &TurnRecord) -> Value {
                 "startedAtMs": turn.started_at_ms,
                 "status": "inProgress",
                 "rcInferenceRoute": turn.inference_route,
+                "rcTurnDiagnostics": {
+                    "model": turn.selection.as_ref().map(|selection| &selection.model),
+                    "effort": turn.applied_effort,
+                },
+                "rcResumed": turn.restart.is_some(),
             },
         }),
     )
@@ -423,6 +435,19 @@ pub(super) fn turn_completed(thread_id: &str, turn: &TurnRecord) -> Value {
         "durationMs": (completed - turn.started_at_ms).max(0),
         "status": turn.status.wire(),
         "rcInferenceRoute": turn.inference_route,
+        "rcTurnDiagnostics": {
+            "model": turn.selection.as_ref().map(|selection| &selection.model),
+            "effort": turn.applied_effort,
+            "inferenceRoute": turn.launch.as_ref().map(|launch| match launch {
+                TurnLaunch::Native => SUBSCRIPTION,
+                TurnLaunch::Router { route } => route.as_str(),
+            }),
+            "servingProvider": turn.serving_provider,
+            "compactions": turn.compactions,
+            "hiddenSteps": turn.hidden_steps.unwrap_or(0),
+            "activityHidden": turn.hidden_steps.is_some(),
+            "failureClass": turn.failure_class,
+        },
     });
     let error = turn_error(turn);
     if !error.is_null() {

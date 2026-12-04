@@ -338,6 +338,7 @@ impl ClaudeSupervisor {
             translator.expect_manual_compaction();
         }
         let agent_initiated = matches!(origin, TurnOrigin::Callback { .. });
+        translator.set_turn_selection(&request.selection);
         let mut started_notification = translator.turn_started();
         if agent_initiated {
             annotate_agent_initiated(&mut started_notification, None);
@@ -624,9 +625,10 @@ impl ClaudeSupervisor {
             return Ok(None);
         };
 
-        let (turn_id, translator) = self.new_turn(&request.thread_id, &request.cwd);
+        let (turn_id, mut translator) = self.new_turn(&request.thread_id, &request.cwd);
         self.record_job_turn(&request.thread_id, policy, &turn_id)
             .await?;
+        translator.set_turn_selection(&request.selection);
         let started = translator.turn_started();
         let dispatched = RuntimeTurn::new(translator, false, request.input.client_id.clone());
 

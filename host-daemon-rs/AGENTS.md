@@ -2187,7 +2187,15 @@ decision.
   Reopening a thread replays the same ids, order and bounded details.
 - **Context usage.** Each ACP `usage_update` becomes
   `thread/tokenUsage/updated` with `used` as the context size and `size` as
-  the window; ACP reports nothing else, so no breakdown is sent.
+  the window; ACP reports nothing else, so no breakdown is sent. A decrease and
+  turn end trigger bounded read-only queries for new native checkpoint steps
+  (type 23). Proven checkpoints open and complete `contextCompaction` items
+  using stable IDs derived from the turn and native step index. History replays
+  those same items. A failed native read emits no checkpoint and logs its
+  reason once per turn; context changes alone never prove a compaction.
+- **Unhandled updates.** The journal records an unfamiliar ACP update kind on
+  first sight and includes its count in a turn-end event. These events carry
+  only the kind and turn identity, with no ACP frame contents.
 - **Manual names win.** `thread/name/set` goes straight to
   `Antigravity::rename` for opted-in clients only. It never touches
   conversation marks, so no marks delta, `marks/read` entry or
@@ -2283,8 +2291,10 @@ decision.
   `<state>/antigravity/threads`, written with `private_state::replace` and read
   with `private_state::read_bounded`. Limits: 10,000 threads, 1 GiB in total,
   16 MiB per record, 256 KiB per prompt, 1 MiB per reply, 64 KiB of thoughts
-  and 512 steps per turn, 1 KiB per title and 4 KiB per working directory.
-  Admission reserves encoded step bounds. At the record limit it sheds older
+  and 5 MiB of encoded steps per turn, 1 KiB per title and 4 KiB per working directory.
+  Admission reserves the same step bytes. Each changed step is charged locally.
+  When the step budget fills, one completed activity notice becomes part of
+  history, the turn counts later hidden steps, and reply text keeps streaming. At the record limit it sheds older
   arguments, outputs and diffs while retaining turns, step ids and media or
   visual references. If the record still cannot fit, admission refuses it
   as `capacity`. Each save rechecks the
@@ -2340,6 +2350,17 @@ decision.
   reason, no Gemini row is offered, and every other Antigravity method returns
   `unavailable`. An unexpected failure during a turn marks it interrupted and
   never replays it.
+
+## Plain conversation inspection and Stop
+
+`agent items THREAD_ID [--host HOST]` pages the same canonical items as job
+inspection and returns the same shape with `jobId: null` for an ordinary
+conversation. `agent stop THREAD_ID [--host HOST]` interrupts the exact running
+turn through its provider's app Stop path. An idle conversation returns
+`state: no_running_turn`. Both accept existing job selectors. Plain-conversation
+commands use the existing operator credential locally and the authenticated
+operator forwarding path across members. The restricted child socket exposes
+no additional operation.
 
 ## Agent tools (`src/agents/tools/`)
 

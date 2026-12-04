@@ -245,6 +245,18 @@ const METHOD_SPECS: &[MethodSpec] = &[
         Some(RequestLifetime::Connection),
         0
     ),
+    spec!(
+        "agent/conversation/items",
+        Cluster,
+        Some(RequestLifetime::Query),
+        0
+    ),
+    spec!(
+        "agent/conversation/stop",
+        Cluster,
+        Some(RequestLifetime::Urgent),
+        0
+    ),
     prefix_spec!("cluster/", Cluster, Some(RequestLifetime::Command)),
     prefix_spec!("agent/cluster/", Cluster, Some(RequestLifetime::Command)),
     prefix_spec!("agent/parent/", Cluster, Some(RequestLifetime::Command)),
@@ -1018,7 +1030,11 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
     ),
 ];
 
-const ANTIGRAVITY_NEUTRAL_METHODS: &[&str] = &["daemon/replayNotifications"];
+const ANTIGRAVITY_NEUTRAL_METHODS: &[&str] = &[
+    "daemon/replayNotifications",
+    "agent/conversation/items",
+    "agent/conversation/stop",
+];
 
 fn antigravity_route(
     method: &str,

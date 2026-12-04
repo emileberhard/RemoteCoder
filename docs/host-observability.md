@@ -374,6 +374,72 @@ One gateway per host owns these files. A second gateway started by hand for
 debugging appends to the same day file and tracing log; that is fine for a
 short session but the records interleave.
 
+### Tracing a Gemini turn
+
+Start with the exact gateway host, thread ID and turn ID. In the gateway state
+directory, `antigravity/threads/<threadId>.json` holds the conversation and its
+`sessionId`. The native session database is
+`~/.gemini/antigravity-cli/conversations/<sessionId>.db`. Its `steps` table uses
+type 23 for checkpoints. The gateway reads it with a bounded read-only query on
+context decreases and at turn end. The journal shows `contextCompaction` items only
+for proven checkpoints and records the first database read failure for the turn as
+`antigravity_checkpoint_read_unavailable`. It also records the first occurrence of
+each unfamiliar ACP update kind and the final counts under
+`antigravity_unhandled_update` and `antigravity_unhandled_update_counts`.
+
+The provider's transcript is
+`~/.gemini/antigravity-cli/brain/<sessionId>/.system_generated/logs/transcript_full.jsonl`.
+It carries per-request tokens, thinking, tool calls and checkpoint rows. It can
+contain work content. The journal shows the gateway's displayed items, context
+samples, and any timeline notice that later activity is hidden.
+
+```sh
+just gateway-journal --thread THREAD_ID --since 2h --json
+./dev-tools/rc-gateway active-turns
+agent items THREAD_ID --host HOST
+agent stop THREAD_ID --host HOST
+```
+
+On the llm-router host, filter the router's metadata by the same thread, then
+open the relevant request. The gateway sends `X-Llm-Router-Thread` and
+`X-Llm-Router-Turn` for routed Gemini inference. The corresponding metadata
+fields are `attribution.thread` and `attribution.turn`.
+
+```sh
+llm-router usage requests --thread THREAD_ID --group-by request
+llm-router archive show REQUEST_ID
+```
+
+### Finished turn records
+
+The journal writer derives one compact JSONL record per observed terminal turn
+from the outgoing notification stream for Codex, Claude and Antigravity.
+`turns/turns-YYYYMM.jsonl`, alongside `journal/` in the RemoteCoder log root,
+keeps records for 400–431 days under the age policy. On a UTC day change, the
+writer deletes a whole month once its last day is more than 400 days old.
+The 256 MiB cap can evict closed months sooner, oldest first.
+If the writer cannot establish enough room, it reports the journal cap event
+with `resource: "turn_records"`. The current month remains pinned.
+
+The record has host and conversation identity, start and end, outcome, and model,
+effort, route, serving provider and failure class when available. Claude and
+Antigravity carry model and effort under `params.turn.rcTurnDiagnostics.model`
+and `params.turn.rcTurnDiagnostics.effort` on `turn/started` and `turn/completed`.
+Antigravity's starting effort can be unknown until its native session confirms
+it. The record counts items by their completed wire type and groups repeated
+tool calls by command, path, or tool name and input. Only counts go on disk. Message, prompt, command, argument
+and result content stay out of these records. Context and token fields reflect
+the last provider sample and the observed context range for the turn. Gemini
+compactions come from the native checkpoint count. The record carries the
+Gemini activity limit and hidden step count when known. A value the stream
+cannot establish is absent, including pre-checkpoint Gemini compaction counts.
+If the writer loses stream coverage, whole-turn counts and extrema stay unknown.
+
+```sh
+just gateway-turns --since 7d --provider antigravity --json
+./dev-tools/rc-gateway --host HOST turns --thread THREAD_ID
+```
+
 ### App logs
 
 OSLog on the phone rotates away within hours, so by the time anyone asks about

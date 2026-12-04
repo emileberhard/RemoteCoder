@@ -15,7 +15,7 @@ const FIXTURE: &str = concat!(
 );
 
 const FAKE_AGENT: &str = r#"
-import json, os, sys, threading, queue, time
+import json, os, sqlite3, sys, threading, queue, time
 if sys.argv[1:2] == ["probe"] or MODE == "exit_at_start":
     sys.exit(0)
 if sys.argv[1:3] == ["-p", "/usage"]:
@@ -169,8 +169,28 @@ def prompt(request):
             update("agentThoughtChunk", content={"type": "text", "text": "y" * 1024})
         update("agentMessageChunk", content={"type": "text", "text": "ok"})
         result(request, frames["promptResponseEndTurn"]["result"]); return
+    if text == "checkpoint_timeline":
+        profile = sys.argv[sys.argv.index("--gemini-dir") + 1]
+        db = sqlite3.connect(os.path.join(profile, "antigravity-cli", "conversations", SESSION + ".db"))
+        update("usageUpdate", used=12000)
+        update("agentMessageChunk", content={"type":"text", "text":"before "})
+        db.execute("INSERT INTO steps VALUES (11, 23, NULL)")
+        db.commit()
+        update("usageUpdate", used=2500)
+        update("usageUpdate", used=2400)
+        for _ in range(500):
+            if os.path.exists(LOG + ".checkpoint"):
+                break
+            time.sleep(0.01)
+        update("agentMessageChunk", content={"type":"text", "text":"after"})
+        update("usageUpdate", sessionUpdate="future_update", rawPayload="synthetic private data")
+        update("usageUpdate", sessionUpdate="future_update", rawPayload="synthetic private data")
+        db.execute("INSERT INTO steps VALUES (12, 23, NULL)")
+        db.commit()
+        db.close()
+        result(request, frames["promptResponseEndTurn"]["result"]); return
     if text == "many_tools":
-        for index in range(200):
+        for index in range(700):
             update("searchToolCall", toolCallId="call_%d" % index)
             update("searchToolCallCompleted", toolCallId="call_%d" % index)
             update("agentMessageChunk", content={"type": "text", "text": "%d " % index})
@@ -1435,6 +1455,95 @@ async fn a_failed_or_stopped_search_never_reads_as_completed() {
 }
 
 #[tokio::test]
+async fn native_checkpoints_stream_once_in_order_and_reopen_from_history() {
+    let mut harness = Harness::start("normal").await;
+    let db_dir = harness.root.join(".gemini/antigravity-cli/conversations");
+    std::fs::create_dir_all(&db_dir).unwrap();
+    let db = rusqlite::Connection::open(db_dir.join("fake-session.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);
+         INSERT INTO steps VALUES (10, 23, NULL);",
+    )
+    .unwrap();
+    drop(db);
+    let thread = harness.thread().await;
+    let turn = harness.turn(&thread, "checkpoint_timeline").await;
+    let mut frames = Vec::new();
+    let mut journal = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(20), harness.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            AntigravityEvent::Notification(frame) => {
+                let done = frame["method"] == "turn/completed";
+                if frame["method"] == "item/completed"
+                    && frame["params"]["item"]["id"] == format!("{turn}-checkpoint-11")
+                {
+                    std::fs::write(harness.root.join("acp.log.checkpoint"), b"").unwrap();
+                }
+                frames.push(frame);
+                if done {
+                    break;
+                }
+            }
+            AntigravityEvent::Journal { event, fields } => journal.push((event, fields)),
+            _ => {}
+        }
+    }
+    let started = &frames
+        .iter()
+        .find(|frame| frame["method"] == "turn/started")
+        .unwrap()["params"]["turn"];
+    let completed = &frames.last().unwrap()["params"]["turn"];
+    for wire_turn in [started, completed] {
+        assert_eq!(wire_turn["rcTurnDiagnostics"]["model"], "gemini-4-neon");
+        assert!(wire_turn.get("model").is_none());
+        assert!(wire_turn.get("reasoningEffort").is_none());
+    }
+    assert!(started["rcTurnDiagnostics"]["effort"].is_null());
+    assert_eq!(completed["rcTurnDiagnostics"]["effort"], "high");
+    let live = live_items(&frames);
+    assert_eq!(
+        live.iter()
+            .map(|item| item["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "agentMessage",
+            "contextCompaction",
+            "agentMessage",
+            "contextCompaction"
+        ],
+    );
+    assert_eq!(live[1]["id"], format!("{turn}-checkpoint-11"));
+    assert_eq!(live[3]["id"], format!("{turn}-checkpoint-12"));
+    assert_eq!(
+        frames.last().unwrap()["params"]["turn"]["rcTurnDiagnostics"]["compactions"],
+        2
+    );
+    assert_eq!(
+        journal,
+        [
+            (
+                "antigravity_unhandled_update",
+                json!({"update":"available_commands_update","threadId":thread,"turnId":turn})
+            ),
+            (
+                "antigravity_unhandled_update",
+                json!({"update":"future_update","threadId":thread,"turnId":turn})
+            ),
+            (
+                "antigravity_unhandled_update_counts",
+                json!({"counts":{"available_commands_update":1,"future_update":2},"threadId":thread,"turnId":turn})
+            ),
+        ]
+    );
+    let reopened = harness.restart("normal").await;
+    assert_eq!(read_items(&reopened, &thread).await, live);
+}
+
+#[tokio::test]
 async fn thoughts_and_steps_stay_within_their_caps_and_live_matches_saved() {
     let mut harness = Harness::start("normal").await;
     let thread = harness.thread().await;
@@ -1459,15 +1568,14 @@ async fn thoughts_and_steps_stay_within_their_caps_and_live_matches_saved() {
         live.iter()
             .filter(|item| item["type"] == "webSearch")
             .count(),
-        200
+        700
     );
-    assert!(live.len() <= super::store::MAX_STEPS);
     let reply: String = live
         .iter()
         .filter(|item| item["type"] == "agentMessage")
         .map(|item| item["text"].as_str().unwrap())
         .collect();
-    assert!(reply.starts_with("0 1 ") && reply.ends_with("199 "));
+    assert!(reply.starts_with("0 1 ") && reply.ends_with("699 "));
     assert_eq!(read_items(&harness, &second).await, live);
 }
 

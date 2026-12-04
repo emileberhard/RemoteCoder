@@ -198,7 +198,7 @@ impl TurnTranslator {
             .into_values()
             .map(|item| json!({"turnId":self.turn_id, "item":item, "isComplete":false}))
             .collect();
-        let mut active_turn = self.turn_started()["params"]["turn"].clone();
+        let mut active_turn = Value::Object(self.turn_fields("inProgress"));
         active_turn["itemsView"] = json!("notLoaded");
         Some(
             json!({"status":"observed", "threadId":self.thread_id, "turnId":self.turn_id,

@@ -19,16 +19,13 @@ pub(super) fn message_chunk(
     text: &str,
     now_ms: i64,
 ) -> Vec<Value> {
+    turn.hidden_thought_open = false;
     let mut out = Vec::new();
     let index = match turn.open_stream() {
         Some(step) if matches!(step.kind, StepKind::Message { .. }) => turn.steps.len() - 1,
         _ => {
             out.extend(close_stream(thread_id, turn, now_ms));
-            let first = !turn
-                .steps
-                .iter()
-                .any(|step| matches!(step.kind, StepKind::Message { .. }));
-            let id = if first {
+            let id = if turn.reply.is_empty() {
                 turn.agent_item_id.clone()
             } else {
                 crate::ids::new_session_uuid()
@@ -60,34 +57,60 @@ pub(super) fn thought_chunk(
     text: &str,
     now_ms: i64,
 ) -> Vec<Value> {
+    if turn.hidden_steps.is_some() {
+        let first = !std::mem::replace(&mut turn.hidden_thought_open, true);
+        return hide_activity(thread_id, turn, u64::from(first), now_ms);
+    }
     let room = MAX_THOUGHT_BYTES.saturating_sub(turn.thought_bytes());
     let kept = bounded_prefix(text, room);
-    let mut out = Vec::new();
     if kept.is_empty() {
-        return out;
+        return Vec::new();
     }
-    let index = match turn.open_stream() {
-        Some(step) if matches!(step.kind, StepKind::Thought { .. }) => turn.steps.len() - 1,
-        _ if !turn.has_room_for_activity() => return out,
-        _ => {
-            out.extend(close_stream(thread_id, turn, now_ms));
-            out.push(start_step(
-                thread_id,
-                turn,
-                crate::ids::new_session_uuid(),
-                StepKind::Thought {
-                    text: String::new(),
-                },
-                now_ms,
-            ));
-            turn.steps.len() - 1
+    let mut out = Vec::new();
+    let index = turn.steps.len().saturating_sub(1);
+    let id = if let Some(step) = turn.open_stream()
+        && matches!(step.kind, StepKind::Thought { .. })
+    {
+        let encoded_bytes = serde_json::to_vec(kept)
+            .expect("serializable thought")
+            .len()
+            - 2;
+        if !turn.activity_growth_fits(encoded_bytes) {
+            turn.hidden_thought_open = true;
+            return hide_activity(thread_id, turn, 1, now_ms);
         }
+        turn.extend_thought(index, kept, encoded_bytes);
+        turn.steps[index].id.clone()
+    } else {
+        let step = new_step(
+            crate::ids::new_session_uuid(),
+            StepKind::Thought {
+                text: String::new(),
+            },
+            now_ms,
+        );
+        let encoded_bytes = serde_json::to_vec(kept)
+            .expect("serializable thought")
+            .len()
+            - 2;
+        if !turn.activity_fits_with_growth(&step, encoded_bytes) {
+            turn.hidden_thought_open = true;
+            return hide_activity(thread_id, turn, 1, now_ms);
+        }
+        out.extend(close_stream(thread_id, turn, now_ms));
+        let id = step.id.clone();
+        let index = turn.steps.len();
+        turn.push_step(step);
+        out.push(wire::item_started(
+            thread_id,
+            &turn.id,
+            wire::step_item(turn, index),
+            now_ms,
+        ));
+        turn.extend_thought(index, kept, encoded_bytes);
+        id
     };
-    let step = &mut turn.steps[index];
-    if let StepKind::Thought { text } = &mut step.kind {
-        text.push_str(kept);
-    }
-    out.push(wire::thought_delta(thread_id, &turn.id, &step.id, kept));
+    out.push(wire::thought_delta(thread_id, &turn.id, &id, kept));
     out
 }
 
@@ -99,51 +122,56 @@ pub(super) fn tool_update(
     result: ToolResult,
     now_ms: i64,
 ) -> Vec<Value> {
-    let mut out = Vec::new();
     let Some(call_id) = update
         .get("toolCallId")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty() && id.len() <= MAX_CALL_ID_BYTES)
     else {
-        return out;
+        return Vec::new();
     };
+    turn.hidden_thought_open = false;
+    let existing = turn.step_by_call(call_id);
+    if turn.hidden_steps.is_some() && existing.is_none() {
+        return hide_activity(
+            thread_id,
+            turn,
+            u64::from(update["sessionUpdate"] == "tool_call"),
+            now_ms,
+        );
+    }
     let mut fresh = tool_details(update, cwd, result);
-    let index = match turn.step_by_call(call_id) {
-        Some(index) => index,
-        None if !turn.has_room_for_activity() => return out,
+    let mut out = Vec::new();
+    let mut step = match existing {
+        Some(index) if turn.steps[index].completed_at_ms.is_some() => return out,
+        Some(index) => turn.steps[index].clone(),
         None => {
+            let mut step = new_step(
+                crate::ids::new_session_uuid(),
+                tool_kind(update, call_id),
+                now_ms,
+            );
+            let mut details = fresh.clone();
+            details.projection = Some(projection(update));
+            if !matches!(details.projection, Some(ToolProjection::Mcp { .. })) {
+                details.result = None;
+            }
+            bound_details(&mut details);
+            step.tool_details = Some(Box::new(details));
+            if !turn.activity_fits(&step, None) {
+                return hide_activity(thread_id, turn, 1, now_ms);
+            }
             out.extend(close_stream(thread_id, turn, now_ms));
-            let kind = tool_kind(update, call_id);
-            let id = crate::ids::new_session_uuid();
-            let index = turn.steps.len();
-            turn.steps.push(Step {
-                id,
-                kind,
-                started_at_ms: now_ms,
-                completed_at_ms: None,
-                tool_details: Some(Box::new({
-                    let mut details = fresh.clone();
-                    details.projection = Some(projection(update));
-                    if !matches!(details.projection, Some(ToolProjection::Mcp { .. })) {
-                        details.result = None;
-                    }
-                    bound_details(&mut details);
-                    details
-                })),
-            });
+            turn.push_step(step.clone());
             out.push(wire::item_started(
                 thread_id,
                 &turn.id,
-                wire::step_item(turn, index),
+                wire::step_item(turn, turn.steps.len() - 1),
                 now_ms,
             ));
-            index
+            step
         }
     };
-    let step = &mut turn.steps[index];
-    if step.completed_at_ms.is_some() {
-        return out;
-    }
+    let index = existing.unwrap_or(turn.steps.len() - 1);
     if let StepKind::Tool { tool, .. } = &mut step.kind
         && let Some(name) = update["name"].as_str().filter(|name| is_label(name))
     {
@@ -189,11 +217,40 @@ pub(super) fn tool_update(
         details.added |= fresh.added;
         bound_details(details);
     }
-    let status = match update.get("status").and_then(Value::as_str) {
-        Some("completed") => ToolStatus::Completed,
-        Some("failed") => ToolStatus::Failed,
-        _ => return out,
+    let status = match update["status"].as_str() {
+        Some("completed") => Some(ToolStatus::Completed),
+        Some("failed") => Some(ToolStatus::Failed),
+        _ => None,
     };
+    if let Some(status) = status {
+        finish_tool(&mut step, status, now_ms);
+    }
+    if turn.activity_fits(&step, Some(index)) {
+        turn.replace_step(index, step);
+    } else {
+        if turn.hidden_steps.is_none() {
+            out.extend(hide_activity(thread_id, turn, 0, now_ms));
+        }
+        if let Some(status) = status {
+            let mut step = turn.steps[index].clone();
+            finish_tool(&mut step, status, now_ms);
+            turn.replace_step(index, step);
+        }
+    }
+    if status.is_none() {
+        return out;
+    }
+    out.push(wire::item_completed(
+        thread_id,
+        &turn.id,
+        wire::step_item(turn, index),
+        now_ms,
+    ));
+    out
+}
+
+fn finish_tool(step: &mut Step, status: ToolStatus, now_ms: i64) {
+    step.close(now_ms);
     if let StepKind::Search {
         status: current, ..
     }
@@ -203,11 +260,57 @@ pub(super) fn tool_update(
     {
         *current = status;
     }
-    step.completed_at_ms = Some(now_ms);
-    out.push(wire::item_completed(
+}
+
+pub(super) fn compaction(
+    thread_id: &str,
+    turn: &mut TurnRecord,
+    checkpoint: i64,
+    now_ms: i64,
+) -> Vec<Value> {
+    turn.hidden_thought_open = false;
+    if let Some(count) = &mut turn.compactions {
+        *count += 1;
+    }
+    let id = format!("{}-checkpoint-{checkpoint}", turn.id);
+    let mut step = new_step(id, StepKind::Compaction, now_ms);
+    step.close(now_ms);
+    if !turn.activity_fits(&step, None) {
+        return hide_activity(thread_id, turn, 1, now_ms);
+    }
+    let mut out: Vec<_> = close_stream(thread_id, turn, now_ms).into_iter().collect();
+    let index = turn.steps.len();
+    turn.push_step(step);
+    out.extend(completed_step(thread_id, turn, index, now_ms));
+    out
+}
+
+fn completed_step(thread_id: &str, turn: &TurnRecord, index: usize, now_ms: i64) -> [Value; 2] {
+    let item = wire::step_item(turn, index);
+    [
+        wire::item_started(thread_id, &turn.id, item.clone(), now_ms),
+        wire::item_completed(thread_id, &turn.id, item, now_ms),
+    ]
+}
+
+fn hide_activity(thread_id: &str, turn: &mut TurnRecord, count: u64, now_ms: i64) -> Vec<Value> {
+    if let Some(hidden) = &mut turn.hidden_steps {
+        *hidden = hidden.saturating_add(count);
+        return Vec::new();
+    }
+    turn.hidden_steps = Some(count);
+    let mut out: Vec<_> = close_stream(thread_id, turn, now_ms).into_iter().collect();
+    let mut step = new_step(
+        crate::ids::new_session_uuid(),
+        StepKind::ActivityLimit,
+        now_ms,
+    );
+    step.close(now_ms);
+    turn.push_step(step);
+    out.extend(completed_step(
         thread_id,
-        &turn.id,
-        wire::step_item(turn, index),
+        turn,
+        turn.steps.len() - 1,
         now_ms,
     ));
     out
@@ -612,22 +715,17 @@ fn merge_unique(existing: &mut Value, fresh: Value) {
     }
 }
 
-pub(super) fn steer(
-    thread_id: &str,
-    turn: &mut TurnRecord,
-    kind: StepKind,
-    now_ms: i64,
-) -> Vec<Value> {
+pub(super) fn steer(thread_id: &str, turn: &mut TurnRecord, step: Step, now_ms: i64) -> Vec<Value> {
     let n = turn.steps.len();
     let mut out: Vec<_> = close_stream(thread_id, turn, now_ms).into_iter().collect();
-    out.push(start_step(
+    turn.push_step(step);
+    out.push(wire::item_started(
         thread_id,
-        turn,
-        crate::ids::new_session_uuid(),
-        kind,
+        &turn.id,
+        wire::step_item(turn, n),
         now_ms,
     ));
-    turn.steps[n].close(now_ms);
+    turn.close_step(n, now_ms);
     out.push(wire::item_completed(
         thread_id,
         &turn.id,
@@ -663,15 +761,19 @@ fn start_step(
     kind: StepKind,
     now_ms: i64,
 ) -> Value {
-    turn.steps.push(Step {
+    turn.push_step(new_step(id, kind, now_ms));
+    let index = turn.steps.len() - 1;
+    wire::item_started(thread_id, &turn.id, wire::step_item(turn, index), now_ms)
+}
+
+pub(super) fn new_step(id: String, kind: StepKind, now_ms: i64) -> Step {
+    Step {
         id,
         kind,
         tool_details: None,
         started_at_ms: now_ms,
         completed_at_ms: None,
-    });
-    let index = turn.steps.len() - 1;
-    wire::item_started(thread_id, &turn.id, wire::step_item(turn, index), now_ms)
+    }
 }
 
 fn tool_kind(update: &Value, call_id: &str) -> StepKind {
@@ -749,12 +851,86 @@ mod tests {
             started_at_ms: 0,
             completed_at_ms: None,
             steps: vec![],
+            hidden_steps: None,
+            compactions: None,
+            inspection: Default::default(),
+            step_usage: Default::default(),
+            hidden_thought_open: false,
             restart: None,
             launch: None,
             inference_route: None,
             applied_effort: None,
+            serving_provider: None,
+            failure_class: None,
             selection: None,
         }
+    }
+
+    #[test]
+    fn step_budget_keeps_one_notice_counts_hidden_steps_and_preserves_reply() {
+        let mut turn = scratch_turn();
+        let data = "z".repeat(512);
+        let mut args = serde_json::Map::new();
+        for index in 0..10 {
+            args.insert(format!("arg{index}"), json!(data));
+        }
+        let count = 1500;
+        for index in 0..count {
+            let frame = json!({
+                "sessionUpdate":"tool_call", "toolCallId":format!("call-{index}"),
+                "name":"lookup", "rawInput":args, "rawOutput":"x".repeat(2048), "status":"completed",
+            });
+            tool_update(
+                "thread",
+                Path::new("/"),
+                &mut turn,
+                &frame,
+                ToolResult::default(),
+                1,
+            );
+            let mut update = frame;
+            update["sessionUpdate"] = json!("tool_call_update");
+            tool_update(
+                "thread",
+                Path::new("/"),
+                &mut turn,
+                &update,
+                ToolResult::default(),
+                2,
+            );
+        }
+        let shown = turn
+            .steps
+            .iter()
+            .filter(|step| matches!(step.kind, StepKind::Tool { .. }))
+            .count();
+        assert!(shown > 512 && shown < count);
+        assert_eq!(turn.hidden_steps, Some((count - shown) as u64));
+        assert_eq!(
+            turn.steps
+                .iter()
+                .filter(|step| matches!(step.kind, StepKind::ActivityLimit))
+                .count(),
+            1
+        );
+        message_chunk("thread", &mut turn, "Still flowing", 3);
+        message_chunk("thread", &mut turn, " after the notice.", 4);
+        close_all("thread", &mut turn, 5);
+        let encoded = serde_json::to_value(&turn).unwrap();
+        assert!(
+            serde_json::to_vec(&encoded["steps"]).unwrap().len()
+                <= super::super::store::STEP_BUDGET_BYTES
+        );
+        let stored: TurnRecord = serde_json::from_value(encoded).unwrap();
+        let items = wire::turn_items(&stored);
+        assert_eq!(
+            items[items.len() - 2]["tool"],
+            "Later activity in this turn is not shown"
+        );
+        assert_eq!(
+            items.last().unwrap()["text"],
+            "Still flowing after the notice."
+        );
     }
 
     #[test]

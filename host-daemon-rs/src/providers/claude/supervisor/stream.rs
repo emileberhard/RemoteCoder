@@ -550,7 +550,10 @@ impl ClaudeSupervisor {
             return None;
         }
 
-        let (turn_id, translator) = self.new_turn(thread_id, &runtime.cwd);
+        let (turn_id, mut translator) = self.new_turn(thread_id, &runtime.cwd);
+        if let Some(settings) = &runtime.settings {
+            translator.set_turn_selection(&settings.observed);
+        }
         let mut started = translator.turn_started();
         annotate_agent_initiated(&mut started, wake_reason(value).as_ref());
         // The idle timer armed when the previous turn finished must not retire a

@@ -213,6 +213,8 @@ impl Gateway {
                         | "agent/parent/set"
                         | "agent/cluster/resolve"
                         | "agent/conversation/operate"
+                        | "agent/conversation/items"
+                        | "agent/conversation/stop"
                 ),
                 "unsupported forwarded method"
             );

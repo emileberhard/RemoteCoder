@@ -59,6 +59,10 @@ const REPLY_TOO_LONG: &str = "Gemini's reply passed RemoteCoder's 1 MiB limit, s
 
 pub(crate) enum AntigravityEvent {
     Notification(Value),
+    Journal {
+        event: &'static str,
+        fields: Value,
+    },
     CompletionAlert {
         thread_id: String,
         turn_id: String,
@@ -252,6 +256,7 @@ struct OpenSession {
 #[derive(Default)]
 struct StreamState {
     overflowed: bool,
+    previous_context: Option<u64>,
 }
 
 enum Outcome {
@@ -1102,10 +1107,17 @@ impl Antigravity {
             started_at_ms: now_ms,
             completed_at_ms: None,
             steps: Vec::new(),
+            hidden_steps: None,
+            compactions: Some(0),
+            inspection: Default::default(),
+            step_usage: Default::default(),
+            hidden_thought_open: false,
             restart: None,
             launch: None,
             inference_route: None,
             applied_effort: None,
+            serving_provider: None,
+            failure_class: None,
             selection: None,
         };
         record.turns.push(turn.clone());
@@ -1125,8 +1137,25 @@ impl Antigravity {
         turn.restart = None;
         turn.status = TurnStatus::Interrupted;
         turn.completed_at_ms = Some(crate::time::unix_millis());
+        let counts = std::mem::take(&mut turn.inspection).unhandled_updates;
+        let completion = wire::turn_completed(thread_id, turn);
         self.persist(record).await?;
+        if !counts.is_empty() {
+            self.turn_journal(
+                thread_id,
+                turn_id,
+                "antigravity_unhandled_update_counts",
+                json!({"counts":counts}),
+            )
+            .await;
+        }
+        self.emit(completion).await;
         Ok(true)
+    }
+
+    pub(crate) fn interruptible_turn_id(&self, thread_id: &str) -> Option<String> {
+        self.active_turn_id(thread_id)
+            .or_else(|| self.store.restart_turn(thread_id))
     }
 
     pub(crate) async fn interrupt(&self, thread_id: &str, turn_id: &str) -> Result<(), RpcError> {
@@ -1212,15 +1241,19 @@ impl Antigravity {
         session_id: &str,
         request: TurnRequest,
     ) -> Result<Option<PendingResponse>, RpcError> {
-        let steer = StepKind::Steer {
-            input: request.text,
-            image_count: request.image_count,
-            client_id: request.client_id,
-        };
+        let steer = timeline::new_step(
+            crate::ids::new_session_uuid(),
+            StepKind::Steer {
+                input: request.text,
+                image_count: request.image_count,
+                client_id: request.client_id,
+            },
+            crate::time::unix_millis(),
+        );
         {
             let mut record = context.record.lock().expect("Antigravity record poisoned");
             let turn = record.turn_mut(&context.turn_id).expect("active turn");
-            if let StepKind::Steer { client_id: Some(wanted), input, image_count } = &steer
+            if let StepKind::Steer { client_id: Some(wanted), input, image_count } = &steer.kind
                 && let Some(StepKind::Steer { input: saved_input, image_count: saved_images, .. }) =
                     turn.steps.iter().map(|step| &step.kind).find(|kind|
                         matches!(kind, StepKind::Steer { client_id: Some(saved), .. } if saved == wanted))
@@ -1240,7 +1273,7 @@ impl Antigravity {
                 .filter(|step| matches!(step.kind, StepKind::Steer { .. }))
                 .map(|step| size(&step.kind))
                 .sum::<usize>();
-            if !turn.has_room_for_activity() || retained + size(&steer) > MAX_STEER_BYTES {
+            if retained + size(&steer.kind) > MAX_STEER_BYTES || !turn.activity_fits(&steer, None) {
                 return Err(RpcError::new(
                     RpcCode::Capacity,
                     "The Antigravity turn has reached its steering history limit",
@@ -1466,6 +1499,14 @@ impl Antigravity {
             }
         }
         let baseline = SessionBaseline::capture(&self.settings.profile_dir, &session_id).await;
+        if let Ok(baseline) = &baseline {
+            let mut record = context.record.lock().expect("Antigravity record poisoned");
+            if let Some(turn) = record.turn_mut(&context.turn_id) {
+                turn.inspection
+                    .checkpoint_cursor
+                    .get_or_insert(baseline.initial_cursor());
+            }
+        }
         if context.stop.is_cancelled() || self.closing.is_cancelled() {
             process.shutdown().await;
             return if context.stop.is_cancelled() {
@@ -1533,7 +1574,7 @@ impl Antigravity {
                     }
                 }
                 Some(event) = events.recv() => {
-                    self.apply(context, &session_id, event, &mut state).await;
+                    self.apply(context, &session_id, event, &mut state, &baseline).await;
                     if state.overflowed && cancel_deadline.is_none() {
                         let _ = process.notify("session/cancel", json!({"sessionId": session_id})).await;
                         cancel_deadline = Some(Instant::now() + CANCEL_LIMIT);
@@ -1542,9 +1583,17 @@ impl Antigravity {
             }
         };
         while let Ok(event) = events.try_recv() {
-            self.apply(context, &session_id, event, &mut state).await;
+            self.apply(context, &session_id, event, &mut state, &baseline)
+                .await;
         }
         process.shutdown().await;
+        if !self.collect_checkpoints(context, &baseline).await {
+            self.update_turn(context, |turn, _| {
+                turn.compactions = None;
+                Vec::new()
+            })
+            .await;
+        }
         if state.overflowed {
             return Outcome::Failed(REPLY_TOO_LONG.to_owned());
         }
@@ -1560,23 +1609,40 @@ impl Antigravity {
                         )
                         .await
                 {
-                    if let Some(id) = result.provider
-                        && !matches!(&launch, TurnLaunch::Router { route } if route == &id)
-                    {
-                        let name = self
-                            .gemini_router
-                            .options()
-                            .await
-                            .ok()
-                            .and_then(|options| options.into_iter().find(|option| option.id == id))
-                            .map_or_else(|| id.clone(), |option| option.name);
+                    if let Some(id) = result.provider {
+                        let observed_route = if matches!(&launch, TurnLaunch::Router { route } if route == &id)
+                        {
+                            None
+                        } else {
+                            let name = self
+                                .gemini_router
+                                .options()
+                                .await
+                                .ok()
+                                .and_then(|options| {
+                                    options.into_iter().find(|option| option.id == id)
+                                })
+                                .map_or_else(|| id.clone(), |option| option.name);
+                            Some(InferenceRoute {
+                                id: id.clone(),
+                                name,
+                            })
+                        };
                         self.update_turn(context, |turn, _| {
-                            turn.inference_route = Some(InferenceRoute { id, name });
+                            turn.serving_provider = Some(id);
+                            if let Some(route) = observed_route {
+                                turn.inference_route = Some(route);
+                            }
                             Vec::new()
                         })
                         .await;
                     }
                     if let Some(error) = result.error {
+                        self.update_turn(context, |turn, _| {
+                            turn.failure_class = Some(format!("http{}", error.status));
+                            Vec::new()
+                        })
+                        .await;
                         let message = if error.message.is_empty() {
                             format!("The Gemini inference router returned HTTP {}", error.status)
                         } else {
@@ -1585,12 +1651,24 @@ impl Antigravity {
                         return Some(message);
                     }
                 }
-                if let Some(baseline) = baseline
+                if let Ok(baseline) = baseline
                     && let Some(failure) = baseline.failure().await
                 {
                     if failure.quota_exhausted && matches!(launch, TurnLaunch::Native) {
                         self.quota.exhausted();
                     }
+                    self.update_turn(context, |turn, _| {
+                        turn.failure_class = Some(
+                            if failure.quota_exhausted {
+                                "quotaExhausted"
+                            } else {
+                                "nativeError"
+                            }
+                            .into(),
+                        );
+                        Vec::new()
+                    })
+                    .await;
                     return Some(failure.message);
                 }
                 None
@@ -1893,6 +1971,7 @@ impl Antigravity {
         session_id: &str,
         event: AcpEvent,
         state: &mut StreamState,
+        baseline: &Result<SessionBaseline, &'static str>,
     ) {
         if event.session_id != session_id {
             return;
@@ -1963,6 +2042,14 @@ impl Antigravity {
             }
             Some("usage_update") => {
                 let count = |key: &str| update.get(key).and_then(Value::as_u64);
+                if let Some(used) = count("used")
+                    && state
+                        .previous_context
+                        .replace(used)
+                        .is_some_and(|previous| used < previous)
+                {
+                    self.collect_checkpoints(context, baseline).await;
+                }
                 if let (Some(used), Some(size)) = (count("used"), count("size"))
                     && size > 0
                 {
@@ -2008,8 +2095,109 @@ impl Antigravity {
                     Err(_) => {}
                 }
             }
-            _ => {}
+            kind => {
+                let kind = kind
+                    .filter(|name| {
+                        !name.is_empty()
+                            && name.len() <= 96
+                            && name.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+                            })
+                    })
+                    .unwrap_or("<invalid>");
+                let (kind, first) = {
+                    let mut record = context.record.lock().expect("Antigravity record poisoned");
+                    let Some(turn) = record.turn_mut(&context.turn_id) else {
+                        return;
+                    };
+                    let counts = &mut turn.inspection.unhandled_updates;
+                    let kind = if counts.len() >= 64 && !counts.contains_key(kind) {
+                        "<overflow>"
+                    } else {
+                        kind
+                    };
+                    let count = counts.entry(kind.to_owned()).or_default();
+                    *count += 1;
+                    (kind, *count == 1)
+                };
+                if first {
+                    self.turn_journal(
+                        &context.thread_id,
+                        &context.turn_id,
+                        "antigravity_unhandled_update",
+                        json!({"update": kind}),
+                    )
+                    .await;
+                }
+            }
         }
+    }
+
+    async fn collect_checkpoints(
+        &self,
+        context: &TurnContext,
+        baseline: &Result<SessionBaseline, &'static str>,
+    ) -> bool {
+        let cursor = {
+            let mut record = context.record.lock().expect("Antigravity record poisoned");
+            record
+                .turn_mut(&context.turn_id)
+                .and_then(|turn| turn.inspection.checkpoint_cursor)
+        };
+        let checkpoints = match baseline {
+            Ok(baseline) => baseline.checkpoints(cursor).await,
+            Err(reason) => Err(*reason),
+        };
+        match checkpoints {
+            Ok(checkpoints) => {
+                if let Some(&last) = checkpoints.last() {
+                    self.update_turn(context, |turn, now_ms| {
+                        turn.inspection.checkpoint_cursor = Some(last);
+                        checkpoints
+                            .into_iter()
+                            .flat_map(|idx| {
+                                timeline::compaction(&context.thread_id, turn, idx, now_ms)
+                            })
+                            .collect()
+                    })
+                    .await;
+                }
+                true
+            }
+            Err(reason) => {
+                let first = {
+                    let mut record = context.record.lock().expect("Antigravity record poisoned");
+                    record.turn_mut(&context.turn_id).is_some_and(|turn| {
+                        !std::mem::replace(&mut turn.inspection.checkpoint_error_reported, true)
+                    })
+                };
+                if first {
+                    self.turn_journal(
+                        &context.thread_id,
+                        &context.turn_id,
+                        "antigravity_checkpoint_read_unavailable",
+                        json!({"reason": reason}),
+                    )
+                    .await;
+                }
+                false
+            }
+        }
+    }
+
+    async fn turn_journal(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        event: &'static str,
+        mut fields: Value,
+    ) {
+        fields["threadId"] = json!(thread_id);
+        fields["turnId"] = json!(turn_id);
+        let _ = self
+            .events
+            .send(AntigravityEvent::Journal { event, fields })
+            .await;
     }
 
     async fn update_turn(
@@ -2031,7 +2219,7 @@ impl Antigravity {
 
     async fn finish(&self, context: &TurnContext, outcome: Outcome) {
         let now_ms = crate::time::unix_millis();
-        let (record, mut turn, closed) = {
+        let (record, mut turn, closed, counts) = {
             let mut record = context
                 .record
                 .lock()
@@ -2062,9 +2250,14 @@ impl Antigravity {
             if turn.restart.is_none() {
                 turn.completed_at_ms = Some(now_ms);
             }
+            let counts = if turn.restart.is_none() {
+                std::mem::take(&mut turn.inspection).unhandled_updates
+            } else {
+                Default::default()
+            };
             let closed = timeline::close_all(&context.thread_id, turn, now_ms);
             let turn = turn.clone();
-            (record, turn, closed)
+            (record, turn, closed, counts)
         };
         if let Err(error) = self.persist(record).await {
             tracing::warn!(
@@ -2083,6 +2276,15 @@ impl Antigravity {
             self.emit(notification).await;
         }
         if turn.restart.is_none() {
+            if !counts.is_empty() {
+                self.turn_journal(
+                    &context.thread_id,
+                    &context.turn_id,
+                    "antigravity_unhandled_update_counts",
+                    json!({"counts":counts}),
+                )
+                .await;
+            }
             self.emit(wire::turn_completed(&context.thread_id, &turn))
                 .await;
             if !self.restarting.is_cancelled() || turn.status != TurnStatus::Interrupted {

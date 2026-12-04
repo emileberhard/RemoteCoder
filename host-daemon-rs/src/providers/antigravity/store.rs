@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -21,12 +21,12 @@ pub(super) const MAX_REPLY_BYTES: usize = 1 << 20;
 pub(super) const MAX_TITLE_BYTES: usize = 1 << 10;
 pub(super) const MAX_CWD_BYTES: usize = 4 << 10;
 pub(super) const MAX_STEER_BYTES: usize = 64 << 10;
-pub(super) const MAX_STEPS: usize = 512;
 pub(super) const MAX_THOUGHT_BYTES: usize = 64 << 10;
 pub(super) const MAX_SEARCH_QUERY_BYTES: usize = 256;
 pub(super) const MAX_CALL_ID_BYTES: usize = 256;
 pub(super) const MAX_STEP_DETAILS_BYTES: usize = 8 << 10;
-const STEP_METADATA_BYTES: usize = 2 << 10;
+pub(super) const STEP_BUDGET_BYTES: usize = 512 * (MAX_STEP_DETAILS_BYTES + (2 << 10));
+const TAIL_BYTES: usize = 512;
 pub(super) const INTERRUPTED_BY_STOP: &str = "RemoteCoder stopped while this response was running";
 pub(super) const UNSAVED_ENDING: &str = "RemoteCoder could not save how this response ended";
 const CONVERSATION_FULL: &str =
@@ -78,6 +78,16 @@ pub(super) struct TurnRecord {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) steps: Vec<Step>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) hidden_steps: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) compactions: Option<u64>,
+    #[serde(default, skip_serializing_if = "TurnInspection::is_empty")]
+    pub(super) inspection: TurnInspection,
+    #[serde(skip)]
+    pub(super) step_usage: StepUsage,
+    #[serde(skip)]
+    pub(super) hidden_thought_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) restart: Option<RestartTurn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) launch: Option<super::routes::TurnLaunch>,
@@ -86,7 +96,34 @@ pub(super) struct TurnRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) applied_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) serving_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) failure_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) selection: Option<TurnSelection>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TurnInspection {
+    pub(super) checkpoint_cursor: Option<i64>,
+    pub(super) checkpoint_error_reported: bool,
+    pub(super) unhandled_updates: BTreeMap<String, u64>,
+}
+
+impl TurnInspection {
+    fn is_empty(&self) -> bool {
+        self.checkpoint_cursor.is_none()
+            && !self.checkpoint_error_reported
+            && self.unhandled_updates.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct StepUsage {
+    bytes: Option<usize>,
+    thought_bytes: Option<usize>,
+    calls: Option<HashMap<String, usize>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -165,6 +202,8 @@ pub(super) enum StepKind {
     Thought {
         text: String,
     },
+    ActivityLimit,
+    Compaction,
     Message {
         start: usize,
     },
@@ -191,6 +230,13 @@ pub(super) enum ToolStatus {
 }
 
 impl Step {
+    fn retained_bytes(&self) -> usize {
+        let bytes = serde_json::to_vec(self)
+            .expect("serializable Antigravity step")
+            .len();
+        bytes + 1 + usize::from(self.completed_at_ms.is_none()) * 16
+    }
+
     pub(super) fn is_stream(&self) -> bool {
         matches!(
             self.kind,
@@ -201,7 +247,7 @@ impl Step {
     pub(super) fn call_id(&self) -> Option<&str> {
         match &self.kind {
             StepKind::Search { call_id, .. } | StepKind::Tool { call_id, .. } => Some(call_id),
-            StepKind::Thought { .. } | StepKind::Message { .. } | StepKind::Steer { .. } => None,
+            _ => None,
         }
     }
 
@@ -228,30 +274,85 @@ impl TurnRecord {
 
     pub(super) fn close_stream(&mut self, now_ms: i64) -> Option<usize> {
         let index = self.steps.len().checked_sub(1)?;
+        (self.steps[index].is_stream() && self.close_step(index, now_ms)).then_some(index)
+    }
+
+    pub(super) fn close_step(&mut self, index: usize, now_ms: i64) -> bool {
         let step = &mut self.steps[index];
-        (step.is_stream() && step.close(now_ms)).then_some(index)
+        let before = self.step_usage.bytes.map(|_| step.retained_bytes());
+        if !step.close(now_ms) {
+            return false;
+        }
+        if let (Some(bytes), Some(before)) = (&mut self.step_usage.bytes, before) {
+            *bytes = *bytes - before + step.retained_bytes();
+        }
+        true
     }
 
     pub(super) fn close_steps(&mut self, now_ms: i64) -> Vec<usize> {
-        self.steps
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(index, step)| step.close(now_ms).then_some(index))
+        (0..self.steps.len())
+            .filter(|&index| self.close_step(index, now_ms))
             .collect()
     }
 
-    pub(super) fn has_room_for_activity(&self) -> bool {
-        self.steps.len() + 2 <= MAX_STEPS
+    pub(super) fn activity_fits(&mut self, candidate: &Step, replacing: Option<usize>) -> bool {
+        let previous = replacing.map_or(0, |index| self.steps[index].retained_bytes());
+        let next = candidate.retained_bytes();
+        (replacing.is_some() && next <= previous)
+            || self.activity_growth_fits(next.saturating_sub(previous))
     }
 
-    pub(super) fn thought_bytes(&self) -> usize {
-        self.steps
-            .iter()
-            .map(|step| match &step.kind {
-                StepKind::Thought { text } => text.len(),
-                _ => 0,
-            })
-            .sum()
+    pub(super) fn activity_fits_with_growth(&mut self, step: &Step, extra: usize) -> bool {
+        self.activity_growth_fits(step.retained_bytes() + extra)
+    }
+
+    pub(super) fn activity_growth_fits(&mut self, added: usize) -> bool {
+        let bytes = *self
+            .step_usage
+            .bytes
+            .get_or_insert_with(|| self.steps.iter().map(Step::retained_bytes).sum());
+        self.hidden_steps.is_none() && bytes + added + TAIL_BYTES <= STEP_BUDGET_BYTES
+    }
+
+    pub(super) fn extend_thought(&mut self, index: usize, text: &str, encoded_bytes: usize) {
+        if let StepKind::Thought { text: retained } = &mut self.steps[index].kind {
+            retained.push_str(text);
+            if let Some(bytes) = &mut self.step_usage.thought_bytes {
+                *bytes += text.len();
+            }
+            if let Some(bytes) = &mut self.step_usage.bytes {
+                *bytes += encoded_bytes;
+            }
+        }
+    }
+
+    pub(super) fn push_step(&mut self, step: Step) {
+        if let Some(bytes) = &mut self.step_usage.bytes {
+            *bytes += step.retained_bytes();
+        }
+        if let (Some(calls), Some(id)) = (&mut self.step_usage.calls, step.call_id()) {
+            calls.insert(id.to_owned(), self.steps.len());
+        }
+        self.steps.push(step);
+    }
+
+    pub(super) fn replace_step(&mut self, index: usize, step: Step) {
+        if let Some(bytes) = &mut self.step_usage.bytes {
+            *bytes = *bytes - self.steps[index].retained_bytes() + step.retained_bytes();
+        }
+        self.steps[index] = step;
+    }
+
+    pub(super) fn thought_bytes(&mut self) -> usize {
+        *self.step_usage.thought_bytes.get_or_insert_with(|| {
+            self.steps
+                .iter()
+                .map(|step| match &step.kind {
+                    StepKind::Thought { text } => text.len(),
+                    _ => 0,
+                })
+                .sum()
+        })
     }
 
     pub(super) fn message_text(&self, index: usize) -> &str {
@@ -268,10 +369,18 @@ impl TurnRecord {
         self.reply.get(start..end).unwrap_or_default()
     }
 
-    pub(super) fn step_by_call(&self, call_id: &str) -> Option<usize> {
-        self.steps
-            .iter()
-            .position(|step| step.call_id() == Some(call_id))
+    pub(super) fn step_by_call(&mut self, call_id: &str) -> Option<usize> {
+        self.step_usage
+            .calls
+            .get_or_insert_with(|| {
+                self.steps
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, step)| step.call_id().map(|id| (id.to_owned(), index)))
+                    .collect()
+            })
+            .get(call_id)
+            .copied()
     }
 }
 
@@ -447,7 +556,7 @@ impl std::error::Error for StoreFull {}
 pub(super) fn turn_reservation(prompt_bytes: usize) -> u64 {
     JSON_ESCAPE_FACTOR
         * (prompt_bytes + MAX_REPLY_BYTES + MAX_TITLE_BYTES + MAX_THOUGHT_BYTES) as u64
-        + (MAX_STEPS * (MAX_STEP_DETAILS_BYTES + STEP_METADATA_BYTES)) as u64
+        + STEP_BUDGET_BYTES as u64
         + MAX_STEER_BYTES as u64
         + TURN_OVERHEAD_BYTES
 }
@@ -552,6 +661,16 @@ impl Store {
                 .expect("Antigravity default route poisoned"),
         );
         Ok(())
+    }
+
+    pub(super) fn restart_turn(&self, thread_id: &str) -> Option<String> {
+        self.index
+            .lock()
+            .expect("Antigravity index poisoned")
+            .headers
+            .get(thread_id)?
+            .restart_turn
+            .clone()
     }
 
     pub(super) fn contains(&self, thread_id: &str) -> bool {
@@ -901,7 +1020,14 @@ mod tests {
                 launch: None,
                 inference_route: None,
                 applied_effort: None,
+                serving_provider: None,
+                failure_class: None,
                 selection: None,
+                hidden_steps: None,
+                compactions: None,
+                inspection: Default::default(),
+                step_usage: Default::default(),
+                hidden_thought_open: false,
                 steps: (0..40)
                     .map(|step| Step {
                         id: format!("step-{turn}-{step}"),

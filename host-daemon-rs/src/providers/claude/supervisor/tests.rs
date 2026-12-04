@@ -2523,6 +2523,8 @@ async fn dispatching_during_an_agent_initiated_turn_completes_it_before_starting
     let (tx, mut rx) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
     let dispatch = request("claude_a", false);
+    let diagnostics =
+        json!({"model": dispatch.selection.model, "effort": dispatch.selection.effort});
     let (mut runtime, mut child) = placeholder_runtime(&dispatch).await;
     runtime.active_turn = Some(wake_turn("claude-turn-wake"));
     agent
@@ -2554,12 +2556,17 @@ async fn dispatching_during_an_agent_initiated_turn_completes_it_before_starting
     let started = next_notification(&mut rx).await;
     assert_eq!(started["method"], json!("turn/started"));
     assert_eq!(started["params"]["turn"]["id"], json!(turn_id));
+    let started_turn = &started["params"]["turn"];
+    assert_eq!(started_turn["rcTurnDiagnostics"], diagnostics);
+    assert!(started_turn.get("model").is_none());
+    assert!(started_turn.get("reasoningEffort").is_none());
     assert!(
         started["params"].get("agentInitiated").is_none(),
         "the dispatched turn is the user's own"
     );
 
     let runtimes = agent.runtimes.lock().await;
+    let process_group_id = runtimes["claude_a"].process_group_id;
     let active = runtimes["claude_a"]
         .active_turn
         .as_ref()
@@ -2570,6 +2577,24 @@ async fn dispatching_during_an_agent_initiated_turn_completes_it_before_starting
         agent.active_turn_id("claude_a").await.as_deref(),
         Some(turn_id.as_str())
     );
+    agent
+        .finish_turn(
+            "claude_a",
+            process_group_id,
+            TurnResult {
+                status: "completed".into(),
+                error_message: None,
+                error_info: None,
+                session_id: None,
+            },
+        )
+        .await;
+    let terminal = next_notification(&mut rx).await;
+    assert_eq!(terminal["method"], "turn/completed");
+    let completed_turn = &terminal["params"]["turn"];
+    assert_eq!(completed_turn["rcTurnDiagnostics"], diagnostics);
+    assert!(completed_turn.get("model").is_none());
+    assert!(completed_turn.get("reasoningEffort").is_none());
     let _ = child.kill().await;
 }
 

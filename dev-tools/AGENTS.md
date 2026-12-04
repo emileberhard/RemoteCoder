@@ -230,6 +230,10 @@ The shared client helpers both probes use live in `probes/antigravity-client.mjs
   `src/remotecoder_tools/rpc.py` is the one place that finds a notification's
   thread) and `listen` takes `--thread-id`. Stored notifications carry
   `rcSequence`; unstored streaming methods, responses and server requests do not.
+- The debug WebSocket advertises `antigravity, antigravity-routes`, so its RPC
+  and activity commands include Gemini. `turns` reads the finished turn
+  records from the selected log host and supports `--since`, `--thread`,
+  `--provider`, and `--json`.
 - **`active-turns`** calls `daemon/activeTurns`. Inspect `coverage` before treating
   an empty result as authoritative: a provider reporting `false` has not
   established its passive inventory yet.
