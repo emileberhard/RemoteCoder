@@ -104,7 +104,6 @@ pub(crate) struct TurnRequest {
     pub(crate) client_id: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
-    pub(crate) route_override: Option<String>,
 }
 
 impl TurnRequest {
@@ -159,7 +158,6 @@ impl TurnRequest {
             client_id: string_param(params, "clientUserMessageId"),
             model: string_param(params, "model"),
             effort: string_param(params, "effort"),
-            route_override: None,
         })
     }
 }
@@ -394,7 +392,6 @@ impl Antigravity {
             client_id: None,
             model: None,
             effort: None,
-            route_override: restart.job.then(|| SUBSCRIPTION.to_owned()),
         };
         self.launch_turn(record, turn, request, Some((ready, session_id)), |_, _| {})
             .await;
@@ -1003,7 +1000,7 @@ impl Antigravity {
         let stop = CancellationToken::new();
         let (finished, finished_rx) = watch::channel(false);
         let (steer, steers) = mpsc::channel(8);
-        let requested_route = request.route_override.or_else(|| record.route.clone());
+        let requested_route = record.route.clone();
         let selection = turn.selection.clone().unwrap_or_else(|| TurnSelection {
             model: record.model.clone(),
             effort: record.effort.clone(),

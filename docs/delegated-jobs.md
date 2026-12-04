@@ -386,7 +386,13 @@ Never restore an older store snapshot over jobs admitted or changed afterwards.
 Gemini jobs run `agy acp` in the job's recorded working directory using
 the host's normal Antigravity profile and the gateway's per-turn MCP access.
 Continue reopens the same native session. Antigravity jobs require full tool
-scope. Read-only jobs need a provider that enforces that scope.
+scope. Read-only jobs need a provider that enforces that scope. A job chooses
+its inference route like the user's own Gemini chat: without `--route` it
+follows the host default, Automatic unless changed in Accounts & Usage, so an
+exhausted Google AI Pro quota moves it to the router's Auto chain. `--route
+<id>`, including `auto`, sets the job conversation's route when its thread
+opens, like choosing that route in the chat; later turns, continuation and
+recovery follow the conversation's route.
 
 A job record with `antigravity` settings or an `agent-antigravity-` id requires
 a gateway that knows the provider; an older gateway refuses to open that store.
