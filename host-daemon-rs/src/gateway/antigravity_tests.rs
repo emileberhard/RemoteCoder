@@ -515,6 +515,30 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
     );
     assert_eq!(completed["params"]["turn"]["status"], "completed");
     assert_eq!(calls.lock().unwrap().len(), 1);
+
+    provider.set_default_route("vertex".into()).await.unwrap();
+    let mut choices = json!({"routes": {}});
+    provider.add_thread_routes(&mut choices);
+    assert_eq!(choices["gemini_route"], "vertex");
+    gateway
+        .handle_antigravity_rpc(
+            &client,
+            AntigravityMethod::TurnStart,
+            &object(json!({"threadId": thread, "input": [{"type":"text","text":"default"}]})),
+        )
+        .await
+        .unwrap();
+    let defaulted = next(&mut new_rx, |frame| {
+        frame["method"] == "turn/completed"
+            && frame["params"]["turn"]["id"] != turn["id"]
+            && frame["params"]["turn"]["id"] != job_turn
+    })
+    .await;
+    assert_eq!(
+        defaulted["params"]["turn"]["rcInferenceRoute"]["id"],
+        "vertex"
+    );
+    assert_eq!(calls.lock().unwrap().last().unwrap().0, "vertex");
     provider.shutdown().await;
     server.abort();
 }

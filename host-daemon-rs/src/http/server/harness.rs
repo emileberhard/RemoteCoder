@@ -278,6 +278,12 @@ async fn claude_accounts_routes_require_authorization_without_codex_availability
             "{\"route\":\"copilot\"}",
             "router_unavailable",
         ),
+        (
+            "PUT",
+            "/antigravity/route",
+            "{\"route\":\"auto\"}",
+            "provider_unavailable",
+        ),
     ] {
         let head = format!(
             "{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",

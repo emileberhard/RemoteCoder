@@ -1658,9 +1658,15 @@ export class Workspace {
   accountRouteName(route: string, provider: "claude" | "codex") {
     return this.accountUsageStore.accountRouteName(route, provider);
   }
-  routeBudgets(hostId: string) {
+  hostProviderChoices(hostId: string) {
     const host = this.hosts.snapshot.find((host) => host.host.id === hostId && !host.target.enrollment);
-    return editableRouteBudgets(host && this.accountUsageStore.conversationProviders(host));
+    return host && this.accountUsageStore.conversationProviders(host);
+  }
+  routeBudgets(hostId: string) {
+    return editableRouteBudgets(this.hostProviderChoices(hostId));
+  }
+  setGeminiRoute(hostId: string, route: string) {
+    return this.accountUsageStore.setGeminiRoute(hostId, route);
   }
   setMonthlyBudget(hostId: string, route: string, limit: number) {
     return this.accountUsageStore.setMonthlyBudget(hostId, route, limit);

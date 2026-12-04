@@ -454,7 +454,9 @@ const server = Bun.serve<BridgeData>({
                   action === "accounts/default-codex/resets/redeem" ||
                   new RegExp(`^accounts/${accountId}/remove$`).test(action)
                 ? "POST"
-                : action === "claude/accounts/preference" || action === "codex/route"
+                : action === "claude/accounts/preference" ||
+                    action === "codex/route" ||
+                    action === "antigravity/route"
                   ? "PUT"
                   : new RegExp(`^accounts/${accountId}$`).test(action)
                     ? "PATCH"

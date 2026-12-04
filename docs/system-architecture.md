@@ -665,8 +665,9 @@ field; gateway-only RPCs remain Codex-independent.
 ### Gemini inference routes
 
 Gemini uses the same Antigravity CLI and native session on every route.
-The gateway stores each Gemini conversation's route selection. An unset
-selection means Auto. Auto uses the signed-in plan while Gemini quota remains,
+The gateway stores each Gemini conversation's route selection and a host
+default, which starts as Auto and is chosen in Accounts & Usage. An unset
+conversation selection uses the host default. Auto uses the signed-in plan while Gemini quota remains,
 and otherwise uses llm-router's pinned Auto chain. Google AI credits are
 neither read nor shown, because agy's ACP mode never spends them. Unknown
 quota gets one bounded refresh, then uses the signed-in plan if still unknown.

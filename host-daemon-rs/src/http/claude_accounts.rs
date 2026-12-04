@@ -715,6 +715,33 @@ pub(super) async fn route_codex(
     };
     response(state.router.put("accounts/preference", body).await)
 }
+pub(super) async fn route_gemini(
+    State(state): State<HttpState>,
+    _: Authorized,
+    Json(request): Json<RoutePreference>,
+) -> Response {
+    let Some(provider) = state.gateway.antigravity() else {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "provider_unavailable",
+            "Antigravity is unavailable on this gateway",
+        );
+    };
+    match provider.set_default_route(request.route.clone()).await {
+        Ok(()) => Json(json!({"route": request.route})).into_response(),
+        Err(failure) if failure.code == crate::rpc::error::RpcCode::InvalidParams => error(
+            StatusCode::BAD_REQUEST,
+            "invalid_route",
+            "Choose a Gemini route this gateway offers",
+        ),
+        Err(_) => error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "route_unavailable",
+            "This gateway could not save its default Gemini route",
+        ),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Refresh {}

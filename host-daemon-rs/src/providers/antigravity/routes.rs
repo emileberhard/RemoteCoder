@@ -14,6 +14,7 @@ use crate::providers::router::{Router, RouterConfig, RouterError};
 
 pub(super) const SUBSCRIPTION: &str = "subscription";
 pub(super) const AUTO: &str = "auto";
+pub(super) const AUTO_NAME: &str = "Automatic";
 const MODEL_CACHE_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

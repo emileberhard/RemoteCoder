@@ -286,6 +286,10 @@ fn router(state: HttpState) -> Router {
             put(claude_accounts::route_codex).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/antigravity/route",
+            put(claude_accounts::route_gemini).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/claude/accounts/resets/redeem",
             post(resets::claude).layer(DefaultBodyLimit::max(8192)),
         )

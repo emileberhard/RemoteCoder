@@ -32,6 +32,14 @@ pub(super) const UNSAVED_ENDING: &str = "RemoteCoder could not save how this res
 const CONVERSATION_FULL: &str =
     "This Antigravity conversation reached RemoteCoder's history limit; start a new conversation";
 const STORE_FULL: &str = "RemoteCoder's Antigravity history is full";
+const DEFAULT_ROUTE_FILE: &str = "default-route";
+const MAX_DEFAULT_ROUTE_BYTES: u64 = 4 << 10;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultRoute {
+    route: String,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -446,6 +454,7 @@ pub(super) fn turn_reservation(prompt_bytes: usize) -> u64 {
 
 pub(super) struct Store {
     dir: PathBuf,
+    default_route: Mutex<String>,
     index: Mutex<Index>,
     publication: Mutex<()>,
     #[cfg(test)]
@@ -474,8 +483,12 @@ impl Store {
         for target in temporaries {
             private_state::remove_dead_writer_temporaries(&dir.join(target))?;
         }
+        let default_route_path = dir.join(DEFAULT_ROUTE_FILE);
+        private_state::remove_dead_writer_temporaries(&default_route_path)?;
+        let default_route = read_default_route(&default_route_path)?;
         let store = Self {
             dir,
+            default_route: Mutex::new(default_route),
             index: Mutex::default(),
             publication: Mutex::default(),
             #[cfg(test)]
@@ -512,6 +525,33 @@ impl Store {
 
     fn path(&self, thread_id: &str) -> PathBuf {
         self.dir.join(format!("{thread_id}.json"))
+    }
+
+    pub(super) fn default_route(&self) -> String {
+        self.default_route
+            .lock()
+            .expect("Antigravity default route poisoned")
+            .clone()
+    }
+
+    pub(super) fn set_default_route(&self, route: &str) -> Result<()> {
+        let _publication = self
+            .publication
+            .lock()
+            .expect("Antigravity publication poisoned");
+        private_state::write_json(
+            &self.dir.join(DEFAULT_ROUTE_FILE),
+            &DefaultRoute {
+                route: route.to_owned(),
+            },
+        )?;
+        route.clone_into(
+            &mut self
+                .default_route
+                .lock()
+                .expect("Antigravity default route poisoned"),
+        );
+        Ok(())
     }
 
     pub(super) fn contains(&self, thread_id: &str) -> bool {
@@ -797,6 +837,21 @@ fn encode(record: &ThreadRecord) -> Result<Vec<u8>> {
         "the conversation is larger than RemoteCoder's Antigravity history limit"
     );
     Ok(bytes)
+}
+
+fn read_default_route(path: &Path) -> Result<String> {
+    let bytes = match private_state::read_bounded(path, MAX_DEFAULT_ROUTE_BYTES) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(super::routes::AUTO.to_owned()),
+        Err(error) => anyhow::bail!("the default Gemini route is unreadable: {error:?}"),
+    };
+    let stored: DefaultRoute = serde_json::from_slice(&bytes)
+        .with_context(|| format!("reading the default Gemini route {}", path.display()))?;
+    anyhow::ensure!(
+        crate::providers::claude::valid_id(&stored.route),
+        "the default Gemini route is invalid"
+    );
+    Ok(stored.route)
 }
 
 fn read_record(path: &Path) -> Result<(ThreadRecord, u64)> {

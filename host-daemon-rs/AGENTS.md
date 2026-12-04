@@ -2125,23 +2125,34 @@ decision.
   storage and ACP use the bare model id. The turn confirms availability and
   selection on its own route. Only the 4.46 projection singles out Neon.
 - **Conversation route.** `conversation/settings/update` accepts a supplied
-  string or null `route`. Null clears the override. The same gateway operation
+  string or null `route`. Null clears the override, so the conversation uses
+  the host default. The same gateway operation
   handles the legacy `PUT /conversation/provider` with its existing busy check.
-  `GET /conversation/provider` passes through router options and adds Gemini
-  subscription quota and local overrides when the request opts into
-  `antigravity-routes`. Router failures keep their HTTP error and include the
+  `GET /conversation/provider` passes through router options and, when the
+  request opts into `antigravity-routes`, lists Gemini's options as
+  `auto` ("Automatic"), `subscription` with its quota, then the router routes,
+  with local overrides and the host default as `gemini_route`.
+- **Host default route.** `PUT /antigravity/route` takes `{"route": "<id>"}`:
+  `auto`, `subscription` or an offered router route, validated like a
+  conversation override. The thread store owns it as `default-route` in its
+  directory, written by atomic replace and never null; a missing file reads as
+  `auto`. Claude and Codex keep their host defaults in llm-router; Gemini's
+  cannot live there because `subscription` is native agy. Router failures keep their HTTP error and include the
   available Gemini choices in the response body. Budget reads and writes go
   through `/accounts/budgets/{copilot|vertex|openrouter}`.
-- **Turn launch.** `resolve_launch` chooses once. `subscription` uses native
-  `agy`. Explicit router ids must still be offered at launch, and reach agy
+- **Turn launch.** `resolve_launch` chooses once from the conversation
+  override, else the host default. `subscription` uses native `agy`. Explicit router ids must still be offered at launch, and reach agy
   through the configured inference origin's `/via/<route>` with the router
   credential, GenAI wire protocol and exact thread and turn headers. The
   launch never sets `AGY_LLM_GATEWAY_MODELS`; agy reads the route's actual
-  limits. Auto selects native while Gemini quota remains, refreshes unknown
+  limits. A requested `auto` is the gateway's Auto decision, never a direct
+  router launch: it selects native while Gemini quota remains, refreshes unknown
   evidence once with a deadline, and uses the router's `auto` once quota is
   exhausted. RemoteCoder neither reads nor shows Google AI credits: agy's ACP
   mode never spends them.
-  Unknown after refresh keeps native. Restart recovery preserves the saved launch and exact turn id.
+  Unknown after refresh keeps native. A host default naming a route the
+  router no longer offers fails the turn and says the fix is in Accounts &
+  Usage. Restart recovery preserves the saved launch and exact turn id.
 - **Effort and outcome.** The thread store retains the selected effort. A
   native turn applies it only when its session offers `thought_level`; routed
   turns omit it. The turn records its resolved route and updates it with the

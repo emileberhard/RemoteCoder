@@ -64,27 +64,36 @@ struct GeminiAccountRow: View {
                     Text(plan).scaledFont(.caption).foregroundStyle(.secondary)
                 }
             }
-            if let problem {
-                Label(problem, systemImage: "exclamationmark.triangle")
-                    .scaledFont(.caption).foregroundStyle(.secondary)
-            }
-            if let status {
-                if let quota = status.quota {
-                    if let error = quota.error {
-                        Text(error).scaledFont(.caption).foregroundStyle(.secondary)
-                    } else if quota.windows == nil, problem == nil {
-                        Text("Not checked yet").scaledFont(.caption).foregroundStyle(.secondary)
-                    }
-                } else {
-                    Text("Quota not reported")
-                        .scaledFont(.caption).foregroundStyle(.secondary)
-                }
-                GeminiUsageRows(status: status, isStale: row.reading != .reported)
-            }
+            GeminiAccountDetails(row: row, status: status)
         }
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct GeminiAccountDetails: View {
+    let row: GeminiHostStatus
+    let status: AntigravityStatus?
+
+    var body: some View {
+        if let problem {
+            Label(problem, systemImage: "exclamationmark.triangle")
+                .scaledFont(.caption).foregroundStyle(.secondary)
+        }
+        if let status {
+            if let quota = status.quota {
+                if let error = quota.error {
+                    Text(error).scaledFont(.caption).foregroundStyle(.secondary)
+                } else if quota.windows == nil, problem == nil {
+                    Text("Not checked yet").scaledFont(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("Quota not reported")
+                    .scaledFont(.caption).foregroundStyle(.secondary)
+            }
+            GeminiUsageRows(status: status, isStale: row.reading != .reported)
+        }
     }
 
     private var problem: String? {
@@ -99,6 +108,67 @@ struct GeminiAccountRow: View {
         case (.ready, false): return "Model unavailable on this account"
         case (.unavailable, _): return status.error ?? "Unavailable"
         case (.ready, nil), (.unknown, _): return "Not checked yet"
+        }
+    }
+}
+
+struct GeminiRouteChooser: View {
+    var directory: RouterAccountDirectory
+    let hostID: UUID
+    let choices: ConversationProviderChoices
+    let account: GeminiHostStatus?
+    let status: AntigravityStatus?
+    @State private var saving: String?
+    @State private var error: String?
+
+    var body: some View {
+        ForEach(choices.options(for: .antigravity)) { option in
+            let isSelected = (saving ?? choices.geminiRoute) == option.id
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    select(option.id)
+                } label: {
+                    HStack(spacing: 10) {
+                        RadioMark(isSelected: isSelected)
+                        Text(option.name).scaledFont(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: ControlMetrics.minimumTarget)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(saving != nil)
+                .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                .accessibilityIdentifier("select-gemini-\(option.id)")
+                Group {
+                    if option.id == "subscription", let account {
+                        GeminiAccountDetails(row: account, status: status)
+                    } else if let budget = option.budget {
+                        Text([budget.usageLabel, budget.resetLabel].joined(separator: " · "))
+                            .scaledFont(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.leading, 32)
+            }
+            .padding(.vertical, 2)
+        }
+        if let error {
+            Text(error).scaledFont(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func select(_ route: String) {
+        guard route != choices.geminiRoute else { return }
+        HapticService.shared.play(.selection)
+        saving = route
+        error = nil
+        Task { @MainActor in
+            defer { saving = nil }
+            do {
+                try await directory.setGeminiRoute(route, hostID: hostID)
+            } catch {
+                self.error = error.localizedDescription
+            }
         }
     }
 }
