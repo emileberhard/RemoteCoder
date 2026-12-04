@@ -1007,13 +1007,12 @@ impl ClaudeSupervisor {
         Ok(evidence)
     }
 
-    pub(super) async fn job_is_closing(&self, thread: &str, group: i32) -> bool {
+    pub(super) async fn job_is_closing(&self, thread: &str) -> bool {
         let handle = self
             .runtimes
             .lock()
             .await
             .get(thread)
-            .filter(|runtime| runtime.process_group_id == group)
             .and_then(|runtime| runtime.launch.job().cloned());
         let Some(handle) = handle else {
             return false;
