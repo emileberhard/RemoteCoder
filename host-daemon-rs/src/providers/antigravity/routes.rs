@@ -43,10 +43,15 @@ pub(super) struct RouterTurnError {
 
 pub(super) type Models = BTreeMap<String, String>;
 
+struct CachedModels {
+    refreshed_at: Instant,
+    result: anyhow::Result<Models, Arc<anyhow::Error>>,
+}
+
 #[derive(Default)]
 pub(super) struct GeminiRouter {
     router: Option<Arc<Router>>,
-    auto_models: Mutex<Option<(Instant, Models)>>,
+    auto_models: Mutex<Option<CachedModels>>,
 }
 
 impl GeminiRouter {
@@ -84,14 +89,27 @@ impl GeminiRouter {
     pub(super) async fn auto_models(&self) -> anyhow::Result<Models> {
         self.config()?;
         let mut cache = self.auto_models.lock().await;
-        if let Some((observed, models)) = &*cache
-            && observed.elapsed() < MODEL_CACHE_TTL
+        if let Some(cached) = cache.as_ref()
+            && cached.refreshed_at.elapsed() < MODEL_CACHE_TTL
         {
-            return Ok(models.clone());
+            return cached.result.clone().map_err(anyhow::Error::msg);
         }
-        let models = self.models(AUTO).await?;
-        *cache = Some((Instant::now(), models.clone()));
-        Ok(models)
+
+        let result = match self.models(AUTO).await {
+            Ok(models) => Ok(models),
+            Err(error) => match cache.take().map(|cached| cached.result) {
+                Some(Ok(models)) => Ok(models),
+                _ => Err(Arc::new(error)),
+            },
+        };
+        cache
+            .insert(CachedModels {
+                refreshed_at: Instant::now(),
+                result,
+            })
+            .result
+            .clone()
+            .map_err(anyhow::Error::msg)
     }
 
     pub(super) async fn models(&self, route: &str) -> anyhow::Result<Models> {
@@ -199,6 +217,70 @@ mod tests {
     use super::*;
     use crate::accounts::types::UsageWindow;
     use crate::providers::antigravity::quota::Credits;
+
+    #[tokio::test]
+    async fn auto_models_coalesces_failed_refreshes_and_keeps_the_last_success() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::{Json, Router as HttpRouter, http::StatusCode, routing::get};
+
+        let directory = tempfile::tempdir().unwrap();
+        let key = directory.path().join("router-key");
+        std::fs::write(&key, "catalog-fixture").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let backend_requests = Arc::clone(&requests);
+        let app = HttpRouter::new().route("/via/auto/v1beta/models", get(move || {
+            let backend_requests = Arc::clone(&backend_requests);
+            async move {
+                if backend_requests.fetch_add(1, Ordering::Relaxed) == 0 {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"models": [{"name": "models/gemini-fixture", "displayName": "Gemini Fixture"}]})),
+                    )
+                } else {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({"error": {"code": 503, "message": "Fixture router outage", "status": "UNAVAILABLE"}})),
+                    )
+                }
+            }
+        }));
+        let (address, server) = crate::test_support::serve(app).await;
+        let router =
+            Arc::new(Router::new(Some(RouterConfig::local_for_test(address, key))).unwrap());
+        let warm = GeminiRouter::new(Some(Arc::clone(&router)));
+        let cold = GeminiRouter::new(Some(router));
+
+        let expected = Models::from([("gemini-fixture".to_owned(), "Gemini Fixture".to_owned())]);
+        assert_eq!(warm.auto_models().await.unwrap(), expected);
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+
+        tokio::time::pause();
+        tokio::time::advance(MODEL_CACHE_TTL).await;
+        tokio::time::resume();
+
+        let (first, second) = tokio::join!(warm.auto_models(), warm.auto_models());
+        assert_eq!(first.unwrap(), expected);
+        assert_eq!(second.unwrap(), expected);
+        assert_eq!(requests.load(Ordering::Relaxed), 2);
+
+        let (first, second) = tokio::join!(cold.auto_models(), cold.auto_models());
+        let failure = first.unwrap_err().to_string();
+        assert!(failure.contains("HTTP 503"), "{failure}");
+        assert_eq!(second.unwrap_err().to_string(), failure);
+        assert_eq!(requests.load(Ordering::Relaxed), 3);
+
+        tokio::time::pause();
+        tokio::time::advance(MODEL_CACHE_TTL).await;
+        tokio::time::resume();
+
+        assert_eq!(cold.auto_models().await.unwrap_err().to_string(), failure);
+        assert_eq!(requests.load(Ordering::Relaxed), 4);
+        server.abort();
+    }
 
     #[test]
     fn auto_combines_proven_quota_and_credits_and_refreshes_unknowns() {
