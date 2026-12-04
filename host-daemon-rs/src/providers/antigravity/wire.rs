@@ -438,9 +438,7 @@ pub(super) fn turn_completed(thread_id: &str, turn: &TurnRecord) -> Value {
                 TurnLaunch::Native => SUBSCRIPTION,
                 TurnLaunch::Router { route } => route.as_str(),
             }),
-            "servingProvider": turn.serving_provider.as_deref().or_else(|| {
-                matches!(turn.launch, Some(TurnLaunch::Native)).then_some(SUBSCRIPTION)
-            }),
+            "servingProvider": turn.serving_provider,
             "compactions": turn.compactions,
             "hiddenSteps": turn.hidden_steps.unwrap_or(0),
             "activityHidden": turn.hidden_steps.is_some(),
