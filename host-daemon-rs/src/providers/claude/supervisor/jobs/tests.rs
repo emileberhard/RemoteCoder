@@ -273,9 +273,10 @@ async fn final_result_waits_for_background_work_eof_and_reap_and_survives_replac
             .resume_with_notice(&fixture.stub.item(SESSION, ItemStatus::Captured))
             .await
             .unwrap(),
-        super::super::ResumeDelivery::Stopped
+        super::super::ResumeDelivery::Started(_)
     ));
-    assert_eq!(fixture.stub.log("launches.jsonl").len(), 1);
+    fixture.stub.wait_for_log("launches.jsonl", 2).await;
+    assert!(fixture.stub.log("launches.jsonl")[1]["jobId"].is_null());
     assert!(!binding.turn_id.is_empty());
 }
 
