@@ -750,6 +750,10 @@ mod tests {
             completed_at_ms: None,
             steps: vec![],
             restart: None,
+            launch: None,
+            inference_route: None,
+            applied_effort: None,
+            selection: None,
         }
     }
 

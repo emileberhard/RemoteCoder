@@ -41,6 +41,8 @@ pub(super) struct ThreadRecord {
     pub(super) session_id: Option<String>,
     pub(super) model: String,
     pub(super) effort: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) route: Option<String>,
     pub(super) cwd: String,
     pub(super) title: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -69,6 +71,21 @@ pub(super) struct TurnRecord {
     pub(super) steps: Vec<Step>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) restart: Option<RestartTurn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) launch: Option<super::routes::TurnLaunch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) inference_route: Option<super::routes::InferenceRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) applied_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) selection: Option<TurnSelection>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TurnSelection {
+    pub(super) model: String,
+    pub(super) effort: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -284,6 +301,7 @@ impl ThreadRecord {
             session_id: None,
             model,
             effort,
+            route: None,
             cwd,
             title: None,
             renamed: false,
@@ -333,6 +351,12 @@ impl ThreadRecord {
                 .map(|turn| turn.input.chars().take(PREVIEW_CHARS).collect()),
             model: self.model.clone(),
             effort: self.effort.clone(),
+            route: self.route.clone(),
+            applied_effort: self
+                .turns
+                .last()
+                .filter(|turn| turn.launch.is_some())
+                .map(|turn| turn.applied_effort.clone()),
             cwd: self.cwd.clone(),
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -361,6 +385,8 @@ pub(super) struct Header {
     pub(super) first_input: Option<String>,
     pub(super) model: String,
     pub(super) effort: String,
+    pub(super) route: Option<String>,
+    pub(super) applied_effort: Option<Option<String>>,
     pub(super) cwd: String,
     pub(super) created_at: i64,
     pub(super) updated_at: i64,
@@ -582,6 +608,8 @@ impl Store {
             return;
         };
         header.effort.clone_into(&mut record.effort);
+        header.route.clone_into(&mut record.route);
+        header.model.clone_into(&mut record.model);
         if header.renamed {
             record.title.clone_from(&header.title);
             record.renamed = true;
@@ -617,22 +645,33 @@ impl Store {
         Ok(Some(record))
     }
 
-    pub(super) fn save_with_effort(
+    pub(super) fn save_selection(
         &self,
         mut record: ThreadRecord,
-        effort: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
     ) -> Result<ThreadRecord> {
         let _publication = self
             .publication
             .lock()
             .expect("Antigravity publication poisoned");
         self.overlay(&mut record);
-        effort.clone_into(&mut record.effort);
+        if let Some(model) = model {
+            model.clone_into(&mut record.model);
+        }
+        if let Some(effort) = effort {
+            effort.clone_into(&mut record.effort);
+        }
         self.publish(&record)?;
         Ok(record)
     }
 
-    pub(super) fn set_effort(&self, thread_id: &str, effort: &str) -> Result<Option<ThreadRecord>> {
+    pub(super) fn set_selection(
+        &self,
+        thread_id: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<Option<ThreadRecord>> {
         let _publication = self
             .publication
             .lock()
@@ -640,8 +679,28 @@ impl Store {
         let Some(mut record) = self.load(thread_id)? else {
             return Ok(None);
         };
-        if record.effort != effort {
+        model.clone_into(&mut record.model);
+        if let Some(effort) = effort {
             effort.clone_into(&mut record.effort);
+        }
+        self.publish(&record)?;
+        Ok(Some(record))
+    }
+
+    pub(super) fn set_route(
+        &self,
+        thread_id: &str,
+        route: Option<String>,
+    ) -> Result<Option<ThreadRecord>> {
+        let _publication = self
+            .publication
+            .lock()
+            .expect("Antigravity publication poisoned");
+        let Some(mut record) = self.load(thread_id)? else {
+            return Ok(None);
+        };
+        if record.route != route {
+            record.route = route;
             self.publish(&record)?;
         }
         Ok(Some(record))
@@ -700,6 +759,16 @@ impl Store {
             .header();
             index.headers.insert(header.thread_id.clone(), header);
         }
+    }
+
+    pub(super) fn routes(&self) -> HashMap<String, String> {
+        self.index
+            .lock()
+            .expect("Antigravity index poisoned")
+            .headers
+            .values()
+            .filter_map(|header| Some((header.thread_id.clone(), header.route.clone()?)))
+            .collect()
     }
 
     pub(super) fn headers(&self) -> Vec<Header> {
@@ -774,6 +843,10 @@ mod tests {
                 started_at_ms: 0,
                 completed_at_ms: Some(1),
                 restart: None,
+                launch: None,
+                inference_route: None,
+                applied_effort: None,
+                selection: None,
                 steps: (0..40)
                     .map(|step| Step {
                         id: format!("step-{turn}-{step}"),

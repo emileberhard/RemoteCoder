@@ -77,12 +77,21 @@ impl PendingResponse {
     }
 }
 
+pub(super) struct RouterEnvironment<'a> {
+    pub(super) base: &'a str,
+    pub(super) route: &'a str,
+    pub(super) key: &'a str,
+    pub(super) thread: &'a str,
+    pub(super) turn: &'a str,
+}
+
 impl AcpProcess {
     pub(super) fn spawn(
         settings: &AntigravitySettings,
         account: &str,
         cwd: &Path,
         coordination_socket: Option<&Path>,
+        inference: Option<RouterEnvironment<'_>>,
     ) -> std::io::Result<(Self, mpsc::Receiver<AcpEvent>)> {
         let mut command = agy_command(settings, account);
         command
@@ -99,6 +108,19 @@ impl AcpProcess {
             .stdout(Stdio::piped());
         if let Some(socket) = coordination_socket {
             command.env("RC_AGENT_JOB_SOCKET", socket);
+        }
+        if let Some(inference) = inference {
+            command
+                .env(
+                    "AGY_LLM_GATEWAY_URL",
+                    format!("{}/via/{}", inference.base, inference.route),
+                )
+                .env("AGY_LLM_GATEWAY_API_KEY", inference.key)
+                .env("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "genai")
+                .env(
+                    "AGY_LLM_GATEWAY_HEADERS",
+                    super::routes::gateway_headers(inference.thread, inference.turn),
+                );
         }
         let mut child = GroupChild::new(command.spawn()?);
         let stdin = child

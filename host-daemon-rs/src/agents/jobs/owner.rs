@@ -247,9 +247,14 @@ impl JobOwner {
         new: bool,
     ) -> Result<()> {
         match settings {
-            ExecutionSettings::Antigravity { model, effort } => {
+            ExecutionSettings::Antigravity {
+                model,
+                effort,
+                route,
+            } => {
                 self.gateway()?
-                    .job_validate_antigravity(prompt, model, effort.as_deref())?;
+                    .job_validate_antigravity(prompt, model, effort.as_deref(), route.as_deref())
+                    .await?;
             }
             ExecutionSettings::Codex {
                 model,

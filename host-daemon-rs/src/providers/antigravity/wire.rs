@@ -38,7 +38,8 @@ pub(super) fn thread(header: &Header, turns: Vec<Value>) -> Value {
         "name": header.title,
         "modelProvider": MODEL_PROVIDER,
         "model": model_id(&header.model),
-        "reasoningEffort": header.effort,
+        "reasoningEffort": header.applied_effort.clone().unwrap_or_else(|| (!header.effort.is_empty()).then(|| header.effort.clone())),
+        "rcSelectedEffort": header.effort,
         "createdAt": header.created_at,
         "updatedAt": header.updated_at,
         "lastTurnCompletedAt": header.last_completed_at,
@@ -326,6 +327,7 @@ pub(super) fn turn(turn: &TurnRecord, items: Vec<Value>, view: &str) -> Value {
         "itemsView": view,
         "status": turn.status.wire(),
         "error": turn_error(turn),
+        "rcInferenceRoute": turn.inference_route,
         "startedAt": turn.started_at_ms.div_euclid(1000),
         "completedAt": turn.completed_at_ms.map(|ms| ms.div_euclid(1000)),
         "durationMs": turn.completed_at_ms.map(|ms| (ms - turn.started_at_ms).max(0)),
@@ -404,6 +406,7 @@ pub(super) fn turn_started(thread_id: &str, turn: &TurnRecord) -> Value {
                 "startedAt": turn.started_at_ms.div_euclid(1000),
                 "startedAtMs": turn.started_at_ms,
                 "status": "inProgress",
+                "rcInferenceRoute": turn.inference_route,
             },
         }),
     )
@@ -419,6 +422,7 @@ pub(super) fn turn_completed(thread_id: &str, turn: &TurnRecord) -> Value {
         "completedAtMs": completed,
         "durationMs": (completed - turn.started_at_ms).max(0),
         "status": turn.status.wire(),
+        "rcInferenceRoute": turn.inference_route,
     });
     let error = turn_error(turn);
     if !error.is_null() {

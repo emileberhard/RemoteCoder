@@ -101,6 +101,8 @@ pub(crate) struct SpawnArgs {
     model_override: Option<String>,
     #[arg(long)]
     effort: Option<String>,
+    #[arg(long)]
+    route: Option<String>,
     #[arg(long, value_parser = SERVICE_TIERS)]
     service_tier: Option<String>,
     #[arg(long, conflicts_with = "service_tier")]
@@ -528,13 +530,19 @@ async fn spawn(endpoint: &Endpoint, arguments: SpawnArgs) -> Result<Value> {
         } else {
             Vec::new()
         };
-        let settings = continue_settings(
+        let mut settings = continue_settings(
             original_settings,
             arguments.model_override.as_deref(),
             arguments.effort.as_deref(),
             tier,
             &catalog,
         )?;
+        if let Some(route) = &arguments.route {
+            select_gemini_route(
+                settings.get_or_insert_with(|| original_settings.clone()),
+                route,
+            )?;
+        }
         let params = ContinueParams {
             job_id: new_job_id(original_settings.provider(), arguments.job_id)?,
             agent_id: source.job.agent_id,
@@ -581,25 +589,44 @@ async fn spawn(endpoint: &Endpoint, arguments: SpawnArgs) -> Result<Value> {
         ensure!(cwd.is_dir(), "Working directory must be a directory");
         cwd
     };
+    let mut selected = settings(
+        endpoint,
+        provider,
+        &model,
+        arguments.effort.as_deref(),
+        tier,
+    )
+    .await?;
+    if let Some(route) = &arguments.route {
+        select_gemini_route(&mut selected, route)?;
+    }
     let params = StartParams {
         job_id: new_job_id(provider, arguments.job_id)?,
         spec: JobSpec {
             prompt,
             cwd,
-            settings: settings(
-                endpoint,
-                provider,
-                &model,
-                arguments.effort.as_deref(),
-                tier,
-            )
-            .await?,
+            settings: selected,
             tool_scope: ToolScope::Full,
             title: arguments.title,
         },
         caller,
     };
     admission(endpoint, "agent/jobs/start", params.job_id.clone(), params).await
+}
+
+fn select_gemini_route(settings: &mut ExecutionSettings, route: &str) -> Result<()> {
+    let ExecutionSettings::Antigravity {
+        route: selected, ..
+    } = settings
+    else {
+        bail!("--route is available for Antigravity jobs");
+    };
+    ensure!(
+        route != "auto" && crate::providers::claude::valid_id(route),
+        "Choose a specific Gemini inference route"
+    );
+    *selected = Some(route.to_owned());
+    Ok(())
 }
 
 fn needs_catalog_for_continue(original: &ExecutionSettings, model_override: Option<&str>) -> bool {
@@ -644,7 +671,16 @@ fn continue_settings(
         (_, Some(model)) => match original.provider() {
             Provider::Codex => models::codex(model, effective_effort, effective_tier, catalog)?,
             Provider::Claude => models::claude(model, effective_effort, effective_tier, catalog)?,
-            Provider::Antigravity => models::antigravity(model, effective_effort, effective_tier)?,
+            Provider::Antigravity => {
+                let mut selected = models::antigravity(model, effective_effort, effective_tier)?;
+                if let ExecutionSettings::Antigravity {
+                    route: Some(route), ..
+                } = original
+                {
+                    select_gemini_route(&mut selected, route)?;
+                }
+                selected
+            }
         },
         (ExecutionSettings::Claude { model, .. }, None)
             if !crate::providers::claude::exec::is_native_model(model) =>
@@ -700,7 +736,7 @@ fn update_settings(
             }
             ensure!(
                 tier.is_none_or(|tier| tier == "standard"),
-                "Gemini 4 Neon has no service tiers"
+                "Gemini has no service tiers"
             );
         }
     }

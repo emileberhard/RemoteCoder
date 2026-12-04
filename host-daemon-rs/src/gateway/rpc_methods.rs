@@ -115,15 +115,23 @@ impl Gateway {
                 self.conversation_search_provider.is_some(),
                 self.visual_state.is_some(),
             ),
-            OwnedRoute::ModelList => self.model_list(params).await.map(|mut listing| {
-                let rows = self.antigravity_model_rows(out);
-                if listing["nextCursor"].is_null()
-                    && let Some(models) = listing["data"].as_array_mut()
-                {
-                    models.extend(rows);
+            OwnedRoute::ModelList => {
+                async {
+                    let mut listing = self.model_list(params).await?;
+                    let rows = if listing["nextCursor"].is_null() {
+                        self.antigravity_model_rows(out).await
+                    } else {
+                        Vec::new()
+                    };
+                    if listing["nextCursor"].is_null()
+                        && let Some(models) = listing["data"].as_array_mut()
+                    {
+                        models.extend(rows);
+                    }
+                    Ok(listing)
                 }
-                listing
-            }),
+                .await
+            }
             OwnedRoute::Rename => self.rename_thread(&params).await,
             OwnedRoute::RegenerateTitle => self.regenerate_title_rpc(&params).await,
             OwnedRoute::Subscriptions => out.content_subscriptions.replace(params),
@@ -538,7 +546,19 @@ impl Gateway {
     pub(super) async fn update_conversation_settings(&self, params: Value) -> RpcResult {
         let settings = ConversationSettingsUpdate::from_params(params)
             .map_err(|error| RpcError::new(RpcCode::InvalidParams, error.to_string()))?;
-        self.apply_conversation_settings(settings).await
+        let route = settings.route.clone();
+        if let Some(route) = &route {
+            super::conversation_routes::set(self, &settings.thread_id, route.clone()).await?;
+        }
+        let mut result = if settings.model.is_empty() {
+            json!({"status": "applied"})
+        } else {
+            self.apply_conversation_settings(settings).await?
+        };
+        if let Some(route) = route {
+            result["route"] = json!(route);
+        }
+        Ok(result)
     }
 
     pub(crate) async fn conversation_provider_change(

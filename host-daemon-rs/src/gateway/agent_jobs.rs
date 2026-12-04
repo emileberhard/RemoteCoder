@@ -80,14 +80,16 @@ impl Gateway {
         })
     }
 
-    pub(crate) fn job_validate_antigravity(
+    pub(crate) async fn job_validate_antigravity(
         &self,
         prompt: &str,
         model: &str,
         effort: Option<&str>,
+        route: Option<&str>,
     ) -> Result<(), RpcError> {
         self.job_antigravity()?
-            .validate_job(prompt, model, effort)
+            .validate_job(prompt, model, effort, route)
+            .await
             .map_err(|error| match error.code {
                 RpcCode::Unavailable => error,
                 _ => error.with_data(crate::rpc::error::RpcData::Raw(json!({"class":"usage"}))),

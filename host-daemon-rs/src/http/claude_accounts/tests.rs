@@ -324,3 +324,48 @@ fn routes_and_copilot_stay_unknown_until_the_router_reports_them() {
     invalid["codex"]["route"] = json!({"kind":"openrouter"});
     assert!(map_directory(invalid).is_err());
 }
+
+#[tokio::test]
+async fn router_budget_proxies_preserve_the_provider_and_router_fields() {
+    use axum::{Router as TestRouter, extract::Path, routing::get};
+
+    async fn read(Path(provider): Path<String>) -> Json<Value> {
+        Json(
+            json!({"provider":provider,"limit_usd":150,"spent_usd":null,"resets_at":"2099-12-01T00:00:00Z"}),
+        )
+    }
+    async fn write(Path(provider): Path<String>, Json(body): Json<Value>) -> Json<Value> {
+        Json(json!({"provider":provider,"limit_usd":body["limit_usd"],"spent_usd":null}))
+    }
+    let (address, server) = crate::test_support::serve(
+        TestRouter::new().route("/:provider/budget", get(read).put(write)),
+    )
+    .await;
+    let directory = tempfile::tempdir().unwrap();
+    let key = directory.path().join("key");
+    std::fs::write(&key, "fixture-key").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let router = Router::new(Some(RouterConfig::local_for_test(address, key))).unwrap();
+    for provider in ["copilot", "vertex", "openrouter"] {
+        let path = budget_path(provider).unwrap();
+        let response = budget_response(router.get(path).await);
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let read: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(read["provider"], provider);
+        assert_eq!(read["limit_usd"], 150);
+        assert!(read["spent_usd"].is_null());
+        let response = budget_response(router.put(path, json!({"limit_usd": 42.5})).await);
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let written: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(written["provider"], provider);
+        assert_eq!(written["limit_usd"], 42.5);
+    }
+    assert!(budget_path("other").is_none());
+    server.abort();
+}

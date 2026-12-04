@@ -70,6 +70,7 @@ impl Gateway {
         cancelled: tokio_util::sync::CancellationToken,
         grant: crate::auth::installation_credentials::Grant,
         antigravity: bool,
+        antigravity_routes: bool,
     ) {
         let client_id = self.next_client_id.fetch_add(1, Ordering::Relaxed);
         if self.is_draining() {
@@ -101,6 +102,7 @@ impl Gateway {
         let (lane_tx, lane_rx) = mpsc::channel::<UpstreamFrame>(CLIENT_UPSTREAM_QUEUE_SIZE);
         let out_tx = ClientTx {
             antigravity,
+            antigravity_routes,
             grant: grant.clone(),
             query_response: None,
             content_subscriptions: Arc::default(),
@@ -127,11 +129,14 @@ impl Gateway {
             "notificationSequence": opened_after,
             "capabilities": {"cancelRequest": true, "claudeAccount": true, "dictationEveryone": true}
         });
+        if out_tx.antigravity_routes || !out_tx.antigravity {
+            ready["capabilities"]["conversationRoutes"] = serde_json::json!(true);
+        }
         if out_tx.antigravity
             && let Some(provider) = self.antigravity()
         {
             ready["capabilities"]["antigravity"] = serde_json::json!(true);
-            ready["antigravity"] = provider.health();
+            ready["antigravity"] = provider.client_health(out_tx.antigravity_routes);
         }
         self.admit_client(&out_tx, upstream.is_none(), ready);
         if waiting_for_codex && self.codex_ready().await {

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::agents::jobs::model::*;
 use crate::providers::antigravity::tests::fake_agent;
-use crate::providers::antigravity::{Antigravity, AntigravitySettings, NEON_MODEL};
+use crate::providers::antigravity::{Antigravity, AntigravitySettings, LEGACY_MODEL};
 use crate::test_support::TestGateway;
 use crate::wire::agent_jobs::{
     Caller, ContinueIntent, ContinueParams, ContinueRecipient, StartParams, StopParams,
@@ -61,8 +61,9 @@ impl Host {
             prompt: prompt.into(),
             cwd: self.root.join("work"),
             settings: ExecutionSettings::Antigravity {
-                model: NEON_MODEL.into(),
+                model: LEGACY_MODEL.into(),
                 effort: None,
+                route: None,
             },
             tool_scope: ToolScope::Full,
             title: Some("Pong check".into()),
@@ -236,7 +237,7 @@ async fn a_job_runs_once_in_its_own_workspace_with_agent_tools() {
             &thread,
             &binding.input_id,
             "Reply with exactly: pong",
-            None,
+            (LEGACY_MODEL, None, None),
             String::new(),
             host.gateway.jobs.coordination_socket().unwrap(),
         )
@@ -480,7 +481,7 @@ async fn stop_cancels_the_jobs_response_and_continue_resumes_the_same_session() 
         .expect("the parent does not list its Antigravity child")
         .clone();
     assert_eq!(row["provider"], "antigravity");
-    assert_eq!(row["model"], NEON_MODEL);
+    assert_eq!(row["model"], LEGACY_MODEL);
     assert_eq!(row["capabilities"]["message"], true);
     assert_eq!(row["capabilities"]["askParent"], true);
     assert_eq!(row["capabilities"]["stop"], true);
@@ -571,8 +572,9 @@ async fn a_host_without_agy_refuses_the_job_before_storing_it() {
                     prompt: "Reply with exactly: pong".into(),
                     cwd: root.clone(),
                     settings: ExecutionSettings::Antigravity {
-                        model: NEON_MODEL.into(),
+                        model: LEGACY_MODEL.into(),
                         effort: None,
+                        route: None,
                     },
                     tool_scope: ToolScope::Full,
                     title: None,

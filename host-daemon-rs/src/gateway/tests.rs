@@ -48,6 +48,7 @@ pub(super) const CONTROL: NotificationOrigin = NotificationOrigin::Control { ope
 pub(super) fn test_client(id: u64, tx: mpsc::Sender<ClientCommand>) -> ClientTx {
     ClientTx {
         antigravity: false,
+        antigravity_routes: false,
         grant: crate::auth::installation_credentials::Grant::Operator,
         content_subscriptions: Arc::default(),
         query_response: None,
@@ -1782,6 +1783,7 @@ async fn upstream_large_frames_and_capacity_errors_preserve_client_isolation() {
                             tokio_util::sync::CancellationToken::new(),
                             crate::auth::installation_credentials::Grant::Operator,
                             false,
+                            false,
                         )
                     })
             }
@@ -2077,6 +2079,7 @@ async fn client_connections_preserve_protocol_identity_and_isolation() {
                         socket,
                         tokio_util::sync::CancellationToken::new(),
                         crate::auth::installation_credentials::Grant::Operator,
+                        false,
                         false,
                     )
                 })
@@ -5456,6 +5459,7 @@ async fn every_connection_receives_the_notification_baseline() {
                         tokio_util::sync::CancellationToken::new(),
                         crate::auth::installation_credentials::Grant::Operator,
                         false,
+                        false,
                     )
                 })
             }
@@ -5792,6 +5796,7 @@ async fn isolated_history_gateway_serves_the_shared_completion_time_on_list_and_
                         socket,
                         tokio_util::sync::CancellationToken::new(),
                         crate::auth::installation_credentials::Grant::Operator,
+                        false,
                         false,
                     )
                 })

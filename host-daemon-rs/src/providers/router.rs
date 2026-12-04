@@ -184,7 +184,7 @@ impl Router {
     pub(crate) fn configured(&self) -> bool {
         self.config.is_some()
     }
-    fn config(&self) -> Result<&RouterConfig> {
+    pub(crate) fn config(&self) -> Result<&RouterConfig> {
         self.config
             .as_ref()
             .ok_or_else(|| RouterError::NotConfigured.into())
@@ -228,6 +228,29 @@ impl Router {
             request = request.query(&[("after_id", after)]);
         }
         self.response_with_limit(request, 4 * 1024 * 1024).await
+    }
+
+    pub(crate) async fn gemini_models(&self, route: &str) -> Result<Value> {
+        let mut url = self.config()?.url.clone();
+        url.path_segments_mut()
+            .map_err(|_| RouterError::InvalidResponse)?
+            .clear()
+            .extend(["via", route, "v1beta", "models"]);
+        self.response_with_limit(
+            self.client.get(url).query(&[("pageSize", "1000")]),
+            4 * 1024 * 1024,
+        )
+        .await
+    }
+
+    pub(crate) async fn gemini_turn(&self, thread: &str, turn: &str) -> Result<Value> {
+        let url = self.config()?.accounts_url.join("accounts/gemini-turns")?;
+        self.response(
+            self.client
+                .get(url)
+                .query(&[("thread", thread), ("turn", turn)]),
+        )
+        .await
     }
 
     async fn response(&self, request: reqwest::RequestBuilder) -> Result<Value> {

@@ -456,6 +456,7 @@ async fn outbound_overflow_sends_a_close_without_waiting_for_client_input() {
                         CancellationToken::new(),
                         crate::auth::installation_credentials::Grant::Operator,
                         false,
+                        false,
                     )
                 })
             }
@@ -510,6 +511,7 @@ async fn refusal_code(gateway: &Arc<Gateway>) -> u16 {
                         CancellationToken::new(),
                         crate::auth::installation_credentials::Grant::Operator,
                         false,
+                        false,
                     )
                 })
             }
@@ -552,6 +554,7 @@ async fn connect_client(gateway: &Arc<Gateway>) -> (TestSocket, tokio::task::Joi
                         socket,
                         CancellationToken::new(),
                         crate::auth::installation_credentials::Grant::Operator,
+                        false,
                         false,
                     )
                 })
@@ -840,6 +843,7 @@ async fn forwarded_codex_input_changes_the_driver_only_on_its_exact_success_resp
     let (outbound, mut replies) = mpsc::channel(16);
     let client = ClientTx {
         antigravity: false,
+        antigravity_routes: false,
         grant: crate::auth::installation_credentials::Grant::Operator,
         content_subscriptions: Arc::default(),
         query_response: None,
@@ -851,6 +855,7 @@ async fn forwarded_codex_input_changes_the_driver_only_on_its_exact_success_resp
     let (phone_outbound, _phone_replies) = mpsc::channel(4);
     let phone = ClientTx {
         antigravity: false,
+        antigravity_routes: false,
         grant: crate::auth::installation_credentials::Grant::Operator,
         content_subscriptions: Arc::default(),
         query_response: None,

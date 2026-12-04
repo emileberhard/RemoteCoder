@@ -124,11 +124,11 @@ pub(super) async fn ws(
     Query(query): Query<RuntimeQuery>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    let antigravity = crate::providers::antigravity::client_accepts(
-        headers
-            .get(crate::providers::antigravity::CLIENT_PROVIDERS_HEADER)
-            .and_then(|value| value.to_str().ok()),
-    );
+    let providers = headers
+        .get(crate::providers::antigravity::CLIENT_PROVIDERS_HEADER)
+        .and_then(|value| value.to_str().ok());
+    let antigravity = crate::providers::antigravity::client_accepts(providers);
+    let antigravity_routes = crate::providers::antigravity::client_accepts_routes(providers);
     let gateway = match query.account_id {
         None => state.gateway.clone(),
         Some(id) => {
@@ -169,8 +169,13 @@ pub(super) async fn ws(
         .max_frame_size(MAX_WEBSOCKET_BYTES)
         .on_upgrade(move |socket| async move {
             let cancelled = tokio_util::sync::CancellationToken::new();
-            let connection =
-                gateway.handle_ws(socket, cancelled.clone(), grant.clone(), antigravity);
+            let connection = gateway.handle_ws(
+                socket,
+                cancelled.clone(),
+                grant.clone(),
+                antigravity,
+                antigravity_routes,
+            );
             tokio::pin!(connection);
             if matches!(
                 grant,

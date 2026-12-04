@@ -1168,10 +1168,18 @@ fn validate_job(job: &JobRecord) -> Result<()> {
             ExecutionSettings::Claude { model, .. } => {
                 ensure!(!model.is_empty(), "Claude model is required")
             }
-            ExecutionSettings::Antigravity { model, .. } => ensure!(
-                model == crate::providers::antigravity::NEON_MODEL,
-                "Antigravity jobs run only Gemini 4 Neon"
-            ),
+            ExecutionSettings::Antigravity { model, route, .. } => {
+                ensure!(
+                    crate::providers::antigravity::valid_model_id(model),
+                    "Invalid Gemini model"
+                );
+                ensure!(
+                    route.as_deref().is_none_or(|route| {
+                        route != "auto" && crate::providers::claude::valid_id(route)
+                    }),
+                    "Antigravity jobs require a specific inference route"
+                );
+            }
         }
         ensure!(
             job.job_id

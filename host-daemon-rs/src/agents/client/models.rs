@@ -104,11 +104,11 @@ fn validate_external<'a>(
 }
 
 fn refuse_antigravity_id(input: &str) -> Result<()> {
-    ensure!(
-        !input.starts_with(ANTIGRAVITY_PREFIX),
-        "{input} is the native Antigravity model; use spawn_agent antigravity {} --host <member running agy>",
-        crate::providers::antigravity::NEON_MODEL
-    );
+    if let Some(model) = input.strip_prefix(ANTIGRAVITY_PREFIX) {
+        bail!(
+            "{input} is a Gemini model; use spawn_agent antigravity {model} --host <member running agy>"
+        );
+    }
     Ok(())
 }
 
@@ -119,17 +119,17 @@ pub(super) fn antigravity(
 ) -> Result<ExecutionSettings> {
     let model = input.strip_prefix(ANTIGRAVITY_PREFIX).unwrap_or(input);
     ensure!(
-        model == crate::providers::antigravity::NEON_MODEL,
-        "Antigravity jobs run only {}; {input} is not offered",
-        crate::providers::antigravity::NEON_MODEL
+        crate::providers::antigravity::valid_model_id(model),
+        "{input} is not a Gemini model id"
     );
     ensure!(
         service_tier.is_none_or(|tier| tier == "standard"),
-        "Gemini 4 Neon has no service tiers"
+        "Gemini has no service tiers"
     );
     Ok(ExecutionSettings::Antigravity {
         model: model.to_owned(),
         effort: effort.map(str::to_owned),
+        route: None,
     })
 }
 
@@ -273,17 +273,22 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn antigravity_runs_only_native_neon_and_codex_refuses_its_id() {
+    fn antigravity_accepts_gemini_ids_and_codex_refuses_antigravity_ids() {
         for input in ["gemini-4-neon", "antigravity/gemini-4-neon"] {
             assert_eq!(
                 antigravity(input, Some("high"), None).unwrap(),
                 ExecutionSettings::Antigravity {
                     model: "gemini-4-neon".into(),
                     effort: Some("high".into()),
+                    route: None,
                 }
             );
         }
-        assert!(antigravity("gemini-4-argon", None, None).is_err());
+        assert_eq!(
+            antigravity("gemini-4-argon", None, None).unwrap().model(),
+            "gemini-4-argon"
+        );
+        assert!(antigravity("claude-opus-5-5", None, None).is_err());
         assert!(antigravity("gemini-4-neon", None, Some("priority")).is_err());
         let refused = codex("antigravity/gemini-4-neon", None, None, &catalog())
             .unwrap_err()
