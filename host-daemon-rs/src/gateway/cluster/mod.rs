@@ -6,6 +6,7 @@ mod membership;
 mod parents;
 
 use anyhow::{Context, Result, bail, ensure};
+use conversations::PlainConversationAction;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -123,7 +124,10 @@ impl Gateway {
         ) {
             return self.membership_request(grant, method, params).await;
         }
-        if method == "agent/conversation/operate" && !matches!(grant, Grant::Peer { .. }) {
+        let inspection = PlainConversationAction::for_method(method);
+        if (inspection.is_some() || method == "agent/conversation/operate")
+            && !matches!(grant, Grant::Peer { .. })
+        {
             let mut request = params;
             let caller: Caller = decode(
                 request
@@ -132,6 +136,15 @@ impl Gateway {
                     .remove("caller")
                     .context("caller is required")?,
             )?;
+            if let Some(action) = inspection {
+                ensure!(
+                    matches!(grant, Grant::Operator),
+                    "operator credential required"
+                );
+                return self
+                    .plain_conversation_operation(action, request, caller)
+                    .await;
+            }
             request["callerAuthority"] = json!(self.cluster_authority(&caller).await?);
             return self.native_conversation_operation(request, caller).await;
         }
@@ -164,6 +177,12 @@ impl Gateway {
                 "a member cannot forward through a third host"
             );
             let request: Dispatch = decode(params)?;
+            if PlainConversationAction::for_method(&request.method).is_some() {
+                ensure!(
+                    matches!(grant, Grant::Operator),
+                    "operator credential required"
+                );
+            }
             let authority = self.cluster_authority(&request.caller).await?;
             return self
                 .forward_cluster(&request.host, &request.method, request.request, authority)
@@ -319,7 +338,9 @@ impl Gateway {
                 )
             }
             "agent/parent/set" => self.set_cluster_parent(decode(params)?).await,
-            "agent/conversation/operate" => {
+            "agent/conversation/operate"
+            | "agent/conversation/items"
+            | "agent/conversation/stop" => {
                 let request: ForwardParams = decode(params)?;
                 let mut operation = request.request;
                 operation
@@ -333,7 +354,12 @@ impl Gateway {
                     incarnation: request.incarnation,
                     authority: request.caller_authority,
                 };
-                self.native_conversation_operation(operation, caller).await
+                if let Some(action) = inspection {
+                    self.plain_conversation_operation(action, operation, caller)
+                        .await
+                } else {
+                    self.native_conversation_operation(operation, caller).await
+                }
             }
             "agent/jobs/read" | "agent/jobs/items" | "agent/jobs/list" | "agent/jobs/message" => {
                 let request: ForwardParams = decode(params)?;
