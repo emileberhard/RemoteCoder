@@ -105,12 +105,15 @@ impl Fixture {
             .unwrap();
         self.agent
             .start_job(
-                &self.job_id,
+                JobHandle {
+                    job_id: self.job_id.clone(),
+                    evidence_path: self.evidence.clone(),
+                },
                 &self.conversation,
                 &self.spec,
+                false,
                 "11111111-2222-4333-8444-666666666666",
                 &self.socket,
-                &self.evidence,
             )
             .await
             .unwrap()
@@ -341,12 +344,15 @@ async fn continuation_without_exact_history_cannot_start_fresh_under_the_old_ses
     let error = fixture
         .agent
         .start_job(
-            &continued,
+            JobHandle {
+                job_id: continued.clone(),
+                evidence_path: fixture.evidence.with_file_name("continued.json"),
+            },
             &fixture.conversation,
             &fixture.spec,
+            false,
             "33333333-2222-4333-8444-666666666666",
             &fixture.socket,
-            &fixture.evidence.with_file_name("continued.json"),
         )
         .await
         .unwrap_err();
@@ -501,12 +507,15 @@ async fn prepared_recovery_retries_only_its_frozen_input_and_never_the_original_
     let original_retry = fixture
         .agent
         .start_job(
-            &fixture.job_id,
+            JobHandle {
+                job_id: fixture.job_id.clone(),
+                evidence_path: fixture.evidence.clone(),
+            },
             &fixture.conversation,
             &fixture.spec,
+            false,
             &original.input_id,
             &fixture.socket,
-            &fixture.evidence,
         )
         .await
         .unwrap_err();
@@ -647,12 +656,15 @@ for line in sys.stdin:
     let resumed = fixture
         .agent
         .start_job(
-            &fixture.job_id,
+            JobHandle {
+                job_id: fixture.job_id.clone(),
+                evidence_path: fixture.evidence.clone(),
+            },
             &fixture.conversation,
             &spec,
+            false,
             successor,
             &fixture.socket,
-            &fixture.evidence,
         )
         .await
         .unwrap();

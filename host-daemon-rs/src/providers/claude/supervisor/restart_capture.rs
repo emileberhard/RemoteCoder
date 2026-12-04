@@ -199,6 +199,13 @@ impl ClaudeSupervisor {
         item: &Item,
     ) -> Result<ResumeDelivery, TurnStartError> {
         let _lifecycle = self.lifecycles.lock(&item.thread_id).await;
+        self.resume_with_notice_locked(item).await
+    }
+
+    pub(super) async fn resume_with_notice_locked(
+        self: &Arc<Self>,
+        item: &Item,
+    ) -> Result<ResumeDelivery, TurnStartError> {
         let parent = self
             .conversation_index
             .parent(&item.thread_id)

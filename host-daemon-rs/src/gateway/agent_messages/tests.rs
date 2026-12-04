@@ -61,7 +61,7 @@ async fn missing_target_has_a_durable_failure_receipt_and_conflicting_retry_is_r
     );
 }
 
-async fn terminal_job(gateway: &Gateway, outcome: JobOutcome) -> JobId {
+async fn terminal_job(gateway: &Gateway, outcome: JobOutcome, cwd: std::path::PathBuf) -> JobId {
     let id = JobId::for_mutation(Provider::Claude, "finished-source").unwrap();
     let admitted = gateway
         .jobs
@@ -70,15 +70,13 @@ async fn terminal_job(gateway: &Gateway, outcome: JobOutcome) -> JobId {
                 job_id: id.clone(),
                 spec: JobSpec {
                     prompt: "Completed fixture invocation".into(),
-                    cwd: std::env::temp_dir(),
+                    cwd: cwd.clone(),
                     settings: ExecutionSettings::Claude {
                         model: "opus".into(),
-                        effort: Some("xhigh".into()),
+                        effort: Some("medium".into()),
                         fast: false,
                     },
-                    tool_scope: ToolScope::ReadOnly {
-                        root: std::env::temp_dir(),
-                    },
+                    tool_scope: ToolScope::ReadOnly { root: cwd },
                     title: Some("Fixture".into()),
                 },
                 caller: Caller::Operator,
@@ -127,7 +125,7 @@ async fn terminal_job(gateway: &Gateway, outcome: JobOutcome) -> JobId {
 }
 
 async fn finished_job(gateway: &Gateway) -> JobId {
-    terminal_job(gateway, JobOutcome::Completed).await
+    terminal_job(gateway, JobOutcome::Completed, std::env::temp_dir()).await
 }
 
 #[tokio::test]
@@ -138,6 +136,7 @@ async fn messages_cannot_clear_stop_but_explicit_continue_remains_deliberate() {
         JobOutcome::Stopped {
             effects: EffectEvidence::MayHaveRun,
         },
+        std::env::temp_dir(),
     )
     .await;
     let response = gateway
@@ -179,6 +178,130 @@ async fn messages_cannot_clear_stop_but_explicit_continue_remains_deliberate() {
         .await
         .unwrap();
     assert!(matches!(explicit.job.execution, ExecutionState::Admitted));
+}
+
+#[tokio::test]
+async fn claude_message_continuation_keeps_the_selection_through_a_busy_wake() {
+    use crate::agents::mcp::McpTokens;
+    use crate::observability::journal::Journal;
+    use crate::providers::claude::restart::test_support::StubClaude;
+    use crate::providers::claude::{
+        ClaudeSelection, ClaudeSupervisor, ClaudeTurnRequest, ClaudeUserInput,
+        session_uuid_from_thread_id,
+    };
+    use crate::providers::codex::daemon::CodexAppServer;
+    use std::time::Duration;
+    use tokio::sync::mpsc;
+
+    let stub = StubClaude::new();
+    let gateway = Gateway::with_turn_state(
+        std::sync::Arc::new(CodexAppServer::new_for_test_socket(
+            stub.state.join("codex"),
+        )),
+        stub.settings.clone(),
+        Journal::disabled(),
+        Some(stub.turn_state_path()),
+    );
+    let (sender, mut events) = mpsc::channel(256);
+    let agent = ClaudeSupervisor::new(
+        stub.settings.clone(),
+        sender,
+        Journal::disabled(),
+        McpTokens::default(),
+    );
+    gateway.set_claude_agent(agent.clone());
+    let previous = terminal_job(&gateway, JobOutcome::Completed, (&stub.cwd).into()).await;
+    let view = gateway.jobs.read(&previous).await.unwrap();
+    let ConversationBinding::Known { conversation } = view.agent.unwrap().conversation else {
+        panic!("fixture has no bound conversation");
+    };
+    let thread = conversation.thread_id;
+    let session = session_uuid_from_thread_id(&thread).unwrap();
+    stub.write_history(session, "{\"type\":\"user\",\"message\":\"existing\"}\n");
+    agent
+        .start_turn(ClaudeTurnRequest {
+            thread_id: thread.clone(),
+            session_uuid: session.to_owned(),
+            first_turn: false,
+            cwd: stub.cwd.clone(),
+            selection: ClaudeSelection {
+                model: "opus".into(),
+                effort: Some("high".into()),
+                fast: false,
+            },
+            input: ClaudeUserInput::text("fixture: finish and wake"),
+            claude_account: None,
+        })
+        .await
+        .unwrap();
+    let wake = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = events.recv().await {
+            let frame = crate::test_support::claude_event(event);
+            if frame["method"] == "turn/started" && frame["params"]["agentInitiated"] == true {
+                return frame["params"]["turn"]["id"].as_str().unwrap().to_owned();
+            }
+        }
+        panic!("Claude event stream closed before the wake");
+    })
+    .await
+    .unwrap();
+    let notifications = tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let accepted = gateway
+        .agent_jobs_rpc(
+            "agent/jobs/message",
+            request(
+                MessageTarget::Job { job_id: previous },
+                "effort-regression",
+                "Continue this work",
+            ),
+        )
+        .await
+        .unwrap();
+    let next: JobId =
+        serde_json::from_value(accepted["resolved"]["continuation"]["jobId"].clone()).unwrap();
+    gateway.jobs.start_driver().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let job = gateway.jobs.read(&next).await.unwrap().job;
+            if matches!(job.execution, ExecutionState::Unknown { reason, .. } if reason.contains("already has turn")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("continuation did not reach busy dispatch");
+    let during_wake = agent
+        .runtime_settings_for_command(&thread)
+        .await
+        .unwrap()
+        .unwrap();
+    let latest = gateway
+        .update_conversation_settings(json!({
+            "threadId": thread, "model": "opus", "effort": "xhigh",
+        }))
+        .await
+        .unwrap();
+    agent
+        .steer(
+            &thread,
+            &wake,
+            &ClaudeUserInput::text("fixture: finish wake"),
+        )
+        .await
+        .unwrap();
+    let launches = stub.wait_for_log("launches.jsonl", 2).await;
+    drop(agent);
+    gateway.stop().await.unwrap();
+    notifications.await.unwrap();
+
+    assert_eq!(during_wake.effort.as_deref(), Some("high"));
+    assert_eq!(latest["applied"]["effort"], "xhigh");
+    assert!(
+        launches[1]["argv"]
+            .as_array()
+            .unwrap()
+            .windows(2)
+            .any(|pair| pair == [json!("--effort"), json!("xhigh")])
+    );
 }
 
 #[tokio::test]

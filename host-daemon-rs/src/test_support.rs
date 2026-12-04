@@ -151,6 +151,13 @@ for line in sys.stdin:
             append(state / 'controls.jsonl', {'request': request, 'journalPersisted': (state / 'claude-restart-recovery.json').exists()})
             if request['subtype'] == 'interrupt':
                 emit({'type': 'result', 'subtype': 'error_during_execution', 'is_error': True, 'terminal_reason': 'aborted_streaming', 'session_id': session})
+            elif request['subtype'] in ('apply_flag_settings', 'get_settings'):
+                settings.update(request.get('settings', {}))
+                response = {'applied': {
+                    'model': settings.get('model', args[args.index('--model') + 1]),
+                    'effort': settings.get('effortLevel', args[args.index('--effort') + 1] if '--effort' in args else None),
+                }, 'effective': {'fastMode': settings.get('fastMode', False)}}
+                emit({'type': 'control_response', 'response': {'subtype': 'success', 'request_id': frame['request_id'], 'response': response}})
         elif MODE == 'suspend':
             append(state / 'controls.jsonl', request)
         else:
@@ -171,6 +178,12 @@ for line in sys.stdin:
         record({'type': 'user', 'uuid': frame['uuid'], 'message': frame['message']})
         append(state / 'received.jsonl', frame)
         emit(frame)
+        content = frame['message']['content']
+        if content == 'fixture: finish and wake':
+            emit({'type': 'result', 'subtype': 'success', 'session_id': session, 'result': 'finished'})
+            emit({'type': 'assistant', 'session_id': session, 'message': {'id': 'wake', 'content': [{'type': 'text', 'text': 'background task finished'}]}})
+        if content == 'fixture: finish wake':
+            emit({'type': 'result', 'subtype': 'success', 'session_id': session, 'result': 'wake finished', 'origin': {'kind': 'task-notification'}})
         continue
     if MODE == 'messages':
         record({'type': 'user', 'uuid': frame['uuid'], 'message': frame['message']})

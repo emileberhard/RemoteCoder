@@ -29,6 +29,7 @@ pub(crate) fn job(sequence: u8) -> JobRecord {
         updated_at_ms: 100,
         revision: 0,
         previous_job_id: None,
+        inherit_claude_selection: false,
         provider_retries: Vec::new(),
         source: JobSource::Runtime,
         admitted_membership: None,

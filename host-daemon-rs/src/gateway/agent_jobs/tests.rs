@@ -118,6 +118,7 @@ async fn register_job(gateway: &Gateway, sequence: u8, previous: Option<&JobReco
         updated_at_ms: 1,
         revision: 0,
         previous_job_id: previous.map(|job| job.job_id.clone()),
+        inherit_claude_selection: false,
         provider_retries: Vec::new(),
         source: JobSource::Runtime,
         admitted_membership: None,

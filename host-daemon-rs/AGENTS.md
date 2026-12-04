@@ -2062,6 +2062,11 @@ Claude. The `RC_CLAUDE_*` settings are in
     headers and current turn status remain available. Thread resume, voice start and agent-call
     commands serialize on the lifecycle owner and recover unknown settings with
     `get_settings` before verification.
+  - An implicit delegated-job continuation resolves the conversation's recorded
+    selection under its lifecycle lock at dispatch. The previous job's settings
+    are a fallback for history without a recorded selection. An explicit
+    continuation carries its requested settings. A warm settings control may
+    target only the process with the same launch policy as the incoming turn.
   - A running CLI query keeps its captured settings, including when a
     dispatched input folds into a wake turn. The response reports `nextTurn`
     until the next query.

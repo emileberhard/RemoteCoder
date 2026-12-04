@@ -23,6 +23,7 @@ impl JobOwner {
             updated_at_ms: at,
             revision: 0,
             previous_job_id: agent.latest_job_id,
+            inherit_claude_selection: false,
             provider_retries: Vec::new(),
             source: JobSource::Runtime,
             admitted_membership: None,

@@ -10,6 +10,7 @@ use super::result::{bounded_result, git_snapshot};
 use super::store::fingerprint;
 use crate::gateway::Gateway;
 use crate::providers::claude::ClaudeJobInspection;
+use crate::providers::claude::conversation_index::job::JobHandle;
 
 impl JobOwner {
     pub(crate) fn coordination_socket(&self) -> Result<PathBuf> {
@@ -190,12 +191,15 @@ impl JobOwner {
                             gateway
                                 .job_claude()?
                                 .start_job(
-                                    &id,
+                                    JobHandle {
+                                        job_id: id.clone(),
+                                        evidence_path: self.evidence_file(&id).await?,
+                                    },
                                     conversation,
                                     spec,
+                                    job.inherit_claude_selection,
                                     &input_id(&current)?,
                                     &self.coordination_socket()?,
-                                    &self.evidence_file(&id).await?,
                                 )
                                 .await
                         }
@@ -290,12 +294,15 @@ impl JobOwner {
                                     gateway
                                         .job_claude()?
                                         .start_job(
-                                            &id,
+                                            JobHandle {
+                                                job_id: id.clone(),
+                                                evidence_path: self.evidence_file(&id).await?,
+                                            },
                                             conversation,
                                             spec,
+                                            job.inherit_claude_selection,
                                             &input_id(&job)?,
                                             &self.coordination_socket()?,
-                                            &self.evidence_file(&id).await?,
                                         )
                                         .await?
                                 }
