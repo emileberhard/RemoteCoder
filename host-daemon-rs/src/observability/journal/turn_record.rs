@@ -148,18 +148,17 @@ struct Turn {
 
 impl Turn {
     fn metadata(&mut self, turn: &Value) {
-        remember(&mut self.model, &turn["model"]);
-        remember(&mut self.effort, &turn["reasoningEffort"]);
+        let diagnostics = &turn["rcTurnDiagnostics"];
+        remember(&mut self.model, &diagnostics["model"]);
+        remember(&mut self.effort, &diagnostics["effort"]);
         remember(
             &mut self.inference_route,
-            turn.pointer("/rcTurnDiagnostics/inferenceRoute")
+            diagnostics
+                .get("inferenceRoute")
                 .filter(|value| !value.is_null())
                 .unwrap_or(&turn["rcInferenceRoute"]["id"]),
         );
-        remember(
-            &mut self.serving_provider,
-            &turn["rcTurnDiagnostics"]["servingProvider"],
-        );
+        remember(&mut self.serving_provider, &diagnostics["servingProvider"]);
     }
 
     fn item(&mut self, item: &Value) {
@@ -375,14 +374,7 @@ fn tool_input(kind: &str, item: &Value) -> Option<u64> {
             if let Some(path) = path {
                 fingerprint(&(kind, path))
             } else {
-                fingerprint(&(
-                    kind,
-                    &item["namespace"],
-                    item["rcToolName"]
-                        .as_str()
-                        .or_else(|| item["tool"].as_str()),
-                    arguments,
-                ))
+                fingerprint(&(kind, &item["namespace"], item["tool"].as_str(), arguments))
             }
         }
         "mcpToolCall" => fingerprint(&(kind, &item["server"], &item["tool"], arguments)),
@@ -418,7 +410,7 @@ mod tests {
         };
         send(
             "turn/started",
-            json!({"turn":{"model":"gemini-example","startedAtMs":1000}}),
+            json!({"turn":{"rcTurnDiagnostics":{"model":"gemini-example"},"startedAtMs":1000}}),
         );
         for (index, (path, line)) in [("private-a", 1), ("private-a", 8), ("private-b", 1)]
             .into_iter()
@@ -429,6 +421,15 @@ mod tests {
                 json!({"item":{
                     "id": index.to_string(), "type":"dynamicToolCall", "tool":"read_file",
                     "arguments":{"Path":path,"StartLine":line}, "contentItems":[{"text":"private output"}],
+                }}),
+            );
+        }
+        for (index, tag) in ["a", "a", "b"].into_iter().enumerate() {
+            send(
+                "item/completed",
+                json!({"item":{
+                    "id": format!("search-{index}"), "type":"dynamicToolCall", "tool":"lookup",
+                    "arguments":{"tag":tag},
                 }}),
             );
         }
@@ -445,15 +446,17 @@ mod tests {
             json!({"item":{"id":"marker","type":"dynamicToolCall","rcActivityLimit":true}}),
         );
         let terminal = json!({"turn":{
-            "status":"failed","completedAtMs":2000,"reasoningEffort":"high",
+            "status":"failed","completedAtMs":2000,"model":"reserved-model","reasoningEffort":"reserved-effort",
             "error":{"message":"private reason","codexErrorInfo":null},
-            "rcTurnDiagnostics":{"inferenceRoute":"auto","servingProvider":"sample-provider",
+            "rcTurnDiagnostics":{"effort":"high","inferenceRoute":"auto","servingProvider":"sample-provider",
                 "failureClass":"http429","compactions":1,"hiddenSteps":2},
         }});
         let record = send("turn/completed", terminal.clone()).unwrap();
-        assert_eq!(record["toolCalls"], 3);
-        assert_eq!(record["distinctToolCalls"], 2);
-        assert_eq!(record["items"], json!({"dynamicToolCall":4}));
+        assert_eq!(record["model"], "gemini-example");
+        assert_eq!(record["effort"], "high");
+        assert_eq!(record["toolCalls"], 6);
+        assert_eq!(record["distinctToolCalls"], 4);
+        assert_eq!(record["items"], json!({"dynamicToolCall":7}));
         assert_eq!(record["compactions"], 1);
         assert_eq!(record["activityHidden"], true);
         assert_eq!(record["hiddenSteps"], 2);

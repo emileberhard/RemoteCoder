@@ -1492,6 +1492,18 @@ async fn native_checkpoints_stream_once_in_order_and_reopen_from_history() {
             _ => {}
         }
     }
+    let started = &frames
+        .iter()
+        .find(|frame| frame["method"] == "turn/started")
+        .unwrap()["params"]["turn"];
+    let completed = &frames.last().unwrap()["params"]["turn"];
+    for wire_turn in [started, completed] {
+        assert_eq!(wire_turn["rcTurnDiagnostics"]["model"], "gemini-4-neon");
+        assert!(wire_turn.get("model").is_none());
+        assert!(wire_turn.get("reasoningEffort").is_none());
+    }
+    assert!(started["rcTurnDiagnostics"]["effort"].is_null());
+    assert_eq!(completed["rcTurnDiagnostics"]["effort"], "high");
     let live = live_items(&frames);
     assert_eq!(
         live.iter()

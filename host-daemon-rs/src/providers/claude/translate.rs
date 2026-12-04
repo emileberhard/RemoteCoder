@@ -13,6 +13,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
 use self::live::{LivePrefix, LivePrefixBudget};
+use super::ClaudeSelection;
 use super::capacity::{CapacityExceeded, MAX_PROVIDER_ID_BYTES};
 
 const MAX_TURN_IDENTITIES: usize = 65_536;
@@ -106,6 +107,7 @@ pub(crate) struct TurnTranslator {
     thinking_tokens: i64,
     session_id: Option<String>,
     model_id: Option<String>,
+    turn_selection: Option<ClaudeSelection>,
     latest_context_usage: Option<Value>,
     auto_compact_window: Option<i64>,
     started_at_ms: i64,
@@ -144,6 +146,7 @@ impl TurnTranslator {
             thinking_tokens: 0,
             session_id: None,
             model_id: None,
+            turn_selection: None,
             latest_context_usage: None,
             auto_compact_window,
             started_at_ms,
@@ -153,6 +156,10 @@ impl TurnTranslator {
             compaction_sequence: 0,
             refusal: None,
         }
+    }
+
+    pub(super) fn set_turn_selection(&mut self, selection: &ClaudeSelection) {
+        self.turn_selection = Some(selection.clone());
     }
 
     pub(crate) fn turn_id(&self) -> &str {
@@ -710,12 +717,7 @@ impl TurnTranslator {
         clock: impl FnOnce() -> i64,
     ) -> Value {
         let completed_at_ms = clock();
-        let mut turn = Map::new();
-        turn.insert("id".to_string(), json!(self.turn_id));
-        turn.insert("items".to_string(), json!([]));
-        turn.insert("itemsView".to_string(), json!("full"));
-        turn.insert("startedAt".to_string(), json!(self.started_at_ms / 1000));
-        turn.insert("startedAtMs".to_string(), json!(self.started_at_ms));
+        let mut turn = self.turn_fields(status);
         turn.insert(
             "completedAt".to_string(),
             json!(completed_at_ms.div_euclid(1000)),
@@ -725,7 +727,6 @@ impl TurnTranslator {
             "durationMs".to_string(),
             json!((completed_at_ms - self.started_at_ms).max(0)),
         );
-        turn.insert("status".to_string(), json!(status));
         if let Some(message) = error_message {
             turn.insert(
                 "error".to_string(),
@@ -733,27 +734,35 @@ impl TurnTranslator {
             );
         }
 
-        json!({
-            "method": "turn/completed",
-            "params": { "threadId": self.thread_id, "turn": Value::Object(turn) }
-        })
+        self.turn_notification("turn/completed", turn)
     }
 
     /// Builds the opening `turn/started` frame.
     pub(crate) fn turn_started(&self) -> Value {
+        self.turn_notification("turn/started", self.turn_fields("inProgress"))
+    }
+
+    fn turn_fields(&self, status: &str) -> Map<String, Value> {
+        Map::from_iter([
+            ("id".to_string(), json!(self.turn_id)),
+            ("items".to_string(), json!([])),
+            ("itemsView".to_string(), json!("full")),
+            ("startedAt".to_string(), json!(self.started_at_ms / 1000)),
+            ("startedAtMs".to_string(), json!(self.started_at_ms)),
+            ("status".to_string(), json!(status)),
+        ])
+    }
+
+    fn turn_notification(&self, method: &str, mut turn: Map<String, Value>) -> Value {
+        if let Some(selection) = &self.turn_selection {
+            turn.insert(
+                "rcTurnDiagnostics".to_string(),
+                json!({"model": selection.model, "effort": selection.effort}),
+            );
+        }
         json!({
-            "method": "turn/started",
-            "params": {
-                "threadId": self.thread_id,
-                "turn": {
-                    "id": self.turn_id,
-                    "items": [],
-                    "itemsView": "full",
-                    "startedAt": self.started_at_ms / 1000,
-                    "startedAtMs": self.started_at_ms,
-                    "status": "inProgress",
-                }
-            }
+            "method": method,
+            "params": { "threadId": self.thread_id, "turn": Value::Object(turn) }
         })
     }
 

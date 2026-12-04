@@ -263,7 +263,6 @@ fn tool_item(step: &Step, tool: &str, status: ToolStatus, declined: bool) -> Val
     } else {
         details.and_then(|entry| entry.output.as_deref())
     };
-    item["rcToolName"] = json!(tool);
     if let Some(text) = text {
         item["contentItems"] = json!([{"type": "inputText", "text": text}]);
     }
@@ -415,7 +414,10 @@ pub(super) fn turn_started(thread_id: &str, turn: &TurnRecord) -> Value {
                 "startedAtMs": turn.started_at_ms,
                 "status": "inProgress",
                 "rcInferenceRoute": turn.inference_route,
-                "model": turn.selection.as_ref().map(|selection| &selection.model),
+                "rcTurnDiagnostics": {
+                    "model": turn.selection.as_ref().map(|selection| &selection.model),
+                    "effort": turn.applied_effort,
+                },
                 "rcResumed": turn.restart.is_some(),
             },
         }),
@@ -434,6 +436,8 @@ pub(super) fn turn_completed(thread_id: &str, turn: &TurnRecord) -> Value {
         "status": turn.status.wire(),
         "rcInferenceRoute": turn.inference_route,
         "rcTurnDiagnostics": {
+            "model": turn.selection.as_ref().map(|selection| &selection.model),
+            "effort": turn.applied_effort,
             "inferenceRoute": turn.launch.as_ref().map(|launch| match launch {
                 TurnLaunch::Native => SUBSCRIPTION,
                 TurnLaunch::Router { route } => route.as_str(),
@@ -444,8 +448,6 @@ pub(super) fn turn_completed(thread_id: &str, turn: &TurnRecord) -> Value {
             "activityHidden": turn.hidden_steps.is_some(),
             "failureClass": turn.failure_class,
         },
-        "model": turn.selection.as_ref().map(|selection| &selection.model),
-        "reasoningEffort": turn.applied_effort,
     });
     let error = turn_error(turn);
     if !error.is_null() {
