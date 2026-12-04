@@ -1414,6 +1414,53 @@ class CacheAdmissionTests(unittest.TestCase):
                 (entry.path / "Build/Products/RemoteCoder.app/binary").exists()
             )
 
+    def test_removed_sources_skip_compiler_protection_except_warm_cargo_seed(self):
+        import hashlib
+        import json
+        import socket
+
+        from build_cache import (
+            CompilationDirectory,
+            compilation_admission,
+            compilation_record,
+            record_mirror_source,
+        )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            host = socket.gethostname()
+            recent = time.time() - 100
+
+            def removed_cargo(name):
+                source = str(root / ("deleted-" + name))
+                identity = hashlib.sha256((host + ":" + source).encode()).hexdigest()[:16]
+                cargo = root / "worktrees" / identity / "gateway/cargo"
+                (cargo / "debug/deps").mkdir(parents=True)
+                (cargo / "debug/deps/lib.rlib").write_bytes(b"compiler" * 1024)
+                (cargo.parent / "cargo-seed-key").write_text("seed\n")
+                record = compilation_record(root, cargo)
+                record.parent.mkdir(parents=True, exist_ok=True)
+                record.write_text(json.dumps({"path": str(cargo), "active": False, "completedAt": recent, "lastUsed": recent}))
+                record_mirror_source(root, {"worktreeId": identity, "sourceHost": host, "sourceRoot": source})
+                lease = lease_path(root, "worktrees", identity)
+                return identity, CompilationDirectory(cargo, "mirror:" + identity, (lease,), None, "cargo")
+
+            older_id, older = removed_cargo("older")
+            newer_id, newer = removed_cargo("newer")
+            base = self.entry(root, "derived-newer", recent, tree=newer_id)
+            xcode = CompilationDirectory(base.path, "mirror:" + newer_id, base.leases, None, "xcode")
+            for identity, used in ((older_id, recent - 600), (newer_id, recent)):
+                os.utime(root / "worktrees" / identity, (used, used))
+            with patch("build_cache._open_files", return_value=False):
+                result = compilation_admission(
+                    root, self.policy(budget=1024**3), [older, newer, xcode], set(), preview=False
+                )
+            self.assertFalse((older.path / "debug/deps").exists())
+            self.assertFalse((xcode.path / "Build/Intermediates.noindex").exists())
+            self.assertTrue((newer.path / "debug/deps/lib.rlib").exists())
+            reasons = {p["path"]: p["reason"] for p in result["protected"]}
+            self.assertEqual(reasons[str(newer.path)], "recent")
+
     def test_discovery_never_includes_worktrees_outside_the_effective_home(self):
         from build_cache import compilation_directories
 
