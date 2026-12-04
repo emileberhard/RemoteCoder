@@ -1,6 +1,6 @@
 use super::server::{HttpState, auth::Authorized};
 use crate::accounts::types::UsageWindow;
-use crate::gateway::ConversationProviderChange;
+use crate::gateway::conversation_routes::{self, RouteError};
 use crate::providers::claude::valid_id;
 use crate::providers::router::RouterError;
 use crate::time::parse_rfc3339_unix_seconds as timestamp;
@@ -493,60 +493,59 @@ pub(super) async fn directory(State(state): State<HttpState>, _: Authorized) -> 
     response(state.router.get("accounts").await)
 }
 
-async fn thread_routes_path(state: &HttpState) -> Result<String> {
-    let Some(home) = state.gateway.codex_home() else {
-        return Ok("accounts/thread-routes".into());
-    };
-    let value = tokio::fs::read_to_string(home.join("installation_id")).await?;
-    let id = crate::ids::parse_uuid(value.trim())
-        .ok_or_else(|| anyhow::anyhow!("Codex installation identity is invalid"))?;
-    Ok(format!(
-        "accounts/thread-routes?installation={}",
-        crate::ids::format_uuid(id)
-    ))
+fn route_error(error: RouteError) -> Response {
+    error_response(error.status, error.code, error.message, json!({}))
 }
 
-fn thread_installation_unavailable() -> Response {
-    error(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "installation_unavailable",
-        "This gateway could not verify the Codex installation",
+fn error_response(status: u16, code: &str, message: &str, mut body: Value) -> Response {
+    body["error"] = json!({"code": code, "message": message});
+    (
+        StatusCode::from_u16(status).expect("known route status"),
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(body),
     )
+        .into_response()
 }
 
-fn thread_routes_response(result: Result<Value>) -> Response {
-    match result {
-        Ok(value) => ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response(),
-        Err(failure) => match failure.downcast_ref::<RouterError>() {
-            Some(RouterError::Refused { status: 403, .. }) => error(
-                StatusCode::FORBIDDEN,
-                "route_not_available",
-                "This provider is unavailable for this conversation",
-            ),
-            Some(RouterError::Refused { status: 404, .. }) => error(
-                StatusCode::NOT_FOUND,
-                "route_not_supported",
-                "The inference router does not support conversation overrides",
-            ),
-            Some(RouterError::Refused { status: 409, .. }) => error(
-                StatusCode::CONFLICT,
-                "route_capacity_exhausted",
-                "The inference router has reached its override limit. Clear an existing override to add another.",
-            ),
-            _ => error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "router_unavailable",
-                "Conversation provider settings are unavailable",
-            ),
-        },
-    }
+fn routes_json(value: Value) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
 
-pub(super) async fn thread_routes(State(state): State<HttpState>, _: Authorized) -> Response {
-    let Ok(path) = thread_routes_path(&state).await else {
-        return thread_installation_unavailable();
+pub(super) async fn thread_routes(
+    State(state): State<HttpState>,
+    _: Authorized,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let path = state.gateway.thread_routes_path().await;
+    let result = match path {
+        Ok(path) => state
+            .router
+            .get(&path)
+            .await
+            .map_err(RouteError::from_router),
+        Err(_) => Err(RouteError::installation()),
     };
-    thread_routes_response(state.router.get(&path).await)
+    let provider = state.gateway.antigravity().filter(|_| {
+        crate::providers::antigravity::client_accepts_routes(
+            headers
+                .get(crate::providers::antigravity::CLIENT_PROVIDERS_HEADER)
+                .and_then(|value| value.to_str().ok()),
+        )
+    });
+    match (result, provider) {
+        (Ok(mut value), provider) => {
+            if let Some(provider) = provider {
+                provider.add_thread_routes(&mut value);
+            }
+            routes_json(value)
+        }
+        (Err(error), Some(provider)) => {
+            let mut value = json!({"routes": {}});
+            provider.add_thread_routes(&mut value);
+            error_response(error.status, error.code, error.message, value)
+        }
+        (Err(error), None) => route_error(error),
+    }
 }
 
 #[derive(Deserialize)]
@@ -561,71 +560,94 @@ pub(super) async fn set_thread_route(
     _: Authorized,
     Json(request): Json<ThreadRoutePreference>,
 ) -> Response {
-    let claude_id = crate::providers::claude::session_uuid_from_thread_id(&request.thread_id);
-    let id = claude_id.unwrap_or(&request.thread_id);
-    if !crate::ids::parse_uuid(id).is_some_and(|parsed| crate::ids::format_uuid(parsed) == id)
-        || !(request.route.is_null() || request.route.as_str().is_some_and(valid_id))
-    {
+    if !(request.route.is_null() || request.route.is_string()) {
         return error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "Choose a valid conversation and provider",
         );
     }
-    let _lifecycle = if claude_id.is_some() {
-        let Some(agent) = state.gateway.claude_agent() else {
-            return error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "provider_unavailable",
-                "Claude is unavailable on this gateway",
-            );
-        };
-        Some(agent.lock_lifecycle(&request.thread_id).await)
-    } else {
-        None
-    };
-    match state
-        .gateway
-        .conversation_provider_change(&request.thread_id)
-        .await
+    match conversation_routes::set(
+        &state.gateway,
+        &request.thread_id,
+        request.route.as_str().map(str::to_owned),
+    )
+    .await
     {
-        Ok(ConversationProviderChange::Allowed) => {}
-        Ok(ConversationProviderChange::ExternalProvider) if request.route.is_null() => {}
-        Ok(ConversationProviderChange::ExternalProvider) => {
-            return error(
-                StatusCode::FORBIDDEN,
-                "route_not_supported",
-                "This conversation uses a provider configured on its host",
-            );
-        }
-        Ok(ConversationProviderChange::Busy) => {
-            return error(
-                StatusCode::CONFLICT,
-                "conversation_busy",
-                "Change the provider after the current turn finishes",
-            );
-        }
-        Err(_) => {
-            return error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "conversation_unavailable",
-                "This gateway could not verify the conversation",
-            );
-        }
+        Ok(value) => routes_json(value),
+        Err(error) => route_error(error),
     }
-    let Ok(path) = thread_routes_path(&state).await else {
-        return thread_installation_unavailable();
+}
+
+fn budget_path(provider: &str) -> Option<&'static str> {
+    match provider {
+        "copilot" => Some("copilot/budget"),
+        "vertex" => Some("vertex/budget"),
+        "openrouter" => Some("openrouter/budget"),
+        _ => None,
+    }
+}
+
+pub(super) async fn budget(
+    State(state): State<HttpState>,
+    _: Authorized,
+    axum::extract::Path(provider): axum::extract::Path<String>,
+) -> Response {
+    let Some(path) = budget_path(&provider) else {
+        return StatusCode::NOT_FOUND.into_response();
     };
-    thread_routes_response(
+    budget_response(state.router.get(path).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BudgetLimit {
+    limit_usd: f64,
+}
+
+pub(super) async fn set_budget(
+    State(state): State<HttpState>,
+    _: Authorized,
+    axum::extract::Path(provider): axum::extract::Path<String>,
+    Json(limit): Json<BudgetLimit>,
+) -> Response {
+    let Some(path) = budget_path(&provider) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    budget_response(
         state
             .router
-            .put(
-                &path,
-                json!({"thread_id":request.thread_id,"route":request.route}),
-            )
+            .put(path, json!({"limit_usd": limit.limit_usd}))
             .await,
     )
 }
+
+fn budget_response(result: Result<Value>) -> Response {
+    match result {
+        Ok(value) => routes_json(value),
+        Err(failure) => match failure.downcast_ref::<RouterError>() {
+            Some(RouterError::Refused { status: 400, code }) => error(
+                StatusCode::BAD_REQUEST,
+                code,
+                "The router rejected this budget",
+            ),
+            Some(RouterError::Refused { status: 403, code }) => error(
+                StatusCode::FORBIDDEN,
+                code,
+                "This gateway may not access this budget",
+            ),
+            Some(RouterError::Refused { status: 404, code }) => {
+                error(StatusCode::NOT_FOUND, code, "This budget is unavailable")
+            }
+            _ => error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "router_unavailable",
+                "The budget is unavailable",
+            ),
+        },
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub(super) enum Preference {

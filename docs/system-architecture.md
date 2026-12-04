@@ -662,6 +662,34 @@ details.
 Provider routing is explicit from the thread id or a new thread's provider
 field; gateway-only RPCs remain Codex-independent.
 
+### Gemini inference routes
+
+Gemini uses the same Antigravity CLI and native session on every route.
+The gateway stores each Gemini conversation's route selection. An unset
+selection means Auto. Auto uses the signed-in plan while Gemini quota or enabled
+AI credits remain, and otherwise uses llm-router's pinned Auto chain. Unknown
+quota gets one bounded refresh, then uses the signed-in plan if still unknown.
+A saved router route that disappears fails with that route's identity. The
+gateway runs one ACP process per turn and gives it the selected route's GenAI
+base URL and exact turn identity. It reuses the router's existing key. The
+router pins the actual provider across each turn's inference requests.
+
+The native discovery catalog and router's Auto catalog supply model rows.
+The individual route confirms the model before sending. Native sessions only
+apply effort when they offer it, and the conversation retains its selection.
+After the process stops, a private router outcome or a bounded read-only
+native session check establishes a provider failure. Stored turns carry
+`rcInferenceRoute` for route-aware clients, including the actual provider
+when the router reports it.
+
+Use `conversation/settings/update` to set or clear route overrides on any
+harness. Route changes require an idle conversation. Claude and Codex keep
+one override at llm-router, and Antigravity stores the Gemini override with
+the thread. The accounts HTTP read supplies route names and budgets from
+llm-router and adds the signed-in Gemini plan and credit balance. The 4.46
+protocol still projects a single Neon row with effort and omits the new
+metadata until the client opts in.
+
 ### Antigravity turn continuity
 
 The Antigravity store owns the planned restart marker for the exact RemoteCoder
@@ -669,7 +697,8 @@ turn and native session. SIGTERM cancels the prompt and captures the running
 turn once ACP has shown evidence of execution. A replacement opens only that
 native session with `session/resume`. A hidden continuation asks Gemini to
 inspect prior tool results and workspace state, finish remaining work and leave
-uncertain side effects alone. The gateway keeps the same turn id and transcript.
+uncertain side effects alone. The gateway keeps the same turn id, recorded
+inference launch and transcript.
 An unproven or refused resume leaves an interrupted turn with a reason. An
 explicit job Stop takes precedence over recovery.
 

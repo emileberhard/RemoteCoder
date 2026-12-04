@@ -66,13 +66,13 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
     gateway.clients.insert(2, opted.clone());
 
     tokio::time::timeout(Duration::from_secs(60), async {
-        while gateway.antigravity_model_rows(&opted).is_empty() {
+        while gateway.antigravity_model_rows(&opted).await.is_empty() {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
     .expect("the Neon row never appeared");
-    assert!(gateway.antigravity_model_rows(&legacy).is_empty());
+    assert!(gateway.antigravity_model_rows(&legacy).await.is_empty());
 
     gateway
         .handle_antigravity_rpc(&legacy, AntigravityMethod::ThreadList, &object(json!({})))
@@ -226,7 +226,7 @@ async fn a_failed_antigravity_setup_keeps_the_gateway_and_reports_why() {
     let mut client = test_client(1, tx);
     client.antigravity = true;
     assert!(gateway.antigravity().is_none());
-    assert!(gateway.antigravity_model_rows(&client).is_empty());
+    assert!(gateway.antigravity_model_rows(&client).await.is_empty());
 
     gateway
         .handle_antigravity_rpc(&client, AntigravityMethod::Status, &object(json!({})))
@@ -249,4 +249,274 @@ async fn a_failed_antigravity_setup_keeps_the_gateway_and_reports_why() {
         .unwrap();
     let listed = next(&mut rx, |frame| frame["id"] == 1).await;
     assert!(listed.get("error").is_some(), "{listed}");
+}
+
+#[tokio::test]
+async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
+    use crate::providers::router::{Router as InferenceRouter, RouterConfig};
+    use axum::{
+        Json, Router,
+        extract::{Path, Query, State},
+        routing::{get, post},
+    };
+    use std::{collections::HashMap, os::unix::fs::PermissionsExt, sync::Arc};
+
+    type Calls = Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+    async fn prompt(
+        State(calls): State<Calls>,
+        Path(route): Path<String>,
+        Json(headers): Json<Value>,
+    ) -> Json<Value> {
+        calls.lock().unwrap().push((route, headers));
+        Json(json!({}))
+    }
+    async fn outcome(Query(query): Query<HashMap<String, String>>) -> Json<Value> {
+        assert!(query["thread"].starts_with("antigravity_"));
+        assert!(!query["turn"].is_empty());
+        Json(json!({
+            "provider": "vertex",
+            "error": {"status": 429, "message": "Fixture quota exhausted", "resets_at": "2099-12-01T00:00:00Z"},
+        }))
+    }
+
+    let calls = Calls::default();
+    let router = Router::new()
+        .route("/accounts/thread-routes", get(|| async { Json(json!({
+            "routes": {},
+            "claude": ["subscription"],
+            "codex": ["subscription"],
+            "route_options": {"gemini": [
+                {"id": "vertex", "name": "Fixture Vertex"},
+                {"id": "copilot", "name": "Fixture Copilot"},
+            ]},
+        })) }))
+        .route("/via/:route/v1beta/models", get(|Path(route): Path<String>| async move {
+            let model = if route == "copilot" { "gemini-4-neon" } else { "gemini-router-fixture" };
+            Json(json!({"models": [{
+                "name": format!("models/{model}"), "baseModelId": model, "displayName": "Router Fixture",
+                "inputTokenLimit": 60000, "outputTokenLimit": 4000, "thinking": true,
+                "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"],
+            }]}))
+        }))
+        .route("/via/:route/fixture/prompt", post(prompt))
+        .route("/accounts/gemini-turns", get(outcome))
+        .with_state(calls.clone());
+    let (address, server) = crate::test_support::serve(router).await;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let key = root.join("key");
+    std::fs::write(&key, "fixture-only-router-key").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let gateway = crate::test_support::TestGateway::new();
+    gateway.set_inference_router(Arc::new(
+        InferenceRouter::new(Some(RouterConfig::local_for_test(address, key))).unwrap(),
+    ));
+    gateway
+        .install_antigravity(AntigravitySettings::for_test(
+            &fake_agent(&root, "routed_exhausted"),
+            &root,
+        ))
+        .await
+        .unwrap();
+
+    let (old_tx, mut old_rx) = mpsc::channel(256);
+    let mut old = test_client(1, old_tx);
+    old.antigravity = true;
+    gateway.clients.insert(old.id, old.clone());
+    let (new_tx, mut new_rx) = mpsc::channel(256);
+    let mut client = test_client(2, new_tx);
+    client.antigravity = true;
+    client.antigravity_routes = true;
+    gateway.clients.insert(client.id, client.clone());
+
+    let provider = gateway.antigravity().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while provider.health()["credits"].is_null() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut options = json!({"routes": {}, "route_options": {"gemini": [{"id":"vertex","name":"Fixture Vertex","budget":{"limit_usd":150,"used_usd":null,"resets_at":"2099-12-01T00:00:00Z","editable":true}}]}});
+    provider.add_thread_routes(&mut options);
+    assert_eq!(
+        options["route_options"]["gemini"][0]["credits"]["remaining_credits"],
+        12.5
+    );
+    assert!(options["route_options"]["gemini"][1]["budget"]["used_usd"].is_null());
+    let rows = gateway.antigravity_model_rows(&client).await;
+    assert!(
+        rows.iter()
+            .any(|row| row["model"] == "antigravity/gemini-3.8-flash")
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["model"] == "antigravity/gemini-router-fixture")
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["model"] == "antigravity/gemini-4-neon" && row["isDefault"] == true)
+    );
+    let old_rows = gateway.antigravity_model_rows(&old).await;
+    assert_eq!(old_rows.len(), 1);
+    assert_eq!(old_rows[0]["model"], "antigravity/gemini-4-neon");
+    assert_eq!(old_rows[0]["defaultReasoningEffort"], "high");
+
+    let default = provider.start_thread(&json!({"cwd": root})).await.unwrap();
+    assert_eq!(default["model"], "antigravity/gemini-4-neon");
+    let response = provider
+        .start_thread(&json!({"model": "antigravity/gemini-router-fixture", "cwd": root}))
+        .await
+        .unwrap();
+    let thread = response["thread"]["id"].as_str().unwrap();
+    gateway
+        .handle_antigravity_rpc(
+            &client,
+            AntigravityMethod::UpdateSettings,
+            &object(json!({"threadId": thread, "route": "copilot"})),
+        )
+        .await
+        .unwrap();
+    let stored = next(&mut new_rx, |frame| frame["id"] == 1).await;
+    assert_eq!(stored["result"]["route"], "copilot", "{stored}");
+    let mut choices = json!({"routes": {}});
+    provider.add_thread_routes(&mut choices);
+    assert_eq!(choices["routes"][thread], "copilot");
+    gateway
+        .handle_antigravity_rpc(
+            &client,
+            AntigravityMethod::TurnStart,
+            &object(json!({"threadId": thread, "input": [{"type":"text","text":"hello"}]})),
+        )
+        .await
+        .unwrap();
+    let failed = next(&mut new_rx, |frame| frame["method"] == "turn/completed").await;
+    assert!(
+        failed["params"]["turn"]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unavailable on inference route copilot")
+    );
+    assert!(calls.lock().unwrap().is_empty());
+
+    gateway
+        .handle_antigravity_rpc(
+            &client,
+            AntigravityMethod::UpdateSettings,
+            &object(json!({"threadId": thread, "route": null})),
+        )
+        .await
+        .unwrap();
+    let reset = next(&mut new_rx, |frame| {
+        frame["id"] == 1 && frame["result"].get("route").is_some()
+    })
+    .await;
+    assert!(reset["result"]["route"].is_null());
+    gateway
+        .handle_antigravity_rpc(
+            &client,
+            AntigravityMethod::TurnStart,
+            &object(json!({"threadId": thread, "input": [{"type":"text","text":"held"}]})),
+        )
+        .await
+        .unwrap();
+    let start = next(&mut new_rx, |frame| frame["method"] == "turn/started").await;
+    assert_eq!(start["params"]["turn"]["rcInferenceRoute"]["id"], "auto");
+    gateway
+        .handle_antigravity_rpc(
+            &client,
+            AntigravityMethod::UpdateSettings,
+            &object(json!({"threadId": thread, "route": "vertex"})),
+        )
+        .await
+        .unwrap();
+    let busy = next(&mut new_rx, |frame| frame["error"].is_object()).await;
+    assert_eq!(busy["error"]["data"]["kind"], "conversation_busy");
+    std::fs::write(root.join("release"), "").unwrap();
+    let completion = next(&mut new_rx, |frame| frame["method"] == "turn/completed").await;
+    let turn = &completion["params"]["turn"];
+    assert_eq!(turn["status"], "failed");
+    assert_eq!(
+        turn["error"]["message"],
+        "Fixture quota exhausted (resets at 2099-12-01T00:00:00Z)"
+    );
+    assert_eq!(
+        turn["rcInferenceRoute"],
+        json!({"id":"vertex","name":"Fixture Vertex"})
+    );
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![(
+            "auto".to_owned(),
+            json!({"X-Llm-Router-Thread": thread, "X-Llm-Router-Turn": turn["id"]})
+        )],
+    );
+
+    let older = next(&mut old_rx, |frame| {
+        frame["method"] == "turn/completed" && frame["params"]["turn"]["id"] == turn["id"]
+    })
+    .await;
+    assert_eq!(older["params"]["turn"]["status"], "failed");
+    assert!(older["params"]["turn"].get("rcInferenceRoute").is_none());
+    gateway
+        .handle_antigravity_rpc(
+            &client,
+            AntigravityMethod::ThreadRead,
+            &object(json!({"threadId": thread, "includeTurns": true})),
+        )
+        .await
+        .unwrap();
+    let read = next(&mut new_rx, |frame| frame["result"].get("thread").is_some()).await;
+    assert_eq!(
+        read["result"]["thread"]["turns"][1]["rcInferenceRoute"],
+        turn["rcInferenceRoute"]
+    );
+    assert!(read["result"]["thread"]["reasoningEffort"].is_null());
+    gateway
+        .handle_antigravity_rpc(
+            &old,
+            AntigravityMethod::ThreadRead,
+            &object(json!({"threadId": thread, "includeTurns": true})),
+        )
+        .await
+        .unwrap();
+    let read = next(&mut old_rx, |frame| frame["result"].get("thread").is_some()).await;
+    assert!(
+        read["result"]["thread"]["turns"][1]
+            .get("rcInferenceRoute")
+            .is_none()
+    );
+    assert_eq!(read["result"]["thread"]["reasoningEffort"], "high");
+    let job =
+        crate::providers::antigravity::Antigravity::job_thread_id("agent-antigravity-route-test");
+    assert!(
+        provider
+            .open_job_thread(&job, &root, None, "gemini-4-neon", None)
+            .await
+            .is_ok()
+    );
+    let job_turn = provider
+        .dispatch_job(
+            &job,
+            "job-input",
+            "hello",
+            ("gemini-4-neon", None, None),
+            String::new(),
+            root.join("fixture.sock"),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("native job failed to start"));
+    let completed = next(&mut new_rx, |frame| {
+        frame["method"] == "turn/completed" && frame["params"]["turn"]["id"] == job_turn
+    })
+    .await;
+    assert_eq!(
+        completed["params"]["turn"]["rcInferenceRoute"]["id"],
+        "subscription"
+    );
+    assert_eq!(completed["params"]["turn"]["status"], "completed");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    provider.shutdown().await;
+    server.abort();
 }

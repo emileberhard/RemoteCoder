@@ -18,13 +18,17 @@ const FAKE_AGENT: &str = r#"
 import json, os, sys, threading, queue, time
 if sys.argv[1:2] == ["probe"] or MODE == "exit_at_start":
     sys.exit(0)
+if sys.argv[1:3] == ["-p", "/credits"]:
+    print(json.dumps({"status": "SUCCESS", "num_turns": 0, "usage": {"total_tokens": 0},
+        "command": {"name": "credits", "data": {"remaining_credits": 12.5}}}))
+    sys.exit(0)
 if sys.argv[1:3] == ["-p", "/usage"]:
     with open(LOG + ".usage", "a") as usage_log:
         usage_log.write(" ".join(sys.argv[1:]) + "\n")
     bucket = lambda id, window, left, reset: {"id": id, "window": window, "remaining_fraction": left, "reset_time": reset}
     print(json.dumps({"status": "SUCCESS", "num_turns": 0, "usage": {"total_tokens": 0},
         "command": {"name": "usage", "data": {"groups": [
-            {"name": "Gemini Models", "buckets": [bucket("gemini-weekly", "weekly", 0.75, "2026-12-06T21:55:19Z"),
+            {"name": "Gemini Models", "buckets": [bucket("gemini-weekly", "weekly", 0 if MODE == "routed_exhausted" else 0.75, "2099-12-06T21:55:19Z"),
                 bucket("gemini-5h", "5h", 1, "1970-01-01T00:00:00Z")]},
             {"name": "Claude and GPT models", "buckets": [bucket("3p-weekly", "weekly", 1, "1970-01-01T00:00:00Z")]}]}}}))
     sys.exit(0)
@@ -62,6 +66,11 @@ def config(model):
     for option in options:
         if option["id"] == "model":
             option["currentValue"] = model
+    if os.getenv("AGY_LLM_GATEWAY_URL"):
+        for option in options:
+            if option["id"] == "model":
+                option["options"].append({"value": "gemini-router-fixture", "name": "Router Fixture"})
+        return [option for option in options if option["id"] != "thought_level"]
     return options
 
 state = {"model": "gemini-3.8-flash" if MODE == "neon_unselected" else "gemini-4-neon", "effort": "high"}
@@ -75,6 +84,17 @@ def current():
 
 def prompt(request):
     text = request["params"]["prompt"][0]["text"]
+    if os.getenv("AGY_LLM_GATEWAY_URL"):
+        assert os.getenv("AGY_LLM_GATEWAY_API_KEY") == "fixture-only-router-key"
+        assert os.getenv("AGY_LLM_GATEWAY_WIRE_PROTOCOL") == "genai"
+        assert "AGY_LLM_GATEWAY_MODELS" not in os.environ
+        headers = json.loads(os.environ["AGY_LLM_GATEWAY_HEADERS"])
+        assert headers["X-Llm-Router-Thread"].startswith("antigravity_")
+        import urllib.request
+        fixture_request = urllib.request.Request(os.environ["AGY_LLM_GATEWAY_URL"] + "/fixture/prompt",
+            data=json.dumps(headers).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(fixture_request) as response:
+            assert response.status == 200
     if text == "steer hold":
         update("agentMessageChunk", content={"type": "text", "text": "first part"})
         if cancelled.wait(10):
@@ -261,6 +281,7 @@ impl Harness {
             AntigravitySettings::for_test(&binary, &root),
             sender,
             crate::agents::mcp::McpTokens::default(),
+            None,
             None,
         )
         .await
@@ -602,7 +623,7 @@ async fn the_first_discovery_reads_quota_once_and_publishes_it() {
 async fn a_turn_streams_persists_and_resumes_its_native_session_after_restart() {
     let mut harness = Harness::start("normal").await;
     assert_eq!(harness.provider.health()["plan"], "Google AI Pro");
-    let rows = harness.provider.model_rows();
+    let rows = harness.provider.legacy_model_rows();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["id"], "antigravity/gemini-4-neon");
     assert_eq!(rows[0]["model"], "antigravity/gemini-4-neon");
@@ -718,7 +739,7 @@ async fn a_turn_streams_persists_and_resumes_its_native_session_after_restart() 
 }
 
 #[tokio::test]
-async fn a_bare_neon_id_still_starts_a_thread_that_reports_the_client_id() {
+async fn bare_model_ids_resolve_to_advertised_gemini_rows() {
     let harness = Harness::start("normal").await;
     let started = harness
         .provider
@@ -727,7 +748,13 @@ async fn a_bare_neon_id_still_starts_a_thread_that_reports_the_client_id() {
         .unwrap();
     assert_eq!(started["model"], "antigravity/gemini-4-neon");
     assert_eq!(started["thread"]["model"], "antigravity/gemini-4-neon");
-    for other in ["antigravity/gemini-3.8-flash", "gemini-3.8-flash"] {
+    let flash = harness
+        .provider
+        .start_thread(&json!({"model": "antigravity/gemini-3.8-flash"}))
+        .await
+        .unwrap();
+    assert_eq!(flash["thread"]["model"], "antigravity/gemini-3.8-flash");
+    for other in ["antigravity/gemini-unavailable", "claude-opus-5-5"] {
         assert!(
             harness
                 .provider
@@ -866,7 +893,7 @@ async fn a_call_after_agy_exits_fails_at_once_with_the_reason() {
     let root = directory.path().canonicalize().unwrap();
     let settings = AntigravitySettings::for_test(&fake_agent(&root, "exit_at_start"), &root);
     let (process, mut events) =
-        super::acp::AcpProcess::spawn(&settings, "tester", &root, None).unwrap();
+        super::acp::AcpProcess::spawn(&settings, "tester", &root, None, None).unwrap();
     while events.recv().await.is_some() {}
     assert!(matches!(
         process.call("initialize", json!({})).await,
@@ -912,12 +939,8 @@ impl Harness {
             .collect()
     }
 
-    async fn effort(&self, thread: &str) -> Value {
-        self.provider
-            .resume_thread(&json!({"threadId": thread}))
-            .await
-            .unwrap()["reasoningEffort"]
-            .clone()
+    async fn selected_effort(&self, thread: &str) -> String {
+        self.provider.snapshot(thread).await.unwrap().effort
     }
 }
 
@@ -939,12 +962,12 @@ async fn a_thinking_level_change_reaches_the_next_prompt_and_survives_completion
         .await
         .unwrap();
     assert_eq!(running, json!({"status": "nextTurn"}));
-    assert_eq!(harness.effort(&thread).await, "low");
+    assert_eq!(harness.selected_effort(&thread).await, "low");
     harness.until_completed().await;
-    assert_eq!(harness.effort(&thread).await, "low");
+    assert_eq!(harness.selected_effort(&thread).await, "low");
 
     let mut harness = harness.restart("normal").await;
-    assert_eq!(harness.effort(&thread).await, "low");
+    assert_eq!(harness.selected_effort(&thread).await, "low");
     harness.turn(&thread, "hello").await;
     harness.until_completed().await;
     let mut explicit = request(&thread, "hello");
@@ -955,7 +978,7 @@ async fn a_thinking_level_change_reaches_the_next_prompt_and_survives_completion
         .await
         .unwrap();
     harness.until_completed().await;
-    assert_eq!(harness.effort(&thread).await, "xhigh");
+    assert_eq!(harness.selected_effort(&thread).await, "xhigh");
     assert_eq!(harness.requested_efforts(), ["medium", "low", "xhigh"]);
 }
 
@@ -972,7 +995,7 @@ async fn a_settings_change_outside_neon_is_refused_without_saving() {
         let error = harness.provider.update_settings(update).await.unwrap_err();
         assert_eq!(error.code, RpcCode::InvalidParams);
     }
-    assert_eq!(harness.effort(&thread).await, "high");
+    assert_eq!(harness.selected_effort(&thread).await, "high");
 }
 
 #[tokio::test]
@@ -1109,7 +1132,7 @@ async fn shutdown_closes_input_so_the_agent_exits_without_being_killed() {
     let root = directory.path().canonicalize().unwrap();
     let settings = AntigravitySettings::for_test(&fake_agent(&root, "normal"), &root);
     let (process, _events) =
-        super::acp::AcpProcess::spawn(&settings, "tester", &root, None).unwrap();
+        super::acp::AcpProcess::spawn(&settings, "tester", &root, None, None).unwrap();
     process
         .call("initialize", json!({"protocolVersion": 1}))
         .await
@@ -1148,7 +1171,11 @@ fn publication_enforces_the_store_limits_that_admission_checked_earlier() {
     let mut grown = record("antigravity_first");
     grown.title = Some("grown".to_owned());
     assert!(full(store.save(grown.clone()).unwrap_err()));
-    assert!(full(store.save_with_effort(grown, "xhigh").unwrap_err()));
+    assert!(full(
+        store
+            .save_selection(grown, None, Some("xhigh"))
+            .unwrap_err()
+    ));
     assert_eq!(
         store.load("antigravity_first").unwrap().unwrap().effort,
         "high"

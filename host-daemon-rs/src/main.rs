@@ -445,6 +445,7 @@ async fn run(
         settings.conversation_search_provider.clone(),
         settings.user_name.clone(),
     );
+    gateway.set_inference_router(Arc::clone(&router));
     gateway
         .cluster_link()
         .await?

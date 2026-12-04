@@ -113,8 +113,11 @@ impl RealtimeVoiceStartRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ConversationSettingsUpdate {
     pub thread_id: String,
+    #[serde(default)]
     pub model: String,
     pub effort: Option<String>,
+    #[serde(default, deserialize_with = "present_or_null")]
+    pub route: Option<Option<String>>,
     #[serde(default, deserialize_with = "present_or_null")]
     pub service_tier: Option<Option<String>>,
     pub summary: Option<String>,
@@ -130,8 +133,16 @@ where
 impl ConversationSettingsUpdate {
     pub(crate) fn from_params(params: Value) -> Result<Self> {
         let settings: Self = serde_json::from_value(params)?;
-        if settings.thread_id.is_empty() || settings.model.is_empty() {
-            return Err(anyhow!("threadId and model are required"));
+        if settings.thread_id.is_empty() || (settings.model.is_empty() && settings.route.is_none())
+        {
+            return Err(anyhow!("threadId and a model or route change are required"));
+        }
+        if settings.model.is_empty()
+            && (settings.effort.is_some()
+                || settings.service_tier.is_some()
+                || settings.summary.is_some())
+        {
+            return Err(anyhow!("model is required to change execution settings"));
         }
         validate_model_name(&settings.model)?;
         Ok(settings)
@@ -320,6 +331,26 @@ mod tests {
         );
         assert!(parse(json!({"threadId": "", "model": "m"})).is_err());
         assert!(parse(json!({"threadId": "t", "model": "m", "extra": 1})).is_err());
+    }
+
+    #[test]
+    fn settings_route_is_tri_state_and_can_be_changed_by_itself() {
+        let parse = ConversationSettingsUpdate::from_params;
+        assert_eq!(
+            parse(json!({"threadId":"t","model":"m"})).unwrap().route,
+            None
+        );
+        assert_eq!(
+            parse(json!({"threadId":"t","route":null})).unwrap().route,
+            Some(None)
+        );
+        assert_eq!(
+            parse(json!({"threadId":"t","route":"vertex"}))
+                .unwrap()
+                .route,
+            Some(Some("vertex".into()))
+        );
+        assert!(parse(json!({"threadId":"t","route":42})).is_err());
     }
 
     #[test]

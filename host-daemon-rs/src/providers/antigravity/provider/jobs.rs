@@ -1,8 +1,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use super::super::routes::{AUTO, SUBSCRIPTION};
 use super::super::store::{MAX_CWD_BYTES, MAX_TITLE_BYTES, StepKind, ThreadRecord, TurnStatus};
-use super::super::{NEON_MODEL, THREAD_PREFIX, bounded_prefix, valid_thread_id};
+use super::super::{THREAD_PREFIX, bounded_prefix, valid_thread_id};
 use super::{Antigravity, Refusal, TurnRequest, validate_text};
 use crate::agents::jobs::model::DeliveryState;
 use crate::rpc::RpcError;
@@ -61,14 +62,22 @@ impl Antigravity {
         )
     }
 
-    pub(crate) fn validate_job(
+    pub(crate) async fn validate_job(
         &self,
         prompt: &str,
         model: &str,
         effort: Option<&str>,
+        route: Option<&str>,
     ) -> Result<(), RpcError> {
         self.refuse_when_closing()?;
-        self.validate_model(model)?;
+        if route == Some(AUTO) {
+            return Err(super::invalid(
+                "Antigravity jobs require a specific inference route",
+            ));
+        }
+        let (model, route) = tokio::join!(self.validate_model(model), self.validate_route(route));
+        model?;
+        route?;
         if let Some(effort) = effort {
             self.validate_effort(effort)?;
         }
@@ -80,6 +89,7 @@ impl Antigravity {
         thread_id: &str,
         cwd: &Path,
         title: Option<&str>,
+        model: &str,
         effort: Option<&str>,
     ) -> Result<(), JobRefusal> {
         self.refuse_when_closing().map_err(classify)?;
@@ -112,7 +122,7 @@ impl Antigravity {
             .map_err(|message| JobRefusal::Final(message.to_owned()))?;
         let mut record = ThreadRecord::new(
             thread_id.to_owned(),
-            NEON_MODEL.to_owned(),
+            model.to_owned(),
             effort,
             cwd,
             crate::time::unix_millis().div_euclid(1000),
@@ -130,7 +140,7 @@ impl Antigravity {
         thread_id: &str,
         input_id: &str,
         prompt: &str,
-        effort: Option<&str>,
+        selection: (&str, Option<&str>, Option<&str>),
         session_context: String,
         coordination_socket: std::path::PathBuf,
     ) -> Result<String, JobRefusal> {
@@ -146,6 +156,7 @@ impl Antigravity {
             | JobTurn::Interrupted { turn_id, .. } => return Ok(turn_id),
         }
         validate_text(prompt).map_err(|error| JobRefusal::Final(error.message))?;
+        let (model, effort, route) = selection;
         let request = TurnRequest {
             thread_id: thread_id.to_owned(),
             text: prompt.to_owned(),
@@ -154,7 +165,8 @@ impl Antigravity {
             session_context,
             coordination_socket: Some(coordination_socket),
             client_id: Some(input_id.to_owned()),
-            model: Some(NEON_MODEL.to_owned()),
+            model: Some(model.to_owned()),
+            route_override: Some(route.unwrap_or(SUBSCRIPTION).to_owned()),
             effort: effort.map(str::to_owned),
         };
         Ok(self.begin_turn(request, |_, _| {}).await?.id)
@@ -286,6 +298,7 @@ mod tests {
             events,
             crate::agents::mcp::McpTokens::default(),
             None,
+            None,
         )
         .await
         .unwrap();
@@ -324,7 +337,7 @@ mod tests {
         let thread = Antigravity::job_thread_id("agent-antigravity-held");
         assert!(
             provider
-                .open_job_thread(&thread, &root, None, None)
+                .open_job_thread(&thread, &root, None, "gemini-4-neon", None)
                 .await
                 .is_ok()
         );
@@ -334,7 +347,7 @@ mod tests {
                     &thread,
                     "input-1",
                     "held",
-                    None,
+                    ("gemini-4-neon", None, None),
                     String::new(),
                     root.join("caller.sock")
                 )
@@ -388,7 +401,7 @@ mod tests {
         let thread = Antigravity::job_thread_id("agent-antigravity-unsaved");
         assert!(
             provider
-                .open_job_thread(&thread, &root, None, None)
+                .open_job_thread(&thread, &root, None, "gemini-4-neon", None)
                 .await
                 .is_ok()
         );
@@ -398,7 +411,7 @@ mod tests {
                     &thread,
                     "input-1",
                     "held",
-                    None,
+                    ("gemini-4-neon", None, None),
                     String::new(),
                     root.join("caller.sock")
                 )
@@ -430,7 +443,7 @@ mod tests {
         let second = Antigravity::job_thread_id("agent-antigravity-second");
         assert!(
             provider
-                .open_job_thread(&first, &root, None, None)
+                .open_job_thread(&first, &root, None, "gemini-4-neon", None)
                 .await
                 .is_ok()
         );
@@ -442,7 +455,7 @@ mod tests {
                     &first,
                     "input-1",
                     "pong",
-                    None,
+                    ("gemini-4-neon", None, None),
                     String::new(),
                     root.join("caller.sock")
                 )
@@ -450,7 +463,9 @@ mod tests {
             Err(JobRefusal::Final(_))
         ));
         assert!(matches!(
-            provider.open_job_thread(&second, &root, None, None).await,
+            provider
+                .open_job_thread(&second, &root, None, "gemini-4-neon", None)
+                .await,
             Err(JobRefusal::Final(_))
         ));
         assert!(matches!(

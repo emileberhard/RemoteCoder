@@ -20,7 +20,8 @@ use super::store::{
     TurnRecord, TurnStatus, UNSAVED_ENDING,
 };
 use super::{
-    AntigravitySettings, NEON_MODEL, bounded_prefix, new_thread_id, timeline, valid_thread_id, wire,
+    AntigravitySettings, LEGACY_MODEL, bounded_prefix, new_thread_id, timeline, valid_thread_id,
+    wire,
 };
 use crate::agents::mcp::{McpTokenLease, McpTokens};
 use crate::providers::claude::projection::{
@@ -34,6 +35,11 @@ use crate::wire::gateway::ConversationSettingsUpdate;
 mod jobs;
 
 pub(crate) use jobs::{JobRefusal, JobTurn};
+
+use super::outcome::SessionBaseline;
+use super::routes::{AUTO, GeminiRouter, InferenceRoute, Models, SUBSCRIPTION, TurnLaunch};
+use super::store::TurnSelection;
+use crate::providers::router::Router;
 
 const MAX_ACTIVE_TURNS: usize = 8;
 const INITIALIZE_LIMIT: Duration = Duration::from_secs(30);
@@ -96,6 +102,7 @@ pub(crate) struct TurnRequest {
     pub(crate) client_id: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
+    pub(crate) route_override: Option<String>,
 }
 
 impl TurnRequest {
@@ -150,6 +157,7 @@ impl TurnRequest {
             client_id: string_param(params, "clientUserMessageId"),
             model: string_param(params, "model"),
             effort: string_param(params, "effort"),
+            route_override: None,
         })
     }
 }
@@ -185,16 +193,12 @@ impl Refusal {
     }
 }
 
-#[derive(Clone)]
-struct ModelOffer {
-    display_name: String,
-    efforts: Vec<String>,
-    default_effort: String,
-}
-
 #[derive(Default)]
 struct Catalog {
-    offer: Option<ModelOffer>,
+    models: Models,
+    default_model: Option<String>,
+    efforts: Vec<String>,
+    default_effort: Option<String>,
     configuration_seen: bool,
     plan: Option<String>,
     error: Option<String>,
@@ -227,8 +231,9 @@ struct TurnContext {
     session_context: String,
     coordination_socket: Option<PathBuf>,
     cwd: PathBuf,
-    model: String,
-    effort: String,
+    selection: TurnSelection,
+    requested_route: Option<String>,
+    recovered_launch: Option<TurnLaunch>,
     session_id: Option<String>,
     record: Arc<Mutex<ThreadRecord>>,
     stop: CancellationToken,
@@ -267,6 +272,7 @@ pub(crate) struct Antigravity {
     titles: tokio::sync::Mutex<()>,
     events: mpsc::Sender<AntigravityEvent>,
     quota: QuotaHandle,
+    gemini_router: GeminiRouter,
     closing: CancellationToken,
     restarting: CancellationToken,
     admission: tokio::sync::Mutex<()>,
@@ -279,6 +285,7 @@ impl Antigravity {
         events: mpsc::Sender<AntigravityEvent>,
         mcp_tokens: McpTokens,
         tool_media: Option<crate::storage::tool_media::ToolMediaStore>,
+        router: Option<Arc<Router>>,
     ) -> anyhow::Result<Arc<Self>> {
         let migration_settings = settings.clone();
         tokio::task::spawn_blocking(move || super::migration::migrate(&migration_settings))
@@ -310,6 +317,7 @@ impl Antigravity {
             titles: tokio::sync::Mutex::default(),
             events,
             quota,
+            gemini_router: GeminiRouter::new(router),
             closing,
             restarting: CancellationToken::new(),
             admission: tokio::sync::Mutex::new(()),
@@ -384,36 +392,51 @@ impl Antigravity {
             client_id: None,
             model: None,
             effort: None,
+            route_override: restart.job.then(|| SUBSCRIPTION.to_owned()),
         };
         self.launch_turn(record, turn, request, Some((ready, session_id)), |_, _| {})
             .await;
         Ok(())
     }
 
-    pub(crate) fn model_rows(self: &Arc<Self>) -> Vec<Value> {
-        let offer = {
-            let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
-            catalog.offer.clone()
-        };
-        if offer.is_none() {
+    pub(crate) fn legacy_model_rows(self: &Arc<Self>) -> Vec<Value> {
+        let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
+        let Some(name) = catalog.models.get(LEGACY_MODEL) else {
+            drop(catalog);
             self.spawn_discovery();
-        }
-        offer
-            .map(|offer| {
-                let id = wire::model_id(NEON_MODEL);
-                json!({
-                    "id": id, "model": id, "displayName": offer.display_name,
-                    "description": "", "hidden": false,
-                    "supportedReasoningEfforts": offer.efforts.iter()
-                        .map(|effort| json!({"reasoningEffort": effort, "description": ""}))
-                        .collect::<Vec<_>>(),
-                    "defaultReasoningEffort": offer.default_effort,
-                    "inputModalities": ["text"], "supportsPersonality": false,
-                    "additionalSpeedTiers": [], "serviceTiers": [], "isDefault": false,
-                    "agentProvider": wire::MODEL_PROVIDER,
-                })
-            })
+            return Vec::new();
+        };
+        let default = catalog
+            .efforts
+            .iter()
+            .find(|effort| *effort == DEFAULT_EFFORT)
+            .or_else(|| catalog.efforts.first())
+            .map_or(DEFAULT_EFFORT, String::as_str);
+        vec![model_row(
+            LEGACY_MODEL,
+            name,
+            &catalog.efforts,
+            Some(default),
+            false,
+        )]
+    }
+
+    pub(crate) async fn model_rows(self: &Arc<Self>) -> Vec<Value> {
+        self.spawn_discovery();
+        let mut models = self.gemini_router.auto_models().await.unwrap_or_default();
+        let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
+        models.extend(catalog.models.clone());
+        models
             .into_iter()
+            .map(|(id, name)| {
+                model_row(
+                    &id,
+                    &name,
+                    &catalog.efforts,
+                    catalog.default_effort.as_deref(),
+                    catalog.default_model.as_deref() == Some(&id),
+                )
+            })
             .collect()
     }
 
@@ -424,23 +447,125 @@ impl Antigravity {
             Some(false) => "unavailable",
             None => "unknown",
         };
-        let model_available = catalog
-            .configuration_seen
-            .then_some(catalog.offer.is_some());
+        let quota = self.quota.snapshot();
         json!({
             "enabled": true,
             "steersRunningTurns": true,
             "status": status,
             "plan": catalog.plan,
-            "modelAvailable": model_available,
+            "modelAvailable": catalog.configuration_seen.then_some(!catalog.models.is_empty()),
             "error": catalog.error,
-            "quota": self.quota.snapshot(),
+            "credits": quota.credits,
+            "quota": quota,
         })
     }
 
-    pub(crate) fn request_quota(&self) -> Value {
+    pub(crate) fn add_thread_routes(&self, value: &mut Value) {
+        let quota = self.quota.snapshot();
+        let mut subscription = json!({
+            "id": SUBSCRIPTION,
+            "name": self.subscription_name(),
+            "credits": quota.credits.map(|credits| json!({
+                "remaining_credits": credits.remaining_credits, "observed_at": credits.observed_at,
+            })),
+        });
+        if let Some(windows) = quota.windows {
+            subscription["quota"] = json!(windows);
+        }
+        let mut gemini = vec![subscription];
+        if let Some(options) = value
+            .pointer_mut("/route_options/gemini")
+            .and_then(Value::as_array_mut)
+        {
+            gemini.append(options);
+        }
+        value["route_options"]["gemini"] = json!(gemini);
+        for (thread, route) in self.store.routes() {
+            value["routes"][thread] = json!(route);
+        }
+    }
+
+    fn subscription_name(&self) -> String {
+        self.catalog
+            .lock()
+            .expect("Antigravity catalog poisoned")
+            .plan
+            .clone()
+            .unwrap_or_else(|| "Google AI subscription".into())
+    }
+
+    pub(crate) async fn set_route(
+        &self,
+        thread_id: &str,
+        route: Option<String>,
+    ) -> Result<(), RpcError> {
+        self.refuse_when_closing()?;
+        if !valid_thread_id(thread_id) {
+            return Err(invalid("Invalid Antigravity conversation"));
+        }
+        self.validate_route(route.as_deref()).await?;
+        let _admission = self.admission.lock().await;
+        self.refuse_when_closing()?;
+        if self
+            .active
+            .lock()
+            .expect("Antigravity turns poisoned")
+            .contains_key(thread_id)
+        {
+            return Err(RpcError::new(
+                RpcCode::Conflict,
+                "Change the provider after the current turn finishes",
+            ));
+        }
+        let record = self.load(thread_id).await?;
+        if record.turn_in_progress() {
+            return Err(RpcError::new(
+                RpcCode::Conflict,
+                "Change the provider after the current turn finishes",
+            ));
+        }
+        let store = Arc::clone(&self.store);
+        let id = thread_id.to_owned();
+        tokio::task::spawn_blocking(move || store.set_route(&id, route))
+            .await
+            .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
+            .map_err(save_error)?
+            .ok_or_else(|| missing_thread(thread_id))?;
+        Ok(())
+    }
+
+    async fn validate_route(&self, route: Option<&str>) -> Result<(), RpcError> {
+        if let Some(route) = route.filter(|route| *route != SUBSCRIPTION) {
+            let options = self.gemini_router.options().await.map_err(|_| {
+                RpcError::new(RpcCode::Unavailable, "Gemini router routes are unavailable")
+            })?;
+            if !options.iter().any(|option| option.id == route) {
+                return Err(invalid(
+                    "This Gemini inference route is unavailable for this gateway",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn client_health(&self, routes: bool) -> Value {
+        let mut health = self.health();
+        if !routes {
+            if let Some(fields) = health.as_object_mut() {
+                fields.remove("credits");
+            }
+            let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
+            health["modelAvailable"] = json!(
+                catalog
+                    .configuration_seen
+                    .then_some(catalog.models.contains_key(LEGACY_MODEL))
+            );
+        }
+        health
+    }
+
+    pub(crate) fn request_quota(&self) {
         self.quota.request();
-        self.health()
     }
 
     pub(crate) fn status_notification(&self) -> Value {
@@ -494,9 +619,10 @@ impl Antigravity {
 
     pub(crate) async fn start_thread(&self, params: &Value) -> Result<Value, RpcError> {
         self.refuse_when_closing()?;
-        if let Some(model) = string_param(params, "model") {
-            self.validate_model(&model)?;
-        }
+        let model = match string_param(params, "model") {
+            Some(model) => self.validate_model(&model).await?,
+            None => self.default_model()?,
+        };
         let effort = match params
             .pointer("/config/model_reasoning_effort")
             .and_then(Value::as_str)
@@ -519,7 +645,7 @@ impl Antigravity {
             .map_err(|message| RpcError::new(RpcCode::Capacity, message))?;
         let record = ThreadRecord::new(
             new_thread_id(),
-            NEON_MODEL.to_owned(),
+            model,
             effort.clone(),
             cwd.clone(),
             crate::time::unix_millis().div_euclid(1000),
@@ -530,7 +656,8 @@ impl Antigravity {
             "model": wire::model_id(&record.model),
             "modelProvider": wire::MODEL_PROVIDER,
             "cwd": cwd,
-            "reasoningEffort": effort,
+            "reasoningEffort": (!effort.is_empty()).then_some(&effort),
+            "rcSelectedEffort": effort,
         }))
     }
 
@@ -551,7 +678,8 @@ impl Antigravity {
             "model": wire::model_id(&record.model),
             "modelProvider": wire::MODEL_PROVIDER,
             "cwd": record.cwd,
-            "reasoningEffort": record.effort,
+            "reasoningEffort": record.header().applied_effort.unwrap_or_else(|| Some(record.effort.clone())) ,
+            "rcSelectedEffort": record.effort,
         }))
     }
 
@@ -563,15 +691,18 @@ impl Antigravity {
         if !valid_thread_id(&settings.thread_id) {
             return Err(invalid("threadId must name an Antigravity conversation"));
         }
-        self.validate_model(&settings.model)?;
+        let model = self.validate_model(&settings.model).await?;
         if settings.service_tier.flatten().is_some() {
-            return Err(invalid("Gemini 4 Neon has no service tiers"));
+            return Err(invalid("Gemini has no service tiers"));
         }
-        let effort = match settings.effort {
-            Some(effort) => self.validate_effort(&effort)?,
-            None => self.default_effort(),
-        };
-        let record = self.store_effort(&settings.thread_id, effort).await?;
+        let effort = settings
+            .effort
+            .as_deref()
+            .map(|effort| self.validate_effort(effort))
+            .transpose()?;
+        let record = self
+            .store_selection(&settings.thread_id, model, effort)
+            .await?;
         let busy = record.turn_in_progress()
             && self
                 .active
@@ -801,11 +932,12 @@ impl Antigravity {
         request: TurnRequest,
         on_admitted: impl FnOnce(&str, &str) + Send,
     ) -> Result<TurnRecord, Refusal> {
+        let model = match &request.model {
+            Some(model) => Some(self.validate_model(model).await.map_err(Refusal::Final)?),
+            None => None,
+        };
         let _admission = self.admission.lock().await;
         self.refuse_when_closing().map_err(Refusal::Retry)?;
-        if let Some(model) = &request.model {
-            self.validate_model(model).map_err(Refusal::Final)?;
-        }
         let effort = request
             .effort
             .as_deref()
@@ -828,7 +960,7 @@ impl Antigravity {
             }
             active.insert(request.thread_id.clone(), Slot::Starting);
         }
-        let prepared = self.prepare_turn(&request, effort).await;
+        let prepared = self.prepare_turn(&request, model, effort).await;
         let (record, turn) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -860,6 +992,11 @@ impl Antigravity {
         let stop = CancellationToken::new();
         let (finished, finished_rx) = watch::channel(false);
         let (steer, steers) = mpsc::channel(8);
+        let requested_route = request.route_override.or_else(|| record.route.clone());
+        let selection = turn.selection.clone().unwrap_or_else(|| TurnSelection {
+            model: record.model.clone(),
+            effort: record.effort.clone(),
+        });
         let context = TurnContext {
             thread_id: request.thread_id.clone(),
             turn_id: turn.id.clone(),
@@ -871,8 +1008,9 @@ impl Antigravity {
             } else {
                 PathBuf::from(&record.cwd)
             },
-            model: record.model.clone(),
-            effort: record.effort.clone(),
+            selection,
+            requested_route,
+            recovered_launch: turn.launch.clone(),
             session_id,
             record: Arc::new(Mutex::new(record)),
             stop: stop.clone(),
@@ -898,24 +1036,6 @@ impl Antigravity {
             );
         let thread_id = context.thread_id.clone();
         on_admitted(&thread_id, &turn.id);
-        self.emit(wire::turn_started(&thread_id, &turn)).await;
-        if context.recovery_ready.is_none() {
-            let user_item = wire::user_item(&turn);
-            self.emit(wire::item_started(
-                &thread_id,
-                &turn.id,
-                user_item.clone(),
-                turn.started_at_ms,
-            ))
-            .await;
-            self.emit(wire::item_completed(
-                &thread_id,
-                &turn.id,
-                user_item,
-                turn.started_at_ms,
-            ))
-            .await;
-        }
         let _ = self.events.send(AntigravityEvent::ActiveTurnsChanged).await;
         let provider = Arc::clone(self);
         self.tasks.spawn(async move {
@@ -927,6 +1047,7 @@ impl Antigravity {
     async fn prepare_turn(
         &self,
         request: &TurnRequest,
+        model: Option<String>,
         effort: Option<String>,
     ) -> Result<(ThreadRecord, TurnRecord), RpcError> {
         let mut record = self.load(&request.thread_id).await?;
@@ -974,10 +1095,14 @@ impl Antigravity {
             completed_at_ms: None,
             steps: Vec::new(),
             restart: None,
+            launch: None,
+            inference_route: None,
+            applied_effort: None,
+            selection: None,
         };
         record.turns.push(turn.clone());
         record.updated_at = now_ms.div_euclid(1000);
-        let record = self.persist_turn(record, effort).await?;
+        let record = self.persist_turn(record, model, effort).await?;
         Ok((record, turn))
     }
 
@@ -1137,6 +1262,91 @@ impl Antigravity {
         Ok(Some(pending))
     }
 
+    async fn publish_turn_started(
+        &self,
+        context: &TurnContext,
+        launch: Option<&TurnLaunch>,
+        route: Option<InferenceRoute>,
+    ) -> Result<(), RpcError> {
+        let record = {
+            let mut record = context.record.lock().expect("Antigravity record poisoned");
+            let turn = record
+                .turn_mut(&context.turn_id)
+                .expect("Antigravity owns turn");
+            turn.launch = launch.cloned();
+            turn.selection = Some(context.selection.clone());
+            turn.inference_route = route;
+            record.clone()
+        };
+        let turn = record.turns.last().expect("Antigravity owns turn");
+        let thread_id = &context.thread_id;
+        self.emit(wire::turn_started(thread_id, turn)).await;
+        if context.recovery_ready.is_none() {
+            let user_item = wire::user_item(turn);
+            self.emit(wire::item_started(
+                thread_id,
+                &turn.id,
+                user_item.clone(),
+                turn.started_at_ms,
+            ))
+            .await;
+            self.emit(wire::item_completed(
+                thread_id,
+                &turn.id,
+                user_item,
+                turn.started_at_ms,
+            ))
+            .await;
+        }
+        self.persist(record).await?;
+        Ok(())
+    }
+
+    async fn resolve_launch(
+        &self,
+        context: &TurnContext,
+    ) -> Result<(TurnLaunch, InferenceRoute), String> {
+        let choice = match (
+            &context.recovered_launch,
+            context.requested_route.as_deref(),
+        ) {
+            (Some(TurnLaunch::Native), _) | (None, Some(SUBSCRIPTION)) => SUBSCRIPTION.to_owned(),
+            (Some(TurnLaunch::Router { route }), _) => route.clone(),
+            (None, Some(route)) => route.to_owned(),
+            (None, None) => {
+                let snapshot = self.quota.snapshot();
+                let enabled = super::routes::credits_enabled(&self.settings.profile_dir).await;
+                let decide = |snapshot: &quota::QuotaSnapshot| {
+                    super::routes::native_available(snapshot, enabled, crate::time::unix_seconds())
+                };
+                let available = match decide(&snapshot) {
+                    Some(available) if !self.quota.refresh_pending(snapshot.revision) => {
+                        Some(available)
+                    }
+                    _ => decide(&self.quota.refresh(snapshot.revision).await),
+                };
+                if available == Some(false) {
+                    AUTO
+                } else {
+                    SUBSCRIPTION
+                }
+                .to_owned()
+            }
+        };
+        let route = match choice.as_str() {
+            SUBSCRIPTION => return Ok((TurnLaunch::Native, InferenceRoute {
+                id: choice, name: self.subscription_name(),
+            })),
+            AUTO => InferenceRoute { id: choice.clone(), name: "Auto".to_owned() },
+            id => self.gemini_router.options().await.map_err(|_| {
+                format!("Could not verify the saved Gemini inference route {id}; check the router and retry")
+            })?.into_iter().find(|option| option.id == id).ok_or_else(|| {
+                format!("The saved Gemini inference route {id} is no longer available. Choose another route.")
+            })?,
+        };
+        Ok((TurnLaunch::Router { route: choice }, route))
+    }
+
     async fn drive(
         &self,
         context: &TurnContext,
@@ -1178,11 +1388,32 @@ impl Antigravity {
                 }
             }
         }
+        let resolved = tokio::select! {
+            biased;
+            () = context.stop.cancelled() => return Outcome::Interrupted(None),
+            () = self.closing.cancelled() => return self.shutdown_outcome(),
+            resolved = self.resolve_launch(context) => resolved,
+        };
+        let launch = match resolved {
+            Ok((launch, route)) => {
+                if let Err(error) = self
+                    .publish_turn_started(context, Some(&launch), Some(route))
+                    .await
+                {
+                    return Outcome::Failed(error.message);
+                }
+                launch
+            }
+            Err(message) => {
+                let _ = self.publish_turn_started(context, None, None).await;
+                return Outcome::Failed(message);
+            }
+        };
         let opened = tokio::select! {
             biased;
             () = context.stop.cancelled() => return Outcome::Interrupted(None),
             () = self.closing.cancelled() => return self.shutdown_outcome(),
-            opened = self.open(context) => opened,
+            opened = self.open(context, &launch) => opened,
         };
         let OpenSession {
             process,
@@ -1222,6 +1453,15 @@ impl Antigravity {
                     error.message
                 )));
             }
+        }
+        let baseline = SessionBaseline::capture(&self.settings.profile_dir, &session_id).await;
+        if context.stop.is_cancelled() || self.closing.is_cancelled() {
+            process.shutdown().await;
+            return if context.stop.is_cancelled() {
+                Outcome::Interrupted(None)
+            } else {
+                self.shutdown_outcome()
+            };
         }
         let prompt = process
             .call(
@@ -1297,6 +1537,64 @@ impl Antigravity {
         if state.overflowed {
             return Outcome::Failed(REPLY_TOO_LONG.to_owned());
         }
+        if !context.stop.is_cancelled() && !self.closing.is_cancelled() {
+            let provider_failure = async {
+                if matches!(launch, TurnLaunch::Router { .. })
+                    && let Some(result) = self
+                        .gemini_router
+                        .outcome(&context.thread_id, &context.turn_id)
+                        .await
+                {
+                    if let Some(id) = result.provider
+                        && !matches!(&launch, TurnLaunch::Router { route } if route == &id)
+                    {
+                        let name = self
+                            .gemini_router
+                            .options()
+                            .await
+                            .ok()
+                            .and_then(|options| options.into_iter().find(|option| option.id == id))
+                            .map_or_else(|| id.clone(), |option| option.name);
+                        self.update_turn(context, |turn, _| {
+                            turn.inference_route = Some(InferenceRoute { id, name });
+                            Vec::new()
+                        })
+                        .await;
+                    }
+                    if let Some(error) = result.error {
+                        let mut message = if error.message.is_empty() {
+                            format!("The Gemini inference router returned HTTP {}", error.status)
+                        } else {
+                            error.message
+                        };
+                        if let Some(reset) = error.resets_at
+                            && crate::time::parse_rfc3339_unix_seconds(&reset).is_ok()
+                        {
+                            message.push_str(&format!(" (resets at {reset})"));
+                        }
+                        return Some(message);
+                    }
+                }
+                if let Some(baseline) = baseline
+                    && let Some(failure) = baseline.failure().await
+                {
+                    if failure.quota_exhausted && matches!(launch, TurnLaunch::Native) {
+                        self.quota.exhausted();
+                    }
+                    return Some(failure.message);
+                }
+                None
+            };
+            let failure = tokio::select! {
+                biased;
+                () = self.closing.cancelled() => None,
+                () = context.stop.cancelled() => None,
+                failure = provider_failure => failure,
+            };
+            if let Some(failure) = failure {
+                return Outcome::Failed(failure);
+            }
+        }
         match result {
             None | Some(Err(AcpError::Closed(_))) if restarting && !context.stop.is_cancelled() => {
                 self.shutdown_outcome()
@@ -1356,13 +1654,54 @@ impl Antigravity {
         Ok(Some(prompt))
     }
 
-    async fn open(&self, context: &TurnContext) -> Result<OpenSession, String> {
+    async fn open(
+        &self,
+        context: &TurnContext,
+        launch: &TurnLaunch,
+    ) -> Result<OpenSession, String> {
+        let inference = match launch {
+            TurnLaunch::Native => None,
+            TurnLaunch::Router { route } => {
+                let models = if route == AUTO {
+                    self.gemini_router.auto_models().await
+                } else {
+                    self.gemini_router.models(route).await
+                }
+                .map_err(|_| format!("Could not read Gemini models for inference route {route}"))?;
+                if !models.contains_key(&context.selection.model) {
+                    return Err(format!(
+                        "Gemini model {} is unavailable on inference route {route}",
+                        context.selection.model
+                    ));
+                }
+                let config = self
+                    .gemini_router
+                    .config()
+                    .map_err(|error| error.to_string())?
+                    .clone();
+                let read = config.clone();
+                let key = tokio::task::spawn_blocking(move || read.key())
+                    .await
+                    .map_err(|_| "Could not read the llm-router key")?
+                    .map_err(|error| error.to_string())?;
+                Some((config, route, key))
+            }
+        };
         let cwd = &context.cwd;
         let (process, events) = AcpProcess::spawn(
             &self.settings,
             &self.account,
             cwd,
             context.coordination_socket.as_deref(),
+            inference
+                .as_ref()
+                .map(|(config, route, key)| super::acp::RouterEnvironment {
+                    base: config.inference_base(),
+                    route,
+                    key,
+                    thread: &context.thread_id,
+                    turn: &context.turn_id,
+                }),
         )
         .map_err(|error| format!("Antigravity could not start in {}: {error}", cwd.display()))?;
         if let Some(Slot::Running(turn)) = self
@@ -1429,19 +1768,46 @@ impl Antigravity {
                 (session_id, result)
             }
         };
-        self.observe_session(&result);
+        let native = matches!(launch, TurnLaunch::Native);
+
         let config = result.get("configOptions").cloned().unwrap_or(Value::Null);
+        if !config_choices(&config, "model").any(|(value, _)| value == context.selection.model)
+            && current_value(&config, "model") != Some(&context.selection.model)
+        {
+            return Err(format!(
+                "Gemini model {} is unavailable on this turn’s inference route",
+                context.selection.model
+            ));
+        }
         let config = self
-            .confirm(&process, &session_id, config, "model", &context.model)
+            .confirm(
+                &process,
+                &session_id,
+                config,
+                "model",
+                &context.selection.model,
+            )
             .await?;
-        self.confirm(
-            &process,
-            &session_id,
-            config,
-            "thought_level",
-            &context.effort,
-        )
-        .await?;
+        if native && config_option(&config, "thought_level").is_some() {
+            let config = if context.selection.effort.is_empty() {
+                config
+            } else {
+                self.confirm(
+                    &process,
+                    &session_id,
+                    config,
+                    "thought_level",
+                    &context.selection.effort,
+                )
+                .await?
+            };
+            let applied = current_value(&config, "thought_level").map(str::to_owned);
+            self.update_turn(context, |turn, _| {
+                turn.applied_effort = applied;
+                Vec::new()
+            })
+            .await;
+        }
         Ok(OpenSession {
             process,
             events,
@@ -1469,7 +1835,6 @@ impl Antigravity {
         )
         .await?;
         let updated = result.get("configOptions").cloned().unwrap_or(Value::Null);
-        self.observe_config(&updated);
         match current_value(&updated, option) {
             Some(value) if value == wanted => Ok(updated),
             Some(value) => Err(format!("Antigravity selected {value} instead of {wanted}")),
@@ -1633,9 +1998,7 @@ impl Antigravity {
                     Err(_) => {}
                 }
             }
-            _ => {
-                self.observe_update(&update);
-            }
+            _ => {}
         }
     }
 
@@ -1766,7 +2129,10 @@ impl Antigravity {
             catalog.discovering = false;
             catalog.discovered_at = Some(Instant::now());
             match result {
-                Ok(()) => provider.quota.request_once(),
+                Ok(()) => {
+                    catalog.discovery_attempts = 0;
+                    provider.quota.request_once();
+                }
                 Err(error) => {
                     catalog.healthy = Some(false);
                     catalog.error = Some(error);
@@ -1777,7 +2143,7 @@ impl Antigravity {
 
     async fn discover(&self) -> Result<(), String> {
         let cwd = &self.settings.state_dir;
-        let (process, _events) = AcpProcess::spawn(&self.settings, &self.account, cwd, None)
+        let (process, _events) = AcpProcess::spawn(&self.settings, &self.account, cwd, None, None)
             .map_err(|error| format!("Antigravity could not start: {error}"))?;
         initialize(&process).await?;
         let path = self.settings.discovery_session_path();
@@ -1852,89 +2218,75 @@ impl Antigravity {
         }
     }
 
-    fn observe_update(&self, update: &Value) {
-        if update.get("sessionUpdate").and_then(Value::as_str) == Some("config_option_update")
-            && let Some(config) = update.get("configOptions")
-        {
-            self.observe_config(config);
-        }
-    }
-
     fn observe_config(&self, config: &Value) {
-        let Some(options) = config.as_array() else {
+        if config_option(config, "model").is_none() {
             return;
-        };
-        let option = |id: &str| {
-            options
-                .iter()
-                .find(|option| option.get("id").and_then(Value::as_str) == Some(id))
-        };
-        let Some(model) = option("model") else {
-            return;
-        };
-        let neon = model
-            .get("options")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .find(|choice| choice.get("value").and_then(Value::as_str) == Some(NEON_MODEL));
-        let efforts: Vec<String> = option("thought_level")
-            .and_then(|levels| levels.get("options"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|level| level.get("value").and_then(Value::as_str))
-            .map(str::to_owned)
+        }
+        let models = config_choices(config, "model")
+            .filter(|(id, _)| super::valid_model_id(id))
+            .map(|(id, name)| (id.to_owned(), name.unwrap_or(id).to_owned()))
+            .collect::<Models>();
+        let default_model = current_value(config, "model").filter(|id| models.contains_key(*id));
+        let efforts = config_choices(config, "thought_level")
+            .map(|(id, _)| id.to_owned())
             .collect();
-        let offer = neon.map(|choice| ModelOffer {
-            display_name: choice
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or(NEON_MODEL)
-                .to_owned(),
-            default_effort: if efforts.iter().any(|effort| effort == DEFAULT_EFFORT) {
-                DEFAULT_EFFORT.to_owned()
-            } else {
-                efforts
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| DEFAULT_EFFORT.to_owned())
-            },
-            efforts,
-        });
+        let default_effort = current_value(config, "thought_level").map(str::to_owned);
         let mut catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
         catalog.configuration_seen = true;
-        catalog.offer = offer;
+        catalog.default_model = default_model.map(str::to_owned);
+        catalog.models = models;
+        catalog.efforts = efforts;
+        catalog.default_effort = default_effort;
     }
 
-    fn validate_model(&self, model: &str) -> Result<(), RpcError> {
-        if model != NEON_MODEL && wire::native_model(model) != Some(NEON_MODEL) {
-            return Err(invalid(format!(
-                "Antigravity conversations use {}, not {model}",
-                wire::model_id(NEON_MODEL)
-            )));
+    async fn validate_model(&self, model: &str) -> Result<String, RpcError> {
+        let model = wire::native_model(model).unwrap_or(model);
+        if !super::valid_model_id(model) {
+            return Err(invalid(format!("Invalid Gemini model {model}")));
         }
-        let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
-        if catalog.configuration_seen && catalog.offer.is_none() {
-            return Err(RpcError::new(
-                RpcCode::Unavailable,
-                "Gemini 4 Neon is not available to the signed-in Google account",
-            ));
+        let native = {
+            let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
+            catalog.models.contains_key(model)
+                || (!catalog.configuration_seen && model == LEGACY_MODEL)
+        };
+        if native
+            || self
+                .gemini_router
+                .auto_models()
+                .await
+                .is_ok_and(|models| models.contains_key(model))
+        {
+            return Ok(model.to_owned());
         }
-        Ok(())
+        Err(RpcError::new(
+            RpcCode::Unavailable,
+            format!("Gemini model {model} is unavailable on this gateway"),
+        ))
+    }
+
+    fn default_model(&self) -> Result<String, RpcError> {
+        self.catalog
+            .lock()
+            .expect("Antigravity catalog poisoned")
+            .default_model
+            .clone()
+            .ok_or_else(|| {
+                RpcError::new(
+                    RpcCode::Unavailable,
+                    "Antigravity has not reported its default Gemini model",
+                )
+            })
     }
 
     fn validate_effort(&self, effort: &str) -> Result<String, RpcError> {
         let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
-        let allowed = match &catalog.offer {
-            Some(offer) => offer.efforts.iter().any(|known| known == effort),
-            None => matches!(effort, "low" | "medium" | "high" | "xhigh"),
-        };
-        if allowed {
+        if catalog.efforts.iter().any(|known| known == effort)
+            || (catalog.efforts.is_empty() && matches!(effort, "low" | "medium" | "high" | "xhigh"))
+        {
             Ok(effort.to_owned())
         } else {
             Err(invalid(format!(
-                "Gemini 4 Neon does not offer thinking level {effort}"
+                "Gemini does not offer thinking level {effort}"
             )))
         }
     }
@@ -1943,12 +2295,9 @@ impl Antigravity {
         self.catalog
             .lock()
             .expect("Antigravity catalog poisoned")
-            .offer
-            .as_ref()
-            .map_or_else(
-                || DEFAULT_EFFORT.to_owned(),
-                |offer| offer.default_effort.clone(),
-            )
+            .default_effort
+            .clone()
+            .unwrap_or_default()
     }
 
     fn refuse_when_closing(&self) -> Result<(), RpcError> {
@@ -2022,26 +2371,30 @@ impl Antigravity {
     async fn persist_turn(
         &self,
         record: ThreadRecord,
+        model: Option<String>,
         effort: Option<String>,
     ) -> Result<ThreadRecord, RpcError> {
-        let Some(effort) = effort else {
+        if model.is_none() && effort.is_none() {
             return self.persist(record).await;
-        };
+        }
         let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || store.save_with_effort(record, &effort))
-            .await
-            .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
-            .map_err(save_error)
+        tokio::task::spawn_blocking(move || {
+            store.save_selection(record, model.as_deref(), effort.as_deref())
+        })
+        .await
+        .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
+        .map_err(save_error)
     }
 
-    async fn store_effort(
+    async fn store_selection(
         &self,
         thread_id: &str,
-        effort: String,
+        model: String,
+        effort: Option<String>,
     ) -> Result<ThreadRecord, RpcError> {
         let store = Arc::clone(&self.store);
         let id = thread_id.to_owned();
-        tokio::task::spawn_blocking(move || store.set_effort(&id, &effort))
+        tokio::task::spawn_blocking(move || store.set_selection(&id, &model, effort.as_deref()))
             .await
             .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))?
             .map_err(save_error)?
@@ -2106,6 +2459,50 @@ async fn call(
         .within(limit)
         .await
         .map_err(|error| error.describe())
+}
+
+fn model_row(
+    id: &str,
+    name: &str,
+    efforts: &[String],
+    default_effort: Option<&str>,
+    is_default: bool,
+) -> Value {
+    let id = wire::model_id(id);
+    json!({
+        "id": id, "model": id, "displayName": name,
+        "description": "", "hidden": false,
+        "supportedReasoningEfforts": efforts.iter()
+            .map(|effort| json!({"reasoningEffort": effort, "description": ""})).collect::<Vec<_>>(),
+        "defaultReasoningEffort": default_effort,
+        "inputModalities": ["text"], "supportsPersonality": false,
+        "additionalSpeedTiers": [], "serviceTiers": [], "isDefault": is_default,
+        "agentProvider": wire::MODEL_PROVIDER,
+    })
+}
+
+fn config_option<'a>(config: &'a Value, id: &str) -> Option<&'a Value> {
+    config
+        .as_array()?
+        .iter()
+        .find(|option| option.get("id").and_then(Value::as_str) == Some(id))
+}
+
+fn config_choices<'a>(
+    config: &'a Value,
+    id: &str,
+) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
+    config_option(config, id)
+        .and_then(|option| option.get("options"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|choice| {
+            Some((
+                choice.get("value")?.as_str()?,
+                choice.get("name").and_then(Value::as_str),
+            ))
+        })
 }
 
 fn current_value<'a>(config: &'a Value, option: &str) -> Option<&'a str> {

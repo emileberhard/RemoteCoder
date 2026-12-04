@@ -1326,6 +1326,7 @@ async fn stop_waits_for_a_dispatch_reservation_and_then_fences_dispatch() {
     spec.settings = ExecutionSettings::Antigravity {
         model: "gemini-4-neon".into(),
         effort: None,
+        route: None,
     };
     store.admit(original.clone()).await.unwrap();
     let bound = store

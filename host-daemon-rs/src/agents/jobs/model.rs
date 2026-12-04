@@ -190,6 +190,8 @@ pub(crate) enum ExecutionSettings {
     Antigravity {
         model: String,
         effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route: Option<String>,
     },
 }
 

@@ -1553,7 +1553,7 @@ async fn an_antigravity_child_lists_and_classifies_without_codex_subtree_reads()
     let gemini_root = gateway
         .antigravity()
         .unwrap()
-        .start_thread(&json!({"cwd": directory.path()}))
+        .start_thread(&json!({"cwd": directory.path(), "model": "antigravity/gemini-4-neon"}))
         .await
         .unwrap()["thread"]["id"]
         .clone();

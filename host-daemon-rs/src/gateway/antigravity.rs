@@ -28,6 +28,7 @@ impl Gateway {
             events,
             self.mcp_tokens().clone(),
             self.tool_media.clone(),
+            self.inference_router.get().cloned(),
         )
         .await
         {
@@ -204,8 +205,21 @@ impl Gateway {
             .into_iter()
             .filter(|client| client.antigravity)
             .collect();
+        let legacy = matches!(
+            method,
+            "turn/started" | "turn/completed" | "antigravity/status/changed"
+        )
+        .then(|| {
+            let mut message = message.clone();
+            legacy_notification(&mut message);
+            ClientFrame::encode(&message).and_then(|frame| frame.stamp(&message, sequence))
+        });
         for client in &recipients {
-            let _ = self.deliver_or_drop(client, frame.clone().into_command());
+            let delivered = match &legacy {
+                Some(Ok(legacy)) if !client.antigravity_routes => legacy,
+                _ => &frame,
+            };
+            let _ = self.deliver_or_drop(client, delivered.clone().into_command());
         }
         if let Some(payload) = frame.text() {
             self.journal_broadcast(payload, Source::Gateway, &recipients);
@@ -226,7 +240,12 @@ impl Gateway {
                 RpcCode::Unavailable,
                 "Update RemoteCoder to open Antigravity conversations",
             )),
-            Some(provider) => antigravity_rpc(self, provider, out.id, method, &params).await,
+            Some(provider) => antigravity_rpc(self, provider, out, method, &params)
+                .await
+                .map(|mut value| {
+                    project_response(method, &mut value, out.antigravity_routes);
+                    value
+                }),
             None => match (method, self.antigravity_setup_failure.get()) {
                 (AntigravityMethod::Status | AntigravityMethod::QuotaRefresh, Some(error)) => {
                     Ok(json!({
@@ -253,6 +272,18 @@ impl Gateway {
                 )),
             },
         };
+        let response = response.map(|mut value| {
+            if out.antigravity_routes
+                && matches!(
+                    method,
+                    AntigravityMethod::Status | AntigravityMethod::QuotaRefresh
+                )
+                && value.get("credits").is_none()
+            {
+                value["credits"] = Value::Null;
+            }
+            value
+        });
         self.respond(out, id, response, rpc_method)
             .await
             .map(|_| ())
@@ -271,9 +302,10 @@ impl Gateway {
         }
     }
 
-    pub(super) fn antigravity_model_rows(&self, client: &ClientTx) -> Vec<Value> {
+    pub(super) async fn antigravity_model_rows(&self, client: &ClientTx) -> Vec<Value> {
         match self.antigravity() {
-            Some(provider) if client.antigravity => provider.model_rows(),
+            Some(provider) if client.antigravity_routes => provider.model_rows().await,
+            Some(provider) if client.antigravity => provider.legacy_model_rows(),
             _ => Vec::new(),
         }
     }
@@ -282,7 +314,7 @@ impl Gateway {
 async fn antigravity_rpc(
     gateway: &Gateway,
     provider: &Arc<Antigravity>,
-    client_id: u64,
+    client: &ClientTx,
     method: AntigravityMethod,
     params: &Value,
 ) -> RpcResult {
@@ -304,10 +336,25 @@ async fn antigravity_rpc(
                 .visual_state_rpc("visual/state/write", params.clone())
                 .await
         }
-        AntigravityMethod::Status => Ok(provider.health()),
-        AntigravityMethod::QuotaRefresh => Ok(provider.request_quota()),
+        AntigravityMethod::Status => Ok(provider.client_health(client.antigravity_routes)),
+        AntigravityMethod::QuotaRefresh => {
+            provider.request_quota();
+            Ok(provider.client_health(client.antigravity_routes))
+        }
         AntigravityMethod::ThreadList => provider.list_threads(params),
-        AntigravityMethod::ThreadStart => provider.start_thread(params).await,
+        AntigravityMethod::ThreadStart => {
+            if !client.antigravity_routes && !params["model"].is_string() {
+                let mut params = if params.is_null() {
+                    json!({})
+                } else {
+                    params.clone()
+                };
+                params["model"] = json!(crate::providers::antigravity::LEGACY_MODEL);
+                provider.start_thread(&params).await
+            } else {
+                provider.start_thread(params).await
+            }
+        }
         AntigravityMethod::ThreadResume => provider.resume_thread(params).await,
         AntigravityMethod::ThreadRead => provider.read_thread(params).await,
         AntigravityMethod::ItemsPage => {
@@ -321,7 +368,26 @@ async fn antigravity_rpc(
         AntigravityMethod::UpdateSettings => {
             let settings = ConversationSettingsUpdate::from_params(params.clone())
                 .map_err(|error| RpcError::new(RpcCode::InvalidParams, error.to_string()))?;
-            provider.update_settings(settings).await
+            if settings.route.is_some() && !client.antigravity_routes {
+                return Err(RpcError::new(
+                    RpcCode::InvalidParams,
+                    "Update RemoteCoder to set Antigravity routes",
+                ));
+            }
+            let route = settings.route.clone();
+            if let Some(route) = &route {
+                super::conversation_routes::set(gateway, &settings.thread_id, route.clone())
+                    .await?;
+            }
+            let mut result = if settings.model.is_empty() {
+                json!({"status": "applied"})
+            } else {
+                provider.update_settings(settings).await?
+            };
+            if let Some(route) = route {
+                result["route"] = json!(route);
+            }
+            Ok(result)
         }
         AntigravityMethod::TurnStart => {
             let mut request = TurnRequest::from_params(params)?;
@@ -330,7 +396,7 @@ async fn antigravity_rpc(
                 .start_turn(request, |thread, turn| {
                     gateway
                         .device_tools
-                        .record_turn_driver(client_id, thread, turn);
+                        .record_turn_driver(client.id, thread, turn);
                 })
                 .await
         }
@@ -363,6 +429,73 @@ async fn antigravity_rpc(
                 .await
                 .map(|()| json!({}))
         }
+    }
+}
+
+pub(super) fn legacy_notification(message: &mut Value) {
+    match message["method"].as_str() {
+        Some("turn/started" | "turn/completed")
+            if message["params"]["threadId"]
+                .as_str()
+                .is_some_and(crate::providers::antigravity::is_antigravity_thread_id) =>
+        {
+            remove_field(&mut message["params"]["turn"], "rcInferenceRoute");
+        }
+        Some("antigravity/status/changed") => {
+            remove_field(&mut message["params"], "credits");
+        }
+        _ => {}
+    }
+}
+
+fn project_response(method: AntigravityMethod, value: &mut Value, routes: bool) {
+    match method {
+        AntigravityMethod::ThreadStart
+        | AntigravityMethod::ThreadResume
+        | AntigravityMethod::ThreadRead => {
+            project_thread(value, routes);
+            project_thread(&mut value["thread"], routes);
+            if !routes && let Some(turns) = value["thread"]["turns"].as_array_mut() {
+                for turn in turns {
+                    remove_field(turn, "rcInferenceRoute");
+                }
+            }
+        }
+        AntigravityMethod::ThreadList => {
+            if let Some(threads) = value["data"].as_array_mut() {
+                for thread in threads {
+                    project_thread(thread, routes);
+                }
+            }
+        }
+        AntigravityMethod::TurnsPage if !routes => {
+            if let Some(turns) = value["data"].as_array_mut() {
+                for turn in turns {
+                    remove_field(turn, "rcInferenceRoute");
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn project_thread(value: &mut Value, routes: bool) {
+    let Some(fields) = value.as_object_mut() else {
+        return;
+    };
+    let selected = fields.remove("rcSelectedEffort");
+    if !routes && let Some(selected) = selected {
+        let selected = selected
+            .as_str()
+            .filter(|effort| !effort.is_empty())
+            .unwrap_or("high");
+        fields.insert("reasoningEffort".to_owned(), json!(selected));
+    }
+}
+
+fn remove_field(value: &mut Value, key: &str) {
+    if let Some(fields) = value.as_object_mut() {
+        fields.remove(key);
     }
 }
 

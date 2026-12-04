@@ -1,9 +1,10 @@
 # Gateway Agent Context
 
-llm-router owns conversation provider overrides. The gateway validates the
-conversation on writes, scopes Codex settings to its native installation and
-projects the Claude thread into the authenticated runtime request. Keep one
-durable copy and preserve the exact identity across compaction and recovery.
+llm-router owns Claude and Codex conversation provider overrides. The gateway
+validates each write, scopes Codex settings to its native installation and
+projects the Claude thread into the authenticated runtime request. Antigravity
+owns Gemini route overrides in its thread store. Keep one durable copy and
+preserve the exact identity across compaction and recovery.
 
 Maintainers: configured hosts, devices and private operational prerequisites live
 in the [private operations entrypoint](https://github.com/emileberhard/RemoteCoder-deploy/blob/main/AGENTS.md).
@@ -2080,7 +2081,7 @@ Claude. The `RC_CLAUDE_*` settings are in
 
 ## Antigravity provider
 
-The gateway runs Gemini 4 Neon conversations through Google's unmodified
+The gateway runs Gemini conversations through Google's unmodified
 Antigravity CLI (`agy`) over ACP v1 on stdio. `RC_ANTIGRAVITY_BIN` names the
 absolute path to the pinned `agy`; unset, the provider is absent. Google owns
 sign-in (the OS account's native `agy` login), model access, the plan tier and
@@ -2095,20 +2096,19 @@ but forbid using Antigravity OAuth tokens in third-party software or turning
 `agy` into a model proxy, and Google suspends Antigravity access for it: a
 Google AI Pro user running a private CLIProxyAPI setup was suspended on
 2026-11-17. Never sign llm-router or another tool in with Antigravity OAuth,
-and read quota only through `agy`'s own `usage` command, never Google's
-internal quota API, which T3 Code removed at Google's request on 2026-11-26.
+and read quota and credits only through `agy`'s own `/usage` and `/credits`
+commands. Google's internal quota API, which T3 Code removed at Google's
+request on 2026-11-26, stays outside this integration.
 [Tracker #1473](https://github.com/emileberhard/tracker/issues/1473) holds the
 decision.
 
-- **Client opt-in.** Released apps decode only Codex and Claude, so a client
-  sees Antigravity only when its WebSocket upgrade sends
-  `X-RemoteCoder-Agent-Providers: antigravity` (`ClientTx.antigravity`).
-  `daemon/ready` carries `capabilities.antigravity: true` and the
-  `antigravity` status snapshot only to such a client on a host with the
-  provider installed. Neon model rows,
-  `antigravity_` threads, their notifications, replay frames and
-  `daemon/activeTurns` entries reach opted-in clients only; any request from
-  another client that names Antigravity is refused.
+- **Client opt-in.** `X-RemoteCoder-Agent-Providers: antigravity` permits
+  Antigravity RPCs, model rows, threads, notifications, replay and active turns.
+  The same WebSocket header with both `antigravity, antigravity-routes` adds
+  dynamic models, optional effort, `rcInferenceRoute` on turns and credits to
+  the status. Clients that send only `antigravity` keep the 4.46 model, effort
+  and status shapes. `daemon/ready` announces `capabilities.antigravity` when
+  installed and `capabilities.conversationRoutes` for current clients.
 - **Routing.** `antigravity_route` (`rpc/dispatch.rs`) is deny-by-default.
   `thread/start` routes here only with `params.provider = "antigravity"`;
   `thread/resume`, `thread/read`, `thread/items/list`, `thread/turns/list`,
@@ -2121,22 +2121,36 @@ decision.
   refused unless explicitly allowed. Visual state
   reads and writes use the gateway's shared visual state owner with the same
   opt-in gate. Codex and Claude never receive an Antigravity thread id. `daemon/replayNotifications` stays neutral.
-- **Model identity.** Clients see the model as `antigravity/gemini-4-neon`,
-  so it never collides with a routed Claude row for the same Google model.
-  Thread records and ACP keep `agy`'s native `gemini-4-neon`; `wire.rs`
-  alone translates between them. `thread/start` and `turn/start` also accept
-  the bare native id that 4.39.0 apps may have cached; every response reports
-  the client id.
-- **Thinking level.** The thread record's effort is the conversation's
-  setting, and the store owns it under the publication lock:
-  `conversation/settings/update` changes it through `Store::set_effort`, a
-  `turn/start` effort through `Store::save_with_effort` in the same
-  publication that adds the turn, and every other save keeps the stored
-  value. A turn uses the effort its publication captured, so an update
-  answers `nextTurn` only while that published turn is in progress and its
-  slot is live, and `applied` otherwise; a running turn's reads report the
-  stored value. The answer carries no warning or turn id. A service tier is
-  refused, and no `thread/settings/updated` is sent.
+- **Model discovery.** The catalog combines native `model` choices starting
+  with `gemini-` and the router's `/via/auto/v1beta/models`. Native
+  `currentValue` supplies the default. Clients see `antigravity/<model>`;
+  storage and ACP use the bare model id. The turn confirms availability and
+  selection on its own route. Only the 4.46 projection singles out Neon.
+- **Conversation route.** `conversation/settings/update` accepts a supplied
+  string or null `route`. Null clears the override. The same gateway operation
+  handles the legacy `PUT /conversation/provider` with its existing busy check.
+  `GET /conversation/provider` passes through router options and adds Gemini
+  subscription quota, credits and local overrides when the request opts into
+  `antigravity-routes`. Router failures keep their HTTP error and include the
+  available Gemini choices in the response body. Budget reads and writes go
+  through `/accounts/budgets/{copilot|vertex|openrouter}`.
+- **Turn launch.** `resolve_launch` chooses once. `subscription` uses native
+  `agy`. Explicit router ids must still be offered at launch, and reach agy
+  through the configured inference origin's `/via/<route>` with the router
+  credential, GenAI wire protocol and exact thread and turn headers. The
+  launch never sets `AGY_LLM_GATEWAY_MODELS`; agy reads the route's actual
+  limits. Auto selects native with remaining Gemini quota or enabled AI
+  credits, refreshes unknown evidence once with a deadline, and uses the
+  router's `auto` when both sources are exhausted. Unknown after refresh
+  keeps native. Restart recovery preserves the saved launch and exact turn id.
+- **Effort and outcome.** The thread store retains the selected effort. A
+  native turn applies it only when its session offers `thought_level`; routed
+  turns omit it. The turn records its resolved route and updates it with the
+  router's served provider when known. A router turn outcome comes from
+  `/accounts/gemini-turns`. For native turns and router outcomes without an
+  error, the bounded read-only native session check accepts only a new last
+  error step in the same file. Proven failures use the v2 failed-turn shape.
+  A native quota error requests a coalesced quota refresh.
 - **Thinking timeline.** Thoughts stream as `reasoning`. ACP tool steps
   retain bounded titles, arguments and results. The wire projects shell
   commands as `commandExecution`, edits as `fileChange`, web searches as
@@ -2234,7 +2248,9 @@ decision.
   and a job whose input has no saved turn was never sent. Slot conflicts, the
   active-turn cap and a closing gateway retry on the job driver's backoff; a
   full store or conversation, a storage failure, invalid input or an
-  unavailable Neon ends the job failed. A launcher forwards these jobs only to
+  unavailable Gemini model ends the job failed. Jobs default to `subscription`
+  and may request a specific router route in their settings through
+  `spawn_agent antigravity … --route <id>`. A launcher forwards these jobs only to
   peers advertising `agent.jobs.antigravity.v1`. Stop cancels the job's turn.
   The job keeps its execution binding across a planned restart. Its open chat
   uses the same composer steering as any other Antigravity thread. Job Message
@@ -2294,16 +2310,18 @@ decision.
   `usage.total_tokens == 0`, or reads stop. Only `gemini-*` buckets count, a
   missing, null or epoch-zero reset becomes `null`, and errors are fixed short
   reasons, never `agy` output, because the status notification is journaled.
-  Nothing persists. Each finished read, failed or not, updates
+  The same actor reads `/credits` with the same no-inference guard after
+  `/usage`. Its status reports remaining credits and observation time, or null
+  when unread. Nothing persists. Each finished read, failed or not, updates
   `health().quota` (`{windows, error, revision}`, with `revision` counting
   finished reads) and pushes `antigravity/status/changed` with the whole
   status. Re-run the guard and parse probe (`antigravity-quota.mjs`) on
   every `agy` pin bump.
 - **Status and failures.** `antigravity/status` reports `enabled`, `status`,
-  the plan tier (never the account), whether Neon is available and the
-  quota; provider errors reach the turn verbatim. A setup
+  the plan tier, whether a native Gemini model is available, the quota and
+  credits. A setup
   failure keeps the gateway running: status reports `unavailable` with the
-  reason, no Neon row is offered, and every other Antigravity method returns
+  reason, no Gemini row is offered, and every other Antigravity method returns
   `unavailable`. An unexpected failure during a turn marks it interrupted and
   never replays it.
 

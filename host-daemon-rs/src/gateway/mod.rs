@@ -52,6 +52,7 @@ mod claude_queue;
 mod control;
 mod conversation_changes;
 mod conversation_review;
+pub(crate) mod conversation_routes;
 pub(crate) mod device_tools;
 mod dictation_hosts;
 mod execution;
@@ -127,6 +128,7 @@ struct ClientTx {
     closed: tokio_util::sync::CancellationToken,
     query_response: Option<Arc<transport::queries::ResponseClaim>>,
     antigravity: bool,
+    antigravity_routes: bool,
 }
 
 impl ClientTx {
@@ -352,6 +354,7 @@ pub(crate) struct Gateway {
     claude_auth_task: Mutex<Option<JoinHandle<()>>>,
     claude_notification_hook_health: Mutex<Option<Value>>,
     claude_agent: std::sync::Mutex<Option<Arc<ClaudeSupervisor>>>,
+    inference_router: std::sync::OnceLock<Arc<crate::providers::router::Router>>,
     antigravity: std::sync::OnceLock<Arc<crate::providers::antigravity::Antigravity>>,
     antigravity_task: std::sync::Mutex<Option<JoinHandle<()>>>,
     antigravity_setup_failure: std::sync::OnceLock<String>,
@@ -589,6 +592,7 @@ impl Gateway {
             claude_auth_task: Mutex::new(None),
             claude_notification_hook_health: Mutex::new(None),
             claude_agent: std::sync::Mutex::new(None),
+            inference_router: std::sync::OnceLock::new(),
             antigravity: std::sync::OnceLock::new(),
             antigravity_task: std::sync::Mutex::new(None),
             antigravity_setup_failure: std::sync::OnceLock::new(),

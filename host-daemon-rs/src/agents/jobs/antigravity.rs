@@ -25,7 +25,7 @@ pub(super) async fn create(
     job_id: &JobId,
     spec: &JobSpec,
 ) -> Result<Attempt<ConversationIdentity>> {
-    let ExecutionSettings::Antigravity { effort, .. } = &spec.settings else {
+    let ExecutionSettings::Antigravity { model, effort, .. } = &spec.settings else {
         bail!("Antigravity conversation settings use another provider");
     };
     let provider = gateway.job_antigravity()?;
@@ -35,6 +35,7 @@ pub(super) async fn create(
             &thread_id,
             &spec.cwd,
             spec.title.as_deref(),
+            model,
             effort.as_deref(),
         )
         .await;
@@ -66,7 +67,12 @@ pub(super) async fn start(
             "Antigravity does not support read-only job scope".into(),
         )));
     }
-    let ExecutionSettings::Antigravity { effort, .. } = &spec.settings else {
+    let ExecutionSettings::Antigravity {
+        model,
+        effort,
+        route,
+    } = &spec.settings
+    else {
         bail!("Antigravity job has settings for another provider");
     };
     let input_id = job.current_input_id();
@@ -91,7 +97,7 @@ pub(super) async fn start(
             &conversation.thread_id,
             &input_id,
             &spec.prompt,
-            effort.as_deref(),
+            (model, effort.as_deref(), route.as_deref()),
             context,
             gateway.jobs.coordination_socket()?,
         )

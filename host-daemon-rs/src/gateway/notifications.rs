@@ -202,9 +202,17 @@ impl Gateway {
             .await
             .notification_history
             .replay(&request, unix_seconds());
+        let mut result = page.into_wire(unix_seconds());
+        if !out_tx.antigravity_routes
+            && let Some(entries) = result["notifications"].as_array_mut()
+        {
+            for entry in entries {
+                super::antigravity::legacy_notification(&mut entry["message"]);
+            }
+        }
         let msg = serde_json::json!({
             "id": req_id.unwrap_or(Value::Null),
-            "result": page.into_wire(unix_seconds()),
+            "result": result,
         });
         self.send_json_awaiting_capacity(out_tx, &msg).await
     }
