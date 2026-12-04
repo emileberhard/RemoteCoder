@@ -2544,7 +2544,7 @@ async fn a_disconnect_observer_follows_the_queued_successor_turn() {
         let queued = completion_rx.recv().await.expect("queued completion");
         assert_eq!(first.payload["eventID"], format!("{thread}:first"));
         assert_eq!(queued.payload["eventID"], format!("{thread}:queued"));
-        assert_eq!(queued.subtitle, "Queued work");
+        assert_eq!(queued.subtitle.as_deref(), Some("Queued work"));
         assert_eq!(queued.body, "Queued reply");
         assert_eq!(queued.payload["workingDirectory"], "/repo");
         let core = gateway.core.lock().await;

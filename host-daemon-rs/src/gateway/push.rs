@@ -57,7 +57,7 @@ impl Gateway {
                 .send_task_completion(
                     &apns.collapse_id,
                     &apns.title,
-                    &apns.subtitle,
+                    apns.subtitle.as_deref(),
                     &apns.body,
                     &apns.payload,
                 )

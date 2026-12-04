@@ -711,7 +711,7 @@ async fn user_alert_gate_preserves_roots_and_silences_all_child_events() {
             let event = format!("{thread}:{}", outcome.unwrap_or("question"));
             tx.send(ApnsSend {
                 kind:if outcome.is_none() {AlertKind::Question} else {AlertKind::TurnCompletion},
-                collapse_id:event.clone(),title:"Fixture".into(),subtitle:String::new(),body:"Fixture".into(),
+                collapse_id:event.clone(),title:"Fixture".into(),subtitle:None,body:"Fixture".into(),
                 payload:json!({"eventID":event,"sessionID":thread,"source":if thread.starts_with("claude_") {"claude"} else {"codex"},"outcome":outcome,"questionItemID":if outcome.is_none() {Some("q")} else {None}})
             }).await.unwrap();
             if root {
@@ -898,7 +898,7 @@ async fn completion_alerts_respect_mute_and_the_call_at_completion() {
                 kind,
                 collapse_id: event.clone(),
                 title: "Fixture".into(),
-                subtitle: String::new(),
+                subtitle: None,
                 body: "Fixture".into(),
                 payload: json!({"eventID":event,"sessionID":thread,"source":"codex"}),
             })
@@ -1007,7 +1007,7 @@ async fn unavailable_push_registration_never_starts_ancestry_work() {
         kind: AlertKind::TurnCompletion,
         collapse_id: "disabled".into(),
         title: String::new(),
-        subtitle: String::new(),
+        subtitle: None,
         body: String::new(),
         payload: json!({"sessionID":"root","eventID":"disabled"}),
     })

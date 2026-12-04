@@ -295,7 +295,7 @@ impl PushService {
         &self,
         collapse_id: &str,
         title: &str,
-        subtitle: &str,
+        subtitle: Option<&str>,
         body: &str,
         payload: &Value,
     ) {
@@ -309,7 +309,7 @@ impl PushService {
                 &AlertContent {
                     stream: "alert",
                     title,
-                    subtitle: Some(subtitle),
+                    subtitle,
                     body,
                     collapse_id,
                     completion: Some(payload),
