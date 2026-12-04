@@ -451,9 +451,6 @@ enum ConversationProjection {
             }
         }
         flush(before: nil, terminal: true)
-        if showsTurn, let route = turn.inferenceRoute {
-            rows.append(Memo.Row(item: .turnInferenceRoute(turnID: turn.id, route: route)))
-        }
         let isOnlyCallEnd = !rows.isEmpty && rows.allSatisfy(\.endsVoiceCall)
         if showsTurn,
            let outcome = outcome(of: turn, hasReply: hasReply || isOnlyCallEnd || (hasCompaction && timelines.isEmpty)) {

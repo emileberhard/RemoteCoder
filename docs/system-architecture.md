@@ -681,7 +681,8 @@ apply effort when they offer it, and the conversation retains its selection.
 After the process stops, a private router outcome or a bounded read-only
 native session check establishes a provider failure. Stored turns carry
 `rcInferenceRoute` for route-aware clients, including the actual provider
-when the router reports it.
+when the router reports it. Clients do not show it on turns; it is the
+evidence of which provider served a turn.
 
 Use `conversation/settings/update` to set or clear route overrides on any
 harness. Route changes require an idle conversation. Claude and Codex keep

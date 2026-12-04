@@ -1,4 +1,4 @@
-import { AlertCircle, ArrowDown, MessageSquareDashed, TriangleAlert, Waypoints } from "lucide-react";
+import { AlertCircle, ArrowDown, MessageSquareDashed, TriangleAlert } from "lucide-react";
 import {
   type Ref,
   useCallback,
@@ -511,14 +511,7 @@ export function Transcript({
             )}
             {segments.flatMap((segment, index) => {
               const turnId = segmentTurn(segment);
-              const isTurnEnd = turnId !== undefined && lastSegment.get(turnId) === index;
-              const outcome = turnId !== undefined && isTurnEnd ? outcomes.get(turnId) : undefined;
-              const route =
-                turnId !== undefined &&
-                isTurnEnd &&
-                (conversation.newer === null || turnId !== conversation.rows.at(-1)?.entry.turnId)
-                  ? conversation.turns.get(turnId)?.inferenceRoute
-                  : undefined;
+              const outcome = turnId && lastSegment.get(turnId) === index ? outcomes.get(turnId) : undefined;
               return [
                 segment.kind === "timeline" ? (
                   <div
@@ -544,14 +537,6 @@ export function Transcript({
                 ) : (
                   renderRow(segment.row, segment.reply, segment.visual)
                 ),
-                ...(route
-                  ? [
-                      <div className="turn-inference-route subtle" key={`inference-route-${turnId}`}>
-                        <Waypoints size={13} aria-hidden="true" />
-                        <span>{route.name}</span>
-                      </div>,
-                    ]
-                  : []),
                 ...(outcome && turnId
                   ? [<TurnOutcomeRow key={`outcome-${turnId}`} outcome={outcome} />]
                   : []),
