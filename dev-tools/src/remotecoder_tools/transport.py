@@ -96,7 +96,11 @@ async def websocket(cfg: GatewayConfig):
         options.update(ssl=identity.context(), server_hostname=identity.server_name)
     started = time.perf_counter()
     try:
-        return await connect(cfg.ws_url, additional_headers={"Authorization": f"Bearer {cfg.token}"},
+        headers = {
+            "Authorization": f"Bearer {cfg.token}",
+            "X-RemoteCoder-Agent-Providers": "antigravity, antigravity-routes",
+        }
+        return await connect(cfg.ws_url, additional_headers=headers,
                              max_size=32 * 1024 * 1024, open_timeout=5, proxy=None, **options)
     except TimeoutError as error:
         raise GatewayOpeningTimeout("WebSocket opening handshake", f"{cfg.host}:{cfg.port}",
