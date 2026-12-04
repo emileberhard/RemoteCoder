@@ -2083,6 +2083,18 @@ each conversation's native context. The gateway owns the process lifecycle,
 stable thread and turn ids and a bounded display history. Only the Mac mini
 carries a pinned `agy`; other hosts leave the variable unset.
 
+Google AI Pro reaches RemoteCoder only through this unmodified `agy` and its
+own sign-in. Google's [Antigravity terms, section 6](https://antigravity.google/terms)
+(rewritten 2026-12-01) allow wrapping `agy` over ACP or running it headless,
+but forbid using Antigravity OAuth tokens in third-party software or turning
+`agy` into a model proxy, and Google suspends Antigravity access for it: a
+Google AI Pro user running a private CLIProxyAPI setup was suspended on
+2026-11-17. Never sign llm-router or another tool in with Antigravity OAuth,
+and read quota only through `agy`'s own `usage` command, never Google's
+internal quota API, which T3 Code removed at Google's request on 2026-11-26.
+[Tracker #1473](https://github.com/emileberhard/tracker/issues/1473) holds the
+decision.
+
 - **Client opt-in.** Released apps decode only Codex and Claude, so a client
   sees Antigravity only when its WebSocket upgrade sends
   `X-RemoteCoder-Agent-Providers: antigravity` (`ClientTx.antigravity`).
