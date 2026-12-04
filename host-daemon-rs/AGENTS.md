@@ -2096,8 +2096,7 @@ but forbid using Antigravity OAuth tokens in third-party software or turning
 `agy` into a model proxy, and Google suspends Antigravity access for it: a
 Google AI Pro user running a private CLIProxyAPI setup was suspended on
 2026-11-17. Never sign llm-router or another tool in with Antigravity OAuth,
-and read quota and credits only through `agy`'s own `/usage` and `/credits`
-commands. Google's internal quota API, which T3 Code removed at Google's
+and read quota only through `agy`'s own `/usage` command. Google's internal quota API, which T3 Code removed at Google's
 request on 2026-11-26, stays outside this integration.
 [Tracker #1473](https://github.com/emileberhard/tracker/issues/1473) holds the
 decision.
@@ -2105,8 +2104,7 @@ decision.
 - **Client opt-in.** `X-RemoteCoder-Agent-Providers: antigravity` permits
   Antigravity RPCs, model rows, threads, notifications, replay and active turns.
   The same WebSocket header with both `antigravity, antigravity-routes` adds
-  dynamic models, optional effort, `rcInferenceRoute` on turns and credits to
-  the status. Clients that send only `antigravity` keep the 4.46 model, effort
+  dynamic models, optional effort and `rcInferenceRoute` on turns. Clients that send only `antigravity` keep the 4.46 model, effort
   and status shapes. `daemon/ready` announces `capabilities.antigravity` when
   installed and `capabilities.conversationRoutes` for current clients.
 - **Routing.** `antigravity_route` (`rpc/dispatch.rs`) is deny-by-default.
@@ -2130,7 +2128,7 @@ decision.
   string or null `route`. Null clears the override. The same gateway operation
   handles the legacy `PUT /conversation/provider` with its existing busy check.
   `GET /conversation/provider` passes through router options and adds Gemini
-  subscription quota, credits and local overrides when the request opts into
+  subscription quota and local overrides when the request opts into
   `antigravity-routes`. Router failures keep their HTTP error and include the
   available Gemini choices in the response body. Budget reads and writes go
   through `/accounts/budgets/{copilot|vertex|openrouter}`.
@@ -2141,7 +2139,8 @@ decision.
   launch never sets `AGY_LLM_GATEWAY_MODELS`; agy reads the route's actual
   limits. Auto selects native while Gemini quota remains, refreshes unknown
   evidence once with a deadline, and uses the router's `auto` once quota is
-  exhausted. AI credits never count: agy's ACP mode does not spend them.
+  exhausted. RemoteCoder neither reads nor shows Google AI credits: agy's ACP
+  mode never spends them.
   Unknown after refresh keeps native. Restart recovery preserves the saved launch and exact turn id.
 - **Effort and outcome.** The thread store retains the selected effort. A
   native turn applies it only when its session offers `thought_level`; routed
@@ -2312,16 +2311,13 @@ decision.
   `usage.total_tokens == 0`, or reads stop. Only `gemini-*` buckets count, a
   missing, null or epoch-zero reset becomes `null`, and errors are fixed short
   reasons, never `agy` output, because the status notification is journaled.
-  The same actor reads `/credits` with the same no-inference guard after
-  `/usage`. Its status reports remaining credits and observation time, or null
-  when unread. Nothing persists. Each finished read, failed or not, updates
+  Nothing persists. Each finished read, failed or not, updates
   `health().quota` (`{windows, error, revision}`, with `revision` counting
   finished reads) and pushes `antigravity/status/changed` with the whole
   status. Re-run the guard and parse probe (`antigravity-quota.mjs`) on
   every `agy` pin bump.
 - **Status and failures.** `antigravity/status` reports `enabled`, `status`,
-  the plan tier, whether a native Gemini model is available, the quota and
-  credits. A setup
+  the plan tier, whether a native Gemini model is available and the quota. A setup
   failure keeps the gateway running: status reports `unavailable` with the
   reason, no Gemini row is offered, and every other Antigravity method returns
   `unavailable`. An unexpected failure during a turn marks it interrupted and

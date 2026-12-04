@@ -47,8 +47,6 @@ struct AntigravityStatusTests {
 
         let read = try decode(Self.healthWithQuota)
         let now = Date(timeIntervalSince1970: 1_796_052_700)
-        #expect(unchecked.credits == nil)
-        #expect(read.credits == .init(remainingCredits: 0, observedAt: 1_796_052_600))
         #expect(read.quota?.observedAt == 1_796_052_600)
         #expect(read.resetDates == [Date(timeIntervalSince1970: 1_796_594_119)])
         let rows = read.usageRows(now: now, isStale: false)

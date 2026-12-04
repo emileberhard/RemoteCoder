@@ -771,7 +771,7 @@ test("dynamic Gemini routes use the advertised RPC and editable budgets use thei
   await store.refreshConversationProviders();
   expect(store.conversationProviders(mini)?.codex).toEqual([{ id: "chatgpt", name: "ChatGPT subscription" }]);
   expect(store.conversationProviders(mini)?.antigravity).toMatchObject([
-    { name: "Google AI Pro", credits: { remainingCredits: 0 }, quota: [{ usedPercent: 25 }] },
+    { name: "Google AI Pro", quota: [{ usedPercent: 25 }] },
     { name: "Stretch Copilot", budget: { limitUsd: 50, usedUsd: undefined, editable: true } },
   ]);
   await store.setConversationProvider("mini", threadId, "copilot");

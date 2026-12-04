@@ -667,8 +667,8 @@ field; gateway-only RPCs remain Codex-independent.
 Gemini uses the same Antigravity CLI and native session on every route.
 The gateway stores each Gemini conversation's route selection. An unset
 selection means Auto. Auto uses the signed-in plan while Gemini quota remains,
-and otherwise uses llm-router's pinned Auto chain. AI credits never count,
-because agy's ACP mode does not spend them. Unknown
+and otherwise uses llm-router's pinned Auto chain. Google AI credits are
+neither read nor shown, because agy's ACP mode never spends them. Unknown
 quota gets one bounded refresh, then uses the signed-in plan if still unknown.
 A saved router route that disappears fails with that route's identity. The
 gateway runs one ACP process per turn and gives it the selected route's GenAI
@@ -688,7 +688,7 @@ Use `conversation/settings/update` to set or clear route overrides on any
 harness. Route changes require an idle conversation. Claude and Codex keep
 one override at llm-router, and Antigravity stores the Gemini override with
 the thread. The accounts HTTP read supplies route names and budgets from
-llm-router and adds the signed-in Gemini plan and credit balance. The 4.46
+llm-router and adds the signed-in Gemini plan and quota. The 4.46
 protocol still projects a single Neon row with effort and omits the new
 metadata until the client opts in.
 

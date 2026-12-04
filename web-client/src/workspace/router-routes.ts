@@ -33,7 +33,6 @@ export type RouterRoutes = Readonly<{
   codexRouteOptions?: readonly string[];
   copilot?: CopilotAccount;
 }>;
-export type AntigravityCredits = Readonly<{ remainingCredits: number; observedAt: number }>;
 export type RouteBudget = Readonly<{
   limitUsd: number;
   usedUsd?: number;
@@ -45,7 +44,6 @@ export type RouteOption = Readonly<{
   name: string;
   budget?: RouteBudget;
   quota?: readonly UsageWindow[];
-  credits?: AntigravityCredits;
 }>;
 export type ConversationProviderChoices = Readonly<{
   routes: Readonly<Record<string, string | null>>;
@@ -150,13 +148,6 @@ export function copilotMenuTitle(copilot: CopilotAccount, name: string) {
 export const copilotNotice = (copilot: CopilotAccount) =>
   copilot.error ?? (copilot.budget ? undefined : "Budget unavailable");
 
-export function antigravityCredits(remaining: unknown, observedAt: unknown): AntigravityCredits {
-  const count = optionalNumber(remaining, "AI credit balance");
-  const observation = optionalNumber(observedAt, "AI credit observation");
-  if (count === undefined || observation === undefined) throw new Error("Invalid Gemini credits");
-  return { remainingCredits: count, observedAt: observation };
-}
-
 function routeOptions(value: unknown) {
   if (value == null) return [];
   return array(value, 32).map((value): RouteOption => {
@@ -165,7 +156,6 @@ function routeOptions(value: unknown) {
     const limitUsd = raw && optionalNumber(raw.limit_usd, "route budget");
     if (raw && (limitUsd === undefined || typeof raw.editable !== "boolean"))
       throw new Error("Invalid route budget");
-    const credits = route.credits == null ? undefined : object(route.credits);
     return {
       id: identifier(route.id),
       name: string(route.name),
@@ -179,7 +169,6 @@ function routeOptions(value: unknown) {
             }
           : undefined,
       quota: route.quota == null ? undefined : usageWindows(route.quota),
-      credits: credits && antigravityCredits(credits.remaining_credits, credits.observed_at),
     };
   });
 }
@@ -284,5 +273,3 @@ export function budgetReset(budget: RouteBudget) {
         })
   }`;
 }
-export const creditsLabel = (credits?: AntigravityCredits) =>
-  `AI credits ${credits?.remainingCredits.toLocaleString() ?? "unknown"}`;

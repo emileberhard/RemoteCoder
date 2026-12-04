@@ -19,32 +19,6 @@ struct RouteOption: Decodable, Equatable, Sendable, Identifiable {
     let name: String
     var budget: RouteBudget?
     var quota: [AccountUsageWindow]?
-    var credits: AntigravityCredits?
-
-    private enum CodingKeys: String, CodingKey {
-        case id, name, budget, quota, credits
-    }
-
-    private struct Credits: Decodable {
-        let remainingCredits: Double
-        let observedAt: Double
-
-        private enum CodingKeys: String, CodingKey {
-            case remainingCredits = "remaining_credits"
-            case observedAt = "observed_at"
-        }
-    }
-
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        id = try values.decode(String.self, forKey: .id)
-        name = try values.decode(String.self, forKey: .name)
-        budget = try values.decodeIfPresent(RouteBudget.self, forKey: .budget)
-        quota = try values.decodeIfPresent([AccountUsageWindow].self, forKey: .quota)
-        credits = try values.decodeIfPresent(Credits.self, forKey: .credits).map {
-            AntigravityCredits(remainingCredits: $0.remainingCredits, observedAt: $0.observedAt)
-        }
-    }
 }
 
 struct ConversationProviderChoices: Decodable, Equatable, Sendable {

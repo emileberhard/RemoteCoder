@@ -272,18 +272,6 @@ impl Gateway {
                 )),
             },
         };
-        let response = response.map(|mut value| {
-            if out.antigravity_routes
-                && matches!(
-                    method,
-                    AntigravityMethod::Status | AntigravityMethod::QuotaRefresh
-                )
-                && value.get("credits").is_none()
-            {
-                value["credits"] = Value::Null;
-            }
-            value
-        });
         self.respond(out, id, response, rpc_method)
             .await
             .map(|_| ())
@@ -433,18 +421,14 @@ async fn antigravity_rpc(
 }
 
 pub(super) fn legacy_notification(message: &mut Value) {
-    match message["method"].as_str() {
+    if matches!(
+        message["method"].as_str(),
         Some("turn/started" | "turn/completed")
-            if message["params"]["threadId"]
-                .as_str()
-                .is_some_and(crate::providers::antigravity::is_antigravity_thread_id) =>
-        {
-            remove_field(&mut message["params"]["turn"], "rcInferenceRoute");
-        }
-        Some("antigravity/status/changed") => {
-            remove_field(&mut message["params"], "credits");
-        }
-        _ => {}
+    ) && message["params"]["threadId"]
+        .as_str()
+        .is_some_and(crate::providers::antigravity::is_antigravity_thread_id)
+    {
+        remove_field(&mut message["params"]["turn"], "rcInferenceRoute");
     }
 }
 

@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { claudeAutomaticMarks, type UsageAccount } from "../../workspace/account-usage-store";
-import { type ClaudeChoice, type CopilotAccount, creditsLabel } from "../../workspace/router-routes";
+import type { ClaudeChoice, CopilotAccount } from "../../workspace/router-routes";
 import { Dialog } from "../design-system/dialog";
 import { IconButton } from "../design-system/icon-button";
 import { Menu, MenuItem } from "../design-system/menu";
@@ -274,7 +274,6 @@ export function AccountsOverview() {
               <strong>{account.title}</strong>
               <div className="account-details">
                 {account.plan && <small className="subtle">{account.plan}</small>}
-                <small className="subtle">{creditsLabel(account.credits)}</small>
                 <UsageDetailsContent rows={account.rows} notice={account.notice} loading={false} />
               </div>
             </div>

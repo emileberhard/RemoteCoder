@@ -108,8 +108,6 @@ struct GeminiUsageRows: View {
     let isStale: Bool
 
     var body: some View {
-        LabeledContent("AI credits", value: status.credits?.remainingCredits.formatted() ?? "Unknown")
-            .scaledFont(.subheadline)
         if status.quota?.windows?.isEmpty == false {
             GeminiQuotaTimeline(status: status, isStale: isStale) { rows in
                 VStack(alignment: .leading, spacing: 14) {

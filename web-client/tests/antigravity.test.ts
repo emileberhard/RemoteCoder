@@ -76,8 +76,8 @@ test("an opted-in gateway lists Gemini history, offers Gemini and starts it with
   expect(workspace.getSnapshot().geminiUsage?.account).toMatchObject({
     title: "mini",
     plan: "Google AI Pro",
-    credits: { remainingCredits: 17.5 },
   });
+  expect(workspace.getSnapshot().geminiUsage?.account).not.toHaveProperty("credits");
   workspace.setModelVisible("antigravity", gemini.id, false);
   const remaining = workspace.choices().filter((candidate) => candidate.provider === "antigravity");
   expect(remaining).toMatchObject([{ id: argon.id, efforts: [], defaultEffort: "" }]);
