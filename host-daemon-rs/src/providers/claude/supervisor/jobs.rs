@@ -509,6 +509,7 @@ impl ClaudeSupervisor {
             session_uuid: session_uuid_from_thread_id(&conversation.thread_id)
                 .context("Claude session is missing")?
                 .to_owned(),
+            job: Some(handle.job_id.clone()),
             cwd: spec.cwd.to_string_lossy().into_owned(),
             model: selection.model,
             effort: selection.effort,

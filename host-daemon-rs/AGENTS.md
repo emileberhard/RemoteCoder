@@ -1432,9 +1432,10 @@ steers into an already running turn joins that turn's routing.
       the new item, whose notice lists every event in time order.
     - Capture records the thread's stop generation. A Stop recorded after it settles the item
       as `stopped` without a resume turn or carried inputs.
-      A delegated job that is being stopped settles it the same way. A job
-      that already finished settles nothing: the captured work is the
-      conversation's own later turn, and it resumes.
+      A delegated job that is being stopped settles it the same way. Each
+      item records the job its runtime was launched for: a finished job
+      settles only its own captured work, and the conversation's later
+      turn, which names no job, resumes.
     - The suspended turn is the capture item's `interruptedTurnId`, read
       from the pending host-default restart-journal item. An exact Stop naming it records the Stop with no process to interrupt, and the
       resume never runs; an item captured without its stop generation cannot
