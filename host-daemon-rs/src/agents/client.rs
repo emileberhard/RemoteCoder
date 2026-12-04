@@ -462,14 +462,7 @@ async fn spawn(endpoint: &Endpoint, arguments: SpawnArgs) -> Result<Value> {
         arguments.service_tier.as_deref()
     };
     if let Some(target) = &arguments.resume {
-        ensure!(
-            arguments.model.is_none() && arguments.prompt.is_none(),
-            "Use spawn_agent --resume RUN PROMPT"
-        );
-        ensure!(
-            arguments.cwd.is_none() && arguments.title.is_none(),
-            "Continuation keeps the existing conversation's directory and title"
-        );
+        continuation_arguments(&arguments)?;
         let mut source = read(endpoint, target).await?;
         if let Some(agent) = &source.agent
             && agent.agent_id == *target
@@ -530,19 +523,13 @@ async fn spawn(endpoint: &Endpoint, arguments: SpawnArgs) -> Result<Value> {
         } else {
             Vec::new()
         };
-        let mut settings = continue_settings(
+        let settings = continue_settings(
             original_settings,
             arguments.model_override.as_deref(),
             arguments.effort.as_deref(),
             tier,
             &catalog,
         )?;
-        if let Some(route) = &arguments.route {
-            select_gemini_route(
-                settings.get_or_insert_with(|| original_settings.clone()),
-                route,
-            )?;
-        }
         let params = ContinueParams {
             job_id: new_job_id(original_settings.provider(), arguments.job_id)?,
             agent_id: source.job.agent_id,
@@ -612,6 +599,22 @@ async fn spawn(endpoint: &Endpoint, arguments: SpawnArgs) -> Result<Value> {
         caller,
     };
     admission(endpoint, "agent/jobs/start", params.job_id.clone(), params).await
+}
+
+fn continuation_arguments(arguments: &SpawnArgs) -> Result<()> {
+    ensure!(
+        arguments.model.is_none() && arguments.prompt.is_none(),
+        "Use spawn_agent --resume RUN PROMPT"
+    );
+    ensure!(
+        arguments.cwd.is_none() && arguments.title.is_none(),
+        "Continuation keeps the existing conversation's directory and title"
+    );
+    ensure!(
+        arguments.route.is_none(),
+        "--route applies when a Gemini job starts; its conversation keeps that route. Start a new job to use another route."
+    );
+    Ok(())
 }
 
 fn select_gemini_route(settings: &mut ExecutionSettings, route: &str) -> Result<()> {
@@ -1378,6 +1381,33 @@ mod tests {
                 ErrorKind::ArgumentConflict
             );
         }
+    }
+
+    #[test]
+    fn a_continuation_refuses_a_new_gemini_route() {
+        use clap::Parser;
+
+        let spawn = |extra: &[&str]| {
+            let mut args = vec![
+                "gateway", "agent", "spawn", "--resume", "previous", "prompt",
+            ];
+            args.extend(extra);
+            let parsed = crate::config::Args::try_parse_from(&args).unwrap();
+            let Some(crate::config::Command::Agent { command, .. }) = parsed.command else {
+                panic!("expected an agent spawn");
+            };
+            let AgentCommand::Spawn(spawn) = *command else {
+                panic!("expected an agent spawn");
+            };
+            spawn
+        };
+        assert!(continuation_arguments(&spawn(&[])).is_ok());
+        assert_eq!(
+            continuation_arguments(&spawn(&["--route", "vertex"]))
+                .unwrap_err()
+                .to_string(),
+            "--route applies when a Gemini job starts; its conversation keeps that route. Start a new job to use another route."
+        );
     }
 
     #[test]
