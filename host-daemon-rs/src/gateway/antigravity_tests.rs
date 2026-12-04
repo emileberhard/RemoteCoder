@@ -341,11 +341,12 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
     .unwrap();
     let mut options = json!({"routes": {}, "route_options": {"gemini": [{"id":"vertex","name":"Fixture Vertex","budget":{"limit_usd":150,"used_usd":null,"resets_at":"2099-12-01T00:00:00Z","editable":true}}]}});
     provider.add_thread_routes(&mut options);
-    let subscription = &options["route_options"]["gemini"][0];
+    assert_eq!(options["route_options"]["gemini"][0]["id"], "auto");
+    let subscription = &options["route_options"]["gemini"][1];
     assert_eq!(subscription["id"], "subscription");
     assert!(subscription["quota"].is_array());
     assert!(subscription.get("credits").is_none());
-    assert!(options["route_options"]["gemini"][1]["budget"]["used_usd"].is_null());
+    assert!(options["route_options"]["gemini"][2]["budget"]["used_usd"].is_null());
     let rows = gateway.antigravity_model_rows(&client).await;
     assert!(
         rows.iter()
