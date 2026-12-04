@@ -98,6 +98,26 @@ impl Fixture {
         panic!("the gateway never recorded the job input as consumed");
     }
 
+    async fn wait_for_turn(&self, running: bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let active = self
+                    .agent
+                    .runtimes
+                    .lock()
+                    .await
+                    .get(THREAD)
+                    .is_some_and(|runtime| runtime.active_turn.is_some());
+                if active == running {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     async fn start(&self) -> ExecutionBinding {
         self.agent
             .record_job_session(THREAD, &self.job_id)
@@ -158,7 +178,14 @@ while not (state / 'child-result').exists():
 emit({{'type':'result','session_id':session,'subtype':'success','is_error':False,'num_turns':0,'origin':{{'kind':'task-notification'}},'result':'child answer'}})
 for line in sys.stdin:
     save('unexpected-input.jsonl', json.loads(line))
+if (state / 'hold-turn').exists():
+    emit({{'type':'assistant','session_id':session,'message':{{'content':[{{'type':'text','text':'late work'}}]}}}})
+    save('late-turn.jsonl', {{'ready':True}})
+    while (state / 'hold-turn').exists():
+        time.sleep(0.005)
 emit({{'type':'result','session_id':session,'subtype':'success','is_error':False,'num_turns':0,'origin':{{'kind':'task-notification'}},'result':'latest child finish'}})
+while (state / 'hold-exit').exists():
+    time.sleep(0.005)
 save('eof.jsonl', {{'closed':True}})
 "#
         );
@@ -278,6 +305,69 @@ async fn final_result_waits_for_background_work_eof_and_reap_and_survives_replac
     fixture.stub.wait_for_log("launches.jsonl", 2).await;
     assert!(fixture.stub.log("launches.jsonl")[1]["jobId"].is_null());
     assert!(!binding.turn_id.is_empty());
+}
+
+#[tokio::test]
+async fn a_callback_for_a_closing_job_waits_for_its_end_instead_of_killing_it() {
+    let fixture = Fixture::new();
+    fixture.finish_stub();
+    let hold_turn = fixture.stub.state.join("hold-turn");
+    let hold_exit = fixture.stub.state.join("hold-exit");
+    fs::write(&hold_turn, "held").unwrap();
+    fs::write(&hold_exit, "held").unwrap();
+    fixture.start().await;
+    fixture.stub.wait_for_log("ordinary.jsonl", 1).await;
+    fs::write(fixture.stub.state.join("release"), "ready").unwrap();
+    fs::write(fixture.stub.state.join("child-result"), "ready").unwrap();
+    fixture.stub.wait_for_log("late-turn.jsonl", 1).await;
+    fixture.wait_for_turn(true).await;
+    let evidence: JobEvidence =
+        serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
+    assert!(matches!(evidence.phase, JobPhase::Closing));
+    let message = || crate::providers::claude::supervisor::messages::ParentMessage {
+        thread_id: THREAD.to_owned(),
+        delivery_id: "child-completion".to_owned(),
+        text: "the child finished".to_owned(),
+    };
+
+    for working in [true, false] {
+        if !working {
+            fs::remove_file(&hold_turn).unwrap();
+            fixture.wait_for_turn(false).await;
+        }
+        let refused = fixture
+            .agent
+            .deliver_parent_message(message())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(refused.code, crate::rpc::error::RpcCode::ServerBusy),
+            "{refused:?}"
+        );
+        assert!(fixture.agent.has_runtime(THREAD).await);
+        assert!(fixture.stub.log("eof.jsonl").is_empty());
+    }
+
+    fs::remove_file(&hold_exit).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let ClaudeJobInspection::Finished { outcome, .. } = fixture.inspect().await {
+                assert_eq!(outcome, JobOutcome::Completed);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    fixture
+        .agent
+        .deliver_parent_message(message())
+        .await
+        .unwrap();
+    fixture.stub.wait_for_log("launches.jsonl", 2).await;
+    assert!(fixture.stub.log("launches.jsonl")[1]["jobId"].is_null());
+    assert!(fixture.stub.log("unexpected-input.jsonl").is_empty());
 }
 
 #[tokio::test]

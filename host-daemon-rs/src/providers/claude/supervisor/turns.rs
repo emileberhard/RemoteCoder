@@ -377,7 +377,7 @@ impl ClaudeSupervisor {
         }
 
         let warm = self
-            .reserve_warm_input(&request.thread_id, "turn/start")
+            .reserve_warm_input(&request.thread_id, "turn/start", origin)
             .await?;
         self.check_callback_generation(&request.thread_id, origin)
             .await?;
@@ -618,7 +618,7 @@ impl ClaudeSupervisor {
             return Ok(None);
         }
         let Some((reserved_group, slot)) = self
-            .reserve_warm_input(&request.thread_id, "turn/start")
+            .reserve_warm_input(&request.thread_id, "turn/start", origin)
             .await?
         else {
             return Ok(None);
@@ -838,6 +838,7 @@ impl ClaudeSupervisor {
         &self,
         thread_id: &str,
         operation: &str,
+        origin: TurnOrigin<'_>,
     ) -> Result<Option<(i32, InputSlot)>, TurnStartError> {
         let warm = self
             .runtimes
@@ -852,6 +853,12 @@ impl ClaudeSupervisor {
             Ok(slot) => Ok(Some((group, slot))),
             Err(error) if InputWriter::is_stalled(&error) => {
                 Err(self.input_stalled(thread_id, group, operation, error))
+            }
+            Err(_)
+                if matches!(origin, TurnOrigin::Callback { .. })
+                    && self.job_is_closing(thread_id, group).await =>
+            {
+                Err(TurnStartError::job_closing())
             }
             Err(error) => {
                 let message = format!("failed writing Claude prompt: {error}");

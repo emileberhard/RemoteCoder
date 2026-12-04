@@ -108,6 +108,14 @@ impl TurnStartError {
         }
     }
 
+    fn job_closing() -> Self {
+        Self {
+            code: RpcCode::ServerBusy,
+            message: "Claude is finishing a delegated job and takes no input until it ends".into(),
+            data: None,
+        }
+    }
+
     fn is_queued_stall(&self) -> bool {
         matches!(self.data, Some(TurnErrorData::DeliveryUncertain))
     }

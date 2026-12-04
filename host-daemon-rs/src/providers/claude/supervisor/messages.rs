@@ -608,10 +608,13 @@ impl ClaudeSupervisor {
         prepared: Arc<super::input_writer::PreparedInput>,
         generation: u64,
     ) -> Result<(), DispatchFailure> {
-        let slot = input
-            .reserve()
-            .await
-            .map_err(|error| DispatchFailure::Rejected(error.into()))?;
+        let slot = match input.reserve().await {
+            Ok(slot) => slot,
+            Err(_) if self.job_is_closing(thread, group).await => {
+                return Err(DispatchFailure::Rejected(TurnStartError::job_closing()));
+            }
+            Err(error) => return Err(DispatchFailure::Rejected(error.into())),
+        };
         let parent = self
             .conversation_index
             .parent(thread)
