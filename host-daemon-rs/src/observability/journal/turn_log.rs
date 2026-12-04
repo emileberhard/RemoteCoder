@@ -1,15 +1,13 @@
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::fs::OpenOptions;
+use std::io::{BufWriter, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::Result;
-use serde_json::Value;
 
 use super::{CapOutcome, evict_oldest};
-use crate::storage::private_state;
-use crate::time::{civil_from_days, days_from_civil, parse_rfc3339_millis, unix_millis};
+use crate::time::{civil_from_days, days_from_civil, unix_millis};
 
 const CAP_BYTES: u64 = 256 << 20;
 const RETENTION_DAYS: i64 = 400;
@@ -75,7 +73,7 @@ fn write_batch(
     } else {
         std::fs::create_dir_all(dir)?;
         if remaining.is_none() {
-            trim_expired(dir, now - RETENTION_DAYS * DAY_MS)?;
+            sweep_expired_months(dir, day - RETENTION_DAYS)?;
         }
         let mut closed = Vec::new();
         let mut current = 0;
@@ -140,40 +138,15 @@ fn file_month(name: &str) -> Option<u32> {
     Some(month)
 }
 
-fn trim_expired(dir: &Path, cutoff: i64) -> Result<()> {
-    let cutoff_month = civil_from_days(cutoff.div_euclid(DAY_MS)) / 100;
+fn sweep_expired_months(dir: &Path, cutoff_day: i64) -> Result<()> {
+    let first_retained_month = civil_from_days(cutoff_day) / 100;
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        let Some(month) = file_month(&entry.file_name().to_string_lossy()) else {
-            continue;
-        };
-        let path = entry.path();
-        if month > cutoff_month || !entry.file_type()?.is_file() {
-            continue;
-        }
-        if month < cutoff_month {
-            std::fs::remove_file(path)?;
-            continue;
-        }
-        let mut source = BufReader::new(File::open(&path)?);
-        let mut line = Vec::new();
-        let mut expired = false;
-        while source.read_until(b'\n', &mut line)? > 0 {
-            let at = serde_json::from_slice::<Value>(&line)
-                .ok()
-                .and_then(|row| row["endedAt"].as_str().and_then(parse_rfc3339_millis));
-            if at.is_some_and(|stamp| stamp >= cutoff) {
-                break;
-            }
-            expired = true;
-            line.clear();
-        }
-        if expired {
-            private_state::replace_with(&path, |target| {
-                target.write_all(&line)?;
-                std::io::copy(&mut source, target)?;
-                Ok(())
-            })?;
+        if file_month(&entry.file_name().to_string_lossy())
+            .is_some_and(|month| month < first_retained_month)
+            && entry.file_type()?.is_file()
+        {
+            std::fs::remove_file(entry.path())?;
         }
     }
     Ok(())
@@ -184,29 +157,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retention_trims_the_cutoff_month_and_cap_evicts_the_oldest_closed_month() {
+    fn retention_keeps_the_whole_month_until_its_last_day_is_over_400_days_old() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
-        let now = parse_rfc3339_millis("2026-12-05T00:00:00Z").unwrap();
-        let before = b"{\"endedAt\":\"2025-11-01T00:00:00Z\"}\n";
-        let after = b"{\"endedAt\":\"2025-11-02T00:00:00Z\"}\n";
-        std::fs::write(dir.join("turns-202510.jsonl"), before).unwrap();
-        std::fs::write(
-            dir.join("turns-202511.jsonl"),
-            [before.as_slice(), after.as_slice()].concat(),
-        )
-        .unwrap();
-        std::fs::write(dir.join("turns-202512.jsonl"), after).unwrap();
-        let cutoff = parse_rfc3339_millis("2025-11-02T00:00:00Z").unwrap();
-        trim_expired(dir, cutoff).unwrap();
-        assert!(!dir.join("turns-202510.jsonl").exists());
-        assert_eq!(
-            std::fs::read(dir.join("turns-202511.jsonl")).unwrap(),
-            after
-        );
+        let boundary = (days_from_civil(20251130).unwrap() + 400) * DAY_MS;
+        let october = dir.join("turns-202510.jsonl");
+        let november = dir.join("turns-202511.jsonl");
+        let entries =
+            b"{\"endedAt\":\"2025-11-01T00:00:00Z\"}\n{\"endedAt\":\"2025-11-30T00:00:00Z\"}\n";
+        std::fs::write(&october, b"October records").unwrap();
+        std::fs::write(&november, entries).unwrap();
+
+        write_batch(dir, boundary, b"fixture\n", None, CAP_BYTES).unwrap();
+        assert!(!october.exists());
+        assert_eq!(std::fs::read(&november).unwrap(), entries);
+
+        write_batch(dir, boundary + DAY_MS, b"fixture\n", None, CAP_BYTES).unwrap();
+        assert!(!november.exists());
+    }
+
+    #[test]
+    fn cap_evicts_the_oldest_closed_month_and_keeps_the_current_month() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let now = days_from_civil(20261205).unwrap() * DAY_MS;
+        let previous = b"{\"endedAt\":\"2025-11-02T00:00:00Z\"}\n";
+        std::fs::write(dir.join("turns-202511.jsonl"), previous).unwrap();
+        std::fs::write(dir.join("turns-202512.jsonl"), previous).unwrap();
 
         let new = b"{\"endedAt\":\"2026-12-05T00:00:00Z\"}\n";
-        let capacity = (after.len() + new.len()) as u64;
+        let capacity = (previous.len() + new.len()) as u64;
         let (_, evicted) = write_batch(dir, now, new, Some(0), capacity).unwrap();
         assert_eq!(evicted.unwrap().files, 1);
         assert!(!dir.join("turns-202511.jsonl").exists());

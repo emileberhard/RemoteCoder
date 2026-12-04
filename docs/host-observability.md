@@ -415,15 +415,19 @@ llm-router archive show REQUEST_ID
 The journal writer derives one compact JSONL record per observed terminal turn
 from the outgoing notification stream for Codex, Claude and Antigravity.
 `turns/turns-YYYYMM.jsonl`, alongside `journal/` in the RemoteCoder log root,
-keeps up to 400 days of records. A day change removes expired data and trims
-the oldest partial month. The 256 MiB cap evicts the oldest closed month first.
+keeps records for 400–431 days under the age policy. On a UTC day change, the
+writer deletes a whole month once its last day is more than 400 days old.
+The 256 MiB cap can evict closed months sooner, oldest first.
 If the writer cannot establish enough room, it reports the journal cap event
 with `resource: "turn_records"`. The current month remains pinned.
 
 The record has host and conversation identity, start and end, outcome, and model,
-effort, route, serving provider and failure class when available. It counts items
-by their completed wire type and groups repeated tool calls by command, path, or
-tool name and input. Only counts go on disk. Message, prompt, command, argument
+effort, route, serving provider and failure class when available. Claude and
+Antigravity carry model and effort under `params.turn.rcTurnDiagnostics.model`
+and `params.turn.rcTurnDiagnostics.effort` on `turn/started` and `turn/completed`.
+Antigravity's starting effort can be unknown until its native session confirms
+it. The record counts items by their completed wire type and groups repeated
+tool calls by command, path, or tool name and input. Only counts go on disk. Message, prompt, command, argument
 and result content stay out of these records. Context and token fields reflect
 the last provider sample and the observed context range for the turn. Gemini
 compactions come from the native checkpoint count. The record carries the

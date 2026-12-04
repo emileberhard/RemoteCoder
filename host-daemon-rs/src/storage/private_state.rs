@@ -100,13 +100,9 @@ pub(super) fn write_json_with_sync(
 }
 
 pub(crate) fn replace(path: &Path, contents: &[u8]) -> Result<()> {
-    replace_with(path, |file| Ok(file.write_all(contents)?))
-}
-
-pub(crate) fn replace_with(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
     let parent = path.parent().context("state path has no parent")?;
-    let temporary =
-        write_temporary(path, write).with_context(|| format!("replacing {}", path.display()))?;
+    let temporary = write_temporary(path, |file| Ok(file.write_all(contents)?))
+        .with_context(|| format!("replacing {}", path.display()))?;
     commit(&temporary, path, parent, sync_directory)
         .with_context(|| format!("replacing {}", path.display()))
 }
