@@ -491,7 +491,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         crate::providers::antigravity::Antigravity::job_thread_id("agent-antigravity-route-test");
     assert!(
         provider
-            .open_job_thread(&job, &root, None, "gemini-4-neon", None)
+            .open_job_thread(&job, &root, None, "gemini-router-fixture", None)
             .await
             .is_ok()
     );
@@ -500,7 +500,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
             &job,
             "job-input",
             "hello",
-            ("gemini-4-neon", None, None),
+            ("gemini-router-fixture", None, None),
             String::new(),
             root.join("fixture.sock"),
         )
