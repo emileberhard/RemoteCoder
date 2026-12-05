@@ -1747,8 +1747,9 @@ impl Antigravity {
         context: &TurnContext,
         launch: &TurnLaunch,
     ) -> Result<OpenSession, String> {
-        let inference = match launch {
-            TurnLaunch::Native => None,
+        let selection = &context.selection;
+        let (inference, model_id) = match launch {
+            TurnLaunch::Native => (None, selection.model.clone()),
             TurnLaunch::Router { route } => {
                 let models = if route == AUTO {
                     self.gemini_router.auto_models().await
@@ -1756,12 +1757,21 @@ impl Antigravity {
                     self.gemini_router.models(route).await
                 }
                 .map_err(|_| format!("Could not read Gemini models for inference route {route}"))?;
-                if !models.contains_key(&context.selection.model) {
+                if !models.contains_key(&selection.model) {
                     return Err(format!(
                         "Gemini model {} is unavailable on inference route {route}",
-                        context.selection.model
+                        selection.model
                     ));
                 }
+                let (model_id, extra_models) = router_model_selection(
+                    &selection.model,
+                    &selection.effort,
+                    &self
+                        .catalog
+                        .lock()
+                        .expect("Antigravity catalog poisoned")
+                        .efforts,
+                )?;
                 let config = self
                     .gemini_router
                     .config()
@@ -1772,7 +1782,7 @@ impl Antigravity {
                     .await
                     .map_err(|_| "Could not read the llm-router key")?
                     .map_err(|error| error.to_string())?;
-                Some((config, route, key))
+                (Some((config, route, key, extra_models)), model_id)
             }
         };
         let cwd = &context.cwd;
@@ -1783,13 +1793,16 @@ impl Antigravity {
             context.coordination_socket.as_deref(),
             inference
                 .as_ref()
-                .map(|(config, route, key)| super::acp::RouterEnvironment {
-                    base: config.inference_base(),
-                    route,
-                    key,
-                    thread: &context.thread_id,
-                    turn: &context.turn_id,
-                }),
+                .map(
+                    |(config, route, key, extra_models)| super::acp::RouterEnvironment {
+                        base: config.inference_base(),
+                        route,
+                        key,
+                        extra_models,
+                        thread: &context.thread_id,
+                        turn: &context.turn_id,
+                    },
+                ),
         )
         .map_err(|error| format!("Antigravity could not start in {}: {error}", cwd.display()))?;
         if let Some(Slot::Running(turn)) = self
@@ -1859,22 +1872,15 @@ impl Antigravity {
         let native = matches!(launch, TurnLaunch::Native);
 
         let config = result.get("configOptions").cloned().unwrap_or(Value::Null);
-        if !config_choices(&config, "model").any(|(value, _)| value == context.selection.model)
-            && current_value(&config, "model") != Some(&context.selection.model)
+        if !config_choices(&config, "model").any(|(value, _)| value == model_id)
+            && current_value(&config, "model") != Some(model_id.as_str())
         {
             return Err(format!(
-                "Gemini model {} is unavailable on this turn’s inference route",
-                context.selection.model
+                "Gemini model {model_id} is unavailable on this turn’s inference route"
             ));
         }
         let config = self
-            .confirm(
-                &process,
-                &session_id,
-                config,
-                "model",
-                &context.selection.model,
-            )
+            .confirm(&process, &session_id, config, "model", &model_id)
             .await?;
         if native && config_option(&config, "thought_level").is_some() {
             let config = if context.selection.effort.is_empty() {
@@ -1892,6 +1898,12 @@ impl Antigravity {
             let applied = current_value(&config, "thought_level").map(str::to_owned);
             self.update_turn(context, |turn, _| {
                 turn.applied_effort = applied;
+                Vec::new()
+            })
+            .await;
+        } else if !native && !selection.effort.is_empty() {
+            self.update_turn(context, |turn, _| {
+                turn.applied_effort = Some(selection.effort.clone());
                 Vec::new()
             })
             .await;
@@ -2671,6 +2683,29 @@ async fn call(
         .within(limit)
         .await
         .map_err(|error| error.describe())
+}
+
+pub(super) fn router_model_selection(
+    model: &str,
+    effort: &str,
+    efforts: &[String],
+) -> Result<(String, String), String> {
+    let variants: Vec<_> = efforts
+        .iter()
+        .map(|level| format!("{model}-{level}"))
+        .collect();
+    let selected = if effort.is_empty() {
+        model.to_owned()
+    } else {
+        let index = efforts
+            .iter()
+            .position(|level| level == effort)
+            .ok_or_else(|| {
+                format!("Gemini model {model} does not offer thinking level {effort}")
+            })?;
+        variants[index].clone()
+    };
+    Ok((selected, variants.join(",")))
 }
 
 fn model_row(
