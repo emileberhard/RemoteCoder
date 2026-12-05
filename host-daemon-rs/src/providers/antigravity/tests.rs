@@ -34,11 +34,12 @@ incoming = queue.Queue()
 answers = queue.Queue()
 cancelled = threading.Event()
 SESSION = "fake-session"
+EXTRA_MODELS = os.environ.get("AGY_LLM_GATEWAY_EXTRA_MODELS")
 
 def reader():
     for line in sys.stdin:
         message = json.loads(line)
-        log.write(json.dumps({**message, "_processCwd": os.getcwd(), "_argv": sys.argv[1:], "_pid": os.getpid(), "_coordinationSocket": os.environ.get("RC_AGENT_JOB_SOCKET")}) + "\n"); log.flush()
+        log.write(json.dumps({**message, "_processCwd": os.getcwd(), "_argv": sys.argv[1:], "_pid": os.getpid(), "_coordinationSocket": os.environ.get("RC_AGENT_JOB_SOCKET"), "_gatewayExtraModels": EXTRA_MODELS}) + "\n"); log.flush()
         if message.get("method") == "session/cancel":
             cancelled.set()
         (incoming if "method" in message else answers).put(message)
@@ -66,10 +67,13 @@ def config(model):
         for option in options:
             if option["id"] == "model":
                 option["options"].append({"value": "gemini-router-fixture", "name": "Router Fixture"})
+                option["options"].extend({"value": model, "name": model}
+                    for model in (EXTRA_MODELS or "").split(",") if model)
         return [option for option in options if option["id"] != "thought_level"]
     return options
 
-state = {"model": "gemini-3.8-flash" if MODE == "neon_unselected" else "gemini-4-neon", "effort": "high"}
+state = {"model": "gemini-3.8-flash" if MODE == "neon_unselected" else "gemini-4-neon",
+    "effort": None if MODE == "routed_exhausted" else "high"}
 
 def current():
     options = config(state["model"])
@@ -86,9 +90,10 @@ def prompt(request):
         assert "AGY_LLM_GATEWAY_MODELS" not in os.environ
         headers = json.loads(os.environ["AGY_LLM_GATEWAY_HEADERS"])
         assert headers["X-Llm-Router-Thread"].startswith("antigravity_")
+        payload = {"headers": headers, "model": state["model"], "extraModels": EXTRA_MODELS}
         import urllib.request
         fixture_request = urllib.request.Request(os.environ["AGY_LLM_GATEWAY_URL"] + "/fixture/prompt",
-            data=json.dumps(headers).encode(), headers={"Content-Type": "application/json"})
+            data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(fixture_request) as response:
             assert response.status == 200
     if text == "steer hold":
@@ -389,6 +394,25 @@ fn request(thread: &str, text: &str) -> TurnRequest {
         "clientUserMessageId": "client-1",
     }))
     .unwrap()
+}
+
+#[test]
+fn router_model_selection_uses_catalog_order_for_every_effort() {
+    use super::provider::router_model_selection;
+
+    let model = "gemini-4-neon";
+    let efforts = ["high", "low", "xhigh"].map(str::to_owned);
+    let variants = "gemini-4-neon-high,gemini-4-neon-low,gemini-4-neon-xhigh";
+    for (effort, selected) in [("low", "gemini-4-neon-low"), ("", model)] {
+        assert_eq!(
+            router_model_selection(model, effort, &efforts).unwrap(),
+            (selected.to_owned(), variants.to_owned())
+        );
+    }
+    assert_eq!(
+        router_model_selection(model, "medium", &efforts).unwrap_err(),
+        "Gemini model gemini-4-neon does not offer thinking level medium"
+    );
 }
 
 async fn wait_for_delta(harness: &mut Harness, turn_id: &str) {
@@ -1038,6 +1062,13 @@ async fn a_thinking_level_change_reaches_the_next_prompt_and_survives_completion
     harness.until_completed().await;
     assert_eq!(harness.selected_effort(&thread).await, "xhigh");
     assert_eq!(harness.requested_efforts(), ["medium", "low", "xhigh"]);
+    assert!(
+        harness
+            .requests()
+            .iter()
+            .filter(|request| request["method"] == "session/prompt")
+            .all(|request| request["_gatewayExtraModels"] == Value::Null)
+    );
 }
 
 #[tokio::test]

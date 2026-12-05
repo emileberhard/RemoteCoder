@@ -81,6 +81,7 @@ pub(super) struct RouterEnvironment<'a> {
     pub(super) base: &'a str,
     pub(super) route: &'a str,
     pub(super) key: &'a str,
+    pub(super) extra_models: &'a str,
     pub(super) thread: &'a str,
     pub(super) turn: &'a str,
 }
@@ -117,6 +118,7 @@ impl AcpProcess {
                 )
                 .env("AGY_LLM_GATEWAY_API_KEY", inference.key)
                 .env("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "genai")
+                .env("AGY_LLM_GATEWAY_EXTRA_MODELS", inference.extra_models)
                 .env(
                     "AGY_LLM_GATEWAY_HEADERS",
                     super::routes::gateway_headers(inference.thread, inference.turn),

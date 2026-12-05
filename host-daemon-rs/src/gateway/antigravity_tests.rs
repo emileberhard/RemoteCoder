@@ -265,9 +265,9 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
     async fn prompt(
         State(calls): State<Calls>,
         Path(route): Path<String>,
-        Json(headers): Json<Value>,
+        Json(payload): Json<Value>,
     ) -> Json<Value> {
-        calls.lock().unwrap().push((route, headers));
+        calls.lock().unwrap().push((route, payload));
         Json(json!({}))
     }
     async fn outcome(Query(query): Query<HashMap<String, String>>) -> Json<Value> {
@@ -279,6 +279,14 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
             "error": {"status": 429, "message": "Fixture quota exhausted", "resets_at": "2099-12-01T00:00:00Z"},
         }))
     }
+
+    let prompt_receipt = |thread: &str, turn: &str, model: &str| {
+        json!({
+            "headers": {"X-Llm-Router-Thread": thread, "X-Llm-Router-Turn": turn},
+            "model": model,
+            "extraModels": "gemini-router-fixture-low,gemini-router-fixture-medium,gemini-router-fixture-high,gemini-router-fixture-xhigh",
+        })
+    };
 
     let calls = Calls::default();
     let router = Router::new()
@@ -448,9 +456,18 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         *calls.lock().unwrap(),
         vec![(
             "auto".to_owned(),
-            json!({"X-Llm-Router-Thread": thread, "X-Llm-Router-Turn": turn["id"]})
+            prompt_receipt(
+                thread,
+                turn["id"].as_str().unwrap(),
+                "gemini-router-fixture"
+            )
         )],
     );
+    let resumed = provider
+        .resume_thread(&json!({"threadId": thread}))
+        .await
+        .unwrap();
+    assert_eq!(resumed["reasoningEffort"], Value::Null);
 
     let older = next(&mut old_rx, |frame| {
         frame["method"] == "turn/completed" && frame["params"]["turn"]["id"] == turn["id"]
@@ -519,7 +536,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         calls.lock().unwrap().last().unwrap(),
         &(
             "auto".to_owned(),
-            json!({"X-Llm-Router-Thread": job, "X-Llm-Router-Turn": job_turn})
+            prompt_receipt(&job, &job_turn, "gemini-router-fixture")
         )
     );
     assert!(
@@ -573,7 +590,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         calls.lock().unwrap().last().unwrap(),
         &(
             "vertex".to_owned(),
-            json!({"X-Llm-Router-Thread": pinned, "X-Llm-Router-Turn": pinned_turn})
+            prompt_receipt(&pinned, &pinned_turn, "gemini-router-fixture")
         )
     );
 
@@ -585,7 +602,9 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         .handle_antigravity_rpc(
             &client,
             AntigravityMethod::TurnStart,
-            &object(json!({"threadId": thread, "input": [{"type":"text","text":"default"}]})),
+            &object(json!({
+                "threadId": thread, "effort": "high", "input": [{"type":"text","text":"default"}],
+            })),
         )
         .await
         .unwrap();
@@ -600,7 +619,22 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         defaulted["params"]["turn"]["rcInferenceRoute"]["id"],
         "vertex"
     );
-    assert_eq!(calls.lock().unwrap().last().unwrap().0, "vertex");
+    assert_eq!(
+        calls.lock().unwrap().last().unwrap(),
+        &(
+            "vertex".to_owned(),
+            prompt_receipt(
+                thread,
+                defaulted["params"]["turn"]["id"].as_str().unwrap(),
+                "gemini-router-fixture-high",
+            )
+        )
+    );
+    let resumed = provider
+        .resume_thread(&json!({"threadId": thread}))
+        .await
+        .unwrap();
+    assert_eq!(resumed["reasoningEffort"], "high");
     provider.shutdown().await;
     server.abort();
 }

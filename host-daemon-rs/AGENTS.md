@@ -2158,8 +2158,12 @@ decision.
   router no longer offers fails the turn and says the fix is in Accounts &
   Usage. Restart recovery preserves the saved launch and exact turn id.
 - **Effort and outcome.** The thread store retains the selected effort. A
-  native turn applies it only when its session offers `thought_level`; routed
-  turns omit it. The turn records its resolved route and updates it with the
+  native turn applies it only when its session offers `thought_level`. A
+  routed turn selects `<model>-<effort>`, which agy turns into Gemini's
+  `thinkingLevel`. Every routed turn lists all of the model's effort variants
+  because agy discards earlier thought signatures whose model is absent from
+  the list. Automatic uses the plain model id and reports Automatic.
+  The turn records its resolved route and updates it with the
   router's served provider when known. A router turn outcome comes from
   `/accounts/gemini-turns`. For native turns and router outcomes without an
   error, the bounded read-only native session check accepts only a new last

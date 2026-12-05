@@ -677,8 +677,10 @@ base URL and exact turn identity. It reuses the router's existing key. The
 router pins the actual provider across each turn's inference requests.
 
 The native discovery catalog and router's Auto catalog supply model rows.
-The individual route confirms the model before sending. Native sessions only
-apply effort when they offer it, and the conversation retains its selection.
+The individual route confirms the model before sending. Native sessions
+apply effort through `thought_level` when offered. Routed sessions use
+`<model>-<effort>` to set Gemini's thinking level. Automatic uses the plain
+model id and reports Automatic.
 After the process stops, a private router outcome or a bounded read-only
 native session check establishes a provider failure. Stored turns carry
 `rcInferenceRoute` for route-aware clients, including the actual provider
