@@ -2218,7 +2218,7 @@ decision.
   A leading slash is refused so typed text cannot execute a CLI slash command.
   A second message while a turn runs is refused as `conflict`.
 - **One process per turn.** The gateway spawns
-  `agy acp --gemini-dir ~/.gemini --dangerously-skip-permissions --process-per-session --disable-telemetry`
+  `agy acp --gemini-dir ~/.gemini --app-data-dir remotecoder/<thread id> --dangerously-skip-permissions --process-per-session --disable-telemetry`
   in its own process group with the same PATH and SHELL policy as Claude.
   [Google's ACP documentation](https://antigravity.google/docs/ide/extensions/acp/#flags)
   requires `--process-per-session` for client-configured HTTP MCP servers. The gateway sends the loopback registry and its
@@ -2232,7 +2232,7 @@ decision.
   through ACP `systemPrompt.append` before the first action. It journals an
   unavailable capability and fails the turn if a configured prompt cannot
   be appended. The operator owns the native profile, rules, skills and
-  configured MCP servers.
+  configured MCP servers; the gateway owns `~/.gemini/remotecoder/`.
   The first turn calls `session/new` and later turns use the exact native
   `session/resume` id. On upgrade, the gateway copies dedicated-profile
   conversation stores and their native artifacts into the normal profile
@@ -2244,6 +2244,27 @@ decision.
   retire that profile after verifying resume and ending the rollback window.
   Model and effort are confirmed
   before each prompt. Raw ACP frames and `agy` stderr stay out of the journal.
+- **One native store per thread.** Every `agy acp` worker resumes, at start,
+  each conversation in its app data directory that it finds interrupted, and
+  only a lease held by another host stops it. Two workers sharing a store
+  therefore run one live conversation twice, which wrote duplicate steps and
+  left a steered turn idle while waiting for input
+  ([#1520](https://github.com/emileberhard/tracker/issues/1520)). Each thread,
+  job threads included, gets `remotecoder/<thread id>` and discovery gets
+  `remotecoder/discovery`; never point two of them, or any other headless
+  `agy` server, at one store. agy accepts the directory only relative to
+  `--gemini-dir`. Sign-in, rules, skills, `config/` and MCP servers stay at
+  the profile root and remain shared. The quota read's `-p` mode does not
+  auto-resume and keeps the default `antigravity-cli` store. On upgrade the
+  provider copies each thread's `conversations/<session>.db` and WAL,
+  `brain/<session>/` and `annotations/<session>.pbtxt` from that store into its
+  own, the database last, before it starts discovery. A conflicting file fails
+  the copy visibly without writing the `thread-stores-migrated` receipt. Keep
+  the shared copies: native transcripts link to files inside them, and a
+  rollback build resumes from them. After a crash or a cancel that did not
+  finish, the next worker in the thread's store resumes the interrupted
+  conversation together with the gateway's prompt; the transcript shows a
+  restart notice and the turn runs once.
 - **Stop is per thread.** `turn/interrupt` sends `session/cancel` for that
   thread's session; a process that has not ended 10 s later is shut down.
   Other threads keep running.
@@ -2314,8 +2335,8 @@ decision.
   creates one only when resume fails, so restarts add no Google conversation.
   A failed discovery retries six times with exponential backoff from 300 s,
   then waits for the next start. Each `agy` process still writes one Google
-  log of about 12 KB under the profile's `antigravity-cli/log`; Google owns
-  that directory and RemoteCoder does not prune it.
+  log of about 12 KB under its store's `log/`; Google owns that directory and
+  RemoteCoder does not prune it.
 - **Quota.** `quota.rs` reads the Gemini weekly and 5-hour quota with
   `agy -p /usage --output-format json`, the only source: ACP, the status
   line, hooks and files carry none, and Google's internal quota API and

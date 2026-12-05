@@ -91,6 +91,7 @@ impl AcpProcess {
         settings: &AntigravitySettings,
         account: &str,
         cwd: &Path,
+        store: &Path,
         coordination_socket: Option<&Path>,
         inference: Option<RouterEnvironment<'_>>,
     ) -> std::io::Result<(Self, mpsc::Receiver<AcpEvent>)> {
@@ -104,6 +105,8 @@ impl AcpProcess {
             ])
             .arg("--gemini-dir")
             .arg(&settings.profile_dir)
+            .arg("--app-data-dir")
+            .arg(store)
             .arg("--disable-telemetry")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());

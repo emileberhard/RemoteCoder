@@ -378,8 +378,8 @@ short session but the records interleave.
 
 Start with the exact gateway host, thread ID and turn ID. In the gateway state
 directory, `antigravity/threads/<threadId>.json` holds the conversation and its
-`sessionId`. The native session database is
-`~/.gemini/antigravity-cli/conversations/<sessionId>.db`. Its `steps` table uses
+`sessionId`. The thread's native store is `~/.gemini/remotecoder/<threadId>/`,
+and its session database is `conversations/<sessionId>.db` there. Its `steps` table uses
 type 23 for checkpoints. The gateway reads it with a bounded read-only query on
 context decreases and at turn end. The journal shows `contextCompaction` items only
 for proven checkpoints and records the first database read failure for the turn as
@@ -388,9 +388,11 @@ each unfamiliar ACP update kind and the final counts under
 `antigravity_unhandled_update` and `antigravity_unhandled_update_counts`.
 
 The provider's transcript is
-`~/.gemini/antigravity-cli/brain/<sessionId>/.system_generated/logs/transcript_full.jsonl`.
-It carries per-request tokens, thinking, tool calls and checkpoint rows. It can
-contain work content. The journal shows the gateway's displayed items, context
+`brain/<sessionId>/.system_generated/logs/transcript_full.jsonl` in the same
+store. It carries per-request tokens, thinking, tool calls and checkpoint rows. It can
+contain work content. Each `agy` process writes its log under the store's `log/`. A `MESSAGE_PRIORITY_NORMAL` server-restart notice in the
+middle of a turn means another worker resumed the conversation; the
+low-priority notice beside each new prompt is agy's normal resume note. The journal shows the gateway's displayed items, context
 samples, and any timeline notice that later activity is hidden.
 
 ```sh
