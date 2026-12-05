@@ -302,6 +302,12 @@ impl Antigravity {
             settings.threads_dir(),
             crate::time::unix_millis(),
         )?);
+        tokio::task::spawn_blocking({
+            let settings = settings.clone();
+            let store = Arc::clone(&store);
+            move || super::migration::split_thread_stores(&settings, &store)
+        })
+        .await??;
         let closing = CancellationToken::new();
         let tasks = TaskTracker::new();
         let quota = quota::spawn_actor(
@@ -1498,7 +1504,14 @@ impl Antigravity {
                 )));
             }
         }
-        let baseline = SessionBaseline::capture(&self.settings.profile_dir, &session_id).await;
+        let baseline = SessionBaseline::capture(
+            &self
+                .settings
+                .profile_dir
+                .join(AntigravitySettings::thread_store(&context.thread_id)),
+            &session_id,
+        )
+        .await;
         if let Ok(baseline) = &baseline {
             let mut record = context.record.lock().expect("Antigravity record poisoned");
             if let Some(turn) = record.turn_mut(&context.turn_id) {
@@ -1790,6 +1803,7 @@ impl Antigravity {
             &self.settings,
             &self.account,
             cwd,
+            &AntigravitySettings::thread_store(&context.thread_id),
             context.coordination_socket.as_deref(),
             inference
                 .as_ref()
@@ -2367,8 +2381,15 @@ impl Antigravity {
 
     async fn discover(&self) -> Result<(), String> {
         let cwd = &self.settings.state_dir;
-        let (process, _events) = AcpProcess::spawn(&self.settings, &self.account, cwd, None, None)
-            .map_err(|error| format!("Antigravity could not start: {error}"))?;
+        let (process, _events) = AcpProcess::spawn(
+            &self.settings,
+            &self.account,
+            cwd,
+            &AntigravitySettings::discovery_store(),
+            None,
+            None,
+        )
+        .map_err(|error| format!("Antigravity could not start: {error}"))?;
         initialize(&process).await?;
         let path = self.settings.discovery_session_path();
         let saved = tokio::task::spawn_blocking({

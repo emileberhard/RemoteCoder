@@ -40,7 +40,7 @@ pub(super) struct NativeFailure {
 type ReadResult<T> = Result<T, &'static str>;
 
 impl SessionBaseline {
-    pub(super) async fn capture(profile: &Path, session: &str) -> ReadResult<Self> {
+    pub(super) async fn capture(store: &Path, session: &str) -> ReadResult<Self> {
         if session.is_empty()
             || session.len() > 128
             || !session
@@ -49,9 +49,7 @@ impl SessionBaseline {
         {
             return Err("invalid session identity");
         }
-        let path = profile
-            .join("antigravity-cli/conversations")
-            .join(format!("{session}.db"));
+        let path = store.join("conversations").join(format!("{session}.db"));
         tokio::task::spawn_blocking(move || {
             let identity =
                 identity(&path).map_err(|_| "cannot identify native session database")?;
@@ -227,7 +225,7 @@ mod tests {
     async fn checkpoints_are_new_ordered_and_resume_after_the_cursor() {
         let home = tempfile::tempdir().unwrap();
         let directory = home.path().canonicalize().unwrap();
-        let conversations = directory.join("antigravity-cli/conversations");
+        let conversations = directory.join("conversations");
         std::fs::create_dir_all(&conversations).unwrap();
         let db = Connection::open(conversations.join("fixture.db")).unwrap();
         let baseline = SessionBaseline::capture(&directory, "fixture")
@@ -257,7 +255,7 @@ mod tests {
     async fn only_a_new_last_error_in_the_same_native_session_counts() {
         let home = tempfile::tempdir().unwrap();
         let directory = home.path().canonicalize().unwrap();
-        let conversations = directory.join("antigravity-cli/conversations");
+        let conversations = directory.join("conversations");
         std::fs::create_dir_all(&conversations).unwrap();
         let path = conversations.join("fixture.db");
         let write = Connection::open(&path).unwrap();

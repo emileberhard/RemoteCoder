@@ -176,7 +176,8 @@ def prompt(request):
         result(request, frames["promptResponseEndTurn"]["result"]); return
     if text == "checkpoint_timeline":
         profile = sys.argv[sys.argv.index("--gemini-dir") + 1]
-        db = sqlite3.connect(os.path.join(profile, "antigravity-cli", "conversations", SESSION + ".db"))
+        store = sys.argv[sys.argv.index("--app-data-dir") + 1]
+        db = sqlite3.connect(os.path.join(profile, store, "conversations", SESSION + ".db"))
         update("usageUpdate", used=12000)
         update("agentMessageChunk", content={"type":"text", "text":"before "})
         db.execute("INSERT INTO steps VALUES (11, 23, NULL)")
@@ -975,7 +976,8 @@ async fn a_call_after_agy_exits_fails_at_once_with_the_reason() {
     let root = directory.path().canonicalize().unwrap();
     let settings = AntigravitySettings::for_test(&fake_agent(&root, "exit_at_start"), &root);
     let (process, mut events) =
-        super::acp::AcpProcess::spawn(&settings, "tester", &root, None, None).unwrap();
+        super::acp::AcpProcess::spawn(&settings, "tester", &root, Path::new("store"), None, None)
+            .unwrap();
     while events.recv().await.is_some() {}
     assert!(matches!(
         process.call("initialize", json!({})).await,
@@ -1221,7 +1223,8 @@ async fn shutdown_closes_input_so_the_agent_exits_without_being_killed() {
     let root = directory.path().canonicalize().unwrap();
     let settings = AntigravitySettings::for_test(&fake_agent(&root, "normal"), &root);
     let (process, _events) =
-        super::acp::AcpProcess::spawn(&settings, "tester", &root, None, None).unwrap();
+        super::acp::AcpProcess::spawn(&settings, "tester", &root, Path::new("store"), None, None)
+            .unwrap();
     process
         .call("initialize", json!({"protocolVersion": 1}))
         .await
@@ -1415,6 +1418,15 @@ async fn a_tool_runs_in_the_workspace_and_replays_its_command_and_output() {
             .unwrap()
             .contains(&json!("--process-per-session"))
     );
+    let argv = session["_argv"].as_array().unwrap();
+    let store = argv
+        .iter()
+        .position(|arg| arg == "--app-data-dir")
+        .map(|index| &argv[index + 1]);
+    assert_eq!(
+        store,
+        Some(&json!(AntigravitySettings::thread_store(&thread)))
+    );
 }
 
 #[tokio::test]
@@ -1488,7 +1500,12 @@ async fn a_failed_or_stopped_search_never_reads_as_completed() {
 #[tokio::test]
 async fn native_checkpoints_stream_once_in_order_and_reopen_from_history() {
     let mut harness = Harness::start("normal").await;
-    let db_dir = harness.root.join(".gemini/antigravity-cli/conversations");
+    let thread = harness.thread().await;
+    let db_dir = harness
+        .root
+        .join(".gemini")
+        .join(AntigravitySettings::thread_store(&thread))
+        .join("conversations");
     std::fs::create_dir_all(&db_dir).unwrap();
     let db = rusqlite::Connection::open(db_dir.join("fake-session.db")).unwrap();
     db.execute_batch(
@@ -1497,7 +1514,6 @@ async fn native_checkpoints_stream_once_in_order_and_reopen_from_history() {
     )
     .unwrap();
     drop(db);
-    let thread = harness.thread().await;
     let turn = harness.turn(&thread, "checkpoint_timeline").await;
     let mut frames = Vec::new();
     let mut journal = Vec::new();

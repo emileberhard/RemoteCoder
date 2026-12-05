@@ -1,11 +1,11 @@
-#[cfg(test)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use tracing::warn;
 
 use crate::config::{ConfigSources, HostPaths};
+
+const NATIVE_STORES: &str = "remotecoder";
 
 #[derive(Debug, Clone)]
 pub(crate) struct AntigravitySettings {
@@ -59,6 +59,14 @@ impl AntigravitySettings {
 
     pub(crate) fn discovery_session_path(&self) -> PathBuf {
         self.state_dir.join("discovery-session")
+    }
+
+    pub(crate) fn thread_store(thread_id: &str) -> PathBuf {
+        Path::new(NATIVE_STORES).join(thread_id)
+    }
+
+    pub(crate) fn discovery_store() -> PathBuf {
+        Path::new(NATIVE_STORES).join("discovery")
     }
 
     #[cfg(test)]

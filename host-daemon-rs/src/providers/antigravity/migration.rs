@@ -7,6 +7,31 @@ use anyhow::{Context, Result, ensure};
 use crate::storage::private_state::{self, Creation};
 
 use super::AntigravitySettings;
+use super::store::Store;
+
+pub(super) fn split_thread_stores(settings: &AntigravitySettings, store: &Store) -> Result<()> {
+    let receipt = settings.state_dir.join("thread-stores-migrated");
+    if receipt.is_file() {
+        return Ok(());
+    }
+    let shared = settings.profile_dir.join("antigravity-cli");
+    for (thread_id, session) in store.sessions()? {
+        let target = settings
+            .profile_dir
+            .join(AntigravitySettings::thread_store(&thread_id));
+        for entry in [
+            format!("brain/{session}"),
+            format!("annotations/{session}.pbtxt"),
+            format!("conversations/{session}.db-wal"),
+            format!("conversations/{session}.db"),
+        ] {
+            copy_missing(&shared.join(&entry), &target.join(&entry)).with_context(|| {
+                format!("copying Gemini thread {thread_id}'s {entry} into its own store")
+            })?;
+        }
+    }
+    private_state::replace(&receipt, b"1\n")
+}
 
 pub(super) fn migrate(settings: &AntigravitySettings) -> Result<()> {
     let legacy = settings.state_dir.join("gemini/antigravity-cli");
@@ -85,7 +110,55 @@ fn equal_files(source: &Path, target: &Path) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::store::ThreadRecord;
     use super::*;
+
+    #[test]
+    fn each_thread_session_is_copied_into_its_own_store_once() {
+        let root = tempfile::tempdir().unwrap();
+        let settings = AntigravitySettings::for_test(Path::new("/usr/bin/false"), root.path());
+        let store = Store::open(settings.threads_dir(), 0).unwrap();
+        let thread = super::super::new_thread_id();
+        let mut record = ThreadRecord::new(thread.clone(), "m".into(), "e".into(), "/".into(), 0);
+        record.session_id = Some("s1".into());
+        store.save(record).unwrap();
+        let shared = settings.profile_dir.join("antigravity-cli");
+        let transcript = "brain/s1/.system_generated/logs/transcript_full.jsonl";
+        fs::create_dir_all(shared.join("conversations")).unwrap();
+        fs::create_dir_all(shared.join(transcript).parent().unwrap()).unwrap();
+        fs::write(shared.join("conversations/s1.db"), b"db").unwrap();
+        fs::write(shared.join("conversations/s1.db-wal"), b"wal").unwrap();
+        fs::write(shared.join("conversations/other.db"), b"other").unwrap();
+        fs::write(shared.join(transcript), b"{}").unwrap();
+        let own = settings
+            .profile_dir
+            .join(AntigravitySettings::thread_store(&thread));
+        let receipt = settings.state_dir.join("thread-stores-migrated");
+        fs::create_dir_all(own.join("conversations")).unwrap();
+        fs::write(own.join("conversations/s1.db"), b"conflict").unwrap();
+
+        let error = split_thread_stores(&settings, &store).unwrap_err();
+        assert!(format!("{error:#}").contains("file conflicts"));
+        assert!(!receipt.exists());
+
+        fs::remove_file(own.join("conversations/s1.db")).unwrap();
+        split_thread_stores(&settings, &store).unwrap();
+        assert!(receipt.is_file());
+        assert_eq!(fs::read(own.join("conversations/s1.db")).unwrap(), b"db");
+        assert_eq!(
+            fs::read(own.join("conversations/s1.db-wal")).unwrap(),
+            b"wal"
+        );
+        assert_eq!(fs::read(own.join(transcript)).unwrap(), b"{}");
+        assert!(!own.join("conversations/other.db").exists());
+
+        fs::write(own.join("conversations/s1.db"), b"newer turns").unwrap();
+        split_thread_stores(&settings, &store).unwrap();
+        assert_eq!(
+            fs::read(own.join("conversations/s1.db")).unwrap(),
+            b"newer turns"
+        );
+    }
 
     #[test]
     fn conflicting_migration_has_no_receipt_and_identical_files_allow_retry() {

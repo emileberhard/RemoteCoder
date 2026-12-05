@@ -761,6 +761,24 @@ impl Store {
         read_record(&self.path(thread_id)).map(|(record, _)| Some(record))
     }
 
+    pub(super) fn sessions(&self) -> Result<Vec<(String, String)>> {
+        let threads: Vec<String> = self
+            .index
+            .lock()
+            .expect("Antigravity index poisoned")
+            .headers
+            .keys()
+            .cloned()
+            .collect();
+        let mut sessions = Vec::new();
+        for thread_id in threads {
+            if let Some(session) = self.load(&thread_id)?.and_then(|record| record.session_id) {
+                sessions.push((thread_id, session));
+            }
+        }
+        Ok(sessions)
+    }
+
     pub(super) fn overlay(&self, record: &mut ThreadRecord) {
         let index = self.index.lock().expect("Antigravity index poisoned");
         let Some(header) = index.headers.get(&record.thread_id) else {
