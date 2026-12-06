@@ -1006,9 +1006,16 @@ async fn a_call_after_agy_exits_fails_at_once_with_the_reason() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let settings = AntigravitySettings::for_test(&fake_agent(&root, "exit_at_start"), &root);
-    let (process, mut events) =
-        super::acp::AcpProcess::spawn(&settings, "tester", &root, Path::new("store"), None, None, super::acp::Permissions::Bypass)
-            .unwrap();
+    let (process, mut events) = super::acp::AcpProcess::spawn(
+        &settings,
+        "tester",
+        &root,
+        Path::new("store"),
+        None,
+        None,
+        super::acp::Permissions::Bypass,
+    )
+    .unwrap();
     while events.recv().await.is_some() {}
     assert!(matches!(
         process.call("initialize", json!({})).await,
@@ -1253,9 +1260,16 @@ async fn shutdown_closes_input_so_the_agent_exits_without_being_killed() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().canonicalize().unwrap();
     let settings = AntigravitySettings::for_test(&fake_agent(&root, "normal"), &root);
-    let (process, _events) =
-        super::acp::AcpProcess::spawn(&settings, "tester", &root, Path::new("store"), None, None, super::acp::Permissions::Bypass)
-            .unwrap();
+    let (process, _events) = super::acp::AcpProcess::spawn(
+        &settings,
+        "tester",
+        &root,
+        Path::new("store"),
+        None,
+        None,
+        super::acp::Permissions::Bypass,
+    )
+    .unwrap();
     process
         .call("initialize", json!({"protocolVersion": 1}))
         .await
@@ -1762,12 +1776,18 @@ async fn vanished_workspace_refuses_without_admitting_or_replacing_the_session()
 async fn wait_for_request(harness: &Harness, matches: impl Fn(&Value) -> bool) -> Value {
     tokio::time::timeout(Duration::from_secs(8), async {
         loop {
-            if let Some(request) = harness.requests().into_iter().find(|request| matches(request)) {
+            if let Some(request) = harness
+                .requests()
+                .into_iter()
+                .find(|request| matches(request))
+            {
                 break request;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.expect("fixture did not receive the ACP call")
+    })
+    .await
+    .expect("fixture did not receive the ACP call")
 }
 
 #[tokio::test]
@@ -1776,17 +1796,41 @@ async fn native_fork_uses_its_turn_worker_and_sweeps_only_after_exit() {
     let thread = harness.thread().await;
     harness.turn(&thread, "quiet until cancelled").await;
     let source = wait_for_request(&harness, |request| request["method"] == "session/prompt").await;
-    assert_eq!(harness.provider.side_question(&thread, "Side question").await.unwrap(), "Side answer");
+    assert_eq!(
+        harness
+            .provider
+            .side_question(&thread, "Side question")
+            .await
+            .unwrap(),
+        "Side answer"
+    );
     let fork = wait_for_request(&harness, |request| request["method"] == "session/fork").await;
     assert_eq!(source["_pid"], fork["_pid"]);
-    let directory = harness.root.join(".gemini").join(AntigravitySettings::thread_store(&thread)).join("conversations");
+    let directory = harness
+        .root
+        .join(".gemini")
+        .join(AntigravitySettings::thread_store(&thread))
+        .join("conversations");
     assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
     let active = harness.provider.active_turn_id(&thread).unwrap();
     harness.provider.interrupt(&thread, &active).await.unwrap();
     let events = harness.until_completed().await;
-    assert!(!events.iter().any(|message| message.to_string().contains("Side answer")));
+    assert!(
+        !events
+            .iter()
+            .any(|message| message.to_string().contains("Side answer"))
+    );
     assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
-    assert_eq!(harness.provider.snapshot(&thread).await.unwrap().turns.len(), 1);
+    assert_eq!(
+        harness
+            .provider
+            .snapshot(&thread)
+            .await
+            .unwrap()
+            .turns
+            .len(),
+        1
+    );
     harness.provider.shutdown().await;
 }
 
@@ -1799,13 +1843,25 @@ async fn a_turn_preempts_the_idle_native_fork_and_takes_the_store() {
     let provider = Arc::clone(&harness.provider);
     let id = thread.clone();
     let question = tokio::spawn(async move { provider.side_question(&id, "Side question").await });
-    let side = wait_for_request(&harness, |request| request["method"] == "session/prompt"
-        && request["params"]["prompt"][0]["text"] == "Side question").await;
-    assert!(!side["_argv"].as_array().unwrap().iter().any(|arg| arg == "--dangerously-skip-permissions"));
+    let side = wait_for_request(&harness, |request| {
+        request["method"] == "session/prompt"
+            && request["params"]["prompt"][0]["text"] == "Side question"
+    })
+    .await;
+    assert!(
+        !side["_argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "--dangerously-skip-permissions")
+    );
     let turn = harness.turn(&thread, "quiet until cancelled").await;
     assert_eq!(question.await.unwrap().unwrap(), "Side answer");
     let requests = harness.requests();
-    let forks = requests.iter().filter(|request| request["method"] == "session/fork").collect::<Vec<_>>();
+    let forks = requests
+        .iter()
+        .filter(|request| request["method"] == "session/fork")
+        .collect::<Vec<_>>();
     assert_eq!(forks.len(), 2);
     assert_ne!(forks[0]["_pid"], forks[1]["_pid"]);
     harness.provider.interrupt(&thread, &turn).await.unwrap();
@@ -1817,10 +1873,17 @@ async fn a_turn_preempts_the_idle_native_fork_and_takes_the_store() {
 async fn a_gemini_compaction_grant_is_single_use_and_exact() {
     let mut harness = Harness::start("normal").await;
     let thread = harness.thread().await;
-    let directory = harness.root.join(".gemini").join(AntigravitySettings::thread_store(&thread)).join("conversations");
+    let directory = harness
+        .root
+        .join(".gemini")
+        .join(AntigravitySettings::thread_store(&thread))
+        .join("conversations");
     std::fs::create_dir_all(&directory).unwrap();
     let db = rusqlite::Connection::open(directory.join("fake-session.db")).unwrap();
-    db.execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);").unwrap();
+    db.execute_batch(
+        "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);",
+    )
+    .unwrap();
     drop(db);
     let grant = async |harness: &mut Harness| {
         let turn = harness.turn(&thread, "slow").await;
@@ -1829,16 +1892,56 @@ async fn a_gemini_compaction_grant_is_single_use_and_exact() {
         turn
     };
     let first = grant(&mut harness).await;
-    assert_eq!(harness.provider.start_compaction(&thread, Some("wrong")).await.unwrap_err().code, RpcCode::Conflict);
-    assert_eq!(harness.provider.start_compaction(&thread, Some(&first)).await.unwrap_err().code, RpcCode::Conflict);
+    assert_eq!(
+        harness
+            .provider
+            .start_compaction(&thread, Some("wrong"))
+            .await
+            .unwrap_err()
+            .code,
+        RpcCode::Conflict
+    );
+    assert_eq!(
+        harness
+            .provider
+            .start_compaction(&thread, Some(&first))
+            .await
+            .unwrap_err()
+            .code,
+        RpcCode::Conflict
+    );
 
     let second = grant(&mut harness).await;
-    harness.provider.start_compaction(&thread, Some(&second)).await.unwrap();
+    harness
+        .provider
+        .start_compaction(&thread, Some(&second))
+        .await
+        .unwrap();
     let events = harness.until_completed().await;
-    assert_eq!(events.last().unwrap()["params"]["turn"]["status"], "completed");
-    assert_eq!(events.last().unwrap()["params"]["turn"]["rcCompaction"], true);
-    assert_eq!(live_items(&events).iter().map(|item| item["type"].as_str().unwrap()).collect::<Vec<_>>(), ["contextCompaction"]);
-    assert_eq!(harness.provider.start_compaction(&thread, Some(&second)).await.unwrap_err().code, RpcCode::Conflict);
+    assert_eq!(
+        events.last().unwrap()["params"]["turn"]["status"],
+        "completed"
+    );
+    assert_eq!(
+        events.last().unwrap()["params"]["turn"]["rcCompaction"],
+        true
+    );
+    assert_eq!(
+        live_items(&events)
+            .iter()
+            .map(|item| item["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["contextCompaction"]
+    );
+    assert_eq!(
+        harness
+            .provider
+            .start_compaction(&thread, Some(&second))
+            .await
+            .unwrap_err()
+            .code,
+        RpcCode::Conflict
+    );
     harness.provider.shutdown().await;
 }
 
@@ -1851,20 +1954,68 @@ async fn a_stopped_gemini_queue_pauses_and_an_invalid_start_holds() {
     let thread = harness.thread().await;
     let turn = harness.turn(&thread, "quiet until cancelled").await;
     wait_for_request(&harness, |request| request["method"] == "session/prompt").await;
-    let entry = harness.provider.queue_add(&thread, "queued", json!([{"type":"text","text":"queued text"}])).await.unwrap();
-    assert!(harness.provider.queue_ready(&thread).await.unwrap().is_none());
+    let entry = harness
+        .provider
+        .queue_add(
+            &thread,
+            "queued",
+            json!([{"type":"text","text":"queued text"}]),
+        )
+        .await
+        .unwrap();
+    assert!(
+        harness
+            .provider
+            .queue_ready(&thread)
+            .await
+            .unwrap()
+            .is_none()
+    );
     harness.provider.interrupt(&thread, &turn).await.unwrap();
     harness.until_completed().await;
-    assert!(harness.provider.queue_ready(&thread).await.unwrap().is_none());
+    assert!(
+        harness
+            .provider
+            .queue_ready(&thread)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
-    harness.provider.start_queued_now(&thread, &entry.id).await.unwrap();
+    harness
+        .provider
+        .start_queued_now(&thread, &entry.id)
+        .await
+        .unwrap();
     harness.until_completed().await;
-    assert!(harness.provider.queued_messages(&thread).await.unwrap().entries.is_empty());
+    assert!(
+        harness
+            .provider
+            .queued_messages(&thread)
+            .await
+            .unwrap()
+            .entries
+            .is_empty()
+    );
 
-    let entry = harness.provider.queue_add(&thread, "bad", json!([{"type":"text","text":"queued text"}])).await.unwrap();
+    let entry = harness
+        .provider
+        .queue_add(
+            &thread,
+            "bad",
+            json!([{"type":"text","text":"queued text"}]),
+        )
+        .await
+        .unwrap();
     std::fs::remove_dir(harness.root.join("workspace")).unwrap();
-    let result = harness.provider.start_next_queued(&thread, &entry, &serde_json::Map::new()).await;
-    assert!(matches!(result, QueuedOutcome::Failed { held: Some(_), .. }));
+    let result = harness
+        .provider
+        .start_next_queued(&thread, &entry, &serde_json::Map::new())
+        .await;
+    assert!(matches!(
+        result,
+        QueuedOutcome::Failed { held: Some(_), .. }
+    ));
     let queue = harness.provider.queued_messages(&thread).await.unwrap();
     assert!(queue.hold.is_some() && queue.entry("bad").is_some());
     harness.provider.shutdown().await;

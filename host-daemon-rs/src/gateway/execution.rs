@@ -1,6 +1,6 @@
-use crate::providers::{ConversationProvider, antigravity::TurnEvidence};
 use super::Gateway;
 use crate::providers::claude::conversation_index::TurnRecovery;
+use crate::providers::{ConversationProvider, antigravity::TurnEvidence};
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
 use crate::runtime::recovery::RecoveryPhase;
@@ -100,7 +100,9 @@ impl Gateway {
             match ConversationProvider::for_thread(&inspection.thread_id) {
                 ConversationProvider::Claude => self.inspect_claude(&mut inspection).await,
                 ConversationProvider::Codex => self.inspect_codex(&mut inspection).await,
-                ConversationProvider::Antigravity => self.inspect_antigravity(&mut inspection).await,
+                ConversationProvider::Antigravity => {
+                    self.inspect_antigravity(&mut inspection).await
+                }
             }
         })
         .await;
@@ -124,7 +126,10 @@ impl Gateway {
             inspection.outcome = unknown("providerUnavailable");
             return Ok(());
         };
-        match provider.turn_evidence(&inspection.thread_id, &inspection.turn_id).await? {
+        match provider
+            .turn_evidence(&inspection.thread_id, &inspection.turn_id)
+            .await?
+        {
             TurnEvidence::Running if !self.is_draining() => {
                 inspection.activity = Activity::Running;
                 inspection.outcome = unknown("turnRunning");

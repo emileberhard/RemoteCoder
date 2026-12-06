@@ -7,7 +7,11 @@ import { type UsageWindow, usageWindows } from "./usage-window";
 const features = ["titleRegeneration", "compaction", "fork", "changes", "queue", "voice", "agents"] as const;
 export type AntigravityFeature = (typeof features)[number];
 
-export function supportsFeature(status: AntigravityStatus | undefined, provider: Provider, feature: AntigravityFeature): boolean {
+export function supportsFeature(
+  status: AntigravityStatus | undefined,
+  provider: Provider,
+  feature: AntigravityFeature,
+): boolean {
   return provider !== "antigravity" || status?.features.has(feature) === true;
 }
 

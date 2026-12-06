@@ -1,5 +1,5 @@
-use crate::providers::ConversationProvider;
 use super::Gateway;
+use crate::providers::ConversationProvider;
 use crate::providers::claude::is_claude_thread_id;
 use crate::rpc::error::{RpcCode, RpcData};
 use crate::rpc::{RpcError, RpcResult};
@@ -664,13 +664,22 @@ impl Gateway {
         let thread = params["threadId"].as_str().unwrap_or_default();
         match ConversationProvider::for_thread(thread) {
             ConversationProvider::Claude => self.claude_thread_set_name(params).await,
-            ConversationProvider::Codex => self.call_control_until_reply("thread/name/set", params.clone()).await,
+            ConversationProvider::Codex => {
+                self.call_control_until_reply("thread/name/set", params.clone())
+                    .await
+            }
             ConversationProvider::Antigravity => {
-                let provider = self.antigravity().ok_or_else(|| RenameFailure::Definite(
-                    RpcError::new(RpcCode::Unavailable, "Gemini is unavailable")
-                ))?;
-                provider.rename(thread, params["name"].as_str().unwrap_or_default()).await
-                    .map(|()| json!({})).map_err(RenameFailure::Definite)
+                let provider = self.antigravity().ok_or_else(|| {
+                    RenameFailure::Definite(RpcError::new(
+                        RpcCode::Unavailable,
+                        "Gemini is unavailable",
+                    ))
+                })?;
+                provider
+                    .rename(thread, params["name"].as_str().unwrap_or_default())
+                    .await
+                    .map(|()| json!({}))
+                    .map_err(RenameFailure::Definite)
             }
         }
     }

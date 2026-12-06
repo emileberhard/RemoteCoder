@@ -9,7 +9,8 @@ use crate::notifications::realtime_notification_method;
 use crate::observability::journal::Source;
 use crate::providers::codex::daemon::{CodexWebSocket, MAX_WEBSOCKET_BYTES};
 use crate::rpc::dispatch::{
-    ClientRequest, DispatchPlan, OwnedRoute, OwnedTarget, RequestLifetime, starts_new_work,
+    AntigravityMethod, ClientRequest, DispatchPlan, OwnedRoute, OwnedTarget, RequestLifetime,
+    starts_new_work,
 };
 use crate::rpc::error::{RpcCode, RpcData};
 use crate::rpc::upstream_errors::tag_upstream_error;
@@ -799,7 +800,11 @@ impl Gateway {
             starts_new_work,
             ..
         } = request;
-        if matches!(owned.target, OwnedTarget::Gateway(OwnedRoute::VoiceSession)) {
+        if matches!(
+            owned.target,
+            OwnedTarget::Gateway(OwnedRoute::VoiceSession)
+                | OwnedTarget::Antigravity(AntigravityMethod::VoiceStart)
+        ) {
             let voice = VoiceRequest {
                 method,
                 object,
@@ -1158,14 +1163,7 @@ impl Gateway {
         }
         if account_context::requires_admission(method, object.get("params").unwrap_or(&Value::Null))
             && !crate::rpc::dispatch::claude_route(method, object)
-            && !object.get("params").and_then(|params| {
-                let key = if matches!(method, "voice/session/start" | "calls/request") {
-                    "conversationThreadId"
-                } else {
-                    "threadId"
-                };
-                params[key].as_str()
-            }).is_some_and(crate::providers::antigravity::is_antigravity_thread_id)
+            && !crate::rpc::dispatch::routes_antigravity(method, object)
             && !self.codex_ready().await
         {
             return Err(self.codex_unavailable().await.into());

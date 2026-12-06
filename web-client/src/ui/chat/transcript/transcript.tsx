@@ -346,7 +346,8 @@ export function Transcript({
           reply={turnEnd}
           countChanges={
             reply &&
-            traits.forksAtTurnBoundaries && workspace.supports(conversation.address, "changes") &&
+            traits.forksAtTurnBoundaries &&
+            workspace.supports(conversation.address, "changes") &&
             !conversation.newer &&
             conversation.activeTurnId !== undefined &&
             row.entry.turnId !== conversation.activeTurnId &&

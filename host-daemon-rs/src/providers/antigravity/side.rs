@@ -19,7 +19,10 @@ pub(super) enum ForkError {
 
 impl ForkError {
     pub(super) fn capacity() -> Self {
-        Self::Failed(RpcError::new(RpcCode::Capacity, "Too many Gemini forks are running"))
+        Self::Failed(RpcError::new(
+            RpcCode::Capacity,
+            "Too many Gemini forks are running",
+        ))
     }
 
     fn internal(message: impl Into<String>) -> Self {
@@ -28,10 +31,21 @@ impl ForkError {
 
     fn into_rpc(self) -> RpcError {
         match self {
-            Self::Superseded => RpcError::new(RpcCode::Conflict, "The Gemini conversation started or ended a turn; retry the fork"),
+            Self::Superseded => RpcError::new(
+                RpcCode::Conflict,
+                "The Gemini conversation started or ended a turn; retry the fork",
+            ),
             Self::Failed(error) => error,
         }
     }
+}
+
+pub(super) struct ForkTarget<'a> {
+    pub(super) thread_id: &'a str,
+    pub(super) session_id: &'a str,
+    pub(super) cwd: &'a Path,
+    pub(super) model: &'a str,
+    pub(super) launch: &'a TurnLaunch,
 }
 
 pub(super) struct SideWorker {
@@ -67,9 +81,17 @@ impl ForkCollectors {
 }
 
 impl Antigravity {
-    pub(super) fn thread_header(&self, header: &Header, turns: Vec<Value>) -> Result<Value, RpcError> {
+    pub(super) fn thread_header(
+        &self,
+        header: &Header,
+        turns: Vec<Value>,
+    ) -> Result<Value, RpcError> {
         let mut result = wire::thread(header, turns);
-        if let Some(origin) = self.store.fork_origin(&header.thread_id).map_err(save_error)? {
+        if let Some(origin) = self
+            .store
+            .fork_origin(&header.thread_id)
+            .map_err(save_error)?
+        {
             result["forkedFromId"] = json!(origin);
         }
         Ok(result)
@@ -77,12 +99,20 @@ impl Antigravity {
 
     pub(crate) async fn fork_thread(self: &Arc<Self>, thread_id: &str) -> Result<Value, RpcError> {
         let mut record = self.snapshot(thread_id).await?;
-        let ForkOutcome::Detached { session_id } = self.on_fork(thread_id, ForkWork::Detach).await? else {
+        let ForkOutcome::Detached { session_id } =
+            self.on_fork(thread_id, ForkWork::Detach).await?
+        else {
             unreachable!("Gemini detach returns a session id");
         };
-        let source_root = self.settings.profile_dir.join(AntigravitySettings::thread_store(thread_id));
+        let source_root = self
+            .settings
+            .profile_dir
+            .join(AntigravitySettings::thread_store(thread_id));
         let new_id = new_thread_id();
-        let root = self.settings.profile_dir.join(AntigravitySettings::thread_store(&new_id));
+        let root = self
+            .settings
+            .profile_dir
+            .join(AntigravitySettings::thread_store(&new_id));
         let file = format!("{session_id}.db");
         let store = Arc::clone(&self.store);
         let source = thread_id.to_owned();
@@ -93,9 +123,14 @@ impl Antigravity {
                 let folder = root.join("conversations");
                 let copied = async {
                     tokio::fs::create_dir_all(&folder).await?;
-                    tokio::fs::copy(source_root.join("conversations").join(&file), folder.join(&file)).await?;
+                    tokio::fs::copy(
+                        source_root.join("conversations").join(&file),
+                        folder.join(&file),
+                    )
+                    .await?;
                     Ok::<_, std::io::Error>(())
-                }.await;
+                }
+                .await;
                 {
                     let _admission = owner.admission.lock().await;
                     store.add_discard(&source, &session_id).map_err(|error| {
@@ -105,29 +140,48 @@ impl Antigravity {
                             save_error(error)
                         }
                     })?;
-                    let active = owner.active.lock().expect("Antigravity turns poisoned").contains_key(&source);
-                    let side = owner.side.lock().expect("Antigravity side workers poisoned").contains_key(&source);
+                    let active = owner
+                        .active
+                        .lock()
+                        .expect("Antigravity turns poisoned")
+                        .contains_key(&source);
+                    let side = owner
+                        .side
+                        .lock()
+                        .expect("Antigravity side workers poisoned")
+                        .contains_key(&source);
                     if !active && !side {
                         owner.sweep_discards(&source).await?;
                     }
                 }
                 copied.map_err(|error| save_error(error.into()))?;
-                store.set_fork_origin(&new_id, &source).map_err(save_error)?;
+                store
+                    .set_fork_origin(&new_id, &source)
+                    .map_err(save_error)?;
                 record.thread_id = new_id.clone();
                 record.session_id = Some(session_id);
                 if let Some(last) = record.turns.last() {
-                    let activity = last.steps.last().map(|step| step.completed_at_ms.unwrap_or(step.started_at_ms))
-                        .or(last.completed_at_ms).unwrap_or(last.started_at_ms);
+                    let activity = last
+                        .steps
+                        .last()
+                        .map(|step| step.completed_at_ms.unwrap_or(step.started_at_ms))
+                        .or(last.completed_at_ms)
+                        .unwrap_or(last.started_at_ms);
                     record.updated_at = activity.div_euclid(1000);
                     if last.status == TurnStatus::InProgress {
                         for turn in &mut record.turns {
                             turn.restart = None;
                         }
-                        record.settle_unfinished(TurnStatus::Interrupted, "Forked while this response was running", activity);
+                        record.settle_unfinished(
+                            TurnStatus::Interrupted,
+                            "Forked while this response was running",
+                            activity,
+                        );
                     }
                 }
                 owner.persist(record).await
-            }.await;
+            }
+            .await;
             let response = match preparation {
                 Ok(record) => owner.thread_header(&record.header(), Vec::new()),
                 Err(error) => {
@@ -138,18 +192,39 @@ impl Antigravity {
             };
             let _ = reply.send(response);
         });
-        result.await.map_err(|_| RpcError::new(RpcCode::Internal, "Gemini fork publication stopped"))?
+        result
+            .await
+            .map_err(|_| RpcError::new(RpcCode::Internal, "Gemini fork publication stopped"))?
     }
 
-    pub(crate) async fn side_question(self: &Arc<Self>, thread_id: &str, question: &str) -> Result<String, RpcError> {
-        match self.on_fork(thread_id, ForkWork::Ask { question: question.to_owned() }).await? {
+    pub(crate) async fn side_question(
+        self: &Arc<Self>,
+        thread_id: &str,
+        question: &str,
+    ) -> Result<String, RpcError> {
+        match self
+            .on_fork(
+                thread_id,
+                ForkWork::Ask {
+                    question: question.to_owned(),
+                },
+            )
+            .await?
+        {
             ForkOutcome::Answer(text) => Ok(text),
             ForkOutcome::Detached { .. } => unreachable!("a Gemini side question returns text"),
         }
     }
 
-    pub(super) async fn on_fork(self: &Arc<Self>, thread_id: &str, work: ForkWork) -> Result<ForkOutcome, RpcError> {
-        let limit = Duration::from_secs(match &work { ForkWork::Ask { .. } => 60, ForkWork::Detach => 30 });
+    pub(super) async fn on_fork(
+        self: &Arc<Self>,
+        thread_id: &str,
+        work: ForkWork,
+    ) -> Result<ForkOutcome, RpcError> {
+        let limit = Duration::from_secs(match &work {
+            ForkWork::Ask { .. } => 60,
+            ForkWork::Detach => 30,
+        });
         tokio::time::timeout(limit, async {
             let mut superseded = false;
             for _ in 0..3 {
@@ -159,10 +234,16 @@ impl Antigravity {
                 }
             }
             Err(ForkError::Superseded.into_rpc())
-        }).await.map_err(|_| RpcError::request_timed_out(limit))?
+        })
+        .await
+        .map_err(|_| RpcError::request_timed_out(limit))?
     }
 
-    async fn route_fork(self: &Arc<Self>, thread_id: &str, work: ForkWork) -> Result<ForkOutcome, ForkError> {
+    async fn route_fork(
+        self: &Arc<Self>,
+        thread_id: &str,
+        work: ForkWork,
+    ) -> Result<ForkOutcome, ForkError> {
         let mut rounds = 0;
         loop {
             let admission = self.admission.lock().await;
@@ -173,10 +254,21 @@ impl Antigravity {
                     Some(Slot::Starting) => return Err(ForkError::Superseded),
                     Some(Slot::Running(turn)) => {
                         if turn.kind == TurnKind::Compaction {
-                            return Err(ForkError::Failed(RpcError::new(RpcCode::Conflict, "Wait for compaction to finish before forking")));
+                            return Err(ForkError::Failed(RpcError::new(
+                                RpcCode::Conflict,
+                                "Wait for compaction to finish before forking",
+                            )));
                         }
-                        if turn.record.lock().expect("Antigravity record poisoned").session_id.is_none() {
-                            return Err(ForkError::Failed(invalid("This Gemini conversation has no native session")));
+                        if turn
+                            .record
+                            .lock()
+                            .expect("Antigravity record poisoned")
+                            .session_id
+                            .is_none()
+                        {
+                            return Err(ForkError::Failed(invalid(
+                                "This Gemini conversation has no native session",
+                            )));
                         }
                         Some(turn.commands.clone())
                     }
@@ -185,36 +277,54 @@ impl Antigravity {
             };
             let (result, response) = oneshot::channel();
             if let Some(commands) = commands {
-                commands.try_send(TurnCommand::Fork { work, result }).map_err(|error| {
-                    match error {
+                commands
+                    .try_send(TurnCommand::Fork { work, result })
+                    .map_err(|error| match error {
                         mpsc::error::TrySendError::Closed(_) => ForkError::Superseded,
                         mpsc::error::TrySendError::Full(_) => ForkError::capacity(),
-                    }
-                })?;
+                    })?;
                 drop(admission);
                 return response.await.unwrap_or(Err(ForkError::Superseded));
             }
-            let done = self.side.lock().expect("Antigravity side workers poisoned")
-                .get(thread_id).map(|worker| worker.done.clone());
+            let done = self
+                .side
+                .lock()
+                .expect("Antigravity side workers poisoned")
+                .get(thread_id)
+                .map(|worker| worker.done.clone());
             if let Some(mut done) = done {
                 drop(admission);
                 rounds += 1;
                 if rounds >= 3 {
-                    return Err(ForkError::Failed(RpcError::new(RpcCode::Conflict, "A Gemini fork is already running")));
+                    return Err(ForkError::Failed(RpcError::new(
+                        RpcCode::Conflict,
+                        "A Gemini fork is already running",
+                    )));
                 }
                 let _ = done.wait_for(|done| *done).await;
                 continue;
             }
             let record = self.load(thread_id).await.map_err(ForkError::Failed)?;
             if record.session_id.is_none() {
-                return Err(ForkError::Failed(invalid("This Gemini conversation has no native session")));
+                return Err(ForkError::Failed(invalid(
+                    "This Gemini conversation has no native session",
+                )));
             }
-            let permit = Arc::clone(&self.side_permits).try_acquire_owned().map_err(|_| ForkError::capacity())?;
+            let permit = Arc::clone(&self.side_permits)
+                .try_acquire_owned()
+                .map_err(|_| ForkError::capacity())?;
             let stop = self.closing.child_token();
             let (finished, done) = watch::channel(false);
-            self.side.lock().expect("Antigravity side workers poisoned").insert(
-                thread_id.to_owned(), SideWorker { stop: stop.clone(), done },
-            );
+            self.side
+                .lock()
+                .expect("Antigravity side workers poisoned")
+                .insert(
+                    thread_id.to_owned(),
+                    SideWorker {
+                        stop: stop.clone(),
+                        done,
+                    },
+                );
             let provider = Arc::clone(self);
             let thread = thread_id.to_owned();
             self.tasks.spawn(async move {
@@ -230,7 +340,11 @@ impl Antigravity {
                     let _ = provider.sweep_discards(&thread).await;
                 }
                 drop(permit);
-                provider.side.lock().expect("Antigravity side workers poisoned").remove(&thread);
+                provider
+                    .side
+                    .lock()
+                    .expect("Antigravity side workers poisoned")
+                    .remove(&thread);
                 let _ = finished.send(true);
             });
             drop(admission);
@@ -245,21 +359,50 @@ impl Antigravity {
         Some(worker.done.clone())
     }
 
-    async fn idle_fork(&self, record: &ThreadRecord, work: ForkWork, stop: &CancellationToken) -> Result<ForkOutcome, ForkError> {
-        let session_id = record.session_id.as_deref().ok_or_else(|| ForkError::Failed(invalid("This Gemini conversation has no native session")))?;
-        self.sweep_discards(&record.thread_id).await.map_err(ForkError::Failed)?;
-        let cwd = if record.cwd.is_empty() { &self.settings.native_home } else { Path::new(&record.cwd) };
+    async fn idle_fork(
+        &self,
+        record: &ThreadRecord,
+        work: ForkWork,
+        stop: &CancellationToken,
+    ) -> Result<ForkOutcome, ForkError> {
+        let session_id = record.session_id.as_deref().ok_or_else(|| {
+            ForkError::Failed(invalid("This Gemini conversation has no native session"))
+        })?;
+        self.sweep_discards(&record.thread_id)
+            .await
+            .map_err(ForkError::Failed)?;
+        let cwd = if record.cwd.is_empty() {
+            &self.settings.native_home
+        } else {
+            Path::new(&record.cwd)
+        };
         let side_id = format!("side_{}", crate::ids::new_session_uuid());
-        let launch = record.turns.iter().rev().find_map(|turn| turn.launch.clone())
+        let launch = record
+            .turns
+            .iter()
+            .rev()
+            .find_map(|turn| turn.launch.clone())
             .unwrap_or(TurnLaunch::Native);
         let router = match &launch {
             TurnLaunch::Native => None,
             TurnLaunch::Router { route } => {
-                let config = self.gemini_router.config().map_err(|error| ForkError::internal(error.to_string()))?;
-                let key = config.key().map_err(|error| ForkError::internal(error.to_string()))?;
-                let (_, extra) = router_model_selection(&record.model, &record.effort,
-                    &self.catalog.lock().expect("Antigravity catalog poisoned").efforts,
-                ).map_err(ForkError::internal)?;
+                let config = self
+                    .gemini_router
+                    .config()
+                    .map_err(|error| ForkError::internal(error.to_string()))?;
+                let key = config
+                    .key()
+                    .map_err(|error| ForkError::internal(error.to_string()))?;
+                let (_, extra) = router_model_selection(
+                    &record.model,
+                    &record.effort,
+                    &self
+                        .catalog
+                        .lock()
+                        .expect("Antigravity catalog poisoned")
+                        .efforts,
+                )
+                .map_err(ForkError::internal)?;
                 Some((config, route, key, extra))
             }
         };
@@ -267,20 +410,42 @@ impl Antigravity {
             return Err(ForkError::Superseded);
         }
         let (process, mut events) = AcpProcess::spawn(
-            &self.settings, &self.account, cwd,
-            &AntigravitySettings::thread_store(&record.thread_id), None,
-            router.as_ref().map(|(config, route, key, extra)| super::super::acp::RouterEnvironment {
-                base: config.inference_base(), route, key, extra_models: extra,
-                thread: &record.thread_id, turn: &side_id,
+            &self.settings,
+            &self.account,
+            cwd,
+            &AntigravitySettings::thread_store(&record.thread_id),
+            None,
+            router.as_ref().map(|(config, route, key, extra)| {
+                super::super::acp::RouterEnvironment {
+                    base: config.inference_base(),
+                    route,
+                    key,
+                    extra_models: extra,
+                    thread: &record.thread_id,
+                    turn: &side_id,
+                }
             }),
             Permissions::RejectAll,
-        ).map_err(|error| ForkError::internal(error.to_string()))?;
+        )
+        .map_err(|error| ForkError::internal(error.to_string()))?;
         let collectors = ForkCollectors::default();
         let outcome = {
             let task = async {
                 initialize(&process).await.map_err(ForkError::internal)?;
-                self.perform_fork(&process, &collectors, &record.thread_id, session_id, cwd,
-                    &record.model, &launch, work, stop).await
+                self.perform_fork(
+                    &process,
+                    &collectors,
+                    ForkTarget {
+                        thread_id: &record.thread_id,
+                        session_id,
+                        cwd,
+                        model: &record.model,
+                        launch: &launch,
+                    },
+                    work,
+                    stop,
+                )
+                .await
             };
             tokio::pin!(task);
             let cancellation = async {
@@ -298,12 +463,17 @@ impl Antigravity {
             }
         };
         process.shutdown().await;
-        self.sweep_discards(&record.thread_id).await.map_err(ForkError::Failed)?;
+        self.sweep_discards(&record.thread_id)
+            .await
+            .map_err(ForkError::Failed)?;
         if stop.is_cancelled() {
             if let Ok(ForkOutcome::Detached { session_id }) = outcome {
-                self.store.add_discard(&record.thread_id, &session_id)
+                self.store
+                    .add_discard(&record.thread_id, &session_id)
                     .map_err(|error| ForkError::internal(error.to_string()))?;
-                self.sweep_discards(&record.thread_id).await.map_err(ForkError::Failed)?;
+                self.sweep_discards(&record.thread_id)
+                    .await
+                    .map_err(ForkError::Failed)?;
             }
             return Err(ForkError::Superseded);
         }
@@ -311,31 +481,73 @@ impl Antigravity {
     }
 
     pub(super) async fn perform_fork(
-        &self, process: &AcpProcess, collectors: &ForkCollectors, thread_id: &str,
-        session_id: &str, cwd: &Path, model: &str, launch: &TurnLaunch,
-        work: ForkWork, stop: &CancellationToken,
+        &self,
+        process: &AcpProcess,
+        collectors: &ForkCollectors,
+        target: ForkTarget<'_>,
+        work: ForkWork,
+        stop: &CancellationToken,
     ) -> Result<ForkOutcome, ForkError> {
-        let existing = self.store.discards(thread_id).map_err(|error| ForkError::internal(error.to_string()))?;
+        let ForkTarget {
+            thread_id,
+            session_id,
+            cwd,
+            ..
+        } = target;
+        let existing = self
+            .store
+            .discards(thread_id)
+            .map_err(|error| ForkError::internal(error.to_string()))?;
         if existing.len() >= 62 {
             return Err(ForkError::capacity());
         }
-        let fork = call(process, "session/fork", json!({
-            "sessionId":session_id,"cwd":cwd,"mcpServers":[]
-        }), SESSION_LIMIT).await.map_err(ForkError::internal)?;
-        let id = fork["sessionId"].as_str()
+        let fork = call(
+            process,
+            "session/fork",
+            json!({
+                "sessionId":session_id,"cwd":cwd,"mcpServers":[]
+            }),
+            SESSION_LIMIT,
+        )
+        .await
+        .map_err(ForkError::internal)?;
+        let id = fork["sessionId"]
+            .as_str()
             .filter(|id| *id != session_id && super::super::store::valid_native_id(id))
             .ok_or_else(|| ForkError::internal("Gemini did not return a valid fork session id"))?;
         let result = match work {
             ForkWork::Ask { question } => {
-                self.store.add_discard(thread_id, id).map_err(|error| ForkError::internal(error.to_string()))?;
-                self.ask_on_fork(process, collectors, id, fork["configOptions"].clone(), model, launch, question, stop).await
-                    .map(ForkOutcome::Answer)
+                self.store
+                    .add_discard(thread_id, id)
+                    .map_err(|error| ForkError::internal(error.to_string()))?;
+                self.ask_on_fork(
+                    process,
+                    collectors,
+                    (id, fork["configOptions"].clone()),
+                    &target,
+                    question,
+                    stop,
+                )
+                .await
+                .map(ForkOutcome::Answer)
             }
-            ForkWork::Detach => Ok(ForkOutcome::Detached { session_id: id.to_owned() }),
+            ForkWork::Detach => Ok(ForkOutcome::Detached {
+                session_id: id.to_owned(),
+            }),
         };
-        let closed = call(process, "session/close", json!({"sessionId":id}), CONFIG_LIMIT).await;
-        if matches!(&result, Ok(ForkOutcome::Detached { .. })) && (closed.is_err() || stop.is_cancelled()) {
-            self.store.add_discard(thread_id, id).map_err(|error| ForkError::internal(error.to_string()))?;
+        let closed = call(
+            process,
+            "session/close",
+            json!({"sessionId":id}),
+            CONFIG_LIMIT,
+        )
+        .await;
+        if matches!(&result, Ok(ForkOutcome::Detached { .. }))
+            && (closed.is_err() || stop.is_cancelled())
+        {
+            self.store
+                .add_discard(thread_id, id)
+                .map_err(|error| ForkError::internal(error.to_string()))?;
         }
         if stop.is_cancelled() {
             return Err(ForkError::Superseded);
@@ -344,24 +556,41 @@ impl Antigravity {
     }
 
     async fn ask_on_fork(
-        &self, process: &AcpProcess, collectors: &ForkCollectors, id: &str, config: Value,
-        model: &str, launch: &TurnLaunch, question: String, stop: &CancellationToken,
+        &self,
+        process: &AcpProcess,
+        collectors: &ForkCollectors,
+        (id, config): (&str, Value),
+        target: &ForkTarget<'_>,
+        question: String,
+        stop: &CancellationToken,
     ) -> Result<String, ForkError> {
         let tool = CancellationToken::new();
-        collectors.0.lock().expect("Antigravity fork collectors poisoned").insert(id.to_owned(), Collector {
-            text: String::new(), tool: tool.clone(),
-        });
+        collectors
+            .0
+            .lock()
+            .expect("Antigravity fork collectors poisoned")
+            .insert(
+                id.to_owned(),
+                Collector {
+                    text: String::new(),
+                    tool: tool.clone(),
+                },
+            );
         let result = tokio::select! {
             biased;
             () = stop.cancelled() => Err(ForkError::Superseded),
             () = tool.cancelled() => Err(ForkError::internal("the side question tried to use a tool")),
             result = async {
                 let low = config_choices(&config, "thought_level").next().map(|(id, _)| id.to_owned());
-                let model = match (launch, &low) {
-                    (TurnLaunch::Router { .. }, Some(effort)) => format!("{model}-{effort}"),
-                    _ => model.to_owned(),
+                let model = target.model;
+                let selection = match target.launch {
+                    TurnLaunch::Router { .. } => self.catalog.lock()
+                        .expect("Antigravity catalog poisoned")
+                        .efforts.first()
+                        .map_or_else(|| model.to_owned(), |effort| format!("{model}-{effort}")),
+                    TurnLaunch::Native => model.to_owned(),
                 };
-                let config = self.confirm(process, id, config, "model", &model).await?;
+                let config = self.confirm(process, id, config, "model", &selection).await?;
                 if let Some(low) = low {
                     self.confirm(process, id, config, "thought_level", &low).await?;
                 }
@@ -371,14 +600,22 @@ impl Antigravity {
                 response.response().await.map_err(|error| error.describe())
             } => result.map_err(ForkError::internal),
         };
-        let collector = collectors.0.lock().expect("Antigravity fork collectors poisoned").remove(id)
+        let collector = collectors
+            .0
+            .lock()
+            .expect("Antigravity fork collectors poisoned")
+            .remove(id)
             .expect("the fork owns its collector");
         if result.is_err() {
-            let _ = process.notify("session/cancel", json!({"sessionId":id})).await;
+            let _ = process
+                .notify("session/cancel", json!({"sessionId":id}))
+                .await;
         }
         result.and_then(|_| {
             if collector.text.trim().is_empty() {
-                Err(ForkError::internal("Gemini returned no answer to the side question"))
+                Err(ForkError::internal(
+                    "Gemini returned no answer to the side question",
+                ))
             } else {
                 Ok(collector.text)
             }
@@ -387,7 +624,10 @@ impl Antigravity {
 
     pub(super) async fn sweep_discards(&self, thread_id: &str) -> Result<(), RpcError> {
         let store = Arc::clone(&self.store);
-        let root = self.settings.profile_dir.join(AntigravitySettings::thread_store(thread_id));
+        let root = self
+            .settings
+            .profile_dir
+            .join(AntigravitySettings::thread_store(thread_id));
         let thread_id = thread_id.to_owned();
         tokio::task::spawn_blocking(move || {
             let discards = store.discards(&thread_id)?;
@@ -401,8 +641,14 @@ impl Antigravity {
                     root.join("annotations").join(format!("{id}.pbtxt")),
                 ];
                 for (index, path) in paths.into_iter().enumerate() {
-                    let result = if index == 3 { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
-                    if let Err(error) = result && error.kind() != IoErrorKind::NotFound {
+                    let result = if index == 3 {
+                        std::fs::remove_dir_all(path)
+                    } else {
+                        std::fs::remove_file(path)
+                    };
+                    if let Err(error) = result
+                        && error.kind() != IoErrorKind::NotFound
+                    {
                         return Err(error.into());
                     }
                 }
@@ -412,6 +658,9 @@ impl Antigravity {
                 store.remove_discards(&thread_id, &removed)?;
             }
             Ok(())
-        }).await.map_err(|error| save_error(error.into()))?.map_err(save_error)
+        })
+        .await
+        .map_err(|error| save_error(error.into()))?
+        .map_err(save_error)
     }
 }

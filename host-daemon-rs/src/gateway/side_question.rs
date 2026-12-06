@@ -131,7 +131,10 @@ impl Gateway {
             ConversationProvider::Antigravity => {
                 let provider = self.antigravity().context("Gemini is unavailable")?;
                 let text = provider.side_question(thread, question).await?;
-                return Ok(SideAnswer { text, usage: Value::Null });
+                return Ok(SideAnswer {
+                    text,
+                    usage: Value::Null,
+                });
             }
             ConversationProvider::Claude => {}
         }

@@ -50,9 +50,7 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
       isEnabled(command: ChatCommand) {
         switch (command) {
           case "fork":
-            return (
-              conversation !== undefined && workspace.supports(conversation.address, "fork")
-            );
+            return conversation !== undefined && workspace.supports(conversation.address, "fork");
           case "changes":
             return conversation !== undefined && workspace.supports(conversation.address, "changes");
           case "copyReference":

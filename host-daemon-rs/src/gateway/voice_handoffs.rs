@@ -47,24 +47,27 @@ impl Gateway {
             let mut missing: Option<(BoundTurn, u32)> = None;
             loop {
                 tokio::time::sleep(Duration::from_secs(VOICE_WATCHDOG_TICK_SECONDS)).await;
-                let Some((bound_turn, conversation_thread_id, executor, unconsumed_handoff)) = gateway
-                    .voice
-                    .with_live_realtime_thread(&realtime_thread_id, |active| {
-                        (
-                            active.delegations.bound_turn(),
-                            active.conversation_thread_id.clone(),
-                            active.executor,
-                            active
-                                .delegations
-                                .unconsumed_handoff_id()
-                                .map(str::to_string),
-                        )
-                    })
+                let Some((bound_turn, conversation_thread_id, executor, unconsumed_handoff)) =
+                    gateway
+                        .voice
+                        .with_live_realtime_thread(&realtime_thread_id, |active| {
+                            (
+                                active.delegations.bound_turn(),
+                                active.conversation_thread_id.clone(),
+                                active.executor,
+                                active
+                                    .delegations
+                                    .unconsumed_handoff_id()
+                                    .map(str::to_string),
+                            )
+                        })
                 else {
                     return;
                 };
                 if let Some(handoff_id) = unconsumed_handoff {
-                    let exists = gateway.executor_exists(executor, &conversation_thread_id).await;
+                    let exists = gateway
+                        .executor_exists(executor, &conversation_thread_id)
+                        .await;
                     if !exists {
                         gateway
                             .fail_external_voice_handoff(
@@ -77,7 +80,9 @@ impl Gateway {
                     }
                 }
                 let executor_turn_id = if bound_turn.is_some() {
-                    gateway.executor_active_turn(executor, &conversation_thread_id).await
+                    gateway
+                        .executor_active_turn(executor, &conversation_thread_id)
+                        .await
                 } else {
                     None
                 };
@@ -509,8 +514,15 @@ impl Gateway {
                 return;
             }
         };
-        let input = super::voice_executor::VoiceInput { text, client_id: input_id.clone(), is_tail };
-        match self.executor_submit(session.executor, &session, &input, inherited_turn_id).await {
+        let input = super::voice_executor::VoiceInput {
+            text,
+            client_id: input_id.clone(),
+            is_tail,
+        };
+        match self
+            .executor_submit(session.executor, &session, &input, inherited_turn_id)
+            .await
+        {
             Ok((turn_id, steered)) => {
                 if session_draining {
                     return;

@@ -58,7 +58,9 @@ impl Gateway {
     }
 
     pub(super) fn add_antigravity_voice_feature(&self, status: &mut Value) {
-        if self.control.current().is_some() && let Some(features) = status["features"].as_array_mut() {
+        if self.control.current().is_some()
+            && let Some(features) = status["features"].as_array_mut()
+        {
             features.push(json!("voice"));
         }
     }
@@ -159,7 +161,9 @@ impl Gateway {
                     "antigravity_session_context_unavailable",
                     json!({"threadId": thread_id, "missingCapability": "systemPrompt.append"}),
                 ),
-                AntigravityEvent::CompactionRequested(key) => self.schedule_requested_compaction(key),
+                AntigravityEvent::CompactionRequested(key) => {
+                    self.schedule_requested_compaction(key)
+                }
                 AntigravityEvent::ActiveTurnsChanged => self.activity.mark_changed(),
                 AntigravityEvent::QuotaChanged => {
                     if let Some(provider) = self.antigravity() {
@@ -195,9 +199,13 @@ impl Gateway {
         let method = message["method"].as_str().unwrap_or_default();
         let sequence = match frame.text() {
             Some(raw) if should_store_notification_method(method) => {
-                let recorded = self.record_notification_history(
-                    raw, notification_thread_id(&message), NotificationOrigin::Provider,
-                ).await;
+                let recorded = self
+                    .record_notification_history(
+                        raw,
+                        notification_thread_id(&message),
+                        NotificationOrigin::Provider,
+                    )
+                    .await;
                 if message["params"]["turn"]["rcCompaction"] != true {
                     self.review.ingest(&message, recorded.is_new);
                 }
@@ -252,12 +260,19 @@ impl Gateway {
                 RpcCode::Unavailable,
                 "Update RemoteCoder to open Antigravity conversations",
             )),
-            Some(provider) => antigravity_rpc(self, provider, out, method, rpc_method.unwrap_or_default(), &params)
-                .await
-                .map(|mut value| {
-                    project_response(method, &mut value, out.antigravity_routes);
-                    value
-                }),
+            Some(provider) => antigravity_rpc(
+                self,
+                provider,
+                out,
+                method,
+                rpc_method.unwrap_or_default(),
+                &params,
+            )
+            .await
+            .map(|mut value| {
+                project_response(method, &mut value, out.antigravity_routes);
+                value
+            }),
             None => match (method, self.antigravity_setup_failure.get()) {
                 (AntigravityMethod::Status | AntigravityMethod::QuotaRefresh, Some(error)) => {
                     Ok(json!({
@@ -321,10 +336,20 @@ async fn antigravity_rpc(
 ) -> RpcResult {
     let field = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
     match method {
-        AntigravityMethod::Queue => gateway.thread_queue_rpc(rpc_method, client.id, params).await,
+        AntigravityMethod::Queue => {
+            gateway
+                .thread_queue_rpc(rpc_method, client.id, params)
+                .await
+        }
         AntigravityMethod::QueueUnsupported => Err(RpcError::queue_unsupported()),
-        AntigravityMethod::ChangesSummary => gateway.changes_rpc("changes/summary", params.clone()).await,
-        AntigravityMethod::ChangesCheckouts => gateway.changes_rpc("changes/checkouts", params.clone()).await,
+        AntigravityMethod::ChangesSummary => {
+            gateway.changes_rpc("changes/summary", params.clone()).await
+        }
+        AntigravityMethod::ChangesCheckouts => {
+            gateway
+                .changes_rpc("changes/checkouts", params.clone())
+                .await
+        }
         AntigravityMethod::ChangesTurn => gateway.changes_rpc("changes/turn", params.clone()).await,
         AntigravityMethod::Agents => gateway.cluster_agents_rpc(rpc_method, params.clone()).await,
         AntigravityMethod::ClassifyAgents => {
@@ -344,13 +369,19 @@ async fn antigravity_rpc(
                 .await
         }
         AntigravityMethod::Status | AntigravityMethod::QuotaRefresh => {
-            if method == AntigravityMethod::QuotaRefresh { provider.request_quota(); }
+            if method == AntigravityMethod::QuotaRefresh {
+                provider.request_quota();
+            }
             let mut status = provider.client_health(client.antigravity_routes);
             gateway.add_antigravity_voice_feature(&mut status);
             Ok(status)
         }
         AntigravityMethod::TurnInspect => gateway.inspect_execution(params.clone()).await,
-        AntigravityMethod::VoiceStart => gateway.voice_rpc(client.id, rpc_method, params.clone()).await,
+        AntigravityMethod::VoiceStart => {
+            gateway
+                .voice_rpc(client.id, rpc_method, params.clone())
+                .await
+        }
         AntigravityMethod::ThreadList => provider.list_threads(params),
         AntigravityMethod::ThreadStart => {
             if !client.antigravity_routes && !params["model"].is_string() {
@@ -367,7 +398,10 @@ async fn antigravity_rpc(
         }
         AntigravityMethod::ThreadFork => {
             if params.get("lastTurnId").is_some() || params.get("lastItemId").is_some() {
-                return Err(RpcError::new(RpcCode::InvalidParams, "Gemini conversations fork as a whole"));
+                return Err(RpcError::new(
+                    RpcCode::InvalidParams,
+                    "Gemini conversations fork as a whole",
+                ));
             }
             let source = field("threadId");
             let thread = provider.fork_thread(source).await?;
@@ -433,7 +467,11 @@ async fn antigravity_rpc(
                 .steer(turn, TurnRequest::from_params(params)?)
                 .await
         }
-        AntigravityMethod::CompactStart => gateway.antigravity_compact_start(params.clone(), None).await,
+        AntigravityMethod::CompactStart => {
+            gateway
+                .antigravity_compact_start(params.clone(), None)
+                .await
+        }
         AntigravityMethod::Rename => gateway.rename_thread(params).await,
         AntigravityMethod::RegenerateTitle => gateway.regenerate_title_rpc(params).await,
         AntigravityMethod::TurnInterrupt => {

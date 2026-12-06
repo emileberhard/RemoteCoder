@@ -205,7 +205,10 @@ pub(super) fn tool_update(
         if fresh.cwd.is_some() {
             details.cwd = fresh.cwd;
         }
-        if update["content"].as_array().is_some_and(|items| items.iter().any(|item| item["type"] == "diff")) {
+        if update["content"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["type"] == "diff"))
+        {
             details.diff = fresh.diff;
         }
         if fresh.process_id.is_some() {
@@ -833,7 +836,7 @@ mod tests {
 
     fn scratch_turn() -> TurnRecord {
         TurnRecord {
-            kind: super::store::TurnKind::User,
+            kind: super::super::store::TurnKind::User,
             id: "turn".into(),
             user_item_id: "user".into(),
             agent_item_id: "agent".into(),
@@ -866,17 +869,37 @@ mod tests {
         let mut turn = scratch_turn();
         for (id, old, new, expected) in [
             ("add", None, "new file\n".to_owned(), Some("new file\n")),
-            ("edit", Some("before\n"), "after\n".to_owned(), Some("@@ -1,1 +1,1 @@\n-before\n+after\n")),
+            (
+                "edit",
+                Some("before\n"),
+                "after\n".to_owned(),
+                Some("@@ -1,1 +1,1 @@\n-before\n+after\n"),
+            ),
             ("oversize", None, "a".repeat(MAX_STEP_DETAILS_BYTES), None),
         ] {
-            let frame = json!({"toolCallId":id,"kind":"edit","locations":[{"path":"/workspace/file"}]});
-            let events = tool_update("thread", Path::new("/workspace"), &mut turn, &frame, ToolResult::default(), 1);
+            let frame =
+                json!({"toolCallId":id,"kind":"edit","locations":[{"path":"/workspace/file"}]});
+            let events = tool_update(
+                "thread",
+                Path::new("/workspace"),
+                &mut turn,
+                &frame,
+                ToolResult::default(),
+                1,
+            );
             let item = &events[0]["params"]["item"];
             assert_eq!(item["type"], "fileChange");
             let frame = json!({"toolCallId":id,"status":"completed","content":[
                 {"type":"diff","path":"/workspace/file","oldText":old,"newText":new}
             ]});
-            let events = tool_update("thread", Path::new("/workspace"), &mut turn, &frame, ToolResult::default(), 2);
+            let events = tool_update(
+                "thread",
+                Path::new("/workspace"),
+                &mut turn,
+                &frame,
+                ToolResult::default(),
+                2,
+            );
             let ended = &events.last().unwrap()["params"]["item"];
             assert_eq!(ended["id"], item["id"]);
             assert_eq!(ended["changes"][0]["diff"].as_str(), expected);

@@ -345,7 +345,15 @@ export function projectConversationSidebar(
         continue;
       const asks = host.questionAskTimes.get(thread.id);
       const activity = host.activity.get(thread.id) ?? "unknown";
-      const markState = rowMarkState(marks, thread.id, pin, settled, live.isUnread, activity, host.antigravity);
+      const markState = rowMarkState(
+        marks,
+        thread.id,
+        pin,
+        settled,
+        live.isUnread,
+        activity,
+        host.antigravity,
+      );
       const row: ConversationSidebarRow = {
         id,
         address,

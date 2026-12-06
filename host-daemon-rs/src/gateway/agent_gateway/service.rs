@@ -398,7 +398,10 @@ impl AgentService<'_> {
                             .await
                             .map(|value| value["thread"].clone())
                     } else {
-                        self.gateway.review_header(thread).await.map(|response| response["thread"].clone())
+                        self.gateway
+                            .review_header(thread)
+                            .await
+                            .map(|response| response["thread"].clone())
                     }
                 })
                 .await;

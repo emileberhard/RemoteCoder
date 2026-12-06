@@ -4280,8 +4280,8 @@ fn hold(agent: &ClaudeSupervisor, message: &str) {
 
 #[tokio::test]
 async fn an_input_written_before_its_process_died_settles_from_the_session_transcript() {
-    use crate::providers::queued_messages::QueuedOutcome;
     use crate::providers::queued_messages::Delivery;
+    use crate::providers::queued_messages::QueuedOutcome;
     for recorded in [false, true] {
         let (home, agent, _events, _group, mut replaced) = queue_agent().await;
         replaced.kill().await.unwrap();
@@ -4377,8 +4377,8 @@ async fn a_stop_during_the_start_never_runs_the_message_twice() {
 
 #[tokio::test]
 async fn a_written_entry_waits_while_a_retired_process_could_still_consume_it() {
-    use crate::providers::queued_messages::QueuedOutcome;
     use crate::providers::queued_messages::Delivery;
+    use crate::providers::queued_messages::QueuedOutcome;
     let (_home, agent, _events, _group, mut child) = queue_agent().await;
     queue(&agent, "first").await;
     let (retired, mut retired_child) = placeholder_runtime(&request(QUEUE_THREAD, false)).await;
@@ -4420,8 +4420,8 @@ async fn a_written_entry_waits_while_a_retired_process_could_still_consume_it() 
 
 #[tokio::test]
 async fn an_interrupted_claim_returns_to_the_queue_even_when_the_transcript_lists_it() {
-    use crate::providers::queued_messages::QueuedOutcome;
     use crate::providers::queued_messages::Delivery;
+    use crate::providers::queued_messages::QueuedOutcome;
     let (home, agent, _events, _group, mut child) = queue_agent().await;
     queue(&agent, "first").await;
     agent

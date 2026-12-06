@@ -1,4 +1,3 @@
-import { supportsFeature } from "./antigravity-status";
 import {
   conversationAddress,
   decodeAddress,
@@ -20,6 +19,7 @@ import {
 } from "../protocol/boundary";
 import type { QueuedSubmission } from "../protocol/generated/v2/QueuedSubmission";
 import type { UserInput } from "../protocol/generated/v2/UserInput";
+import { supportsFeature } from "./antigravity-status";
 import { appendAttachedFiles } from "./attached-files";
 import {
   blank,

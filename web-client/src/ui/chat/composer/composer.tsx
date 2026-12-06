@@ -1,4 +1,3 @@
-import { supportsFeature } from "../../../workspace/antigravity-status";
 import {
   AlertCircle,
   AlertTriangle,
@@ -20,6 +19,7 @@ import { type Ref, useCallback, useImperativeHandle, useMemo, useRef, useState }
 import { droppedFiles } from "../../../platform/dropped-files";
 import { providerNames } from "../../../protocol/agent-provider";
 import type { Provider } from "../../../protocol/boundary";
+import { supportsFeature } from "../../../workspace/antigravity-status";
 import { draftHasContent } from "../../../workspace/composer-draft-store";
 import {
   type DraftContent,

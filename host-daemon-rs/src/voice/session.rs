@@ -1100,7 +1100,9 @@ pub(crate) enum VoiceExecutor {
 }
 
 impl VoiceExecutor {
-    pub(crate) fn is_external(self) -> bool { self != Self::Native }
+    pub(crate) fn is_external(self) -> bool {
+        self != Self::Native
+    }
 
     pub(crate) fn provider_name(self) -> &'static str {
         match self {

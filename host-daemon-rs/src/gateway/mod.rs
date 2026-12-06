@@ -48,7 +48,6 @@ use tracing::{info, warn};
 
 pub(crate) mod calls;
 mod claude_live;
-pub(crate) mod thread_queue;
 mod control;
 mod conversation_changes;
 mod conversation_review;
@@ -64,6 +63,7 @@ mod push;
 mod queue;
 mod renames;
 mod rpc_methods;
+pub(crate) mod thread_queue;
 pub(crate) use rpc_methods::ConversationProviderChange;
 mod side_question;
 mod subscriptions;
@@ -71,8 +71,8 @@ mod transport;
 mod turn_state;
 mod turns;
 mod voice;
-mod voice_handoffs;
 mod voice_executor;
+mod voice_handoffs;
 
 // 5s is too aggressive for large JSON-RPC payloads (e.g. thread/read that includes
 // base64-encoded image inputs). A slow cellular link can legitimately take >5s to

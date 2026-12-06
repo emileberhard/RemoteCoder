@@ -417,7 +417,9 @@ export function ActionFields({
                 <option value="antigravity">Gemini</option>
               ) : provider === "antigravity" ? (
                 <option value="antigravity">Gemini (saved, unavailable)</option>
-              ) : !["codex", "claude"].includes(provider) && <option value={provider}>{provider}</option>}
+              ) : (
+                !["codex", "claude"].includes(provider) && <option value={provider}>{provider}</option>
+              )}
             </select>
           </label>
           <label>

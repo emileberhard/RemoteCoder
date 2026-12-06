@@ -363,7 +363,10 @@ async fn read_until_closed(
                 if matches!(permissions, Permissions::RejectAll) =>
             {
                 let params = message.get("params").unwrap_or(&Value::Null);
-                let rejected = params["options"].as_array().into_iter().flatten()
+                let rejected = params["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
                     .find(|option| option["kind"] == "reject_once")
                     .and_then(|option| option["optionId"].as_str());
                 let outcome = match rejected {
@@ -371,16 +374,20 @@ async fn read_until_closed(
                     None => json!({"outcome":"cancelled"}),
                 };
                 if let Some(session_id) = params["sessionId"].as_str()
-                    && events.send(AcpEvent {
-                        session_id: session_id.to_owned(),
-                        update: json!({"sessionUpdate":"permission_request"}),
-                    }).await.is_err()
+                    && events
+                        .send(AcpEvent {
+                            session_id: session_id.to_owned(),
+                            update: json!({"sessionUpdate":"permission_request"}),
+                        })
+                        .await
+                        .is_err()
                 {
                     return "event consumer stopped";
                 }
                 let mut bytes = serde_json::to_vec(&json!({
                     "jsonrpc":"2.0","id":id,"result":{"outcome":outcome}
-                })).unwrap_or_default();
+                }))
+                .unwrap_or_default();
                 bytes.push(b'\n');
                 if outgoing.send(bytes).await.is_err() {
                     return "input closed";

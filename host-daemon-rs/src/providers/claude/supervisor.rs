@@ -552,11 +552,11 @@ impl ClaudeSupervisor {
             conversation_index: crate::providers::claude::conversation_index::Store::new(
                 settings.claude_home.clone(),
             ),
-            queued_messages: Arc::new(
-                crate::providers::queued_messages::QueuedMessages::open(
-                    crate::providers::claude::conversation_index::history_directory(&settings.claude_home),
+            queued_messages: Arc::new(crate::providers::queued_messages::QueuedMessages::open(
+                crate::providers::claude::conversation_index::history_directory(
+                    &settings.claude_home,
                 ),
-            ),
+            )),
             queue_drains: crate::providers::queued_messages::QueueDrains::default(),
             queued_writes: queue::QueuedWrites::default(),
             models: super::claude_models::Catalog::new(settings.router.clone()),

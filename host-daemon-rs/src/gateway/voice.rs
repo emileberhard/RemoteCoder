@@ -1,4 +1,3 @@
-use crate::voice::session::VoiceExecutor;
 use super::{ClientTx, Gateway, UPSTREAM_SEND_TIMEOUT_SECONDS, claude_effort_wire_value};
 use crate::observability::journal::Source;
 use crate::observability::voice::VoiceLog;
@@ -7,6 +6,7 @@ use crate::rpc::{RpcError, RpcResult};
 use crate::time::unix_seconds;
 use crate::voice::farewell::FarewellWatch;
 use crate::voice::handoff::VoiceDelegations;
+use crate::voice::session::VoiceExecutor;
 use crate::voice::session::{
     AgentHangup, Hangup, StopRequest, VoiceCallEnded, VoiceSession, VoiceSessionOrigin,
     voice_mode_greeting, voice_mode_prompt,
@@ -118,13 +118,26 @@ impl Gateway {
     ) -> Result<()> {
         let req_id = obj.get("id").cloned().unwrap_or(Value::Null);
         let params = obj.get("params").cloned().unwrap_or(Value::Null);
-        let response = self.voice_rpc(client_id, method, params).await;
+        let response =
+            if crate::rpc::dispatch::routes_antigravity(method, obj) && !out_tx.antigravity {
+                Err(RpcError::new(
+                    RpcCode::Unavailable,
+                    "Update RemoteCoder to open Antigravity conversations",
+                ))
+            } else {
+                self.voice_rpc(client_id, method, params).await
+            };
         self.respond(out_tx, req_id, response, None)
             .await
             .map(|_| ())
     }
 
-    pub(super) async fn voice_rpc(self: &Arc<Self>, client_id: u64, method: &str, params: Value) -> RpcResult {
+    pub(super) async fn voice_rpc(
+        self: &Arc<Self>,
+        client_id: u64,
+        method: &str,
+        params: Value,
+    ) -> RpcResult {
         match method {
             "voice/session/start" => {
                 let request = serde_json::from_value::<RealtimeVoiceStartRequest>(params)
@@ -289,7 +302,10 @@ impl Gateway {
             "realtime voice session start requested"
         );
         if uses_external_executor {
-            match self.executor_settings(executor, &conversation_thread_id).await {
+            match self
+                .executor_settings(executor, &conversation_thread_id)
+                .await
+            {
                 Ok(Some(selection)) => (model, effort) = selection,
                 Ok(None) => {}
                 Err(error) => {
@@ -338,7 +354,9 @@ impl Gateway {
 
         let mut delegations = VoiceDelegations::new();
         if uses_external_executor
-            && let Some(turn_id) = self.executor_active_turn(executor, &conversation_thread_id).await
+            && let Some(turn_id) = self
+                .executor_active_turn(executor, &conversation_thread_id)
+                .await
         {
             delegations.observe_turn(&turn_id, unix_seconds());
         }

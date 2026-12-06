@@ -598,8 +598,11 @@ impl std::fmt::Display for DiscardsFull {
 impl std::error::Error for DiscardsFull {}
 
 pub(super) fn valid_native_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 256
-        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    !id.is_empty()
+        && id.len() <= 256
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 pub(super) struct Store {
@@ -680,26 +683,57 @@ impl Store {
     }
 
     fn fork_path(&self, thread_id: &str) -> Result<PathBuf> {
-        anyhow::ensure!(super::valid_thread_id(thread_id), "invalid Antigravity thread id");
-        Ok(self.dir.with_file_name("native-forks").join(format!("{thread_id}.json")))
+        anyhow::ensure!(
+            super::valid_thread_id(thread_id),
+            "invalid Antigravity thread id"
+        );
+        Ok(self
+            .dir
+            .with_file_name("native-forks")
+            .join(format!("{thread_id}.json")))
     }
 
     fn read_forks(path: &Path) -> Result<NativeForks> {
-        let Some(bytes) = private_state::read_bounded(path, 32 << 10)? else {
-            return Ok(NativeForks { version: 1, forked_from: None, discard: Vec::new() });
+        let bytes = private_state::read_bounded(path, 32 << 10).map_err(|error| match error {
+            private_state::ReadError::Io(error) => anyhow::Error::from(error),
+            private_state::ReadError::NotRegular => {
+                anyhow::anyhow!("Antigravity fork state must be a regular file")
+            }
+            private_state::ReadError::TooLargeBeforeRead
+            | private_state::ReadError::TooLargeAfterRead => {
+                anyhow::anyhow!("Antigravity fork state exceeds its size limit")
+            }
+        })?;
+        let Some(bytes) = bytes else {
+            return Ok(NativeForks {
+                version: 1,
+                forked_from: None,
+                discard: Vec::new(),
+            });
         };
         let forks: NativeForks = serde_json::from_slice(&bytes)?;
         anyhow::ensure!(forks.version == 1, "unknown Antigravity fork state version");
         anyhow::ensure!(
-            forks.discard.len() <= 64 && forks.discard.iter().all(|id| valid_native_id(id))
-                && forks.forked_from.as_deref().is_none_or(super::valid_thread_id),
+            forks.discard.len() <= 64
+                && forks.discard.iter().all(|id| valid_native_id(id))
+                && forks
+                    .forked_from
+                    .as_deref()
+                    .is_none_or(super::valid_thread_id),
             "invalid Antigravity fork state"
         );
         Ok(forks)
     }
 
-    fn update_forks(&self, thread_id: &str, edit: impl FnOnce(&mut NativeForks) -> Result<()>) -> Result<()> {
-        let _lock = self.native_forks.lock().expect("Antigravity native forks poisoned");
+    fn update_forks(
+        &self,
+        thread_id: &str,
+        edit: impl FnOnce(&mut NativeForks) -> Result<()>,
+    ) -> Result<()> {
+        let _lock = self
+            .native_forks
+            .lock()
+            .expect("Antigravity native forks poisoned");
         let path = self.fork_path(thread_id)?;
         let mut forks = Self::read_forks(&path)?;
         edit(&mut forks)?;
@@ -720,7 +754,10 @@ impl Store {
     }
 
     pub(super) fn delete_fork_state(&self, thread_id: &str) -> Result<()> {
-        let _lock = self.native_forks.lock().expect("Antigravity native forks poisoned");
+        let _lock = self
+            .native_forks
+            .lock()
+            .expect("Antigravity native forks poisoned");
         match fs::remove_file(self.fork_path(thread_id)?) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             result => Ok(result?),
@@ -732,7 +769,10 @@ impl Store {
     }
 
     pub(super) fn add_discard(&self, thread_id: &str, session_id: &str) -> Result<()> {
-        anyhow::ensure!(valid_native_id(session_id), "invalid native Antigravity session id");
+        anyhow::ensure!(
+            valid_native_id(session_id),
+            "invalid native Antigravity session id"
+        );
         self.update_forks(thread_id, |forks| {
             if !forks.discard.iter().any(|id| id == session_id) {
                 anyhow::ensure!(forks.discard.len() < 64, DiscardsFull);

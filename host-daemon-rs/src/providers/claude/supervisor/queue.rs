@@ -6,11 +6,10 @@ use serde_json::{Value, json};
 use tracing::warn;
 
 use super::{ClaudeSupervisor, TurnErrorData, TurnOrigin, TurnStartError};
-use crate::providers::queued_messages::{
-    QueueAddError, QueuedOutcome,
-    Delivery, Queue, QueueHold, QueueWriteUncertain, QueuedMessage,
-};
 use crate::providers::claude::{ClaudeTurnRequest, ClaudeUserInput, session_uuid_from_thread_id};
+use crate::providers::queued_messages::{
+    Delivery, Queue, QueueAddError, QueueHold, QueueWriteUncertain, QueuedMessage, QueuedOutcome,
+};
 use crate::rpc::error::RpcCode;
 
 const MAX_START_FAILURES: u8 = 3;
@@ -320,9 +319,15 @@ impl ClaudeSupervisor {
             }
             EntryStart::Refused(error) => {
                 let held = self.refuse_head(thread_id, &head.id, &error).await;
-                QueuedOutcome::Failed { error: error.into(), held }
+                QueuedOutcome::Failed {
+                    error: error.into(),
+                    held,
+                }
             }
-            EntryStart::Undecided(error) => QueuedOutcome::Failed { error: error.into(), held: None },
+            EntryStart::Undecided(error) => QueuedOutcome::Failed {
+                error: error.into(),
+                held: None,
+            },
         }
     }
 

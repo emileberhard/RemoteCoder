@@ -223,7 +223,12 @@ impl Gateway {
         }
     }
 
-    async fn marks_rpc(self: &Arc<Self>, method: &str, params: Value, antigravity: bool) -> RpcResult {
+    async fn marks_rpc(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        antigravity: bool,
+    ) -> RpcResult {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Update {
@@ -234,7 +239,9 @@ impl Gateway {
             "conversation/marks/read" => {
                 let mut marks = self.marks.read(now).await?;
                 if !antigravity {
-                    marks.threads.retain(|thread, _| !crate::providers::antigravity::is_antigravity_thread_id(thread));
+                    marks.threads.retain(|thread, _| {
+                        !crate::providers::antigravity::is_antigravity_thread_id(thread)
+                    });
                 }
                 let mut snapshot = json!(marks);
                 snapshot["supportsRetiredScopeRead"] = true.into();
@@ -344,17 +351,23 @@ impl Gateway {
 
     pub(super) async fn publish_marks(&self, delta: &crate::conversation_marks::Marks) {
         let notification = json!({ "method": "conversation/marks/changed", "params": delta });
-        let is_gemini = |thread: &String| crate::providers::antigravity::is_antigravity_thread_id(thread);
+        let is_gemini =
+            |thread: &String| crate::providers::antigravity::is_antigravity_thread_id(thread);
         if delta.threads.keys().any(is_gemini) {
             let mut legacy = delta.clone();
             legacy.threads.retain(|thread, _| !is_gemini(thread));
             let legacy = json!({"method":"conversation/marks/changed","params":legacy});
             for client in self.snapshot_clients() {
-                let message = if client.antigravity { &notification } else { &legacy };
+                let message = if client.antigravity {
+                    &notification
+                } else {
+                    &legacy
+                };
                 let _ = self.send_json_awaiting_capacity(&client, message).await;
             }
         } else {
-            self.broadcast_json_awaiting_capacity(&notification, Source::Gateway).await;
+            self.broadcast_json_awaiting_capacity(&notification, Source::Gateway)
+                .await;
         }
         self.refresh_live_activity().await;
     }
@@ -701,7 +714,8 @@ impl Gateway {
         self.voice
             .with_conversation(&settings.thread_id, |session| {
                 session.model = settings.model;
-                session.effort = if session.executor == crate::voice::session::VoiceExecutor::Claude {
+                session.effort = if session.executor == crate::voice::session::VoiceExecutor::Claude
+                {
                     settings.effort.as_deref().map(claude_effort_wire_value)
                 } else {
                     settings.effort
@@ -794,7 +808,7 @@ impl Gateway {
 
     /// Dispatches one Claude-owned JSON-RPC request.
     pub(super) async fn handle_claude_rpc(
-        &self,
+        self: &Arc<Self>,
         out_tx: &ClientTx,
         method: ClaudeMethod,
         obj: &serde_json::Map<String, Value>,
@@ -842,10 +856,22 @@ impl Gateway {
             ClaudeMethod::ThreadCompactStart => self.claude_compact_start(params, None).await,
             ClaudeMethod::TurnSteer => self.claude_turn_steer(&params).await,
             ClaudeMethod::TurnInterrupt => self.claude_turn_interrupt(&params).await,
-            ClaudeMethod::QueueAdd => self.thread_queue_rpc("thread/queue/add", out_tx.id, &params).await,
-            ClaudeMethod::QueueList => self.thread_queue_rpc("thread/queue/list", out_tx.id, &params).await,
-            ClaudeMethod::QueueStart => self.thread_queue_rpc("thread/queue/start", out_tx.id, &params).await,
-            ClaudeMethod::QueueDelete => self.thread_queue_rpc("thread/queue/delete", out_tx.id, &params).await,
+            ClaudeMethod::QueueAdd => {
+                self.thread_queue_rpc("thread/queue/add", out_tx.id, &params)
+                    .await
+            }
+            ClaudeMethod::QueueList => {
+                self.thread_queue_rpc("thread/queue/list", out_tx.id, &params)
+                    .await
+            }
+            ClaudeMethod::QueueStart => {
+                self.thread_queue_rpc("thread/queue/start", out_tx.id, &params)
+                    .await
+            }
+            ClaudeMethod::QueueDelete => {
+                self.thread_queue_rpc("thread/queue/delete", out_tx.id, &params)
+                    .await
+            }
             ClaudeMethod::ItemsPage | ClaudeMethod::TurnsPage => {
                 return self
                     .claude_history_page(out_tx, req_id, method, params)
@@ -1589,8 +1615,16 @@ impl Gateway {
                 }
             }
             ConversationProvider::Codex => {
-                if !self.core.lock().await.turns.request_compaction(&TurnKey::new(thread, turn)) {
-                    return ToolOutcome::error("The current turn is no longer available for compaction.");
+                if !self
+                    .core
+                    .lock()
+                    .await
+                    .turns
+                    .request_compaction(&TurnKey::new(thread, turn))
+                {
+                    return ToolOutcome::error(
+                        "The current turn is no longer available for compaction.",
+                    );
                 }
             }
         }
@@ -1636,8 +1670,14 @@ impl Gateway {
 
         use crate::providers::ConversationProvider;
         match ConversationProvider::for_thread(thread) {
-            ConversationProvider::Claude => return self.claude_compact_start(params, Some(key.turn_id())).await,
-            ConversationProvider::Antigravity => return self.antigravity_compact_start(params, Some(key.turn_id())).await,
+            ConversationProvider::Claude => {
+                return self.claude_compact_start(params, Some(key.turn_id())).await;
+            }
+            ConversationProvider::Antigravity => {
+                return self
+                    .antigravity_compact_start(params, Some(key.turn_id()))
+                    .await;
+            }
             ConversationProvider::Codex => {}
         }
         self.call_control(
@@ -1736,14 +1776,20 @@ impl Gateway {
         response
     }
 
-    pub(super) async fn antigravity_compact_start(&self, params: Value, after_turn: Option<&str>) -> RpcResult {
+    pub(super) async fn antigravity_compact_start(
+        &self,
+        params: Value,
+        after_turn: Option<&str>,
+    ) -> RpcResult {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Compact {
             thread_id: String,
         }
         let Compact { thread_id } = decode_params(params)?;
-        let provider = self.antigravity().ok_or_else(|| RpcError::new(RpcCode::Unavailable, "Gemini provider is unavailable"))?;
+        let provider = self
+            .antigravity()
+            .ok_or_else(|| RpcError::new(RpcCode::Unavailable, "Gemini provider is unavailable"))?;
         provider.start_compaction(&thread_id, after_turn).await?;
         Ok(json!({}))
     }

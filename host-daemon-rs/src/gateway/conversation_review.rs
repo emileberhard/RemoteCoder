@@ -1,7 +1,7 @@
-use crate::providers::ConversationProvider;
 //! Best-effort turn review for both providers. No work queues; the thread
 //! itself writes the new title through a side question on its warm prompt cache.
 use super::Gateway;
+use crate::providers::ConversationProvider;
 use crate::providers::claude::{
     is_claude_thread_id,
     projection::{ItemsListParams, TurnsListParams},
@@ -417,9 +417,16 @@ impl Gateway {
     async fn review_turns(&self, thread: &str, direction: &str, limit: u32) -> Result<Value> {
         let params = json!({"threadId":thread,"sortDirection":direction,"limit":limit,"itemsView":"summary"});
         match ConversationProvider::for_thread(thread) {
-            ConversationProvider::Codex => return self.call_control("thread/turns/list", params).await,
-            ConversationProvider::Antigravity => return Ok(self.antigravity().context("Gemini is unavailable")?
-                .turns_page(serde_json::from_value(params)?).await?),
+            ConversationProvider::Codex => {
+                return self.call_control("thread/turns/list", params).await;
+            }
+            ConversationProvider::Antigravity => {
+                return Ok(self
+                    .antigravity()
+                    .context("Gemini is unavailable")?
+                    .turns_page(serde_json::from_value(params)?)
+                    .await?);
+            }
             ConversationProvider::Claude => {}
         }
         let params: TurnsListParams = serde_json::from_value(params)?;
@@ -444,18 +451,24 @@ impl Gateway {
                 json!({"threadId":thread,"sortDirection":"asc","limit":50,"cursor":cursor});
             let page = match ConversationProvider::for_thread(thread) {
                 ConversationProvider::Claude => {
-                let params: ItemsListParams = serde_json::from_value(params)?;
-                self.claude_history
-                    .read_projection(thread, None, move |projection, file, _| {
-                        projection.items_page(file, &params)
-                    })
-                    .await
-                    .map(|(page, _)| page)
-                    .map_err(|error| anyhow::anyhow!("review history unavailable: {error:?}"))?
+                    let params: ItemsListParams = serde_json::from_value(params)?;
+                    self.claude_history
+                        .read_projection(thread, None, move |projection, file, _| {
+                            projection.items_page(file, &params)
+                        })
+                        .await
+                        .map(|(page, _)| page)
+                        .map_err(|error| anyhow::anyhow!("review history unavailable: {error:?}"))?
                 }
-                ConversationProvider::Codex => self.call_control("thread/items/list", params).await?,
-                ConversationProvider::Antigravity => self.antigravity().context("Gemini is unavailable")?
-                    .items_page(serde_json::from_value(params)?).await?,
+                ConversationProvider::Codex => {
+                    self.call_control("thread/items/list", params).await?
+                }
+                ConversationProvider::Antigravity => {
+                    self.antigravity()
+                        .context("Gemini is unavailable")?
+                        .items_page(serde_json::from_value(params)?)
+                        .await?
+                }
             };
             if self.is_draining() {
                 return Ok(None);
@@ -506,12 +519,16 @@ impl Gateway {
     pub(super) async fn review_header(&self, thread: &str) -> Result<Value> {
         let params = json!({"threadId":thread,"includeTurns":false});
         match ConversationProvider::for_thread(thread) {
-            ConversationProvider::Claude => self.claude_thread_response(&params)
+            ConversationProvider::Claude => self
+                .claude_thread_response(&params)
                 .await
                 .map_err(|error| anyhow::anyhow!("review header unavailable: {error:?}")),
             ConversationProvider::Codex => self.call_control("thread/read", params).await,
-            ConversationProvider::Antigravity => Ok(self.antigravity().context("Gemini is unavailable")?
-                .read_thread(&params).await?),
+            ConversationProvider::Antigravity => Ok(self
+                .antigravity()
+                .context("Gemini is unavailable")?
+                .read_thread(&params)
+                .await?),
         }
     }
 

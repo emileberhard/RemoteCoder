@@ -47,8 +47,12 @@ pub(super) fn single_hunk(old: &str, new: &str) -> Option<String> {
     let old: Vec<_> = old.split_inclusive('\n').collect();
     let new: Vec<_> = new.split_inclusive('\n').collect();
     let leading = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let trailing = old[leading..].iter().rev().zip(new[leading..].iter().rev())
-        .take_while(|(a, b)| a == b).count();
+    let trailing = old[leading..]
+        .iter()
+        .rev()
+        .zip(new[leading..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
     let from = leading.saturating_sub(3);
     let old_end = old.len() - trailing;
     let new_end = new.len() - trailing;
@@ -58,8 +62,12 @@ pub(super) fn single_hunk(old: &str, new: &str) -> Option<String> {
     let old_start = from + usize::from(old_count != 0);
     let new_start = from + usize::from(new_count != 0);
     let mut diff = format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@\n");
-    for (prefix, lines) in [(' ', &old[from..leading]), ('-', &old[leading..old_end]),
-                            ('+', &new[leading..new_end]), (' ', &old[old_end..old_end + context])] {
+    for (prefix, lines) in [
+        (' ', &old[from..leading]),
+        ('-', &old[leading..old_end]),
+        ('+', &new[leading..new_end]),
+        (' ', &old[old_end..old_end + context]),
+    ] {
         for line in lines {
             diff.push(prefix);
             diff.push_str(line);

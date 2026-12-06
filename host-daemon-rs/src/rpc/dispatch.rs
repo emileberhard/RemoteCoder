@@ -959,23 +959,91 @@ pub(crate) enum AntigravityMethod {
 }
 
 const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
-    ("conversation/title/regenerate", AntigravityMethod::RegenerateTitle, RequestLifetime::Command),
-    ("thread/compact/start", AntigravityMethod::CompactStart, RequestLifetime::Command),
-    ("thread/fork", AntigravityMethod::ThreadFork, RequestLifetime::Command),
-    ("changes/summary", AntigravityMethod::ChangesSummary, RequestLifetime::Query),
-    ("changes/checkouts", AntigravityMethod::ChangesCheckouts, RequestLifetime::Query),
-    ("changes/turn", AntigravityMethod::ChangesTurn, RequestLifetime::Query),
-    ("voice/session/start", AntigravityMethod::VoiceStart, RequestLifetime::Command),
-    ("turn/inspect", AntigravityMethod::TurnInspect, RequestLifetime::Query),
-    ("conversation/agents/list", AntigravityMethod::Agents, RequestLifetime::Query),
-    ("conversation/agents/read", AntigravityMethod::Agents, RequestLifetime::Query),
-    ("conversation/agents/action", AntigravityMethod::Agents, RequestLifetime::Command),
-    ("thread/queue/add", AntigravityMethod::Queue, RequestLifetime::Command),
-    ("thread/queue/list", AntigravityMethod::Queue, RequestLifetime::Query),
-    ("thread/queue/start", AntigravityMethod::Queue, RequestLifetime::Command),
-    ("thread/queue/delete", AntigravityMethod::Queue, RequestLifetime::Command),
-    ("thread/queue/update", AntigravityMethod::QueueUnsupported, RequestLifetime::Command),
-    ("thread/queue/reorder", AntigravityMethod::QueueUnsupported, RequestLifetime::Command),
+    (
+        "conversation/title/regenerate",
+        AntigravityMethod::RegenerateTitle,
+        RequestLifetime::Command,
+    ),
+    (
+        "thread/compact/start",
+        AntigravityMethod::CompactStart,
+        RequestLifetime::Command,
+    ),
+    (
+        "thread/fork",
+        AntigravityMethod::ThreadFork,
+        RequestLifetime::Command,
+    ),
+    (
+        "changes/summary",
+        AntigravityMethod::ChangesSummary,
+        RequestLifetime::Query,
+    ),
+    (
+        "changes/checkouts",
+        AntigravityMethod::ChangesCheckouts,
+        RequestLifetime::Query,
+    ),
+    (
+        "changes/turn",
+        AntigravityMethod::ChangesTurn,
+        RequestLifetime::Query,
+    ),
+    (
+        "voice/session/start",
+        AntigravityMethod::VoiceStart,
+        RequestLifetime::Command,
+    ),
+    (
+        "turn/inspect",
+        AntigravityMethod::TurnInspect,
+        RequestLifetime::Query,
+    ),
+    (
+        "conversation/agents/list",
+        AntigravityMethod::Agents,
+        RequestLifetime::Query,
+    ),
+    (
+        "conversation/agents/read",
+        AntigravityMethod::Agents,
+        RequestLifetime::Query,
+    ),
+    (
+        "conversation/agents/action",
+        AntigravityMethod::Agents,
+        RequestLifetime::Command,
+    ),
+    (
+        "thread/queue/add",
+        AntigravityMethod::Queue,
+        RequestLifetime::Command,
+    ),
+    (
+        "thread/queue/list",
+        AntigravityMethod::Queue,
+        RequestLifetime::Query,
+    ),
+    (
+        "thread/queue/start",
+        AntigravityMethod::Queue,
+        RequestLifetime::Command,
+    ),
+    (
+        "thread/queue/delete",
+        AntigravityMethod::Queue,
+        RequestLifetime::Command,
+    ),
+    (
+        "thread/queue/update",
+        AntigravityMethod::QueueUnsupported,
+        RequestLifetime::Command,
+    ),
+    (
+        "thread/queue/reorder",
+        AntigravityMethod::QueueUnsupported,
+        RequestLifetime::Command,
+    ),
     (
         "antigravity/status",
         AntigravityMethod::Status,
@@ -1064,6 +1132,10 @@ const ANTIGRAVITY_NEUTRAL_METHODS: &[&str] = &[
     "agent/conversation/stop",
 ];
 
+pub(crate) fn routes_antigravity(method: &str, object: &Map<String, Value>) -> bool {
+    antigravity_route(method, object).is_some_and(|route| route.is_ok())
+}
+
 fn antigravity_route(
     method: &str,
     object: &Map<String, Value>,
@@ -1074,7 +1146,11 @@ fn antigravity_route(
             .and_then(|params| params.get(key))
             .and_then(Value::as_str)
     };
-    let thread_field = if method == "voice/session/start" { "conversationThreadId" } else { "threadId" };
+    let thread_field = if method == "voice/session/start" {
+        "conversationThreadId"
+    } else {
+        "threadId"
+    };
     let thread = field(thread_field).filter(|thread| is_antigravity_thread_id(thread));
     let requested = field("provider") == Some("antigravity");
     let entry = ANTIGRAVITY_METHODS
@@ -1394,9 +1470,18 @@ mod tests {
             owned("turn/steer", json!({"threadId": thread})),
             AntigravityMethod::TurnSteer
         );
-        assert_eq!(owned("conversation/title/regenerate", json!({"threadId": thread})), AntigravityMethod::RegenerateTitle);
-        assert_eq!(owned("thread/compact/start", json!({"threadId": thread})), AntigravityMethod::CompactStart);
-        assert_eq!(owned("thread/fork", json!({"threadId": thread})), AntigravityMethod::ThreadFork);
+        assert_eq!(
+            owned("conversation/title/regenerate", json!({"threadId": thread})),
+            AntigravityMethod::RegenerateTitle
+        );
+        assert_eq!(
+            owned("thread/compact/start", json!({"threadId": thread})),
+            AntigravityMethod::CompactStart
+        );
+        assert_eq!(
+            owned("thread/fork", json!({"threadId": thread})),
+            AntigravityMethod::ThreadFork
+        );
         for (method, expected) in [
             ("changes/summary", AntigravityMethod::ChangesSummary),
             ("changes/checkouts", AntigravityMethod::ChangesCheckouts),
@@ -1412,9 +1497,19 @@ mod tests {
             ("conversation/agents/action", AntigravityMethod::Agents),
             ("turn/inspect", AntigravityMethod::TurnInspect),
         ] {
-            assert_eq!(owned(method, json!({"threadId":thread})), expected, "{method}");
+            assert_eq!(
+                owned(method, json!({"threadId":thread})),
+                expected,
+                "{method}"
+            );
         }
-        assert_eq!(owned("voice/session/start", json!({"conversationThreadId":thread})), AntigravityMethod::VoiceStart);
+        assert_eq!(
+            owned(
+                "voice/session/start",
+                json!({"conversationThreadId":thread})
+            ),
+            AntigravityMethod::VoiceStart
+        );
         for (method, params) in [
             (
                 "thread/start",

@@ -2,8 +2,8 @@ use serde_json::{Value, json};
 
 use super::routes::{SUBSCRIPTION, TurnLaunch};
 use super::store::{
-    Header, Step, StepKind, ThreadRecord, ToolDetails, ToolProjection, ToolStatus, TurnRecord,
-    TurnKind, TurnStatus,
+    Header, Step, StepKind, ThreadRecord, ToolDetails, ToolProjection, ToolStatus, TurnKind,
+    TurnRecord, TurnStatus,
 };
 use crate::providers::tool_items::{self, CommandExecution, McpCall};
 
@@ -322,7 +322,10 @@ fn reply_items(turn: &TurnRecord) -> Vec<(String, Value, i64, Option<i64>)> {
 }
 
 pub(super) fn turn_items(turn: &TurnRecord) -> Vec<Value> {
-    let mut items: Vec<_> = (turn.kind == TurnKind::User).then(|| user_item(turn)).into_iter().collect();
+    let mut items: Vec<_> = (turn.kind == TurnKind::User)
+        .then(|| user_item(turn))
+        .into_iter()
+        .collect();
     items.extend(reply_items(turn).into_iter().map(|(_, item, _, _)| item));
     items
 }
@@ -378,16 +381,16 @@ pub(super) fn item_entries(record: &ThreadRecord, turn_id: Option<&str>) -> Vec<
             continue;
         }
         if turn.kind == TurnKind::User {
-        entries.push(ItemEntry {
-            id: turn.user_item_id.clone(),
-            value: json!({
-                "startedAtMs": turn.started_at_ms,
-                "completedAtMs": turn.started_at_ms,
-                "isComplete": true,
-                "turnId": turn.id,
-                "item": user_item(turn),
-            }),
-        });
+            entries.push(ItemEntry {
+                id: turn.user_item_id.clone(),
+                value: json!({
+                    "startedAtMs": turn.started_at_ms,
+                    "completedAtMs": turn.started_at_ms,
+                    "isComplete": true,
+                    "turnId": turn.id,
+                    "item": user_item(turn),
+                }),
+            });
         }
         for (id, item, started, completed) in reply_items(turn) {
             let mut entry = json!({

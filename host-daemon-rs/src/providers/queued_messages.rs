@@ -120,7 +120,10 @@ pub(crate) struct QueuedMessages {
 
 #[cfg(test)]
 pub(crate) fn path(home: &Path, thread_id: &str) -> PathBuf {
-    queue_path(&super::claude::conversation_index::history_directory(home), thread_id)
+    queue_path(
+        &super::claude::conversation_index::history_directory(home),
+        thread_id,
+    )
 }
 
 fn queue_path(directory: &Path, thread_id: &str) -> PathBuf {
@@ -355,7 +358,9 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, QueuedMessages) {
         let home = tempfile::TempDir::new().unwrap();
-        let store = QueuedMessages::open(super::super::claude::conversation_index::history_directory(home.path()));
+        let store = QueuedMessages::open(
+            super::super::claude::conversation_index::history_directory(home.path()),
+        );
         (home, store)
     }
 
@@ -373,7 +378,9 @@ mod tests {
             anyhow::bail!("refused")
         });
         assert!(failed.is_err());
-        let reopened = QueuedMessages::open(super::super::claude::conversation_index::history_directory(home.path()));
+        let reopened = QueuedMessages::open(
+            super::super::claude::conversation_index::history_directory(home.path()),
+        );
         assert_eq!(reopened.threads(), vec!["claude_a".to_owned()]);
         assert_eq!(
             reopened.load("claude_a").unwrap().entries,
@@ -389,9 +396,11 @@ mod tests {
         assert!(!reopened.has("claude_a"));
         assert!(!path(home.path(), "claude_a").exists());
         assert!(
-            QueuedMessages::open(super::super::claude::conversation_index::history_directory(home.path()))
-                .threads()
-                .is_empty()
+            QueuedMessages::open(super::super::claude::conversation_index::history_directory(
+                home.path()
+            ))
+            .threads()
+            .is_empty()
         );
     }
 
@@ -580,7 +589,9 @@ mod tests {
         )
         .unwrap();
         assert!(store.load("claude_a").is_err());
-        let reopened = QueuedMessages::open(super::super::claude::conversation_index::history_directory(home.path()));
+        let reopened = QueuedMessages::open(
+            super::super::claude::conversation_index::history_directory(home.path()),
+        );
         assert!(reopened.threads().is_empty());
         assert!(reopened.has("claude_a"));
     }
@@ -619,7 +630,7 @@ impl QueueDrains {
         }
     }
 
-    async pub(crate) fn next(&self) -> Vec<String> {
+    pub(crate) async fn next(&self) -> Vec<String> {
         loop {
             let ready = self.ready.notified();
             let started = self
@@ -669,4 +680,3 @@ pub(crate) enum QueueAddError {
     Conflict,
     Failed(anyhow::Error),
 }
-

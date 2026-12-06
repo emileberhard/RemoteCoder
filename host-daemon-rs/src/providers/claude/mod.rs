@@ -37,8 +37,8 @@ pub(crate) mod wake_hold;
 pub(crate) use capacity::CapacityExceeded;
 pub(crate) use input::{ClaudeSelection, ClaudeTurnRequest, ClaudeUserInput};
 pub(crate) use supervisor::{
-    ClaudeJobInspection, ClaudeNotification, ClaudeSupervisor, ParentMessage,
-    ResumeDelivery, SessionRename, SessionRenameError, TurnControlError,
+    ClaudeJobInspection, ClaudeNotification, ClaudeSupervisor, ParentMessage, ResumeDelivery,
+    SessionRename, SessionRenameError, TurnControlError,
 };
 
 /// Claude thread ids are prefixed so daemon routing is a pure string test.

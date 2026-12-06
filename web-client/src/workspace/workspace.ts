@@ -1,4 +1,3 @@
-import { type AntigravityFeature, supportsFeature } from "./antigravity-status";
 import {
   conversationAddress,
   decodeTarget,
@@ -40,7 +39,7 @@ import {
   type ProviderUsage,
   type UsageAccount,
 } from "./account-usage-store";
-import { geminiUsage } from "./antigravity-status";
+import { type AntigravityFeature, geminiUsage, supportsFeature } from "./antigravity-status";
 import { AttachmentUploads, bridgeUploads, type UploadTransport } from "./attachment-uploads";
 import { hostCoverage } from "./cluster-coverage";
 import { type ClusterHost, ClusterModel, type ClusterSnapshot } from "./cluster-model";

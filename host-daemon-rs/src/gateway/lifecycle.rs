@@ -797,7 +797,11 @@ mod tests {
             .await
             .unwrap();
         let error = gateway
-            .thread_queue_rpc("thread/queue/start", 1, &json!({"threadId": THREAD, "queuedSubmissionId": "m"}))
+            .thread_queue_rpc(
+                "thread/queue/start",
+                1,
+                &json!({"threadId": THREAD, "queuedSubmissionId": "m"}),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.code, RpcCode::InvalidRequest, "{error:?}");

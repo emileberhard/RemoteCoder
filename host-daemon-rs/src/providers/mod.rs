@@ -6,8 +6,8 @@ pub mod claude;
 pub mod codex;
 pub(crate) mod external;
 pub(crate) mod input;
-pub(crate) mod router;
 pub(crate) mod queued_messages;
+pub(crate) mod router;
 pub(crate) mod session_context;
 mod tool_items;
 

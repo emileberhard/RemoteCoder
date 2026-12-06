@@ -163,6 +163,15 @@ pub(super) async fn inspect(gateway: &Gateway, job: &JobRecord) -> Result<Inspec
         JobTurn::Running { turn_id } => Inspection::Running {
             binding: checked(turn_id)?,
         },
+        JobTurn::Completed { .. }
+            if provider
+                .queue_has_pending_work(&conversation.thread_id)
+                .await? =>
+        {
+            Inspection::Pending {
+                reason: "The Gemini conversation has queued work".into(),
+            }
+        }
         JobTurn::Completed { turn_id, reply } => Inspection::Finished {
             binding: Some(checked(turn_id)?),
             outcome: JobOutcome::Completed,
