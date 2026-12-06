@@ -98,7 +98,6 @@ impl Antigravity {
     }
 
     pub(crate) async fn fork_thread(self: &Arc<Self>, thread_id: &str) -> Result<Value, RpcError> {
-        let mut record = self.snapshot(thread_id).await?;
         let ForkOutcome::Detached { session_id } =
             self.on_fork(thread_id, ForkWork::Detach).await?
         else {
@@ -120,6 +119,7 @@ impl Antigravity {
         let (reply, result) = oneshot::channel();
         self.tasks.spawn(async move {
             let preparation = async {
+                let snapshot = owner.snapshot(&source).await;
                 let folder = root.join("conversations");
                 let copied = async {
                     tokio::fs::create_dir_all(&folder).await?;
@@ -155,6 +155,7 @@ impl Antigravity {
                     }
                 }
                 copied.map_err(|error| save_error(error.into()))?;
+                let mut record = snapshot?;
                 store
                     .set_fork_origin(&new_id, &source)
                     .map_err(save_error)?;
