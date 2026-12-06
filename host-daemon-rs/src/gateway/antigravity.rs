@@ -301,7 +301,7 @@ impl Gateway {
 }
 
 async fn antigravity_rpc(
-    gateway: &Gateway,
+    gateway: &Arc<Gateway>,
     provider: &Arc<Antigravity>,
     client: &ClientTx,
     method: AntigravityMethod,
@@ -401,10 +401,8 @@ async fn antigravity_rpc(
                 .steer(turn, TurnRequest::from_params(params)?)
                 .await
         }
-        AntigravityMethod::Rename => provider
-            .rename(field("threadId"), field("name"))
-            .await
-            .map(|()| json!({})),
+        AntigravityMethod::Rename => gateway.rename_thread(params).await,
+        AntigravityMethod::RegenerateTitle => gateway.regenerate_title_rpc(params).await,
         AntigravityMethod::TurnInterrupt => {
             let (thread_id, turn_id) = (field("threadId"), field("turnId"));
             if thread_id.is_empty() || turn_id.is_empty() {

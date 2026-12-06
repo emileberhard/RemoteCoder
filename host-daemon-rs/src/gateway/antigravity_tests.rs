@@ -192,7 +192,7 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
         .read(crate::time::unix_seconds() as i64)
         .await
         .unwrap();
-    assert!(!mentions_antigravity(&json!(marks)), "{}", json!(marks));
+    assert_eq!(json!(marks)["threads"][&thread]["manualName"], true);
     gateway
         .handle_antigravity_rpc(
             &opted,

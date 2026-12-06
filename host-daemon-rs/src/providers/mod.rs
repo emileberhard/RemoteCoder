@@ -35,6 +35,16 @@ pub(crate) enum ConversationProvider {
 }
 
 impl ConversationProvider {
+    pub(crate) fn for_thread(thread: &str) -> Self {
+        if antigravity::is_antigravity_thread_id(thread) {
+            Self::Antigravity
+        } else if claude::is_claude_thread_id(thread) {
+            Self::Claude
+        } else {
+            Self::Codex
+        }
+    }
+
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Codex => "codex",

@@ -167,7 +167,7 @@ impl Gateway {
             },
             OwnedRoute::Devices => self.devices_rpc(method, params).await,
             OwnedRoute::Metadata => self.metadata_rpc(method, params).await,
-            OwnedRoute::Marks => self.marks_rpc(method, params).await,
+            OwnedRoute::Marks => self.marks_rpc(method, params, out.antigravity).await,
             OwnedRoute::VisualState => self.visual_state_rpc(method, params).await,
             OwnedRoute::Favorites => self.favorites_rpc(method, params).await,
             OwnedRoute::Preferences => self.preferences_rpc(method, params).await,
@@ -223,7 +223,7 @@ impl Gateway {
         }
     }
 
-    async fn marks_rpc(self: &Arc<Self>, method: &str, params: Value) -> RpcResult {
+    async fn marks_rpc(self: &Arc<Self>, method: &str, params: Value, antigravity: bool) -> RpcResult {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Update {
@@ -232,7 +232,11 @@ impl Gateway {
         let now = unix_seconds() as i64;
         match method {
             "conversation/marks/read" => {
-                let mut snapshot = json!(self.marks.read(now).await?);
+                let mut marks = self.marks.read(now).await?;
+                if !antigravity {
+                    marks.threads.retain(|thread, _| !crate::providers::antigravity::is_antigravity_thread_id(thread));
+                }
+                let mut snapshot = json!(marks);
                 snapshot["supportsRetiredScopeRead"] = true.into();
                 Ok(snapshot)
             }
@@ -340,8 +344,18 @@ impl Gateway {
 
     pub(super) async fn publish_marks(&self, delta: &crate::conversation_marks::Marks) {
         let notification = json!({ "method": "conversation/marks/changed", "params": delta });
-        self.broadcast_json_awaiting_capacity(&notification, Source::Gateway)
-            .await;
+        let is_gemini = |thread: &String| crate::providers::antigravity::is_antigravity_thread_id(thread);
+        if delta.threads.keys().any(is_gemini) {
+            let mut legacy = delta.clone();
+            legacy.threads.retain(|thread, _| !is_gemini(thread));
+            let legacy = json!({"method":"conversation/marks/changed","params":legacy});
+            for client in self.snapshot_clients() {
+                let message = if client.antigravity { &notification } else { &legacy };
+                let _ = self.send_json_awaiting_capacity(&client, message).await;
+            }
+        } else {
+            self.broadcast_json_awaiting_capacity(&notification, Source::Gateway).await;
+        }
         self.refresh_live_activity().await;
     }
 

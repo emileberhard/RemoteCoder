@@ -945,9 +945,11 @@ pub(crate) enum AntigravityMethod {
     VisualStateRead,
     VisualStateWrite,
     ClassifyAgents,
+    RegenerateTitle,
 }
 
 const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
+    ("conversation/title/regenerate", AntigravityMethod::RegenerateTitle, RequestLifetime::Command),
     (
         "antigravity/status",
         AntigravityMethod::Status,
@@ -1365,8 +1367,8 @@ mod tests {
             owned("turn/steer", json!({"threadId": thread})),
             AntigravityMethod::TurnSteer
         );
+        assert_eq!(owned("conversation/title/regenerate", json!({"threadId": thread})), AntigravityMethod::RegenerateTitle);
         for (method, params) in [
-            ("conversation/title/regenerate", json!({"threadId": thread})),
             ("thread/compact/start", json!({"threadId": thread})),
             ("thread/fork", json!({"threadId": thread})),
             (

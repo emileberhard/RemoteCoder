@@ -2200,16 +2200,10 @@ decision.
 - **Unhandled updates.** The journal records an unfamiliar ACP update kind on
   first sight and includes its count in a turn-end event. These events carry
   only the kind and turn identity, with no ACP frame contents.
-- **Manual names win.** `thread/name/set` goes straight to
-  `Antigravity::rename` for opted-in clients only. It never touches
-  conversation marks, so no marks delta, `marks/read` entry or
-  `thread/name/updated` reaches a legacy socket. The provider saves the name
-  with `renamed` set; every later save keeps a manual name, and Gemini's
-  `session_info_update` titles stop applying. Manual and Gemini titles save
-  and publish under one provider title lock, so a Gemini title saved before
-  a manual name is never published after it. `conversation/title/regenerate` stays refused: it needs a side
-  question in the conversation's own context, which ACP cannot ask without
-  adding a turn.
+- **Manual names win.** Rename and Regenerate Name share the gateway rename
+  owner. Manual names set the conversation mark. Regeneration asks a side
+  question and clears the mark. The provider saves either name with `renamed`
+  set and serializes title publication so Gemini's title cannot overwrite it.
 - **Native forks.** Side questions and whole-thread forks use `session/fork`.
   During a turn they share its worker and keep their updates out of the parent
   transcript. Idle side workers reject permission requests and yield to turns.

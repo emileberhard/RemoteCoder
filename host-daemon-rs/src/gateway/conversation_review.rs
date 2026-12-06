@@ -1,3 +1,4 @@
+use crate::providers::ConversationProvider;
 //! Best-effort turn review for both providers. No work queues; the thread
 //! itself writes the new title through a side question on its warm prompt cache.
 use super::Gateway;
@@ -490,12 +491,13 @@ impl Gateway {
 
     pub(super) async fn review_header(&self, thread: &str) -> Result<Value> {
         let params = json!({"threadId":thread,"includeTurns":false});
-        if is_claude_thread_id(thread) {
-            self.claude_thread_response(&params)
+        match ConversationProvider::for_thread(thread) {
+            ConversationProvider::Claude => self.claude_thread_response(&params)
                 .await
-                .map_err(|error| anyhow::anyhow!("review header unavailable: {error:?}"))
-        } else {
-            self.call_control("thread/read", params).await
+                .map_err(|error| anyhow::anyhow!("review header unavailable: {error:?}")),
+            ConversationProvider::Codex => self.call_control("thread/read", params).await,
+            ConversationProvider::Antigravity => Ok(self.antigravity().context("Gemini is unavailable")?
+                .read_thread(&params).await?),
         }
     }
 
