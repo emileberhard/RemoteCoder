@@ -136,7 +136,9 @@ impl Gateway {
             && let Some(provider) = self.antigravity()
         {
             ready["capabilities"]["antigravity"] = serde_json::json!(true);
-            ready["antigravity"] = provider.client_health(out_tx.antigravity_routes);
+            let mut status = provider.client_health(out_tx.antigravity_routes);
+            self.add_antigravity_voice_feature(&mut status);
+            ready["antigravity"] = status;
         }
         self.admit_client(&out_tx, upstream.is_none(), ready);
         if waiting_for_codex && self.codex_ready().await {
@@ -1157,7 +1159,7 @@ impl Gateway {
         if account_context::requires_admission(method, object.get("params").unwrap_or(&Value::Null))
             && !crate::rpc::dispatch::claude_route(method, object)
             && !object.get("params").and_then(|params| {
-                let key = if method.starts_with("thread/realtime/") {
+                let key = if matches!(method, "voice/session/start" | "calls/request") {
                     "conversationThreadId"
                 } else {
                     "threadId"

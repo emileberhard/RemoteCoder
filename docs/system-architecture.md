@@ -3296,3 +3296,6 @@ per-thread native store and publish a bounded history copy with `forkedFromId`.
 
 The gateway drains Claude and Gemini queues through the shared thread queue
 owner. Gemini persists queued messages separately from restart continuation.
+
+Gemini joins Claude on the voice shadow-thread path. The voice executor
+selects the provider and delivers spoken input to the exact conversation.

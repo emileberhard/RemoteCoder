@@ -953,6 +953,7 @@ pub(crate) enum AntigravityMethod {
     ChangesTurn,
     Queue,
     QueueUnsupported,
+    VoiceStart,
 }
 
 const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
@@ -962,6 +963,7 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
     ("changes/summary", AntigravityMethod::ChangesSummary, RequestLifetime::Query),
     ("changes/checkouts", AntigravityMethod::ChangesCheckouts, RequestLifetime::Query),
     ("changes/turn", AntigravityMethod::ChangesTurn, RequestLifetime::Query),
+    ("voice/session/start", AntigravityMethod::VoiceStart, RequestLifetime::Command),
     ("thread/queue/add", AntigravityMethod::Queue, RequestLifetime::Command),
     ("thread/queue/list", AntigravityMethod::Queue, RequestLifetime::Query),
     ("thread/queue/start", AntigravityMethod::Queue, RequestLifetime::Command),
@@ -1066,7 +1068,8 @@ fn antigravity_route(
             .and_then(|params| params.get(key))
             .and_then(Value::as_str)
     };
-    let thread = field("threadId").filter(|thread| is_antigravity_thread_id(thread));
+    let thread_field = if method == "voice/session/start" { "conversationThreadId" } else { "threadId" };
+    let thread = field(thread_field).filter(|thread| is_antigravity_thread_id(thread));
     let requested = field("provider") == Some("antigravity");
     let entry = ANTIGRAVITY_METHODS
         .iter()
@@ -1074,7 +1077,7 @@ fn antigravity_route(
     let classifies_agents = matches!(entry, Some((_, AntigravityMethod::ClassifyAgents, _)));
     let elsewhere = params.is_some_and(|params| {
         params.iter().any(|(key, value)| {
-            key != "threadId"
+            key != thread_field
                 && !(classifies_agents && key == "threadIds")
                 && (key.ends_with("hreadId") || key.ends_with("hreadIds"))
                 && mentions_antigravity(value)

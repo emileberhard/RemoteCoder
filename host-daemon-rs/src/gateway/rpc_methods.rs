@@ -701,7 +701,7 @@ impl Gateway {
         self.voice
             .with_conversation(&settings.thread_id, |session| {
                 session.model = settings.model;
-                session.effort = if session.uses_external_executor {
+                session.effort = if session.executor == crate::voice::session::VoiceExecutor::Claude {
                     settings.effort.as_deref().map(claude_effort_wire_value)
                 } else {
                     settings.effort

@@ -490,6 +490,11 @@ private struct ChatScreen: View {
 
     private var voiceModeOpener: (() -> Void)? {
         #if os(iOS)
+        if let threadID = screen.openThreadID {
+            guard screen.target.supports(.voice, threadID: threadID) else { return nil }
+        } else if screen.currentAgentProvider == .antigravity {
+            guard screen.target.antigravityStatus?.features.contains(.voice) == true else { return nil }
+        }
         return { openVoiceChat(startsFreshChat: false) }
         #else
         return nil

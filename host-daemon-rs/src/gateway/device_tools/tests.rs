@@ -162,7 +162,7 @@ async fn voice_utterance_and_handoff_use_the_voice_session_owner_for_both_provid
         session.owner_client_id = 11;
         session.conversation_thread_id = "thread".into();
         session.realtime_thread_id = "realtime".into();
-        session.uses_external_executor = external;
+        session.executor = if external { crate::voice::session::VoiceExecutor::Claude } else { crate::voice::session::VoiceExecutor::Native };
         gateway.voice.seed(None, Some(session));
         gateway
             .handle_voice_control_notification(

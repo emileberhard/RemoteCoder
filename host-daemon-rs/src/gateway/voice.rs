@@ -1,3 +1,4 @@
+use crate::voice::session::VoiceExecutor;
 use super::{ClientTx, Gateway, UPSTREAM_SEND_TIMEOUT_SECONDS, claude_effort_wire_value};
 use crate::observability::journal::Source;
 use crate::observability::voice::VoiceLog;
@@ -123,7 +124,7 @@ impl Gateway {
             .map(|_| ())
     }
 
-    async fn voice_rpc(self: &Arc<Self>, client_id: u64, method: &str, params: Value) -> RpcResult {
+    pub(super) async fn voice_rpc(self: &Arc<Self>, client_id: u64, method: &str, params: Value) -> RpcResult {
         match method {
             "voice/session/start" => {
                 let request = serde_json::from_value::<RealtimeVoiceStartRequest>(params)
@@ -211,12 +212,13 @@ impl Gateway {
             voice,
             initial_items,
         } = request;
-        let mut effort = effort.as_deref().map(claude_effort_wire_value);
-        let uses_external_executor =
-            crate::providers::claude::is_claude_thread_id(&conversation_thread_id);
-        if uses_external_executor && !self.claude_settings.enabled {
-            return Err(anyhow!("Claude provider is disabled on this host"));
-        }
+        let executor = self.voice_executor(&conversation_thread_id)?;
+        let uses_external_executor = executor.is_external();
+        let mut effort = if executor == VoiceExecutor::Antigravity {
+            effort
+        } else {
+            effort.as_deref().map(claude_effort_wire_value)
+        };
 
         let admission = match origin {
             VoiceSessionOrigin::VoiceMode => self.voice.begin_start(
@@ -280,26 +282,19 @@ impl Gateway {
         }
 
         info!(
-            provider = if uses_external_executor {
-                "claude"
-            } else {
-                "codex"
-            },
+            provider = executor.provider_name(),
             model,
             voice = voice.as_deref().unwrap_or("default"),
             initial_item_count = initial_items.len(),
             "realtime voice session start requested"
         );
-        if uses_external_executor && let Some(agent) = self.claude_agent() {
-            match agent
-                .runtime_settings_for_command(&conversation_thread_id)
-                .await
-            {
-                Ok(Some(selection)) => (model, effort) = (selection.model, selection.effort),
+        if uses_external_executor {
+            match self.executor_settings(executor, &conversation_thread_id).await {
+                Ok(Some(selection)) => (model, effort) = selection,
                 Ok(None) => {}
                 Err(error) => {
                     self.clear_voice_session_or_drop(client_id, None).await;
-                    return Err(anyhow!(error));
+                    return Err(error.into());
                 }
             }
         }
@@ -342,13 +337,10 @@ impl Gateway {
         }
 
         let mut delegations = VoiceDelegations::new();
-        if uses_external_executor {
-            let agent = self.claude_agent();
-            if let Some(agent) = agent
-                && let Some(turn_id) = agent.active_turn_id(&conversation_thread_id).await
-            {
-                delegations.observe_turn(&turn_id, unix_seconds());
-            }
+        if uses_external_executor
+            && let Some(turn_id) = self.executor_active_turn(executor, &conversation_thread_id).await
+        {
+            delegations.observe_turn(&turn_id, unix_seconds());
         }
         let log = VoiceLog::open(&realtime_thread_id);
         let session = VoiceSession {
@@ -359,7 +351,7 @@ impl Gateway {
             model,
             effort,
             cwd,
-            uses_external_executor,
+            executor,
             delegations,
             tail_flush_dispatched: false,
             greeted: false,
@@ -469,11 +461,7 @@ impl Gateway {
         let voice_log_path = self.voice.log_path(&realtime_session_id);
         info!(
             realtime_thread_id,
-            provider = if uses_external_executor {
-                "claude"
-            } else {
-                "codex"
-            },
+            provider = executor.provider_name(),
             voice_log = voice_log_path.as_deref().unwrap_or("disabled"),
             "realtime voice session start accepted"
         );

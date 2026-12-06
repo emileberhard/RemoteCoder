@@ -57,6 +57,12 @@ impl Gateway {
         Ok(())
     }
 
+    pub(super) fn add_antigravity_voice_feature(&self, status: &mut Value) {
+        if self.control.current().is_some() && let Some(features) = status["features"].as_array_mut() {
+            features.push(json!("voice"));
+        }
+    }
+
     pub(crate) fn antigravity(&self) -> Option<&Arc<Antigravity>> {
         self.antigravity.get()
     }
@@ -112,7 +118,7 @@ impl Gateway {
         Ok(())
     }
 
-    async fn antigravity_turn_context(&self, thread: &str) -> String {
+    pub(super) async fn antigravity_turn_context(&self, thread: &str) -> String {
         let mut context = crate::providers::session_context::REMOTE_CODER_CONTEXT.to_owned();
         if let Some(links) = self.antigravity_session_links(thread).await {
             context.push_str("\n\n");
@@ -175,6 +181,10 @@ impl Gateway {
             self.device_tools.turn_ended(thread, turn);
         }
         self.jobs.notify_provider_event(&message);
+        if message["method"] == "antigravity/status/changed" {
+            self.add_antigravity_voice_feature(&mut message["params"]);
+        }
+        self.forward_voice_agent_notification(&message).await;
         let frame = match ClientFrame::prepare(&mut message, self.tool_media.as_ref()).await {
             Ok(frame) => frame,
             Err(error) => {
@@ -332,11 +342,13 @@ async fn antigravity_rpc(
                 .visual_state_rpc("visual/state/write", params.clone())
                 .await
         }
-        AntigravityMethod::Status => Ok(provider.client_health(client.antigravity_routes)),
-        AntigravityMethod::QuotaRefresh => {
-            provider.request_quota();
-            Ok(provider.client_health(client.antigravity_routes))
+        AntigravityMethod::Status | AntigravityMethod::QuotaRefresh => {
+            if method == AntigravityMethod::QuotaRefresh { provider.request_quota(); }
+            let mut status = provider.client_health(client.antigravity_routes);
+            gateway.add_antigravity_voice_feature(&mut status);
+            Ok(status)
         }
+        AntigravityMethod::VoiceStart => gateway.voice_rpc(client.id, rpc_method, params.clone()).await,
         AntigravityMethod::ThreadList => provider.list_threads(params),
         AntigravityMethod::ThreadStart => {
             if !client.antigravity_routes && !params["model"].is_string() {

@@ -377,7 +377,7 @@ async fn both_stop_paths_drain_exact_media_even_if_call_persistence_fails() {
                 model: original.model.clone(),
                 effort: original.effort.clone(),
                 cwd: original.cwd.clone(),
-                uses_external_executor: false,
+                executor: crate::voice::session::VoiceExecutor::Native,
                 delegations: VoiceDelegations::new(),
                 tail_flush_dispatched: false,
                 greeted: false,

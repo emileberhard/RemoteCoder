@@ -72,6 +72,7 @@ mod turn_state;
 mod turns;
 mod voice;
 mod voice_handoffs;
+mod voice_executor;
 
 // 5s is too aggressive for large JSON-RPC payloads (e.g. thread/read that includes
 // base64-encoded image inputs). A slow cellular link can legitimately take >5s to

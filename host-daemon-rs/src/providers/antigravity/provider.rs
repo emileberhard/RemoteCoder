@@ -664,6 +664,11 @@ impl Antigravity {
         })
     }
 
+    pub(crate) async fn recorded_selection(&self, thread_id: &str) -> Result<(String, Option<String>), RpcError> {
+        let record = self.snapshot(thread_id).await?;
+        Ok((wire::model_id(&record.model), (!record.effort.is_empty()).then_some(record.effort)))
+    }
+
     pub(crate) fn active_turns(&self) -> Vec<ActiveTurnInfo> {
         self.active
             .lock()
@@ -1325,7 +1330,7 @@ impl Antigravity {
         })?
     }
 
-    fn active_turn_id(&self, thread_id: &str) -> Option<String> {
+    pub(crate) fn active_turn_id(&self, thread_id: &str) -> Option<String> {
         let active = self.active.lock().expect("Antigravity turns poisoned");
         match active.get(thread_id) {
             Some(Slot::Running(turn)) if !turn.stop.is_cancelled() => Some(turn.turn_id.clone()),
