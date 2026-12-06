@@ -404,8 +404,9 @@ impl Harness {
     }
 
     fn requests(&self) -> Vec<Value> {
-        std::fs::read_to_string(&self.log)
-            .unwrap_or_default()
+        let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+        let written = log.rfind('\n').map_or(0, |end| end + 1);
+        log[..written]
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
