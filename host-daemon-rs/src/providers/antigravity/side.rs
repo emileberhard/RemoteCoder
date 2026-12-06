@@ -554,7 +554,15 @@ impl Antigravity {
         if stop.is_cancelled() {
             return Err(ForkError::Superseded);
         }
-        result.and_then(|outcome| closed.map(|_| outcome).map_err(ForkError::internal))
+        let outcome = result?;
+        match (outcome, closed) {
+            (answer @ ForkOutcome::Answer(_), Err(error)) => {
+                tracing::warn!(thread = thread_id, %error, "Closing the Gemini side question failed");
+                Ok(answer)
+            }
+            (_, Err(error)) => Err(ForkError::internal(error)),
+            (outcome, Ok(_)) => Ok(outcome),
+        }
     }
 
     async fn ask_on_fork(
