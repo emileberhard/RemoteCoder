@@ -9,6 +9,7 @@ use tracing::warn;
 
 use super::Gateway;
 use crate::providers::ConversationProvider;
+use crate::providers::antigravity::Antigravity;
 use crate::providers::claude::ClaudeSupervisor;
 use crate::providers::queued_messages::{
     Queue, QueueAddError, QueueWriteUncertain, QueuedMessage, QueuedOutcome,
@@ -37,7 +38,7 @@ fn started_turn(turn_id: &str) -> Value {
     json!({"turn": {"id": turn_id, "items": [], "itemsView": "full", "status": "inProgress"}})
 }
 
-pub(crate) trait QueueHost: Send + Sync + 'static {
+trait QueueHost: Send + Sync + 'static {
     fn provider(&self) -> ConversationProvider;
     fn recovery_pending(&self, thread: &str) -> impl Future<Output = Result<bool>> + Send;
     fn recovery_carries(&self, thread: &str, id: &str)
@@ -64,7 +65,7 @@ pub(crate) trait QueueHost: Send + Sync + 'static {
     fn start_queued_now(
         &self,
         thread: &str,
-        id: &str,
+        entry: &QueuedMessage,
     ) -> impl Future<Output = Result<String, RpcError>> + Send;
     fn queue_drain_requests(&self) -> impl Future<Output = Vec<String>> + Send;
     fn finish_queue_drain(&self, thread: &str) -> bool;
@@ -139,24 +140,13 @@ impl QueueHost for ClaudeQueueHost {
             .await
     }
 
-    async fn start_queued_now(&self, thread: &str, id: &str) -> Result<String, RpcError> {
-        let queue = self
-            .agent
-            .queued_messages(thread)
-            .await
-            .map_err(RpcError::from)?;
-        let entry = queue.entry(id).ok_or_else(|| {
-            RpcError::new(
-                RpcCode::InvalidRequest,
-                format!("queued submission not found: {id}"),
-            )
-        })?;
+    async fn start_queued_now(&self, thread: &str, entry: &QueuedMessage) -> Result<String, RpcError> {
         let request = self.gateway.queued_turn_start(self, thread, entry).await;
         self.gateway
             .capture_queued_start(
                 self.client_id,
                 &request,
-                Box::pin(self.agent.start_queued_now(thread, id)),
+                Box::pin(self.agent.start_queued_now(thread, &entry.id)),
                 |started| started.as_ref().ok().cloned(),
             )
             .await
@@ -174,6 +164,87 @@ impl QueueHost for ClaudeQueueHost {
     }
     fn defer_queue(&self, thread: &str, reason: &str) -> bool {
         self.agent.defer_queue(thread, reason)
+    }
+}
+
+#[derive(Clone)]
+struct AntigravityQueueHost {
+    gateway: Arc<Gateway>,
+    provider: Arc<Antigravity>,
+    client_id: u64,
+}
+
+impl QueueHost for AntigravityQueueHost {
+    fn provider(&self) -> ConversationProvider {
+        ConversationProvider::Antigravity
+    }
+
+    async fn recovery_pending(&self, thread: &str) -> Result<bool> {
+        self.provider.recovery_pending(thread).await
+    }
+
+    async fn recovery_carries(&self, thread: &str, id: &str) -> Result<bool> {
+        self.provider.recovery_carries(thread, id).await
+    }
+
+    async fn queue_add(
+        &self,
+        thread: &str,
+        id: &str,
+        input: Value,
+    ) -> Result<QueuedMessage, QueueAddError> {
+        self.provider.queue_add(thread, id, input).await
+    }
+
+    async fn queued_messages(&self, thread: &str) -> Result<Queue> {
+        self.provider.queued_messages(thread).await
+    }
+
+    async fn queue_delete(&self, thread: &str, id: &str) -> Result<bool> {
+        self.provider.queue_delete(thread, id).await
+    }
+
+    async fn queue_ready(&self, thread: &str) -> Result<Option<QueuedMessage>> {
+        self.provider.queue_ready(thread).await
+    }
+
+    async fn queued_cwd(&self, thread: &str) -> Result<Option<String>> {
+        self.provider.queued_cwd(thread).await
+    }
+
+    async fn start_next_queued(
+        &self,
+        thread: &str,
+        head: &QueuedMessage,
+        _request: &Map<String, Value>,
+    ) -> QueuedOutcome {
+        let context = self.gateway.antigravity_turn_context(thread).await;
+        self.provider.start_next_queued(thread, head, context).await
+    }
+
+    async fn start_queued_now(&self, thread: &str, entry: &QueuedMessage) -> Result<String, RpcError> {
+        let context = self.gateway.antigravity_turn_context(thread).await;
+        let turn = self.provider.start_queued_now(thread, entry, context).await?;
+        if self.client_id != 0 {
+            self.gateway.device_tools.record_turn_driver(self.client_id, thread, &turn);
+        }
+        Ok(turn)
+    }
+
+    async fn queue_drain_requests(&self) -> Vec<String> {
+        self.provider.queue_drain_requests().await
+    }
+
+    fn finish_queue_drain(&self, thread: &str) -> bool {
+        self.provider.finish_queue_drain(thread)
+    }
+
+    fn sweep_queue_drains(&self) {
+        self.provider.sweep_queue_drains();
+    }
+
+    fn defer_queue(&self, thread: &str, reason: &str) -> bool {
+        self.provider.defer_queue(thread, reason)
     }
 }
 
@@ -217,18 +288,17 @@ impl Gateway {
                 self.queue_rpc_for(&host, method, params).await
             }
             ConversationProvider::Antigravity => {
-                let host = self.antigravity().ok_or_else(RpcError::queue_unsupported)?;
-                if !host.serves_queue() {
-                    return Err(RpcError::queue_unsupported());
-                }
-                let response = self.queue_rpc_for(host, method, params).await?;
-                if method == "thread/queue/start"
-                    && let Some(turn) = response["turn"]["id"].as_str()
-                {
-                    self.device_tools
-                        .record_turn_driver(client_id, thread, turn);
-                }
-                Ok(response)
+                let provider = self
+                    .antigravity()
+                    .filter(|provider| provider.serves_queue())
+                    .cloned()
+                    .ok_or_else(RpcError::queue_unsupported)?;
+                let host = AntigravityQueueHost {
+                    gateway: Arc::clone(self),
+                    provider,
+                    client_id,
+                };
+                self.queue_rpc_for(&host, method, params).await
             }
             ConversationProvider::Codex => Err(RpcError::queue_unsupported()),
         }
@@ -344,8 +414,7 @@ impl Gateway {
         let entry = match &requested {
             Some(id) => queue.entry(id),
             None => queue.entries.first(),
-        }
-        .cloned();
+        };
         let Some(entry) = entry else {
             return Err(RpcError::new(
                 RpcCode::InvalidRequest,
@@ -356,7 +425,7 @@ impl Gateway {
             ));
         };
         agent
-            .start_queued_now(thread, &entry.id)
+            .start_queued_now(thread, entry)
             .await
             .map(|turn_id| started_turn(&turn_id))
     }
@@ -427,13 +496,17 @@ impl Gateway {
                 agent,
                 client_id: 0,
             });
-        let gemini = self.antigravity().cloned();
+        let gemini = self.antigravity().map(|provider| AntigravityQueueHost {
+            gateway: Arc::clone(&self),
+            provider: Arc::clone(provider),
+            client_id: 0,
+        });
         if claude.is_none() && gemini.is_none() {
             return;
         }
         if let Some(gemini) = &gemini {
-            gemini.open_queue();
-            self.ingest_antigravity_notification(gemini.status_notification())
+            gemini.provider.open_queue();
+            self.ingest_antigravity_notification(gemini.provider.status_notification())
                 .await;
         }
         let permits = Arc::new(tokio::sync::Semaphore::new(DRAIN_CONCURRENCY));

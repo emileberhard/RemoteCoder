@@ -1947,7 +1947,6 @@ async fn a_gemini_compaction_grant_is_single_use_and_exact() {
 
 #[tokio::test]
 async fn a_stopped_gemini_queue_pauses_and_an_invalid_start_holds() {
-    use crate::gateway::thread_queue::QueueHost;
     use crate::providers::queued_messages::QueuedOutcome;
 
     let mut harness = Harness::start("normal").await;
@@ -1984,7 +1983,7 @@ async fn a_stopped_gemini_queue_pauses_and_an_invalid_start_holds() {
 
     harness
         .provider
-        .start_queued_now(&thread, &entry.id)
+        .start_queued_now(&thread, &entry, String::new())
         .await
         .unwrap();
     harness.until_completed().await;
@@ -2010,7 +2009,7 @@ async fn a_stopped_gemini_queue_pauses_and_an_invalid_start_holds() {
     std::fs::remove_dir(harness.root.join("workspace")).unwrap();
     let result = harness
         .provider
-        .start_next_queued(&thread, &entry, &serde_json::Map::new())
+        .start_next_queued(&thread, &entry, String::new())
         .await;
     assert!(matches!(
         result,

@@ -1,10 +1,7 @@
 use super::*;
 use anyhow::Result;
-use serde_json::Map;
 use std::sync::atomic::Ordering;
 
-use crate::gateway::thread_queue::QueueHost;
-use crate::providers::ConversationProvider;
 use crate::providers::queued_messages::{
     Delivery, Queue, QueueAddError, QueueHold, QueuedMessage, QueuedOutcome, check_entry,
 };
@@ -84,6 +81,7 @@ impl Antigravity {
         self: &Arc<Self>,
         thread: &str,
         entry: &QueuedMessage,
+        session_context: String,
     ) -> Result<String, RpcError> {
         let record = self.snapshot(thread).await?;
         let turn_id = if let Some(turn) = record
@@ -96,8 +94,7 @@ impl Antigravity {
             let mut request = TurnRequest::from_params(&json!({
                 "threadId":thread,"input":entry.input,"clientUserMessageId":entry.id,
             }))?;
-            request.session_context =
-                crate::providers::session_context::REMOTE_CODER_CONTEXT.to_owned();
+            request.session_context = session_context;
             self.begin_turn(request, None, |_, _| {})
                 .await
                 .map_err(Refusal::into_error)?
@@ -151,18 +148,12 @@ impl Antigravity {
             None
         })
     }
-}
 
-impl QueueHost for Arc<Antigravity> {
-    fn provider(&self) -> ConversationProvider {
-        ConversationProvider::Antigravity
-    }
-
-    async fn recovery_pending(&self, thread: &str) -> Result<bool> {
+    pub(crate) async fn recovery_pending(&self, thread: &str) -> Result<bool> {
         Ok(self.store.restart_turn(thread).is_some())
     }
 
-    async fn recovery_carries(&self, thread: &str, id: &str) -> Result<bool> {
+    pub(crate) async fn recovery_carries(&self, thread: &str, id: &str) -> Result<bool> {
         let Some(turn) = self.store.restart_turn(thread) else {
             return Ok(false);
         };
@@ -173,7 +164,7 @@ impl QueueHost for Arc<Antigravity> {
             .any(|entry| entry.id == turn && entry.client_id.as_deref() == Some(id)))
     }
 
-    async fn queue_add(
+    pub(crate) async fn queue_add(
         &self,
         thread: &str,
         id: &str,
@@ -218,11 +209,11 @@ impl QueueHost for Arc<Antigravity> {
         Ok(result)
     }
 
-    async fn queued_messages(&self, thread: &str) -> Result<Queue> {
+    pub(crate) async fn queued_messages(&self, thread: &str) -> Result<Queue> {
         self.queue_read(thread).await
     }
 
-    async fn queue_delete(&self, thread: &str, id: &str) -> Result<bool> {
+    pub(crate) async fn queue_delete(&self, thread: &str, id: &str) -> Result<bool> {
         let _mutation = self.queue_mutation.lock().await;
         let id = id.to_owned();
         let deleted = self
@@ -239,7 +230,7 @@ impl QueueHost for Arc<Antigravity> {
         Ok(deleted)
     }
 
-    async fn queue_ready(&self, thread: &str) -> Result<Option<QueuedMessage>> {
+    pub(crate) async fn queue_ready(&self, thread: &str) -> Result<Option<QueuedMessage>> {
         if !self.queue_idle(thread) {
             return Ok(None);
         }
@@ -250,16 +241,16 @@ impl QueueHost for Arc<Antigravity> {
         Ok(queue.entries.into_iter().next())
     }
 
-    async fn queued_cwd(&self, thread: &str) -> Result<Option<String>> {
+    pub(crate) async fn queued_cwd(&self, thread: &str) -> Result<Option<String>> {
         let cwd = self.snapshot(thread).await?.cwd;
         Ok((!cwd.is_empty()).then_some(cwd))
     }
 
-    async fn start_next_queued(
-        &self,
+    pub(crate) async fn start_next_queued(
+        self: &Arc<Self>,
         thread: &str,
         head: &QueuedMessage,
-        _request: &Map<String, Value>,
+        session_context: String,
     ) -> QueuedOutcome {
         let _mutation = self.queue_mutation.lock().await;
         if self.closing.is_cancelled() {
@@ -276,7 +267,7 @@ impl QueueHost for Arc<Antigravity> {
                 };
             }
         };
-        match self.start_queue_entry(thread, &current).await {
+        match self.start_queue_entry(thread, &current, session_context).await {
             Ok(turn) => {
                 self.queue_drains.deferrals().remove(thread);
                 QueuedOutcome::Started(turn)
@@ -289,7 +280,12 @@ impl QueueHost for Arc<Antigravity> {
         }
     }
 
-    async fn start_queued_now(&self, thread: &str, id: &str) -> Result<String, RpcError> {
+    pub(crate) async fn start_queued_now(
+        self: &Arc<Self>,
+        thread: &str,
+        entry: &QueuedMessage,
+        session_context: String,
+    ) -> Result<String, RpcError> {
         let _mutation = self.queue_mutation.lock().await;
         if !self.queue_idle(thread) {
             return Err(RpcError::new(
@@ -298,24 +294,25 @@ impl QueueHost for Arc<Antigravity> {
             ));
         }
         let queue = self.queue_read(thread).await?;
+        let id = &entry.id;
         let entry = queue.entry(id).ok_or_else(|| {
             RpcError::new(
                 RpcCode::InvalidRequest,
                 format!("queued submission not found: {id}"),
             )
         })?;
-        self.start_queue_entry(thread, entry).await
+        self.start_queue_entry(thread, entry, session_context).await
     }
 
-    async fn queue_drain_requests(&self) -> Vec<String> {
+    pub(crate) async fn queue_drain_requests(&self) -> Vec<String> {
         self.queue_drains.next().await
     }
 
-    fn finish_queue_drain(&self, thread: &str) -> bool {
+    pub(crate) fn finish_queue_drain(&self, thread: &str) -> bool {
         self.queue_drains.finish(thread)
     }
 
-    fn sweep_queue_drains(&self) {
+    pub(crate) fn sweep_queue_drains(&self) {
         let threads = self.queued_messages.threads();
         self.queue_drains
             .deferrals()
@@ -325,7 +322,7 @@ impl QueueHost for Arc<Antigravity> {
         }
     }
 
-    fn defer_queue(&self, thread: &str, reason: &str) -> bool {
+    pub(crate) fn defer_queue(&self, thread: &str, reason: &str) -> bool {
         let mut deferrals = self.queue_drains.deferrals();
         if deferrals.get(thread).is_some_and(|last| last == reason) {
             return false;
