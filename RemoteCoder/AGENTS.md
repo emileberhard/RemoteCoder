@@ -672,10 +672,9 @@ entrypoint linked above.
   that replaces their rows (`ConversationState.takeDiscardedSteers`). If
   quiescence or retirement revokes dispatch while that merge persists, the
   merged receipt persists as "Not sent", retaining its input and attachments
-  across Keep Open and cold recovery. With no such steer, Codex and Claude read a supported queue and start
-  its first FIFO entry, including messages queued by another device. Gemini
-  keeps its queue paused until Send Now or the next user turn. Failed queue
-  reads stay unknown.
+  across Keep Open and cold recovery. With no such steer, a thread whose
+  gateway serves its queue reads that queue and starts the first FIFO entry,
+  including messages queued by another device. Failed queue reads stay unknown.
   Stop with nothing pending ends the work; retirement cancels the continuation.
 - A queued message lives in its thread's server-owned queue, never in an
   app-side execution queue. Codex uses its native queue. Claude uses the gateway

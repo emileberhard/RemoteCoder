@@ -231,17 +231,17 @@ struct StopContinuationTests {
         await fixture.close()
     }
 
-    @Test func geminiLeavesQueuedMessagesPausedAfterStop() async throws {
+    @Test(arguments: [false, true])
+    func geminiContinuesTheQueueAfterStopOnlyWhenAdvertised(advertised: Bool) async throws {
         let fixture = try await StopFixture.open(threadID: "antigravity_queued")
-        fixture.claudeQueue = true
+        fixture.antigravityFeatures = advertised ? [.queue] : []
         await fixture.socket.setQueue([.init(id: "gemini-first", clientUserMessageId: "other-client")])
         fixture.stop()
         let stop = try await fixture.socket.request("turn/interrupt")
         await fixture.complete()
         try await fixture.socket.reply(stop, result: .object([:]))
         await fixture.dispatcher.drain()
-        #expect(await fixture.socket.count("thread/queue/start") == 0)
-        #expect(!fixture.turns.isBusy(conversationID: fixture.conversationID, threadID: fixture.turn.threadID))
+        #expect(await fixture.socket.count("thread/queue/start") == (advertised ? 1 : 0))
         await fixture.close()
     }
 
@@ -384,6 +384,7 @@ final class StopFixture: TurnDispatchHost {
         reasoning: .automatic, serviceTier: nil, speedState: .selection(.standard), workingDirectory: "/tmp", selectionRevision: 0)
     var selectionCurrent = false
     var claudeQueue: Bool? = false
+    var antigravityFeatures: Set<AntigravityFeature> = []
     var admittedSettings: TurnDispatcher.Settings?
     var createdThreadReads: [String] = []
     var isRetired = false
@@ -483,7 +484,11 @@ final class StopFixture: TurnDispatchHost {
                        requestedServiceTier: CodexAppServerV2.ServiceTierOverride?, admittedSettings: TurnDispatcher.Settings?) async { self.admittedSettings = admittedSettings }
     func selectionIsCurrent(revision: UInt64, threadID: String) -> Bool { selectionCurrent }
     func queueSupport(threadID: String) async -> Bool? {
-        AgentProvider.provider(forThreadID: threadID) == .codex ? true : claudeQueue
+        switch AgentProvider.provider(forThreadID: threadID) {
+        case .codex: true
+        case .claude: claudeQueue
+        case .antigravity: antigravityFeatures.contains(.queue)
+        }
     }
 }
 

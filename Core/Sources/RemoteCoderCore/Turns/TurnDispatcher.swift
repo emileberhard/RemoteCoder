@@ -229,8 +229,7 @@ final class TurnDispatcher {
                 startTurn(Submission(draft: followUp.draft, conversationID: followUp.conversationID,
                     userMessageID: steers.message.id, input: steers.input, interactionMode: .text,
                     settings: followUp.settings), in: .existing(key.threadID))
-            } else if AgentProvider.provider(forThreadID: key.threadID) != .antigravity,
-                      await host?.queueSupport(threadID: key.threadID) == true {
+            } else if await host?.queueSupport(threadID: key.threadID) == true {
                 guard !isClosed, !Task.isCancelled, stoppedTurns[key]?.id == stopped.id else { return }
                 startQueued(.first, conversationID: followUp.conversationID, threadID: key.threadID, settings: followUp.settings)
             }

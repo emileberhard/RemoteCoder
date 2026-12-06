@@ -1022,7 +1022,7 @@ export class TurnDispatcher {
       this.publish();
       return;
     }
-    if (conversation.header.provider === "antigravity") return;
+    if (!supportsFeature(this.current().host?.antigravity, conversation.header.provider, "queue")) return;
     if (conversation.header.provider === "claude" && !this.actions.claudeQueue(conversation.address.hostId))
       return;
     await session.refreshQueue();
