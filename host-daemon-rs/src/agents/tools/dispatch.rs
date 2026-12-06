@@ -393,7 +393,7 @@ impl ToolCall {
 pub(crate) fn available_in_antigravity(name: &str) -> bool {
     !matches!(
         name,
-        COMPACT_CONTEXT | REQUEST_CALL | END_CALL | END_VOICE_CALL | STEER_CALL
+        REQUEST_CALL | END_CALL | END_VOICE_CALL | STEER_CALL
     )
 }
 

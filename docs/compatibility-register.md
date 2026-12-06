@@ -207,3 +207,5 @@ Native package approval checks only the named current schema pair.
   history no longer includes legacy embeds.
 - `window.remotecoder.sent` returns constant null. Remove once retained pages
   and active Codex tool declarations no longer refer to it.
+
+Gemini turn records omit `kind` for user turns and store `"kind":"compaction"` for explicit compaction. Older readers ignore this field.

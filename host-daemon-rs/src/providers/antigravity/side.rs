@@ -98,6 +98,9 @@ impl Antigravity {
                 match active.get(thread_id) {
                     Some(Slot::Starting) => return Err(ForkError::Superseded),
                     Some(Slot::Running(turn)) => {
+                        if turn.kind == TurnKind::Compaction {
+                            return Err(ForkError::Failed(RpcError::new(RpcCode::Conflict, "Wait for compaction to finish before forking")));
+                        }
                         if turn.record.lock().expect("Antigravity record poisoned").session_id.is_none() {
                             return Err(ForkError::Failed(invalid("This Gemini conversation has no native session")));
                         }

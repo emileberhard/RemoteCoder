@@ -154,6 +154,7 @@ impl Antigravity {
         validate_text(prompt).map_err(|error| JobRefusal::Final(error.message))?;
         let (model, effort) = selection;
         let request = TurnRequest {
+            kind: super::TurnKind::User,
             thread_id: thread_id.to_owned(),
             text: prompt.to_owned(),
             image_count: 0,
@@ -164,7 +165,7 @@ impl Antigravity {
             model: Some(model.to_owned()),
             effort: effort.map(str::to_owned),
         };
-        Ok(self.begin_turn(request, |_, _| {}).await?.id)
+        Ok(self.begin_turn(request, None, |_, _| {}).await?.id)
     }
 
     pub(crate) async fn inspect_job(

@@ -153,6 +153,7 @@ impl Gateway {
                     "antigravity_session_context_unavailable",
                     json!({"threadId": thread_id, "missingCapability": "systemPrompt.append"}),
                 ),
+                AntigravityEvent::CompactionRequested(key) => self.schedule_requested_compaction(key),
                 AntigravityEvent::ActiveTurnsChanged => self.activity.mark_changed(),
                 AntigravityEvent::QuotaChanged => {
                     if let Some(provider) = self.antigravity() {
@@ -187,7 +188,9 @@ impl Gateway {
                 let recorded = self.record_notification_history(
                     raw, notification_thread_id(&message), NotificationOrigin::Provider,
                 ).await;
-                self.review.ingest(&message, recorded.is_new);
+                if message["params"]["turn"]["rcCompaction"] != true {
+                    self.review.ingest(&message, recorded.is_new);
+                }
                 Some(recorded.sequence)
             }
             _ => None,
@@ -399,6 +402,7 @@ async fn antigravity_rpc(
                 .steer(turn, TurnRequest::from_params(params)?)
                 .await
         }
+        AntigravityMethod::CompactStart => gateway.antigravity_compact_start(params.clone(), None).await,
         AntigravityMethod::Rename => gateway.rename_thread(params).await,
         AntigravityMethod::RegenerateTitle => gateway.regenerate_title_rpc(params).await,
         AntigravityMethod::TurnInterrupt => {

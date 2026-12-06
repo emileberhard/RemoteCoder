@@ -1570,28 +1570,29 @@ impl Gateway {
         if self.is_draining() {
             return ToolOutcome::error("The gateway is restarting. Ask again after it reconnects.");
         }
-        if caller.provider == crate::providers::ConversationProvider::Antigravity {
-            return ToolOutcome::error(
-                "RemoteCoder cannot request context compaction for Antigravity conversations.",
-            );
-        }
-        if caller.provider == crate::providers::ConversationProvider::Claude {
-            let Some(agent) = self.claude_agent() else {
-                return ToolOutcome::error("Claude is unavailable.");
-            };
-            if !agent.can_request_context_compaction(thread, turn).await {
-                return ToolOutcome::error("Compaction needs an active Claude chat turn.");
+        use crate::providers::ConversationProvider;
+        match caller.provider {
+            ConversationProvider::Antigravity => {
+                let Some(provider) = self.antigravity() else {
+                    return ToolOutcome::error("Gemini is unavailable.");
+                };
+                if !provider.request_compaction(thread, turn).await {
+                    return ToolOutcome::error("Compaction needs an active Gemini chat turn.");
+                }
             }
-        }
-        if caller.provider == crate::providers::ConversationProvider::Codex
-            && !self
-                .core
-                .lock()
-                .await
-                .turns
-                .request_compaction(&TurnKey::new(thread, turn))
-        {
-            return ToolOutcome::error("The current turn is no longer available for compaction.");
+            ConversationProvider::Claude => {
+                let Some(agent) = self.claude_agent() else {
+                    return ToolOutcome::error("Claude is unavailable.");
+                };
+                if !agent.can_request_context_compaction(thread, turn).await {
+                    return ToolOutcome::error("Compaction needs an active Claude chat turn.");
+                }
+            }
+            ConversationProvider::Codex => {
+                if !self.core.lock().await.turns.request_compaction(&TurnKey::new(thread, turn)) {
+                    return ToolOutcome::error("The current turn is no longer available for compaction.");
+                }
+            }
         }
         ToolOutcome::ok(
             "Compaction requested for after this reply. Finish your reply now. The compaction marker confirms completion.",
@@ -1633,8 +1634,11 @@ impl Gateway {
             return Err(RpcError::draining());
         }
 
-        if crate::rpc::dispatch::claude_route(METHOD, &request) {
-            return self.claude_compact_start(params, Some(key.turn_id())).await;
+        use crate::providers::ConversationProvider;
+        match ConversationProvider::for_thread(thread) {
+            ConversationProvider::Claude => return self.claude_compact_start(params, Some(key.turn_id())).await,
+            ConversationProvider::Antigravity => return self.antigravity_compact_start(params, Some(key.turn_id())).await,
+            ConversationProvider::Codex => {}
         }
         self.call_control(
             crate::rpc::dispatch::GUARDED_CODEX_COMPACTION,
@@ -1730,6 +1734,18 @@ impl Gateway {
             self.spawn_observers_for_client(client_id).await;
         }
         response
+    }
+
+    pub(super) async fn antigravity_compact_start(&self, params: Value, after_turn: Option<&str>) -> RpcResult {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Compact {
+            thread_id: String,
+        }
+        let Compact { thread_id } = decode_params(params)?;
+        let provider = self.antigravity().ok_or_else(|| RpcError::new(RpcCode::Unavailable, "Gemini provider is unavailable"))?;
+        provider.start_compaction(&thread_id, after_turn).await?;
+        Ok(json!({}))
     }
 
     async fn claude_compact_start(&self, params: Value, after_turn: Option<&str>) -> RpcResult {

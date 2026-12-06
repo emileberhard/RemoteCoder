@@ -2197,6 +2197,7 @@ decision.
   using stable IDs derived from the turn and native step index. History replays
   those same items. A failed native read emits no checkpoint and logs its
   reason once per turn; context changes alone never prove a compaction.
+- **Explicit compaction.** Gemini explicit compaction uses a provider-owned `/compact` turn. It emits only native checkpoint items and marks the turn `rcCompaction`. After-turn requests require an exact, single-use grant. Compaction is interrupted across restarts and sends no completion alert.
 - **Unhandled updates.** The journal records an unfamiliar ACP update kind on
   first sight and includes its count in a turn-end event. These events carry
   only the kind and turn identity, with no ACP frame contents.

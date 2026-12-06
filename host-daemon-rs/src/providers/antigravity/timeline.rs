@@ -839,6 +839,7 @@ mod tests {
 
     fn scratch_turn() -> TurnRecord {
         TurnRecord {
+            kind: super::store::TurnKind::User,
             id: "turn".into(),
             user_item_id: "user".into(),
             agent_item_id: "agent".into(),

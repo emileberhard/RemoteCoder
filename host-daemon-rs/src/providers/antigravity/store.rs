@@ -63,6 +63,8 @@ pub(super) struct ThreadRecord {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TurnRecord {
+    #[serde(default, skip_serializing_if = "TurnKind::is_user")]
+    pub(super) kind: TurnKind,
     pub(super) id: String,
     pub(super) user_item_id: String,
     pub(super) agent_item_id: String,
@@ -262,6 +264,20 @@ impl Step {
             *status = ToolStatus::Failed;
         }
         true
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum TurnKind {
+    #[default]
+    User,
+    Compaction,
+}
+
+impl TurnKind {
+    fn is_user(&self) -> bool {
+        *self == Self::User
     }
 }
 
@@ -1105,6 +1121,7 @@ mod tests {
         );
         record.turns = (0..100)
             .map(|turn| TurnRecord {
+                kind: TurnKind::User,
                 id: format!("turn-{turn}"),
                 user_item_id: format!("user-{turn}"),
                 agent_item_id: format!("agent-{turn}"),

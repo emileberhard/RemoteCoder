@@ -17,7 +17,7 @@ use super::quota::{self, QuotaHandle};
 use super::store::{
     Header, INTERRUPTED_BY_STOP, MAX_CWD_BYTES, MAX_PROMPT_BYTES, MAX_REPLY_BYTES, MAX_STEER_BYTES,
     MAX_TITLE_BYTES, RestartTurn, StepKind, Store, StoreFull, ThreadRecord, ToolProjection,
-    TurnRecord, TurnStatus, UNSAVED_ENDING,
+    TurnKind, TurnRecord, TurnStatus, UNSAVED_ENDING,
 };
 use super::{
     AntigravitySettings, LEGACY_MODEL, bounded_prefix, new_thread_id, timeline, valid_thread_id,
@@ -84,6 +84,7 @@ pub(crate) enum AntigravityEvent {
         cwd: String,
     },
     ActiveTurnsChanged,
+    CompactionRequested(crate::turns::ledger::TurnKey),
     QuotaChanged,
     SessionContextUnavailable {
         thread_id: String,
@@ -111,6 +112,7 @@ pub(crate) struct ActiveTurnInfo {
 }
 
 pub(crate) struct TurnRequest {
+    kind: TurnKind,
     pub(crate) thread_id: String,
     pub(crate) text: String,
     pub(crate) image_count: u8,
@@ -165,6 +167,7 @@ impl TurnRequest {
             }
         }
         Ok(Self {
+            kind: TurnKind::User,
             thread_id: thread_id.to_owned(),
             text,
             image_count: image_count as u8,
@@ -230,6 +233,9 @@ enum Slot {
 }
 
 struct ActiveTurn {
+    kind: TurnKind,
+    compact_after: bool,
+    coordinated: bool,
     turn_id: String,
     process: Option<crate::platform::process::ProcessInstance>,
     commands: mpsc::Sender<TurnCommand>,
@@ -241,6 +247,7 @@ struct ActiveTurn {
 }
 
 struct TurnContext {
+    kind: TurnKind,
     thread_id: String,
     turn_id: String,
     prompt: Vec<Value>,
@@ -288,6 +295,7 @@ pub(crate) struct Antigravity {
     active: Mutex<HashMap<String, Slot>>,
     side: Mutex<HashMap<String, SideWorker>>,
     side_permits: Arc<tokio::sync::Semaphore>,
+    compaction_grants: Mutex<HashMap<String, String>>,
     catalog: Mutex<Catalog>,
     titles: tokio::sync::Mutex<()>,
     events: mpsc::Sender<AntigravityEvent>,
@@ -341,6 +349,7 @@ impl Antigravity {
             active: Mutex::default(),
             side: Mutex::default(),
             side_permits: Arc::new(tokio::sync::Semaphore::new(4)),
+            compaction_grants: Mutex::default(),
             catalog: Mutex::default(),
             titles: tokio::sync::Mutex::default(),
             events,
@@ -411,6 +420,7 @@ impl Antigravity {
             "{RECOVERY_NOTICE} RemoteCoder turn: {turn_id}.\n\nOriginal request ({image_count} attached images, omitted from this continuation):\n{input}"
         );
         let request = TurnRequest {
+            kind: TurnKind::User,
             thread_id,
             text: String::new(),
             image_count: 0,
@@ -956,7 +966,7 @@ impl Antigravity {
         on_admitted: impl FnOnce(&str, &str) + Send,
     ) -> Result<Value, RpcError> {
         let turn = self
-            .begin_turn(request, on_admitted)
+            .begin_turn(request, None, on_admitted)
             .await
             .map_err(Refusal::into_error)?;
         Ok(
@@ -964,9 +974,37 @@ impl Antigravity {
         )
     }
 
+    pub(crate) async fn request_compaction(&self, thread_id: &str, turn_id: &str) -> bool {
+        let mut active = self.active.lock().expect("Antigravity turns poisoned");
+        let Some(Slot::Running(turn)) = active.get_mut(thread_id) else { return false; };
+        if turn.turn_id != turn_id || turn.kind != TurnKind::User || turn.coordinated || turn.stop.is_cancelled() {
+            return false;
+        }
+        turn.compact_after = true;
+        true
+    }
+
+    pub(crate) async fn start_compaction(self: &Arc<Self>, thread_id: &str, after_turn: Option<&str>) -> Result<(), RpcError> {
+        let request = TurnRequest {
+            kind: TurnKind::Compaction,
+            thread_id: thread_id.to_owned(),
+            text: String::new(),
+            image_count: 0,
+            prompt: vec![json!({"type":"text","text":"/compact"})],
+            session_context: String::new(),
+            coordination_socket: None,
+            client_id: None,
+            model: None,
+            effort: None,
+        };
+        self.begin_turn(request, after_turn, |_, _| {}).await.map_err(Refusal::into_error)?;
+        Ok(())
+    }
+
     async fn begin_turn(
         self: &Arc<Self>,
         request: TurnRequest,
+        after_turn: Option<&str>,
         on_admitted: impl FnOnce(&str, &str) + Send,
     ) -> Result<TurnRecord, Refusal> {
         let model = match &request.model {
@@ -975,6 +1013,12 @@ impl Antigravity {
         };
         let _admission = self.admission.lock().await;
         self.refuse_when_closing().map_err(Refusal::Retry)?;
+        let grant = self.compaction_grants.lock().expect("Antigravity compaction grants poisoned")
+            .remove(&request.thread_id);
+        if after_turn.is_some_and(|turn| grant.as_deref() != Some(turn)) {
+            return Err(Refusal::Retry(RpcError::new(RpcCode::Conflict,
+                "Claude has moved on from the turn that requested compaction")));
+        }
         let effort = request
             .effort
             .as_deref()
@@ -1037,6 +1081,7 @@ impl Antigravity {
             effort: record.effort.clone(),
         });
         let context = TurnContext {
+            kind: request.kind,
             thread_id: request.thread_id.clone(),
             turn_id: turn.id.clone(),
             prompt: request.prompt,
@@ -1064,6 +1109,9 @@ impl Antigravity {
             .insert(
                 context.thread_id.clone(),
                 Slot::Running(ActiveTurn {
+                    kind: request.kind,
+                    compact_after: false,
+                    coordinated: context.coordination_socket.is_some(),
                     turn_id: turn.id.clone(),
                     process: None,
                     commands,
@@ -1091,6 +1139,9 @@ impl Antigravity {
         effort: Option<String>,
     ) -> Result<(ThreadRecord, TurnRecord), RpcError> {
         let mut record = self.load(&request.thread_id).await?;
+        if request.kind == TurnKind::Compaction && record.session_id.is_none() {
+            return Err(invalid("This Gemini conversation has no native session"));
+        }
         let cwd = if record.cwd.is_empty() {
             &self.settings.native_home
         } else {
@@ -1122,6 +1173,7 @@ impl Antigravity {
         .map_err(|error| invalid(format!("Antigravity history admission failed: {error}")))??;
         let now_ms = crate::time::unix_millis();
         let turn = TurnRecord {
+            kind: request.kind,
             id: crate::ids::new_session_uuid(),
             user_item_id: crate::ids::new_session_uuid(),
             agent_item_id: crate::ids::new_session_uuid(),
@@ -1225,6 +1277,9 @@ impl Antigravity {
                 Some(Slot::Running(turn))
                     if turn.turn_id == turn_id && !turn.stop.is_cancelled() =>
                 {
+                    if turn.kind == TurnKind::Compaction {
+                        return Err(RpcError::new(RpcCode::Conflict, "Wait for compaction to finish before sending"));
+                    }
                     turn.commands.clone()
                 }
                 _ => return Err(not_running()),
@@ -1349,7 +1404,7 @@ impl Antigravity {
         let turn = record.turns.last().expect("Antigravity owns turn");
         let thread_id = &context.thread_id;
         self.emit(wire::turn_started(thread_id, turn)).await;
-        if context.recovery_ready.is_none() {
+        if context.recovery_ready.is_none() && context.kind == TurnKind::User {
             let user_item = wire::user_item(turn);
             self.emit(wire::item_started(
                 thread_id,
@@ -1767,6 +1822,11 @@ impl Antigravity {
             }
             None => Outcome::Interrupted(None),
             Some(Ok(value)) => match value.get("stopReason").and_then(Value::as_str) {
+                Some("end_turn") if context.kind == TurnKind::Compaction
+                    && context.record.lock().expect("Antigravity record poisoned").turns.last()
+                        .is_some_and(|turn| turn.compactions == Some(0)) => {
+                    Outcome::Failed("Gemini did not compact the conversation".to_owned())
+                }
                 Some("end_turn") => Outcome::Completed,
                 Some("cancelled") if restarting && !context.stop.is_cancelled() => {
                     self.shutdown_outcome()
@@ -2066,7 +2126,7 @@ impl Antigravity {
         state: &mut StreamState,
         baseline: &Result<SessionBaseline, &'static str>,
     ) {
-        if event.session_id != session_id {
+        if event.session_id != session_id || context.kind == TurnKind::Compaction {
             return;
         }
         let mut update = event.update;
@@ -2323,7 +2383,7 @@ impl Antigravity {
             let Some(turn) = record.turn_mut(&context.turn_id) else {
                 return;
             };
-            let suspended = !context.stop.is_cancelled() && matches!(outcome, Outcome::Suspended);
+            let suspended = context.kind == TurnKind::User && !context.stop.is_cancelled() && matches!(outcome, Outcome::Suspended);
             turn.restart = if suspended {
                 session_id.map(|session_id| RestartTurn {
                     session_id,
@@ -2335,7 +2395,7 @@ impl Antigravity {
             (turn.status, turn.error) = match outcome {
                 Outcome::Completed => (TurnStatus::Completed, None),
                 Outcome::Suspended if turn.restart.is_some() => (TurnStatus::InProgress, None),
-                Outcome::Suspended if context.stop.is_cancelled() => (TurnStatus::Interrupted, None),
+                Outcome::Suspended if context.stop.is_cancelled() || context.kind == TurnKind::Compaction => (TurnStatus::Interrupted, None),
                 Outcome::Suspended => (TurnStatus::Interrupted, Some("Restart interrupted the turn before Antigravity returned a native session ID".into())),
                 Outcome::Interrupted(reason) => (TurnStatus::Interrupted, reason),
                 Outcome::Failed(message) => (TurnStatus::Failed, Some(message)),
@@ -2364,10 +2424,17 @@ impl Antigravity {
         if let Err(error) = self.sweep_discards(&context.thread_id).await {
             tracing::warn!(error = %error.message, "Antigravity fork cleanup failed");
         }
-        self.active
-            .lock()
-            .expect("Antigravity turns poisoned")
-            .remove(&context.thread_id);
+        let compact_after = {
+            let _admission = self.admission.lock().await;
+            let ended = self.active.lock().expect("Antigravity turns poisoned").remove(&context.thread_id);
+            let requested = matches!(ended, Some(Slot::Running(ended)) if ended.compact_after)
+                && turn.status == TurnStatus::Completed;
+            if requested {
+                self.compaction_grants.lock().expect("Antigravity compaction grants poisoned")
+                    .insert(context.thread_id.clone(), turn.id.clone());
+            }
+            requested
+        };
         for notification in closed {
             self.emit(notification).await;
         }
@@ -2383,7 +2450,7 @@ impl Antigravity {
             }
             self.emit(wire::turn_completed(&context.thread_id, &turn))
                 .await;
-            if !self.restarting.is_cancelled() || turn.status != TurnStatus::Interrupted {
+            if context.kind == TurnKind::User && (!self.restarting.is_cancelled() || turn.status != TurnStatus::Interrupted) {
                 let latest_message = turn
                     .steps
                     .iter()
@@ -2403,6 +2470,11 @@ impl Antigravity {
                     })
                     .await;
             }
+        }
+        if compact_after {
+            let _ = self.events.send(AntigravityEvent::CompactionRequested(
+                crate::turns::ledger::TurnKey::new(&context.thread_id, &turn.id),
+            )).await;
         }
         let _ = context.finished.send(true);
         let _ = self.events.send(AntigravityEvent::ActiveTurnsChanged).await;
