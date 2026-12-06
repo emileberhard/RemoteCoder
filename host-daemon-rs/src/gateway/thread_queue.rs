@@ -221,7 +221,14 @@ impl Gateway {
                 if !host.serves_queue() {
                     return Err(RpcError::queue_unsupported());
                 }
-                self.queue_rpc_for(host, method, params).await
+                let response = self.queue_rpc_for(host, method, params).await?;
+                if method == "thread/queue/start"
+                    && let Some(turn) = response["turn"]["id"].as_str()
+                {
+                    self.device_tools
+                        .record_turn_driver(client_id, thread, turn);
+                }
+                Ok(response)
             }
             ConversationProvider::Codex => Err(RpcError::queue_unsupported()),
         }

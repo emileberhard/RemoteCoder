@@ -133,9 +133,9 @@ Native v2 `subAgentActivity` records and single-receiver collaboration calls
 preserve the child identity in the parent's timeline, and tapping one opens the
 child's conversation. The roster lists the conversation's direct agents, newest
 first, under Active (working, waiting or unknown) and Done (completed,
-interrupted or failed), each with its status and model. A Gemini child opens
-from its parent's roster and has no roster of its own. A row's context menu
-moves the agent or stops it.
+interrupted or failed), each with its status and model. Gemini parents list
+their RemoteCoder-delegated agents. A row's context menu moves the agent or
+stops it.
 
 `daemon/activeTurns` retains detailed execution inventory and adds `agentOwners`
 for same-account root activity grouping. Each completed ownership observation

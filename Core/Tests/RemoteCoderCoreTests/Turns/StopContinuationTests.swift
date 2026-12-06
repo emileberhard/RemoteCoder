@@ -231,6 +231,20 @@ struct StopContinuationTests {
         await fixture.close()
     }
 
+    @Test func geminiLeavesQueuedMessagesPausedAfterStop() async throws {
+        let fixture = try await StopFixture.open(threadID: "antigravity_queued")
+        fixture.claudeQueue = true
+        await fixture.socket.setQueue([.init(id: "gemini-first", clientUserMessageId: "other-client")])
+        fixture.stop()
+        let stop = try await fixture.socket.request("turn/interrupt")
+        await fixture.complete()
+        try await fixture.socket.reply(stop, result: .object([:]))
+        await fixture.dispatcher.drain()
+        #expect(await fixture.socket.count("thread/queue/start") == 0)
+        #expect(!fixture.turns.isBusy(conversationID: fixture.conversationID, threadID: fixture.turn.threadID))
+        await fixture.close()
+    }
+
     @Test(arguments: [Bool?.none, false])
     func claudeQueueRowsAreUnconfirmedOnlyWhenTheHostIsKnownNotToQueue(claudeQueue: Bool?) async throws {
         let fixture = try await StopFixture.open(threadID: "claude_rolled_back")

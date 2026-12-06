@@ -335,16 +335,17 @@ impl Antigravity {
                     outcome = &mut operation => outcome,
                     () = result.closed() => { stop.cancel(); operation.await }
                 };
-                if let Err(Ok(ForkOutcome::Detached { session_id })) = result.send(outcome) {
-                    let _ = provider.store.add_discard(&thread, &session_id);
-                    let _ = provider.sweep_discards(&thread).await;
-                }
-                drop(permit);
+                let _admission = provider.admission.lock().await;
                 provider
                     .side
                     .lock()
                     .expect("Antigravity side workers poisoned")
                     .remove(&thread);
+                if let Err(Ok(ForkOutcome::Detached { session_id })) = result.send(outcome) {
+                    let _ = provider.store.add_discard(&thread, &session_id);
+                    let _ = provider.sweep_discards(&thread).await;
+                }
+                drop(permit);
                 let _ = finished.send(true);
             });
             drop(admission);

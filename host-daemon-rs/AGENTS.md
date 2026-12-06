@@ -1825,7 +1825,7 @@ Claude. The `RC_CLAUDE_*` settings are in
     an existing id.
   - Busy threads are refused per thread; there is no host-wide Claude turn cap.
 - **Queued messages are gateway-owned.** `QueuedMessages`
-  (`src/providers/claude/queued_messages.rs`) keeps one private
+  (`src/providers/queued_messages.rs`) keeps one private
   `remotecoder-history/<key>.queue` file per thread beside `.minted`, written
   under that thread's shared private-state lock and removed when empty. An
   unreadable or unknown-version file fails visibly and is never overwritten.
@@ -1853,9 +1853,9 @@ Claude. The `RC_CLAUDE_*` settings are in
     hold change; delivery state and failure counts are not listed. It is
     stored and routed like other scoped Claude content.
   - The supervisor owns drain coalescing: a turn's completion or stream failure
-    requests a drain. The drain owner (`src/gateway/claude_queue.rs`) runs
-    beside Claude restart recovery in the same task slot, so shutdown aborts
-    it, and never waits for recovery as a whole: each thread drains only once
+    requests a drain. The shared drain owner (`src/gateway/thread_queue.rs`)
+    serves Claude and Gemini in one task. Shutdown aborts it. Each thread
+    drains only once
     its own restart item is gone, and recovery's end sweeps every queue. It
     runs at most four threads at a time with a 30 s sweep. It admits the head
     through the ordinary `turn/start` admission, dispatch validation and

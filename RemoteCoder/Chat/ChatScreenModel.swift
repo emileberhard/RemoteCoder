@@ -2381,6 +2381,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     func captureVoiceStart(resumableThreadID: String?) throws -> RealtimeVoicePreparation.Start {
         guard let model = selectedModel else { throw ModelSelectionError.noModelForVoice }
+        if model.provider == .antigravity, target.antigravityStatus?.features.contains(.voice) != true {
+            throw RealtimeVoiceConversationContextError.settingsRejected("Gemini Voice Mode is unavailable on this host")
+        }
         let cwd = workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !cwd.isEmpty else { throw AgentProviderError.workingDirectoryRequired(model.provider) }
         return .init(

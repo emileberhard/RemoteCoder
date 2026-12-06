@@ -437,7 +437,17 @@ async fn antigravity_rpc(
             let mut result = if settings.model.is_empty() {
                 json!({"status": "applied"})
             } else {
-                provider.update_settings(settings).await?
+                let thread = settings.thread_id.clone();
+                let result = provider.update_settings(settings).await?;
+                if gateway.voice.with_conversation(&thread, |_| ()).is_some()
+                    && let Ok((model, effort)) = provider.recorded_selection(&thread).await
+                {
+                    gateway.voice.with_conversation(&thread, |session| {
+                        session.model = model;
+                        session.effort = effort;
+                    });
+                }
+                result
             };
             if let Some(route) = route {
                 result["route"] = json!(route);

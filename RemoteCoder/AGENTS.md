@@ -672,15 +672,17 @@ entrypoint linked above.
   that replaces their rows (`ConversationState.takeDiscardedSteers`). If
   quiescence or retirement revokes dispatch while that merge persists, the
   merged receipt persists as "Not sent", retaining its input and attachments
-  across Keep Open and cold recovery. With no such steer, a thread whose
-  gateway serves its queue reads that queue and starts the first FIFO entry,
-  including messages queued by another device. Failed queue reads stay unknown.
+  across Keep Open and cold recovery. With no such steer, Codex and Claude read a supported queue and start
+  its first FIFO entry, including messages queued by another device. Gemini
+  keeps its queue paused until Send Now or the next user turn. Failed queue
+  reads stay unknown.
   Stop with nothing pending ends the work; retirement cancels the continuation.
 - A queued message lives in its thread's server-owned queue, never in an
-  app-side execution queue: Codex's native queue, or the gateway's Claude queue
-  where `host/info.claudeQueue` is true (`ChatTargetModel.supportsQueue` for the
-  composer; queue reads and the Stop continuation resolve `host/info` first through
-  `queueSupport`, and a host known not to queue Claude unconfirms its receipts).
+  app-side execution queue. Codex uses its native queue. Claude uses the gateway
+  queue when `host/info.claudeQueue` is true, and Gemini uses it when the host
+  advertises `queue` in Antigravity status. The composer uses
+  `ChatTargetModel.supportsQueue` and reads resolve available support through
+  `queueSupport`. A host known to lack support unconfirms its receipts.
   Its submission carries a queue receipt;
   its row stays in its own `local-` turn below every turn that starts before it
   (`ConversationState.ensureTurn`) and reads "Queueing", "Queued", "Not sent"
@@ -692,7 +694,7 @@ entrypoint linked above.
   the queue before its canonical user item arrives. A restored receipt is
   unconfirmed until listed. The canonical `userMessage` with the matching
   `clientId` moves the row into its turn as an ordinary first message. Stop
-  pauses the queue (both providers skip dispatch after an interrupt); a queued row
+  pauses automatic queue dispatch after an interrupt. A queued row
   offers Send Now (`thread/queue/start`, only while no turn runs), Edit and
   Remove from Queue (`thread/queue/delete`). Edit (`TurnDispatcher.editQueued`,
   offered only for `ChatMessage.restorableComposerContent`, so never for images

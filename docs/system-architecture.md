@@ -2486,10 +2486,11 @@ socket alive and reconnecting in the background. See
 
 RemoteCoder Voice Mode sends authenticated signaling/control metadata through
 the gateway while WebRTC audio flows directly between the phone and OpenAI's
-realtime service. A Codex voice call lets app-server own handoffs. A Claude
-voice call uses an ephemeral host-default Codex realtime shadow thread for speech and binds
-delegations to the warm Claude runtime; the gateway translates progress and
-completion back to the realtime model.
+realtime service. A Codex voice call lets app-server own handoffs. Claude
+and Gemini calls use an ephemeral host-default Codex realtime shadow thread
+for speech. The voice executor binds delegations to the recorded provider and
+conversation. The gateway translates progress and completion back to the
+realtime model.
 
 The stable voice-session id identifies the logical call across media reconnects.
 A legacy transport-loss notification can reconstruct bounded context on a new
@@ -3296,6 +3297,3 @@ per-thread native store and publish a bounded history copy with `forkedFromId`.
 
 The gateway drains Claude and Gemini queues through the shared thread queue
 owner. Gemini persists queued messages separately from restart continuation.
-
-Gemini joins Claude on the voice shadow-thread path. The voice executor
-selects the provider and delivers spoken input to the exact conversation.

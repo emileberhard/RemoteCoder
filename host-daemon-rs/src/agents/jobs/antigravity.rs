@@ -166,7 +166,8 @@ pub(super) async fn inspect(gateway: &Gateway, job: &JobRecord) -> Result<Inspec
         JobTurn::Completed { .. }
             if provider
                 .queue_has_pending_work(&conversation.thread_id)
-                .await? =>
+                .await?
+                || provider.active_turn_id(&conversation.thread_id).is_some() =>
         {
             Inspection::Pending {
                 reason: "The Gemini conversation has queued work".into(),
