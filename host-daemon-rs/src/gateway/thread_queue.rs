@@ -140,7 +140,11 @@ impl QueueHost for ClaudeQueueHost {
             .await
     }
 
-    async fn start_queued_now(&self, thread: &str, entry: &QueuedMessage) -> Result<String, RpcError> {
+    async fn start_queued_now(
+        &self,
+        thread: &str,
+        entry: &QueuedMessage,
+    ) -> Result<String, RpcError> {
         let request = self.gateway.queued_turn_start(self, thread, entry).await;
         self.gateway
             .capture_queued_start(
@@ -222,11 +226,20 @@ impl QueueHost for AntigravityQueueHost {
         self.provider.start_next_queued(thread, head, context).await
     }
 
-    async fn start_queued_now(&self, thread: &str, entry: &QueuedMessage) -> Result<String, RpcError> {
+    async fn start_queued_now(
+        &self,
+        thread: &str,
+        entry: &QueuedMessage,
+    ) -> Result<String, RpcError> {
         let context = self.gateway.antigravity_turn_context(thread).await;
-        let turn = self.provider.start_queued_now(thread, entry, context).await?;
+        let turn = self
+            .provider
+            .start_queued_now(thread, entry, context)
+            .await?;
         if self.client_id != 0 {
-            self.gateway.device_tools.record_turn_driver(self.client_id, thread, &turn);
+            self.gateway
+                .device_tools
+                .record_turn_driver(self.client_id, thread, &turn);
         }
         Ok(turn)
     }

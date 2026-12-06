@@ -267,7 +267,10 @@ impl Antigravity {
                 };
             }
         };
-        match self.start_queue_entry(thread, &current, session_context).await {
+        match self
+            .start_queue_entry(thread, &current, session_context)
+            .await
+        {
             Ok(turn) => {
                 self.queue_drains.deferrals().remove(thread);
                 QueuedOutcome::Started(turn)

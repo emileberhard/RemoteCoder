@@ -629,7 +629,10 @@ impl Gateway {
         if self.calls.active().await.is_some() {
             return false;
         }
-        match self.voice.request_agent_hangup(&transition, thread_id, caller.provider) {
+        match self
+            .voice
+            .request_agent_hangup(&transition, thread_id, caller.provider)
+        {
             Some(AgentHangup::Scheduled {
                 realtime_thread_id,
                 started,
