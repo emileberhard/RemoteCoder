@@ -220,3 +220,7 @@ See the configs automation README/skill for the canonical installer, backup,
 health, and recovery procedures. [System architecture](system-architecture.md)
 owns host/session relationships, and [repository model](repository-model.md)
 owns main branches and release delivery.
+
+Gemini rules support fresh and exact persistent conversations. They use the
+execution host’s Gemini catalog, then the same active-turn and terminal
+evidence contracts as other providers. Gemini checkpoints are unavailable.

@@ -349,6 +349,7 @@ async fn antigravity_rpc(
             gateway.add_antigravity_voice_feature(&mut status);
             Ok(status)
         }
+        AntigravityMethod::TurnInspect => gateway.inspect_execution(params.clone()).await,
         AntigravityMethod::VoiceStart => gateway.voice_rpc(client.id, rpc_method, params.clone()).await,
         AntigravityMethod::ThreadList => provider.list_threads(params),
         AntigravityMethod::ThreadStart => {

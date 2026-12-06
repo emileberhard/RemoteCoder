@@ -201,7 +201,7 @@ The shared client helpers both probes use live in `probes/antigravity-client.mjs
   by running it without arguments on both hosts.
 - **Exit status:** a turn command succeeds only after the matching
   `turn/completed` reports `status: completed`, so a failed or interrupted turn is
-  nonzero and a scheduler never records it as success. `turn` and `claude-turn`
+  nonzero and a scheduler never records it as success. `turn`, `claude-turn` and `antigravity-turn`
   accept `--event-log PATH` for a JSONL lifecycle trace. `rpc` prints the matching
   response, including a JSON-RPC error, and exits 0. It exits 75 (`EX_TEMPFAIL`)
   with an `error:` line for a transient connection failure (refused, reset or

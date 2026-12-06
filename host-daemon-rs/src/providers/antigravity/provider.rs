@@ -283,6 +283,13 @@ struct StreamState {
     previous_context: Option<u64>,
 }
 
+pub(crate) enum TurnEvidence {
+    Running,
+    Recovering,
+    Ended { status: &'static str, error: Option<String> },
+    Unknown,
+}
+
 enum Outcome {
     Completed,
     Suspended,
@@ -667,6 +674,28 @@ impl Antigravity {
     pub(crate) async fn recorded_selection(&self, thread_id: &str) -> Result<(String, Option<String>), RpcError> {
         let record = self.snapshot(thread_id).await?;
         Ok((wire::model_id(&record.model), (!record.effort.is_empty()).then_some(record.effort)))
+    }
+
+    pub(crate) async fn turn_evidence(&self, thread_id: &str, turn_id: &str) -> anyhow::Result<TurnEvidence> {
+        if !self.owns_thread(thread_id) {
+            return Ok(TurnEvidence::Unknown);
+        }
+        let _admission = self.admission.lock().await;
+        if self.store.restart_turn(thread_id).as_deref() == Some(turn_id) {
+            return Ok(TurnEvidence::Recovering);
+        }
+        let running = matches!(self.active.lock().expect("Antigravity turns poisoned").get(thread_id),
+            Some(Slot::Running(turn)) if turn.turn_id == turn_id);
+        if running {
+            return Ok(if self.closing.is_cancelled() { TurnEvidence::Recovering } else { TurnEvidence::Running });
+        }
+        let record = self.snapshot(thread_id).await?;
+        Ok(match record.turns.iter().find(|turn| turn.id == turn_id) {
+            Some(turn) if turn.status != TurnStatus::InProgress => TurnEvidence::Ended {
+                status: turn.status.wire(), error: turn.error.clone(),
+            },
+            _ => TurnEvidence::Unknown,
+        })
     }
 
     pub(crate) fn active_turns(&self) -> Vec<ActiveTurnInfo> {

@@ -955,6 +955,7 @@ pub(crate) enum AntigravityMethod {
     QueueUnsupported,
     VoiceStart,
     Agents,
+    TurnInspect,
 }
 
 const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
@@ -965,6 +966,7 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
     ("changes/checkouts", AntigravityMethod::ChangesCheckouts, RequestLifetime::Query),
     ("changes/turn", AntigravityMethod::ChangesTurn, RequestLifetime::Query),
     ("voice/session/start", AntigravityMethod::VoiceStart, RequestLifetime::Command),
+    ("turn/inspect", AntigravityMethod::TurnInspect, RequestLifetime::Query),
     ("conversation/agents/list", AntigravityMethod::Agents, RequestLifetime::Query),
     ("conversation/agents/read", AntigravityMethod::Agents, RequestLifetime::Query),
     ("conversation/agents/action", AntigravityMethod::Agents, RequestLifetime::Command),

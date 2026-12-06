@@ -413,7 +413,11 @@ export function ActionFields({
             >
               <option value="codex">Codex</option>
               <option value="claude">Claude</option>
-              {!["codex", "claude"].includes(provider) && <option value={provider}>{provider}</option>}
+              {execution.models(host, "antigravity").length > 0 ? (
+                <option value="antigravity">Gemini</option>
+              ) : provider === "antigravity" ? (
+                <option value="antigravity">Gemini (saved, unavailable)</option>
+              ) : !["codex", "claude"].includes(provider) && <option value={provider}>{provider}</option>}
             </select>
           </label>
           <label>
