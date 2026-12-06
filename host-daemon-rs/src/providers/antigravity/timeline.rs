@@ -862,6 +862,28 @@ mod tests {
     }
 
     #[test]
+    fn gemini_edits_publish_a_complete_patch_or_no_patch_at_all() {
+        let mut turn = scratch_turn();
+        for (id, old, new, expected) in [
+            ("add", None, "new file\n".to_owned(), Some("new file\n")),
+            ("edit", Some("before\n"), "after\n".to_owned(), Some("@@ -1,1 +1,1 @@\n-before\n+after\n")),
+            ("oversize", None, "a".repeat(MAX_STEP_DETAILS_BYTES), None),
+        ] {
+            let frame = json!({"toolCallId":id,"kind":"edit","locations":[{"path":"/workspace/file"}]});
+            let events = tool_update("thread", Path::new("/workspace"), &mut turn, &frame, ToolResult::default(), 1);
+            let item = &events[0]["params"]["item"];
+            assert_eq!(item["type"], "fileChange");
+            let frame = json!({"toolCallId":id,"status":"completed","content":[
+                {"type":"diff","path":"/workspace/file","oldText":old,"newText":new}
+            ]});
+            let events = tool_update("thread", Path::new("/workspace"), &mut turn, &frame, ToolResult::default(), 2);
+            let ended = &events.last().unwrap()["params"]["item"];
+            assert_eq!(ended["id"], item["id"]);
+            assert_eq!(ended["changes"][0]["diff"].as_str(), expected);
+        }
+    }
+
+    #[test]
     fn step_budget_keeps_one_notice_counts_hidden_steps_and_preserves_reply() {
         let mut turn = scratch_turn();
         let data = "z".repeat(512);

@@ -1,5 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { turnOutcomes } from "../src/ui/chat/transcript/turn-outcomes";
+import { antigravityStatus, supportsFeature } from "../src/workspace/antigravity-status";
 import { Workspace } from "../src/workspace/workspace";
 import {
   cleanupWorkspaces,
@@ -46,6 +47,14 @@ const status = {
     revision: 1,
   },
 };
+
+test("Gemini actions use the host feature list and ignore unknown entries", () => {
+  const available = antigravityStatus({ enabled: true, features: ["fork", "future", "queue"] });
+  expect([...available.features]).toEqual(["fork", "queue"]);
+  expect(supportsFeature(antigravityStatus({ enabled: true }), "antigravity", "fork")).toBe(false);
+  expect(supportsFeature(undefined, "antigravity", "queue")).toBe(false);
+  expect(supportsFeature(undefined, "claude", "queue")).toBe(true);
+});
 
 test("an opted-in gateway lists Gemini history, offers Gemini and starts it without Codex-only fields", async () => {
   let gateway: Harness | undefined;
