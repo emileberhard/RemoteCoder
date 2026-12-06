@@ -2090,8 +2090,7 @@ Antigravity CLI (`agy`) over ACP v1 on stdio. `RC_ANTIGRAVITY_BIN` names the
 absolute path to the pinned `agy`; unset, the provider is absent. Google owns
 sign-in (the OS account's native `agy` login), model access, the plan tier and
 each conversation's native context. The gateway owns the process lifecycle,
-stable thread and turn ids and a bounded display history. Only the Mac mini
-carries a pinned `agy`; other hosts leave the variable unset.
+stable thread and turn ids and a bounded display history.
 
 Google AI Pro reaches RemoteCoder only through this unmodified `agy` and its
 own sign-in. Google's [Antigravity terms, section 6](https://antigravity.google/terms)
