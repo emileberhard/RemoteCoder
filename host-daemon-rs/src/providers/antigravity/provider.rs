@@ -802,12 +802,17 @@ impl Antigravity {
 
     pub(crate) async fn resume_thread(&self, params: &Value) -> Result<Value, RpcError> {
         let record = self.snapshot(thread_param(params)?).await?;
+        self.resumed_thread_response(&record)
+    }
+
+    fn resumed_thread_response(&self, record: &ThreadRecord) -> Result<Value, RpcError> {
+        let header = record.header();
         Ok(json!({
-            "thread": self.thread_header(&record.header(), Vec::new())?,
+            "thread": self.thread_header(&header, Vec::new())?,
             "model": wire::model_id(&record.model),
             "modelProvider": wire::MODEL_PROVIDER,
             "cwd": record.cwd,
-            "reasoningEffort": record.header().applied_effort.unwrap_or_else(|| Some(record.effort.clone())) ,
+            "reasoningEffort": header.applied_effort.as_ref().unwrap_or(&record.effort),
             "rcSelectedEffort": record.effort,
         }))
     }

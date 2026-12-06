@@ -183,7 +183,7 @@ impl Antigravity {
             }
             .await;
             let response = match preparation {
-                Ok(record) => owner.thread_header(&record.header(), Vec::new()),
+                Ok(record) => owner.resumed_thread_response(&record),
                 Err(error) => {
                     let _ = tokio::fs::remove_dir_all(&root).await;
                     let _ = store.delete_fork_state(&new_id);

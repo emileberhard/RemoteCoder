@@ -397,18 +397,18 @@ async fn antigravity_rpc(
             }
         }
         AntigravityMethod::ThreadFork => {
-            if params.get("lastTurnId").is_some() || params.get("lastItemId").is_some() {
+            if !params["lastTurnId"].is_null() || !params["lastItemId"].is_null() {
                 return Err(RpcError::new(
                     RpcCode::InvalidParams,
                     "Gemini conversations fork as a whole",
                 ));
             }
             let source = field("threadId");
-            let thread = provider.fork_thread(source).await?;
-            if let Some(target) = thread["id"].as_str() {
+            let response = provider.fork_thread(source).await?;
+            if let Some(target) = response["thread"]["id"].as_str() {
                 gateway.copy_visual_state(source, target).await;
             }
-            Ok(thread)
+            Ok(response)
         }
         AntigravityMethod::ThreadResume => provider.resume_thread(params).await,
         AntigravityMethod::ThreadRead => provider.read_thread(params).await,
@@ -514,8 +514,8 @@ pub(super) fn legacy_notification(message: &mut Value) {
 
 fn project_response(method: AntigravityMethod, value: &mut Value, routes: bool) {
     match method {
-        AntigravityMethod::ThreadFork => project_thread(value, routes),
         AntigravityMethod::ThreadStart
+        | AntigravityMethod::ThreadFork
         | AntigravityMethod::ThreadResume
         | AntigravityMethod::ThreadRead => {
             project_thread(value, routes);

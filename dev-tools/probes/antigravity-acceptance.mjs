@@ -487,7 +487,7 @@ async function parityPhases(client, lab, model, cwd) {
 
     const fork = async running => {
         const source = await history(client, thread);
-        const target = await okRequest("thread/fork", { threadId: thread });
+        const { thread: target } = await okRequest("thread/fork", { threadId: thread });
         assert.equal(target.forkedFromId, thread);
         const copied = await history(client, target.id);
         assert.equal(copied.forkedFromId, thread);

@@ -1198,7 +1198,7 @@ export class Workspace {
       ),
     );
     if (!this.hosts.present(host)) return;
-    const header = conversationHeader(provider === "antigravity" ? result : result.thread, provider);
+    const header = conversationHeader(result.thread, provider);
     this.hosts.recordThread(host, header);
     if (selection === this.selection) await this.selectConversation({ ...host.target, threadId: header.id });
     else this.publish();
