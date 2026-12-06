@@ -391,7 +391,7 @@ impl ToolCall {
 
 /// Runs one tool and journals the attempt with its outcome.
 pub(crate) fn available_in_antigravity(name: &str) -> bool {
-    !matches!(name, REQUEST_CALL | END_CALL | END_VOICE_CALL | STEER_CALL)
+    !matches!(name, REQUEST_CALL | END_CALL | STEER_CALL)
 }
 
 pub(crate) async fn dispatch(

@@ -183,6 +183,8 @@ impl Gateway {
                 .await
             {
                 Ok(()) => Ok(active_turn_id),
+                // The inherited turn finished between binding and steering.
+                // The utterance must still reach the executor.
                 Err(TurnControlError::NotRunning { .. }) => {
                     agent.start_turn_with_recorded_selection(turn_request).await
                 }

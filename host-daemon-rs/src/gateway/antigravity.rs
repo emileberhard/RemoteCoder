@@ -121,7 +121,18 @@ impl Gateway {
     }
 
     pub(super) async fn antigravity_turn_context(&self, thread: &str) -> String {
-        let mut context = crate::providers::session_context::REMOTE_CODER_CONTEXT.to_owned();
+        use crate::providers::session_context::{
+            REMOTE_CODER_CONTEXT, SPOKEN_INPUT_CONTEXT, VOICE_CALL_AGENT_CONTEXT,
+            VOICE_CONTINUITY_CONTEXT,
+        };
+
+        let mut context = [
+            REMOTE_CODER_CONTEXT.trim_end(),
+            VOICE_CONTINUITY_CONTEXT,
+            SPOKEN_INPUT_CONTEXT,
+            VOICE_CALL_AGENT_CONTEXT,
+        ]
+        .join("\n\n");
         if let Some(links) = self.antigravity_session_links(thread).await {
             context.push_str("\n\n");
             context.push_str(&links);

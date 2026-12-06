@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::observability::voice::VoiceLog;
+use crate::providers::ConversationProvider;
 use crate::time::unix_seconds;
 use crate::voice::farewell::FarewellWatch;
 use crate::voice::handoff::VoiceDelegations;
@@ -655,12 +656,12 @@ impl VoiceCoordinator {
         &self,
         _transition: &VoiceTransition<'_>,
         conversation_thread_id: &str,
-        provider_is_claude: bool,
+        provider: ConversationProvider,
     ) -> Option<AgentHangup> {
         let mut state = self.state();
         let session = state.phase.live_session_mut().filter(|session| {
             session.conversation_thread_id == conversation_thread_id
-                && (session.executor == VoiceExecutor::Claude) == provider_is_claude
+                && session.executor.provider() == provider
         })?;
         if let Some(watch) = &mut session.farewell {
             return Some(
@@ -908,6 +909,39 @@ impl VoiceCoordinator {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VoiceExecutor {
+    Native,
+    Claude,
+    Antigravity,
+}
+
+impl VoiceExecutor {
+    pub(crate) fn is_external(self) -> bool {
+        self != Self::Native
+    }
+
+    pub(crate) fn provider(self) -> ConversationProvider {
+        match self {
+            Self::Native => ConversationProvider::Codex,
+            Self::Claude => ConversationProvider::Claude,
+            Self::Antigravity => ConversationProvider::Antigravity,
+        }
+    }
+
+    pub(crate) fn provider_name(self) -> &'static str {
+        self.provider().as_str()
+    }
+
+    pub(crate) fn handoff_stopped(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude stopped before accepting the spoken input",
+            Self::Antigravity => "Gemini stopped before accepting the spoken input",
+            Self::Native => "Codex stopped before accepting the spoken input",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1088,35 +1122,6 @@ mod tests {
                 receipt.await.unwrap();
             }
             assert!(voice.install(&transition, session(2, "call-b", "thread-b")));
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VoiceExecutor {
-    Native,
-    Claude,
-    Antigravity,
-}
-
-impl VoiceExecutor {
-    pub(crate) fn is_external(self) -> bool {
-        self != Self::Native
-    }
-
-    pub(crate) fn provider_name(self) -> &'static str {
-        match self {
-            Self::Native => "codex",
-            Self::Claude => "claude",
-            Self::Antigravity => "antigravity",
-        }
-    }
-
-    pub(crate) fn handoff_stopped(self) -> &'static str {
-        match self {
-            Self::Claude => "Claude stopped before accepting the spoken input",
-            Self::Antigravity => "Gemini stopped before accepting the spoken input",
-            Self::Native => "Codex stopped before accepting the spoken input",
         }
     }
 }
