@@ -429,8 +429,8 @@ export class TurnDispatcher {
     };
     if (mode === "queue" && draft.provider === "claude" && !this.actions.claudeQueue(host.host.id))
       throw new Error("This host does not support queued Claude messages.");
-    if (mode === "queue" && draft.provider === "antigravity")
-      throw new Error("Gemini conversations cannot queue messages.");
+    if (mode === "queue" && !supportsFeature(host.antigravity, draft.provider, "queue"))
+      throw new Error("This host does not support queued Gemini messages.");
     const input = this.inputs(draft);
     const fence = this.current().selection;
     if (!draft.cwd) throw new Error("Choose a host working directory before sending");
@@ -1022,7 +1022,7 @@ export class TurnDispatcher {
       this.publish();
       return;
     }
-    if (conversation.header.provider === "antigravity") return;
+    if (!supportsFeature(this.current().host?.antigravity, conversation.header.provider, "queue")) return;
     if (conversation.header.provider === "claude" && !this.actions.claudeQueue(conversation.address.hostId))
       return;
     await session.refreshQueue();

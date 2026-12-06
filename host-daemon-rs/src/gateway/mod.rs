@@ -48,7 +48,7 @@ use tracing::{info, warn};
 
 pub(crate) mod calls;
 mod claude_live;
-mod claude_queue;
+pub(crate) mod thread_queue;
 mod control;
 mod conversation_changes;
 mod conversation_review;
@@ -770,10 +770,10 @@ impl Gateway {
             self.jobs
                 .apply_pending_stops(crate::agents::jobs::model::Provider::Claude)
                 .await?;
-            self.spawn_claude_restart_recovery().await;
         }
 
         self.recover_antigravity().await?;
+        self.spawn_claude_restart_recovery().await;
         self.jobs.start_driver()?;
         crate::cluster::driver::start(self)?;
         Ok(())

@@ -2219,7 +2219,10 @@ decision.
   Reopened history displays a bounded marker for each submitted image.
   A missing directory refuses admission and preserves the conversation's ids.
   A leading slash is refused so typed text cannot execute a CLI slash command.
-  A second message while a turn runs is refused as `conflict`.
+  While a turn runs, queue-aware clients can queue a separate turn or steer the
+  running one. Gemini shares the gateway queue handlers and drain permits with
+  Claude. A stopped user turn pauses Gemini's FIFO until another user turn
+  starts. Recovery precedes draining.
 - **One process per turn.** The gateway spawns
   `agy acp --gemini-dir ~/.gemini --app-data-dir remotecoder/<thread id> --dangerously-skip-permissions --process-per-session --disable-telemetry`
   in its own process group with the same PATH and SHELL policy as Claude.

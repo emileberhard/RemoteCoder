@@ -8,8 +8,11 @@ use tokio::task::JoinSet;
 use tracing::warn;
 
 use super::Gateway;
-use crate::providers::claude::queued_messages::{QueueWriteUncertain, QueuedMessage};
-use crate::providers::claude::{ClaudeSupervisor, QueueAddError, QueuedOutcome};
+use crate::providers::ConversationProvider;
+use crate::providers::antigravity::Antigravity;
+use crate::providers::claude::ClaudeSupervisor;
+use crate::providers::queued_messages::{Queue, QueueAddError, QueueWriteUncertain, QueuedMessage, QueuedOutcome};
+use anyhow::Result;
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
 
@@ -33,6 +36,79 @@ fn started_turn(turn_id: &str) -> Value {
     json!({"turn": {"id": turn_id, "items": [], "itemsView": "full", "status": "inProgress"}})
 }
 
+pub(crate) trait QueueHost: Send + Sync + 'static {
+    fn provider(&self) -> ConversationProvider;
+    fn recovery_pending(&self, thread: &str) -> impl Future<Output = Result<bool>> + Send;
+    fn recovery_carries(&self, thread: &str, id: &str) -> impl Future<Output = Result<bool>> + Send;
+    fn queue_add(&self, thread: &str, id: &str, input: Value) -> impl Future<Output = Result<QueuedMessage, QueueAddError>> + Send;
+    fn queued_messages(&self, thread: &str) -> impl Future<Output = Result<Queue>> + Send;
+    fn queue_delete(&self, thread: &str, id: &str) -> impl Future<Output = Result<bool>> + Send;
+    fn queue_ready(&self, thread: &str) -> impl Future<Output = Result<Option<QueuedMessage>>> + Send;
+    fn queued_cwd(&self, thread: &str) -> impl Future<Output = Result<Option<String>>> + Send;
+    fn start_next_queued(&self, thread: &str, head: &QueuedMessage, request: &Map<String, Value>) -> impl Future<Output = QueuedOutcome> + Send;
+    fn start_queued_now(&self, thread: &str, id: &str) -> impl Future<Output = Result<String, RpcError>> + Send;
+    fn queue_drain_requests(&self) -> impl Future<Output = Vec<String>> + Send;
+    fn finish_queue_drain(&self, thread: &str) -> bool;
+    fn sweep_queue_drains(&self);
+    fn defer_queue(&self, thread: &str, reason: &str) -> bool;
+}
+
+#[derive(Clone)]
+struct ClaudeQueueHost {
+    gateway: Arc<Gateway>,
+    agent: Arc<ClaudeSupervisor>,
+    client_id: u64,
+}
+
+impl QueueHost for ClaudeQueueHost {
+    fn provider(&self) -> ConversationProvider { ConversationProvider::Claude }
+
+    async fn recovery_pending(&self, thread: &str) -> Result<bool> {
+        self.gateway.claude_restart.has_pending_for(thread).await
+    }
+
+    async fn recovery_carries(&self, thread: &str, id: &str) -> Result<bool> {
+        self.gateway.claude_restart.carries_input(thread, id).await
+    }
+
+    async fn queue_add(&self, thread: &str, id: &str, input: Value) -> Result<QueuedMessage, QueueAddError> {
+        self.agent.queue_add(thread, id, input).await
+    }
+
+    async fn queued_messages(&self, thread: &str) -> Result<Queue> { self.agent.queued_messages(thread).await }
+
+    async fn queue_delete(&self, thread: &str, id: &str) -> Result<bool> { self.agent.queue_delete(thread, id).await }
+
+    async fn queue_ready(&self, thread: &str) -> Result<Option<QueuedMessage>> { self.agent.queue_ready(thread).await }
+
+    async fn queued_cwd(&self, thread: &str) -> Result<Option<String>> { self.agent.queued_cwd(thread).await }
+
+    async fn start_next_queued(&self, thread: &str, head: &QueuedMessage, request: &Map<String, Value>) -> QueuedOutcome {
+        self.gateway.capture_queued_start(
+            0, request, self.agent.start_next_queued(thread, &head.id),
+            |outcome| match outcome {
+                QueuedOutcome::Started(turn_id) => Some(turn_id.clone()),
+                _ => None,
+            },
+        ).await
+    }
+
+    async fn start_queued_now(&self, thread: &str, id: &str) -> Result<String, RpcError> {
+        let queue = self.agent.queued_messages(thread).await.map_err(RpcError::from)?;
+        let entry = queue.entry(id).ok_or_else(|| RpcError::new(RpcCode::InvalidRequest, format!("queued submission not found: {id}")))?;
+        let request = self.gateway.queued_turn_start(self, thread, entry).await;
+        self.gateway.capture_queued_start(
+            self.client_id, &request, Box::pin(self.agent.start_queued_now(thread, id)),
+            |started| started.as_ref().ok().cloned(),
+        ).await.map_err(RpcError::from)
+    }
+
+    async fn queue_drain_requests(&self) -> Vec<String> { self.agent.queue_drain_requests().await }
+    fn finish_queue_drain(&self, thread: &str) -> bool { self.agent.finish_queue_drain(thread) }
+    fn sweep_queue_drains(&self) { self.agent.sweep_queue_drains(); }
+    fn defer_queue(&self, thread: &str, reason: &str) -> bool { self.agent.defer_queue(thread, reason) }
+}
+
 impl Gateway {
     pub(super) async fn open_claude_queue(&self) {
         let Some(agent) = self.claude_agent() else {
@@ -50,10 +126,39 @@ impl Gateway {
         self.claude_queue_ready.load(Ordering::Acquire)
     }
 
-    pub(super) async fn claude_queue_add(&self, params: &Value) -> RpcResult {
-        if !self.serves_claude_queue() {
-            return Err(RpcError::queue_unsupported());
+    pub(super) async fn thread_queue_rpc(self: &Arc<Self>, method: &str, client_id: u64, params: &Value) -> RpcResult {
+        let thread = required(params, "threadId")?;
+        match ConversationProvider::for_thread(thread) {
+            ConversationProvider::Claude => {
+                if method == "thread/queue/add" && !self.serves_claude_queue() {
+                    return Err(RpcError::queue_unsupported());
+                }
+                let agent = self.claude_agent().ok_or_else(|| RpcError::new(RpcCode::Internal, "Claude agent is not running"))?;
+                let host = ClaudeQueueHost { gateway: Arc::clone(self), agent, client_id };
+                self.queue_rpc_for(&host, method, params).await
+            }
+            ConversationProvider::Antigravity => {
+                let host = self.antigravity().ok_or_else(RpcError::queue_unsupported)?;
+                if !host.serves_queue() {
+                    return Err(RpcError::queue_unsupported());
+                }
+                self.queue_rpc_for(host, method, params).await
+            }
+            ConversationProvider::Codex => Err(RpcError::queue_unsupported()),
         }
+    }
+
+    async fn queue_rpc_for(&self, agent: &impl QueueHost, method: &str, params: &Value) -> RpcResult {
+        match method {
+            "thread/queue/add" => self.thread_queue_add(agent, params).await,
+            "thread/queue/list" => self.thread_queue_list(agent, params).await,
+            "thread/queue/delete" => self.thread_queue_delete(agent, params).await,
+            "thread/queue/start" => self.thread_queue_start(agent, params).await,
+            _ => Err(RpcError::queue_unsupported()),
+        }
+    }
+
+    async fn thread_queue_add(&self, agent: &impl QueueHost, params: &Value) -> RpcResult {
         let thread = required(params, "threadId")?;
         let id = required(params, "clientUserMessageId")?;
         let input = params
@@ -61,10 +166,7 @@ impl Gateway {
             .filter(|input| input.is_array())
             .cloned()
             .ok_or_else(|| RpcError::new(RpcCode::InvalidParams, "input is required"))?;
-        let agent = self.queue_agent()?;
-        if self
-            .claude_restart
-            .carries_input(thread, id)
+        if agent.recovery_carries(thread, id)
             .await
             .map_err(|error| queue_unread(&error))?
         {
@@ -84,7 +186,7 @@ impl Gateway {
         }
     }
 
-    pub(super) async fn claude_queue_list(&self, params: &Value) -> RpcResult {
+    async fn thread_queue_list(&self, agent: &impl QueueHost, params: &Value) -> RpcResult {
         let thread = required(params, "threadId")?;
         let offset = match params.get("cursor").filter(|cursor| !cursor.is_null()) {
             Some(cursor) => cursor
@@ -101,8 +203,7 @@ impl Gateway {
             .map_or(MAX_LIST_PAGE, |limit| {
                 (limit as usize).clamp(1, MAX_LIST_PAGE)
             });
-        let queue = self
-            .queue_agent()?
+        let queue = agent
             .queued_messages(thread)
             .await
             .map_err(|error| RpcError::new(RpcCode::Internal, format!("{error:#}")))?;
@@ -122,25 +223,23 @@ impl Gateway {
         Ok(response)
     }
 
-    pub(super) async fn claude_queue_delete(&self, params: &Value) -> RpcResult {
+    async fn thread_queue_delete(&self, agent: &impl QueueHost, params: &Value) -> RpcResult {
         let thread = required(params, "threadId")?;
         let id = required(params, "queuedSubmissionId")?;
-        let deleted = self
-            .queue_agent()?
+        let deleted = agent
             .queue_delete(thread, id)
             .await
             .map_err(|error| queue_error(thread, error))?;
         Ok(json!({"deleted": deleted}))
     }
 
-    pub(super) async fn claude_queue_start(&self, client_id: u64, params: &Value) -> RpcResult {
+    async fn thread_queue_start(&self, agent: &impl QueueHost, params: &Value) -> RpcResult {
         let thread = required(params, "threadId")?;
         let requested = params
             .get("queuedSubmissionId")
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let agent = self.queue_agent()?;
-        if !matches!(self.claude_restart.has_pending_for(thread).await, Ok(false)) {
+        if !matches!(agent.recovery_pending(thread).await, Ok(false)) {
             return Err(RpcError::new(
                 RpcCode::InvalidRequest,
                 "thread already has an active or pending turn",
@@ -164,26 +263,12 @@ impl Gateway {
                 ),
             ));
         };
-        let object = self.queued_turn_start(&agent, thread, &entry).await;
-        self.capture_queued_start(
-            client_id,
-            &object,
-            Box::pin(agent.start_queued_now(thread, &entry.id)),
-            |started| started.as_ref().ok().cloned(),
-        )
-        .await
-        .map(|turn_id| started_turn(&turn_id))
-        .map_err(RpcError::from)
-    }
-
-    fn queue_agent(&self) -> Result<Arc<ClaudeSupervisor>, RpcError> {
-        self.claude_agent()
-            .ok_or_else(|| RpcError::new(RpcCode::Internal, "Claude agent is not running"))
+        agent.start_queued_now(thread, &entry.id).await.map(|turn_id| started_turn(&turn_id))
     }
 
     async fn queued_turn_start(
         &self,
-        agent: &ClaudeSupervisor,
+        agent: &impl QueueHost,
         thread: &str,
         entry: &QueuedMessage,
     ) -> Map<String, Value> {
@@ -198,7 +283,7 @@ impl Gateway {
         Map::from_iter([
             (
                 "id".to_owned(),
-                json!(format!("claude-queue:{thread}:{}", entry.id)),
+                json!(format!("{}-queue:{thread}:{}", agent.provider().as_str(), entry.id)),
             ),
             ("method".to_owned(), json!("turn/start")),
             ("params".to_owned(), params),
@@ -234,40 +319,61 @@ impl Gateway {
         outcome
     }
 
-    pub(super) async fn claude_queue_loop(self: Arc<Self>, agent: Arc<ClaudeSupervisor>) {
+    pub(super) async fn thread_queue_loop(self: Arc<Self>) {
+        let claude = self.claude_agent().filter(|_| self.serves_claude_queue()).map(|agent| ClaudeQueueHost {
+            gateway: Arc::clone(&self), agent, client_id: 0,
+        });
+        let gemini = self.antigravity().cloned();
+        if claude.is_none() && gemini.is_none() {
+            return;
+        }
+        if let Some(gemini) = &gemini {
+            gemini.open_queue();
+            self.ingest_antigravity_notification(gemini.status_notification()).await;
+        }
         let permits = Arc::new(tokio::sync::Semaphore::new(DRAIN_CONCURRENCY));
         let mut tasks = JoinSet::new();
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                threads = agent.queue_drain_requests() => {
-                    for thread in threads {
-                        let (gateway, agent, permits) =
-                            (Arc::clone(&self), Arc::clone(&agent), Arc::clone(&permits));
-                        tasks.spawn(async move {
-                            loop {
-                                let Ok(_permit) = permits.acquire().await else {
-                                    return;
-                                };
-                                gateway.drain_claude_queue(&agent, &thread).await;
-                                if !agent.finish_queue_drain(&thread) {
-                                    return;
-                                }
-                            }
-                        });
+                threads = drain_requests(claude.as_ref()) => {
+                    if let Some(host) = &claude {
+                        self.spawn_queue_drains(host, threads, &permits, &mut tasks);
                     }
                 }
-                _ = sweep.tick() => agent.sweep_queue_drains(),
+                threads = drain_requests(gemini.as_ref()) => {
+                    if let Some(host) = &gemini {
+                        self.spawn_queue_drains(host, threads, &permits, &mut tasks);
+                    }
+                }
+                _ = sweep.tick() => {
+                    if let Some(host) = &claude { host.sweep_queue_drains(); }
+                    if let Some(host) = &gemini { host.sweep_queue_drains(); }
+                }
                 Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
             }
         }
     }
 
-    async fn drain_claude_queue(&self, agent: &Arc<ClaudeSupervisor>, thread: &str) {
+    fn spawn_queue_drains<H: QueueHost + Clone>(self: &Arc<Self>, host: &H, threads: Vec<String>,
+        permits: &Arc<tokio::sync::Semaphore>, tasks: &mut JoinSet<()>) {
+        for thread in threads {
+            let (gateway, host, permits) = (Arc::clone(self), host.clone(), Arc::clone(permits));
+            tasks.spawn(async move {
+                loop {
+                    let Ok(_permit) = permits.acquire().await else { return; };
+                    gateway.drain_thread_queue(&host, &thread).await;
+                    if !host.finish_queue_drain(&thread) { return; }
+                }
+            });
+        }
+    }
+
+    async fn drain_thread_queue(&self, agent: &impl QueueHost, thread: &str) {
         loop {
             if self.is_draining()
-                || !matches!(self.claude_restart.has_pending_for(thread).await, Ok(false))
+                || !matches!(agent.recovery_pending(thread).await, Ok(false))
             {
                 return;
             }
@@ -283,30 +389,20 @@ impl Gateway {
             let _admission = match self.admit_request(Some("turn/start"), &object) {
                 Ok(admission) => admission,
                 Err(error) => {
-                    self.defer_claude_queue(agent, thread, &format!("{error:#}"));
+                    self.defer_thread_queue(agent, thread, &format!("{error:#}"));
                     return;
                 }
             };
             if let Err(error) = self.validate_dispatch("turn/start", &object).await {
-                self.defer_claude_queue(agent, thread, &error.message);
+                self.defer_thread_queue(agent, thread, &error.message);
                 return;
             }
-            let outcome = self
-                .capture_queued_start(
-                    0,
-                    &object,
-                    agent.start_next_queued(thread, &head.id),
-                    |outcome| match outcome {
-                        QueuedOutcome::Started(turn_id) => Some(turn_id.clone()),
-                        _ => None,
-                    },
-                )
-                .await;
+            let outcome = agent.start_next_queued(thread, &head, &object).await;
             match outcome {
                 QueuedOutcome::Started(turn_id) => {
                     self.journal.runtime(
                         "queued_start",
-                        json!({"provider":"claude","threadId":thread,"turnId":turn_id,"clientUserMessageId":head.id}),
+                        json!({"provider":agent.provider().as_str(),"threadId":thread,"turnId":turn_id,"clientUserMessageId":head.id}),
                     );
                     return;
                 }
@@ -315,10 +411,10 @@ impl Gateway {
                 QueuedOutcome::Failed { error, held } => {
                     self.journal.runtime(
                         "queued_start_failed",
-                        json!({"provider":"claude","threadId":thread,"clientUserMessageId":head.id,"error":error.message}),
+                        json!({"provider":agent.provider().as_str(),"threadId":thread,"clientUserMessageId":head.id,"error":error.message}),
                     );
                     if let Some(message) = held {
-                        self.alert_claude_queue_hold(thread, &error.message, &message)
+                        self.alert_thread_queue_hold(agent.provider(), thread, &error.message, &message)
                             .await;
                     }
                     return;
@@ -327,26 +423,37 @@ impl Gateway {
         }
     }
 
-    fn defer_claude_queue(&self, agent: &ClaudeSupervisor, thread: &str, reason: &str) {
+    fn defer_thread_queue(&self, agent: &impl QueueHost, thread: &str, reason: &str) {
         if agent.defer_queue(thread, reason) {
             self.journal.runtime(
                 "queued_start_deferred",
-                json!({"provider":"claude","threadId":thread,"error":reason}),
+                json!({"provider":agent.provider().as_str(),"threadId":thread,"error":reason}),
             );
         }
     }
 
-    async fn alert_claude_queue_hold(&self, thread: &str, error: &str, message: &str) {
+    async fn alert_thread_queue_hold(&self, provider: ConversationProvider, thread: &str, error: &str, message: &str) {
         self.journal.runtime(
             "queued_held",
-            json!({"provider":"claude","threadId":thread,"error":error,"hold":message}),
+            json!({"provider":provider.as_str(),"threadId":thread,"error":error,"hold":message}),
         );
+        let title = match provider {
+            ConversationProvider::Claude => "Queued Claude message paused",
+            _ => "Queued Gemini message paused",
+        };
         if let Err(error) = self
-            .send_user_alert("Queued Claude message paused", message, Some(thread))
+            .send_user_alert(title, message, Some(thread))
             .await
         {
-            warn!(%thread, %error, "queued Claude hold alert was not delivered");
+            warn!(%thread, %error, "queued hold alert was not delivered");
         }
+    }
+}
+
+async fn drain_requests(host: Option<&impl QueueHost>) -> Vec<String> {
+    match host {
+        Some(host) => host.queue_drain_requests().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -423,7 +530,7 @@ mod tests {
         let _compaction = gateway.admission.admit_compaction(THREAD).unwrap();
         tokio::time::timeout(
             Duration::from_secs(5),
-            gateway.drain_claude_queue(&agent, THREAD),
+            gateway.drain_thread_queue(&ClaudeQueueHost { gateway: Arc::clone(&gateway), agent: Arc::clone(&agent), client_id: 0 }, THREAD),
         )
         .await
         .expect("a busy conversation releases its drain permit");
@@ -449,7 +556,7 @@ mod tests {
             assert_eq!(error.code, RpcCode::MethodNotFound, "{error:?}");
             assert_eq!(error.kind(), Some("queueUnsupported"));
         };
-        unsupported(gateway.claude_queue_add(&add("m")).await.unwrap_err());
+        unsupported(gateway.thread_queue_rpc("thread/queue/add", 0, &add("m")).await.unwrap_err());
         assert_eq!(
             crate::gateway::tests::host_info_reply(&gateway).await["result"]["claudeQueue"],
             false,
@@ -457,14 +564,14 @@ mod tests {
         );
 
         let (gateway, events) = claude_gateway();
-        unsupported(gateway.claude_queue_add(&add("m")).await.unwrap_err());
+        unsupported(gateway.thread_queue_rpc("thread/queue/add", 0, &add("m")).await.unwrap_err());
         serve_ingress(events);
         gateway.open_claude_queue().await;
         assert_eq!(
             crate::gateway::tests::host_info_reply(&gateway).await["result"]["claudeQueue"],
             true
         );
-        gateway.claude_queue_add(&add("m")).await.unwrap();
+        gateway.thread_queue_rpc("thread/queue/add", 0, &add("m")).await.unwrap();
         assert_eq!(
             gateway
                 .claude_agent()
@@ -483,7 +590,7 @@ mod tests {
         let (gateway, events) = claude_gateway();
         serve_ingress(events);
         gateway.open_claude_queue().await;
-        let file = crate::providers::claude::queued_messages::path(
+        let file = crate::providers::queued_messages::path(
             &gateway.claude_settings.claude_home,
             THREAD,
         );
@@ -493,7 +600,7 @@ mod tests {
             json!({"version": 2, "threadId": THREAD, "entries": []}).to_string(),
         )
         .unwrap();
-        let error = gateway.claude_queue_add(&add("m")).await.unwrap_err();
+        let error = gateway.thread_queue_rpc("thread/queue/add", 0, &add("m")).await.unwrap_err();
         assert_eq!(error.code, RpcCode::Internal, "{error:?}");
         assert_eq!(
             error.kind(),
@@ -501,7 +608,7 @@ mod tests {
             "nothing was written, so nothing is uncertain"
         );
         let error = gateway
-            .claude_queue_delete(&json!({"threadId": THREAD, "queuedSubmissionId": "m"}))
+            .thread_queue_rpc("thread/queue/delete", 0, &json!({"threadId": THREAD, "queuedSubmissionId": "m"}))
             .await
             .unwrap_err();
         assert_eq!(error.code, RpcCode::Internal, "{error:?}");

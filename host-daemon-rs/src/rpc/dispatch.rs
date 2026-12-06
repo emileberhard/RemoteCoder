@@ -951,6 +951,8 @@ pub(crate) enum AntigravityMethod {
     ChangesSummary,
     ChangesCheckouts,
     ChangesTurn,
+    Queue,
+    QueueUnsupported,
 }
 
 const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
@@ -960,6 +962,12 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
     ("changes/summary", AntigravityMethod::ChangesSummary, RequestLifetime::Query),
     ("changes/checkouts", AntigravityMethod::ChangesCheckouts, RequestLifetime::Query),
     ("changes/turn", AntigravityMethod::ChangesTurn, RequestLifetime::Query),
+    ("thread/queue/add", AntigravityMethod::Queue, RequestLifetime::Command),
+    ("thread/queue/list", AntigravityMethod::Queue, RequestLifetime::Query),
+    ("thread/queue/start", AntigravityMethod::Queue, RequestLifetime::Command),
+    ("thread/queue/delete", AntigravityMethod::Queue, RequestLifetime::Command),
+    ("thread/queue/update", AntigravityMethod::QueueUnsupported, RequestLifetime::Command),
+    ("thread/queue/reorder", AntigravityMethod::QueueUnsupported, RequestLifetime::Command),
     (
         "antigravity/status",
         AntigravityMethod::Status,

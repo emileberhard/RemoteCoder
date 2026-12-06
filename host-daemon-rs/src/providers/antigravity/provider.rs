@@ -33,6 +33,10 @@ use crate::rpc::error::{ErrorKind, RpcCode, RpcData};
 use crate::wire::gateway::ConversationSettingsUpdate;
 
 mod jobs;
+#[path = "queue.rs"]
+mod queue;
+
+use crate::providers::queued_messages::{QueueDrains, QueuedMessages};
 #[path = "side.rs"]
 mod side;
 
@@ -296,6 +300,10 @@ pub(crate) struct Antigravity {
     side: Mutex<HashMap<String, SideWorker>>,
     side_permits: Arc<tokio::sync::Semaphore>,
     compaction_grants: Mutex<HashMap<String, String>>,
+    queued_messages: Arc<QueuedMessages>,
+    queue_drains: QueueDrains,
+    queue_served: std::sync::atomic::AtomicBool,
+    queue_mutation: tokio::sync::Mutex<()>,
     catalog: Mutex<Catalog>,
     titles: tokio::sync::Mutex<()>,
     events: mpsc::Sender<AntigravityEvent>,
@@ -340,6 +348,7 @@ impl Antigravity {
             account.clone(),
             events.clone(),
         );
+        let queued_messages = Arc::new(QueuedMessages::open(settings.state_dir.join("queues")));
         let provider = Arc::new(Self {
             settings,
             account,
@@ -350,6 +359,10 @@ impl Antigravity {
             side: Mutex::default(),
             side_permits: Arc::new(tokio::sync::Semaphore::new(4)),
             compaction_grants: Mutex::default(),
+            queued_messages,
+            queue_drains: QueueDrains::default(),
+            queue_served: std::sync::atomic::AtomicBool::new(false),
+            queue_mutation: tokio::sync::Mutex::default(),
             catalog: Mutex::default(),
             titles: tokio::sync::Mutex::default(),
             events,
@@ -485,10 +498,14 @@ impl Antigravity {
             None => "unknown",
         };
         let quota = self.quota.snapshot();
+        let mut features = vec!["titleRegeneration", "compaction", "fork", "changes", "agents"];
+        if self.serves_queue() {
+            features.push("queue");
+        }
         json!({
             "enabled": true,
             "steersRunningTurns": true,
-            "features": ["titleRegeneration", "compaction", "fork", "changes", "agents"],
+            "features": features,
             "status": status,
             "plan": catalog.plan,
             "modelAvailable": catalog.configuration_seen.then_some(!catalog.models.is_empty()),
@@ -2476,6 +2493,7 @@ impl Antigravity {
                 crate::turns::TurnKey::new(&context.thread_id, &turn.id),
             )).await;
         }
+        self.request_queue_drain(&context.thread_id);
         let _ = context.finished.send(true);
         let _ = self.events.send(AntigravityEvent::ActiveTurnsChanged).await;
     }

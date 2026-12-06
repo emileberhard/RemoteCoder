@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::warn;
 
-use super::capacity::CapacityExceeded;
-use super::records::read_record;
+use super::claude::CapacityExceeded;
+use super::claude::records::read_record;
 use crate::storage::private_state;
 
 const VERSION: u32 = 1;
@@ -114,18 +114,23 @@ impl std::fmt::Display for QueueWriteUncertain {
 }
 
 pub(crate) struct QueuedMessages {
-    home: PathBuf,
+    directory: PathBuf,
     occupants: Mutex<HashMap<PathBuf, Occupant>>,
 }
 
+#[cfg(test)]
 pub(crate) fn path(home: &Path, thread_id: &str) -> PathBuf {
-    super::conversation_index::side_path(home, thread_id, EXTENSION)
+    queue_path(&super::claude::conversation_index::history_directory(home), thread_id)
+}
+
+fn queue_path(directory: &Path, thread_id: &str) -> PathBuf {
+    let key = crate::ids::sha256_hex(thread_id.as_bytes());
+    directory.join(format!("{key}.{EXTENSION}"))
 }
 
 impl QueuedMessages {
-    pub(crate) fn open(home: PathBuf) -> Self {
+    pub(crate) fn open(directory: PathBuf) -> Self {
         let mut occupants = HashMap::new();
-        let directory = super::conversation_index::history_directory(&home);
         match std::fs::read_dir(&directory) {
             Ok(entries) => {
                 for entry in entries.flatten() {
@@ -139,7 +144,7 @@ impl QueuedMessages {
                         Ok(Some(document)) => Some(document.thread_id),
                         Ok(None) => continue,
                         Err(error) => {
-                            warn!(file = %file.display(), error = %format!("{error:#}"), "Claude queued messages are unreadable");
+                            warn!(file = %file.display(), error = %format!("{error:#}"), "Queued messages are unreadable");
                             None
                         }
                     };
@@ -155,11 +160,11 @@ impl QueuedMessages {
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                warn!(directory = %directory.display(), %error, "Claude queued messages could not be listed");
+                warn!(directory = %directory.display(), %error, "Queued messages could not be listed");
             }
         }
         Self {
-            home,
+            directory,
             occupants: Mutex::new(occupants),
         }
     }
@@ -180,12 +185,12 @@ impl QueuedMessages {
 
     pub(crate) fn has(&self, thread_id: &str) -> bool {
         self.occupants()
-            .get(&path(&self.home, thread_id))
+            .get(&queue_path(&self.directory, thread_id))
             .is_some_and(|occupant| occupant.stored.is_some())
     }
 
     pub(crate) fn load(&self, thread_id: &str) -> Result<Queue> {
-        let file = path(&self.home, thread_id);
+        let file = queue_path(&self.directory, thread_id);
         Ok(read_queue(&file, thread_id)?.unwrap_or_default())
     }
 
@@ -195,8 +200,8 @@ impl QueuedMessages {
         operation: impl FnOnce(&mut Queue) -> Result<T>,
     ) -> Result<T> {
         private_state::transaction(
-            &path(&self.home, thread_id),
-            "Claude queued messages have no parent directory",
+            &queue_path(&self.directory, thread_id),
+            "Queued messages have no parent directory",
             |file| Ok(read_queue(file, thread_id)?.unwrap_or_default()),
             |queue| {
                 let previous = queue.clone();
@@ -350,7 +355,7 @@ mod tests {
 
     fn store() -> (tempfile::TempDir, QueuedMessages) {
         let home = tempfile::TempDir::new().unwrap();
-        let store = QueuedMessages::open(home.path().to_owned());
+        let store = QueuedMessages::open(super::super::claude::conversation_index::history_directory(home.path()));
         (home, store)
     }
 
@@ -368,7 +373,7 @@ mod tests {
             anyhow::bail!("refused")
         });
         assert!(failed.is_err());
-        let reopened = QueuedMessages::open(home.path().to_owned());
+        let reopened = QueuedMessages::open(super::super::claude::conversation_index::history_directory(home.path()));
         assert_eq!(reopened.threads(), vec!["claude_a".to_owned()]);
         assert_eq!(
             reopened.load("claude_a").unwrap().entries,
@@ -384,7 +389,7 @@ mod tests {
         assert!(!reopened.has("claude_a"));
         assert!(!path(home.path(), "claude_a").exists());
         assert!(
-            QueuedMessages::open(home.path().to_owned())
+            QueuedMessages::open(super::super::claude::conversation_index::history_directory(home.path()))
                 .threads()
                 .is_empty()
         );
@@ -575,8 +580,93 @@ mod tests {
         )
         .unwrap();
         assert!(store.load("claude_a").is_err());
-        let reopened = QueuedMessages::open(home.path().to_owned());
+        let reopened = QueuedMessages::open(super::super::claude::conversation_index::history_directory(home.path()));
         assert!(reopened.threads().is_empty());
         assert!(reopened.has("claude_a"));
     }
 }
+
+enum Drain {
+    Requested,
+    Running { again: bool },
+}
+
+#[derive(Default)]
+pub(crate) struct QueueDrains {
+    threads: std::sync::Mutex<HashMap<String, Drain>>,
+    deferrals: std::sync::Mutex<HashMap<String, String>>,
+    ready: tokio::sync::Notify,
+}
+
+impl QueueDrains {
+    fn threads(&self) -> std::sync::MutexGuard<'_, HashMap<String, Drain>> {
+        self.threads.lock().expect("queue drains poisoned")
+    }
+
+    pub(crate) fn deferrals(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.deferrals.lock().expect("queue deferrals poisoned")
+    }
+
+    pub(crate) fn request(&self, thread_id: &str) {
+        let mut threads = self.threads();
+        match threads.get_mut(thread_id) {
+            Some(Drain::Running { again }) => *again = true,
+            Some(Drain::Requested) => {}
+            None => {
+                threads.insert(thread_id.to_owned(), Drain::Requested);
+                self.ready.notify_one();
+            }
+        }
+    }
+
+    async pub(crate) fn next(&self) -> Vec<String> {
+        loop {
+            let ready = self.ready.notified();
+            let started = self
+                .threads()
+                .iter_mut()
+                .filter(|(_, drain)| matches!(drain, Drain::Requested))
+                .map(|(thread, drain)| {
+                    *drain = Drain::Running { again: false };
+                    thread.clone()
+                })
+                .collect::<Vec<_>>();
+            if !started.is_empty() {
+                return started;
+            }
+            ready.await;
+        }
+    }
+
+    pub(crate) fn finish(&self, thread_id: &str) -> bool {
+        let mut threads = self.threads();
+        if let Some(Drain::Running { again }) = threads.get_mut(thread_id)
+            && *again
+        {
+            *again = false;
+            return true;
+        }
+        threads.remove(thread_id);
+        false
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum QueuedOutcome {
+    Started(String),
+    Waiting,
+    Changed,
+    Failed {
+        error: crate::rpc::RpcError,
+        held: Option<String>,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) enum QueueAddError {
+    Invalid(String),
+    Started,
+    Conflict,
+    Failed(anyhow::Error),
+}
+

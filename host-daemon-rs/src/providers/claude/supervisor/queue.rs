@@ -6,78 +6,14 @@ use serde_json::{Value, json};
 use tracing::warn;
 
 use super::{ClaudeSupervisor, TurnErrorData, TurnOrigin, TurnStartError};
-use crate::providers::claude::queued_messages::{
+use crate::providers::queued_messages::{
+    QueueAddError, QueuedOutcome,
     Delivery, Queue, QueueHold, QueueWriteUncertain, QueuedMessage,
 };
 use crate::providers::claude::{ClaudeTurnRequest, ClaudeUserInput, session_uuid_from_thread_id};
 use crate::rpc::error::RpcCode;
 
 const MAX_START_FAILURES: u8 = 3;
-
-enum Drain {
-    Requested,
-    Running { again: bool },
-}
-
-#[derive(Default)]
-pub(crate) struct QueueDrains {
-    threads: std::sync::Mutex<HashMap<String, Drain>>,
-    deferrals: std::sync::Mutex<HashMap<String, String>>,
-    ready: tokio::sync::Notify,
-}
-
-impl QueueDrains {
-    fn threads(&self) -> std::sync::MutexGuard<'_, HashMap<String, Drain>> {
-        self.threads.lock().expect("queue drains poisoned")
-    }
-
-    fn deferrals(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
-        self.deferrals.lock().expect("queue deferrals poisoned")
-    }
-
-    fn request(&self, thread_id: &str) {
-        let mut threads = self.threads();
-        match threads.get_mut(thread_id) {
-            Some(Drain::Running { again }) => *again = true,
-            Some(Drain::Requested) => {}
-            None => {
-                threads.insert(thread_id.to_owned(), Drain::Requested);
-                self.ready.notify_one();
-            }
-        }
-    }
-
-    async fn next(&self) -> Vec<String> {
-        loop {
-            let ready = self.ready.notified();
-            let started = self
-                .threads()
-                .iter_mut()
-                .filter(|(_, drain)| matches!(drain, Drain::Requested))
-                .map(|(thread, drain)| {
-                    *drain = Drain::Running { again: false };
-                    thread.clone()
-                })
-                .collect::<Vec<_>>();
-            if !started.is_empty() {
-                return started;
-            }
-            ready.await;
-        }
-    }
-
-    fn finish(&self, thread_id: &str) -> bool {
-        let mut threads = self.threads();
-        if let Some(Drain::Running { again }) = threads.get_mut(thread_id)
-            && *again
-        {
-            *again = false;
-            return true;
-        }
-        threads.remove(thread_id);
-        false
-    }
-}
 
 #[derive(Default)]
 pub(crate) struct QueuedWrites(std::sync::Mutex<HashMap<String, (String, i32)>>);
@@ -88,30 +24,11 @@ impl QueuedWrites {
     }
 }
 
-#[derive(Debug)]
-pub(crate) enum QueuedOutcome {
-    Started(String),
-    Waiting,
-    Changed,
-    Failed {
-        error: TurnStartError,
-        held: Option<String>,
-    },
-}
-
 enum EntryStart {
     Started(String),
     Vanished,
     Refused(TurnStartError),
     Undecided(TurnStartError),
-}
-
-#[derive(Debug)]
-pub(crate) enum QueueAddError {
-    Invalid(String),
-    Started,
-    Conflict,
-    Failed(anyhow::Error),
 }
 
 impl TurnStartError {
@@ -223,7 +140,7 @@ impl ClaudeSupervisor {
                 "input text or image is required".into(),
             ));
         }
-        crate::providers::claude::queued_messages::check_entry(&input)
+        crate::providers::queued_messages::check_entry(&input)
             .map_err(|capacity| QueueAddError::Failed(capacity.into()))?;
         let lifecycle = self.lifecycles.lock(thread_id).await;
         let queued = self
@@ -366,7 +283,7 @@ impl ClaudeSupervisor {
             Ok(queue) => queue,
             Err(error) => {
                 return QueuedOutcome::Failed {
-                    error: queue_unreadable(&error),
+                    error: queue_unreadable(&error).into(),
                     held: None,
                 };
             }
@@ -378,7 +295,7 @@ impl ClaudeSupervisor {
             Ok(parent) => parent.stopped,
             Err(error) => {
                 return QueuedOutcome::Failed {
-                    error: queue_unreadable(&error),
+                    error: queue_unreadable(&error).into(),
                     held: None,
                 };
             }
@@ -403,9 +320,9 @@ impl ClaudeSupervisor {
             }
             EntryStart::Refused(error) => {
                 let held = self.refuse_head(thread_id, &head.id, &error).await;
-                QueuedOutcome::Failed { error, held }
+                QueuedOutcome::Failed { error: error.into(), held }
             }
-            EntryStart::Undecided(error) => QueuedOutcome::Failed { error, held: None },
+            EntryStart::Undecided(error) => QueuedOutcome::Failed { error: error.into(), held: None },
         }
     }
 

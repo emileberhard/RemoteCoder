@@ -242,7 +242,7 @@ impl Gateway {
                 RpcCode::Unavailable,
                 "Update RemoteCoder to open Antigravity conversations",
             )),
-            Some(provider) => antigravity_rpc(self, provider, out, method, &params)
+            Some(provider) => antigravity_rpc(self, provider, out, method, rpc_method.unwrap_or_default(), &params)
                 .await
                 .map(|mut value| {
                     project_response(method, &mut value, out.antigravity_routes);
@@ -306,10 +306,13 @@ async fn antigravity_rpc(
     provider: &Arc<Antigravity>,
     client: &ClientTx,
     method: AntigravityMethod,
+    rpc_method: &str,
     params: &Value,
 ) -> RpcResult {
     let field = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
     match method {
+        AntigravityMethod::Queue => gateway.thread_queue_rpc(rpc_method, client.id, params).await,
+        AntigravityMethod::QueueUnsupported => Err(RpcError::queue_unsupported()),
         AntigravityMethod::ChangesSummary => gateway.changes_rpc("changes/summary", params.clone()).await,
         AntigravityMethod::ChangesCheckouts => gateway.changes_rpc("changes/checkouts", params.clone()).await,
         AntigravityMethod::ChangesTurn => gateway.changes_rpc("changes/turn", params.clone()).await,

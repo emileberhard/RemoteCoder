@@ -842,10 +842,10 @@ impl Gateway {
             ClaudeMethod::ThreadCompactStart => self.claude_compact_start(params, None).await,
             ClaudeMethod::TurnSteer => self.claude_turn_steer(&params).await,
             ClaudeMethod::TurnInterrupt => self.claude_turn_interrupt(&params).await,
-            ClaudeMethod::QueueAdd => self.claude_queue_add(&params).await,
-            ClaudeMethod::QueueList => self.claude_queue_list(&params).await,
-            ClaudeMethod::QueueStart => self.claude_queue_start(out_tx.id, &params).await,
-            ClaudeMethod::QueueDelete => self.claude_queue_delete(&params).await,
+            ClaudeMethod::QueueAdd => self.thread_queue_rpc("thread/queue/add", out_tx.id, &params).await,
+            ClaudeMethod::QueueList => self.thread_queue_rpc("thread/queue/list", out_tx.id, &params).await,
+            ClaudeMethod::QueueStart => self.thread_queue_rpc("thread/queue/start", out_tx.id, &params).await,
+            ClaudeMethod::QueueDelete => self.thread_queue_rpc("thread/queue/delete", out_tx.id, &params).await,
             ClaudeMethod::ItemsPage | ClaudeMethod::TurnsPage => {
                 return self
                     .claude_history_page(out_tx, req_id, method, params)

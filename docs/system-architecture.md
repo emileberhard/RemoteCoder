@@ -3293,3 +3293,6 @@ resolve uniquely.
 
 Gemini whole-conversation forks copy a closed ACP fork database into a new
 per-thread native store and publish a bounded history copy with `forkedFromId`.
+
+The gateway drains Claude and Gemini queues through the shared thread queue
+owner. Gemini persists queued messages separately from restart continuation.

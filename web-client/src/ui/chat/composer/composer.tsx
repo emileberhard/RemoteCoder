@@ -156,7 +156,8 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
     hasContent &&
     !sendDisabledReason &&
     (conversation?.header.provider === "codex" ||
-      (conversation?.header.provider === "claude" && workspace.claudeQueue(conversation.address.hostId)));
+      (conversation?.header.provider === "claude" && workspace.claudeQueue(conversation.address.hostId)) ||
+      (conversation?.header.provider === "antigravity" && workspace.supports(conversation.address, "queue")));
   const editText = (text: string) => {
     const current = workspace.draft;
     if (current.text === text) return;
