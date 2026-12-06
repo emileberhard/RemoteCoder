@@ -445,17 +445,21 @@ async function parityPhases(client, lab, model, cwd) {
             && frame.params?.threadId === thread && frame.params.threadName === name);
         assert.equal(client.frames.slice(start).filter(frame => frame.method === "thread/name/updated"
             && frame.params?.threadId === thread && frame.params.threadName === name).length, 1);
+        return name;
     };
     const before = await history(client, thread);
     await named();
     assert.deepEqual(items(await history(client, thread)), items(before));
     await assertForksSwept(lab, thread);
     const namingTurn = await startShell(85);
-    await named();
+    const runningBefore = (await history(client, thread)).turns.find(entry => entry.id === namingTurn).items;
+    const name = await named();
     const namedHistory = await history(client, thread);
     assert.deepEqual(namedHistory.turns.map(entry => entry.id), [seed, namingTurn]);
     assert.deepEqual(items({ turns: namedHistory.turns.slice(0, 1) }), items(before));
-    assert(!namedHistory.turns[1].items.some(item => item.type === "agentMessage"));
+    const runningAfter = namedHistory.turns[1].items;
+    assert.deepEqual(runningAfter.slice(0, runningBefore.length).map(item => item.id), runningBefore.map(item => item.id));
+    assert(!runningAfter.some(item => JSON.stringify(item).includes(name)));
     await stop(namingTurn);
     await assertForksSwept(lab, thread);
     record("regenerate-idle-and-running", { checked: true });
