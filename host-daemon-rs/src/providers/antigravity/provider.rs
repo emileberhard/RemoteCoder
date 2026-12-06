@@ -1115,7 +1115,7 @@ impl Antigravity {
         if after_turn.is_some_and(|turn| grant.as_deref() != Some(turn)) {
             return Err(Refusal::Retry(RpcError::new(
                 RpcCode::Conflict,
-                "Claude has moved on from the turn that requested compaction",
+                "Gemini has moved on from the turn that requested compaction",
             )));
         }
         let effort = request
