@@ -172,3 +172,6 @@ policy, not a gateway defect.
 Recorded cross-home children can be inspected and controlled from the parent;
 their native descendants are inspected through that child account's own roster,
 with this coverage boundary shown explicitly.
+
+Gemini roots list delegated agents through the same roster. Gemini has no
+native subagent inventory. Child Gemini titles come from provider history.

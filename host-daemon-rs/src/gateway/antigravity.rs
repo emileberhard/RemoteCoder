@@ -326,6 +326,7 @@ async fn antigravity_rpc(
         AntigravityMethod::ChangesSummary => gateway.changes_rpc("changes/summary", params.clone()).await,
         AntigravityMethod::ChangesCheckouts => gateway.changes_rpc("changes/checkouts", params.clone()).await,
         AntigravityMethod::ChangesTurn => gateway.changes_rpc("changes/turn", params.clone()).await,
+        AntigravityMethod::Agents => gateway.cluster_agents_rpc(rpc_method, params.clone()).await,
         AntigravityMethod::ClassifyAgents => {
             gateway
                 .agent_service()

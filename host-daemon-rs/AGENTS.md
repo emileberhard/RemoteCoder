@@ -2753,3 +2753,6 @@ complete pairs; native package evaluation accepts only current. Every import
 attempt validates source columns against the target before file writes, even
 when reusing a persisted plan. Never discard a newer source column to fit an
 older host: require a native target upgrade first.
+
+Gemini roots expose the shared agent roster for delegated jobs; their native
+subagent inventory is empty with complete coverage.
