@@ -2204,6 +2204,8 @@ decision.
   owner. Manual names set the conversation mark. Regeneration asks a side
   question and clears the mark. The provider saves either name with `renamed`
   set and serializes title publication so Gemini's title cannot overwrite it.
+  Completion review uses provider history to maintain titles and done
+  suggestions. Gemini supplies its own initial title.
 - **Native forks.** Side questions and whole-thread forks use `session/fork`.
   During a turn they share its worker and keep their updates out of the parent
   transcript. Idle side workers reject permission requests and yield to turns.

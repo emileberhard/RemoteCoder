@@ -183,15 +183,13 @@ impl Gateway {
         };
         let method = message["method"].as_str().unwrap_or_default();
         let sequence = match frame.text() {
-            Some(raw) if should_store_notification_method(method) => Some(
-                self.record_notification_history(
-                    raw,
-                    notification_thread_id(&message),
-                    NotificationOrigin::Provider,
-                )
-                .await
-                .sequence,
-            ),
+            Some(raw) if should_store_notification_method(method) => {
+                let recorded = self.record_notification_history(
+                    raw, notification_thread_id(&message), NotificationOrigin::Provider,
+                ).await;
+                self.review.ingest(&message, recorded.is_new);
+                Some(recorded.sequence)
+            }
             _ => None,
         };
         let frame = match frame.stamp(&message, sequence) {
