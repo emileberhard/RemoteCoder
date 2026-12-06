@@ -1,5 +1,5 @@
 use crate::agents::tools::NAMESPACE;
-use crate::providers::tool_items::unified_diff;
+use crate::providers::tool_items::single_hunk;
 use crate::storage::tool_media::{ToolMediaStore, media_type_for_path};
 use serde_json::{Map, Value, json};
 use tracing::warn;
@@ -205,7 +205,10 @@ pub(super) fn tool_update(
         if fresh.cwd.is_some() {
             details.cwd = fresh.cwd;
         }
-        if fresh.diff.is_some() {
+        if update["content"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["type"] == "diff"))
+        {
             details.diff = fresh.diff;
         }
         if fresh.process_id.is_some() {
@@ -421,18 +424,12 @@ fn tool_details(update: &Value, cwd: &std::path::Path, result: ToolResult) -> To
         })
         .map(|path| limited(path, 512));
     let added = diff.is_some_and(|diff| diff["oldText"].is_null());
-    let unified = diff.zip(path.as_deref()).map(|(diff, path)| {
-        let line = update
-            .pointer("/locations/0/line")
-            .and_then(Value::as_u64)
-            .and_then(|line| usize::try_from(line).ok())
-            .unwrap_or(1)
-            .max(1);
-        let old = diff["oldText"]
-            .as_str()
-            .map(|text| bounded_prefix(text, 1024));
-        let new = diff["newText"].as_str().unwrap_or_default();
-        unified_diff(path, old, bounded_prefix(new, 1024), line)
+    let patch = diff.and_then(|diff| {
+        let new = diff["newText"].as_str()?;
+        match diff["oldText"].as_str() {
+            Some(old) => single_hunk(old, new),
+            None => Some(new.to_owned()),
+        }
     });
     let command = matches!(projection(update), ToolProjection::Command);
     let explicit_cwd = raw
@@ -466,7 +463,7 @@ fn tool_details(update: &Value, cwd: &std::path::Path, result: ToolResult) -> To
         process_id,
         result: result.result,
         media: result.media,
-        diff: unified,
+        diff: patch,
         ..ToolDetails::default()
     }
 }
@@ -839,6 +836,7 @@ mod tests {
 
     fn scratch_turn() -> TurnRecord {
         TurnRecord {
+            kind: super::super::store::TurnKind::User,
             id: "turn".into(),
             user_item_id: "user".into(),
             agent_item_id: "agent".into(),
@@ -863,6 +861,48 @@ mod tests {
             serving_provider: None,
             failure_class: None,
             selection: None,
+        }
+    }
+
+    #[test]
+    fn gemini_edits_publish_a_complete_patch_or_no_patch_at_all() {
+        let mut turn = scratch_turn();
+        for (id, old, new, expected) in [
+            ("add", None, "new file\n".to_owned(), Some("new file\n")),
+            (
+                "edit",
+                Some("before\n"),
+                "after\n".to_owned(),
+                Some("@@ -1,1 +1,1 @@\n-before\n+after\n"),
+            ),
+            ("oversize", None, "a".repeat(MAX_STEP_DETAILS_BYTES), None),
+        ] {
+            let frame =
+                json!({"toolCallId":id,"kind":"edit","locations":[{"path":"/workspace/file"}]});
+            let events = tool_update(
+                "thread",
+                Path::new("/workspace"),
+                &mut turn,
+                &frame,
+                ToolResult::default(),
+                1,
+            );
+            let item = &events[0]["params"]["item"];
+            assert_eq!(item["type"], "fileChange");
+            let frame = json!({"toolCallId":id,"status":"completed","content":[
+                {"type":"diff","path":"/workspace/file","oldText":old,"newText":new}
+            ]});
+            let events = tool_update(
+                "thread",
+                Path::new("/workspace"),
+                &mut turn,
+                &frame,
+                ToolResult::default(),
+                2,
+            );
+            let ended = &events.last().unwrap()["params"]["item"];
+            assert_eq!(ended["id"], item["id"]);
+            assert_eq!(ended["changes"][0]["diff"].as_str(), expected);
         }
     }
 

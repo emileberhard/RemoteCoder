@@ -4047,7 +4047,7 @@ async fn echo_and_finish(agent: &Arc<ClaudeSupervisor>, group: i32, input: &str)
 
 #[tokio::test]
 async fn queued_messages_start_in_order_as_their_own_turns_after_the_running_one() {
-    use super::queue::QueuedOutcome;
+    use crate::providers::queued_messages::QueuedOutcome;
     let (_home, agent, _events, group, mut child) = queue_agent().await;
     queue(&agent, "first").await;
     queue(&agent, "second").await;
@@ -4101,7 +4101,7 @@ async fn queued_messages_start_in_order_as_their_own_turns_after_the_running_one
                 json!([{"type":"text","text":"queued first"}])
             )
             .await,
-        Err(super::queue::QueueAddError::Started)
+        Err(crate::providers::queued_messages::QueueAddError::Started)
     ));
 
     assert!(
@@ -4129,7 +4129,7 @@ async fn queued_messages_start_in_order_as_their_own_turns_after_the_running_one
 
 #[tokio::test]
 async fn stop_and_refusal_holds_pause_the_queue_until_send_now_or_a_user_turn() {
-    use super::queue::QueuedOutcome;
+    use crate::providers::queued_messages::QueuedOutcome;
     let (_home, agent, _events, _, mut stopped) = queue_agent().await;
     queue(&agent, "first").await;
     queue(&agent, "second").await;
@@ -4233,7 +4233,7 @@ fn record_user_message(home: &ClaudeTestSettings, id: &str) {
 async fn delivery(
     agent: &ClaudeSupervisor,
     id: &str,
-) -> Option<crate::providers::claude::queued_messages::Delivery> {
+) -> Option<crate::providers::queued_messages::Delivery> {
     agent
         .queued_messages(QUEUE_THREAD)
         .await
@@ -4270,7 +4270,7 @@ fn hold(agent: &ClaudeSupervisor, message: &str) {
     agent
         .queued_messages
         .update(QUEUE_THREAD, |queue| {
-            queue.hold = Some(crate::providers::claude::queued_messages::QueueHold {
+            queue.hold = Some(crate::providers::queued_messages::QueueHold {
                 message: message.to_owned(),
             });
             Ok(())
@@ -4280,8 +4280,8 @@ fn hold(agent: &ClaudeSupervisor, message: &str) {
 
 #[tokio::test]
 async fn an_input_written_before_its_process_died_settles_from_the_session_transcript() {
-    use super::queue::QueuedOutcome;
-    use crate::providers::claude::queued_messages::Delivery;
+    use crate::providers::queued_messages::Delivery;
+    use crate::providers::queued_messages::QueuedOutcome;
     for recorded in [false, true] {
         let (home, agent, _events, _group, mut replaced) = queue_agent().await;
         replaced.kill().await.unwrap();
@@ -4329,7 +4329,7 @@ async fn an_input_written_before_its_process_died_settles_from_the_session_trans
 
 #[tokio::test]
 async fn a_stop_during_the_start_never_runs_the_message_twice() {
-    use super::queue::QueuedOutcome;
+    use crate::providers::queued_messages::QueuedOutcome;
     for recorded in [false, true] {
         let (home, agent, _events, _group, mut stopped) = queue_agent().await;
         let reaper = tokio::spawn(async move { stopped.wait().await });
@@ -4377,8 +4377,8 @@ async fn a_stop_during_the_start_never_runs_the_message_twice() {
 
 #[tokio::test]
 async fn a_written_entry_waits_while_a_retired_process_could_still_consume_it() {
-    use super::queue::QueuedOutcome;
-    use crate::providers::claude::queued_messages::Delivery;
+    use crate::providers::queued_messages::Delivery;
+    use crate::providers::queued_messages::QueuedOutcome;
     let (_home, agent, _events, _group, mut child) = queue_agent().await;
     queue(&agent, "first").await;
     let (retired, mut retired_child) = placeholder_runtime(&request(QUEUE_THREAD, false)).await;
@@ -4420,8 +4420,8 @@ async fn a_written_entry_waits_while_a_retired_process_could_still_consume_it() 
 
 #[tokio::test]
 async fn an_interrupted_claim_returns_to_the_queue_even_when_the_transcript_lists_it() {
-    use super::queue::QueuedOutcome;
-    use crate::providers::claude::queued_messages::Delivery;
+    use crate::providers::queued_messages::Delivery;
+    use crate::providers::queued_messages::QueuedOutcome;
     let (home, agent, _events, _group, mut child) = queue_agent().await;
     queue(&agent, "first").await;
     agent
@@ -4455,7 +4455,7 @@ fn queue_changes(
 
 #[tokio::test]
 async fn queue_changes_notify_only_when_the_listing_changes() {
-    use super::queue::QueuedOutcome;
+    use crate::providers::queued_messages::QueuedOutcome;
     let (_home, agent, mut events, group, mut child) = queue_agent().await;
     queue(&agent, "first").await;
     queue(&agent, "second").await;
@@ -4508,11 +4508,11 @@ async fn adds_are_idempotent_by_client_id_and_refuse_ids_the_conversation_alread
         agent
             .queue_add(QUEUE_THREAD, "m", json!([{"type":"text","text":"other"}]))
             .await,
-        Err(super::queue::QueueAddError::Conflict)
+        Err(crate::providers::queued_messages::QueueAddError::Conflict)
     ));
     assert!(matches!(
         agent.queue_add(QUEUE_THREAD, "empty", json!([])).await,
-        Err(super::queue::QueueAddError::Invalid(_))
+        Err(crate::providers::queued_messages::QueueAddError::Invalid(_))
     ));
     let mut recorded = json!({"method":"item/completed","params":{
         "threadId":QUEUE_THREAD,"turnId":"turn-1","completedAtMs":1,
@@ -4526,7 +4526,7 @@ async fn adds_are_idempotent_by_client_id_and_refuse_ids_the_conversation_alread
         agent
             .queue_add(QUEUE_THREAD, "ran", json!([{"type":"text","text":"again"}]))
             .await,
-        Err(super::queue::QueueAddError::Started)
+        Err(crate::providers::queued_messages::QueueAddError::Started)
     ));
     agent.runtimes.lock().await.clear();
     let _ = child.kill().await;
@@ -4534,7 +4534,7 @@ async fn adds_are_idempotent_by_client_id_and_refuse_ids_the_conversation_alread
 
 #[tokio::test]
 async fn a_persistent_refusal_leaves_the_message_queued_and_holds_the_queue() {
-    use super::queue::QueuedOutcome;
+    use crate::providers::queued_messages::QueuedOutcome;
     let (tx, _rx) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
     queue(&agent, "first").await;
@@ -4555,7 +4555,7 @@ async fn a_persistent_refusal_leaves_the_message_queued_and_holds_the_queue() {
     assert_eq!(queued.entries.len(), 1);
     assert_eq!(
         queued.entries[0].delivery,
-        crate::providers::claude::queued_messages::Delivery::Queued
+        crate::providers::queued_messages::Delivery::Queued
     );
     assert!(matches!(
         agent.start_next_queued(QUEUE_THREAD, "first").await,
@@ -4565,7 +4565,7 @@ async fn a_persistent_refusal_leaves_the_message_queued_and_holds_the_queue() {
 
 #[tokio::test]
 async fn start_failures_count_per_head_and_hold_after_three_in_a_row() {
-    use super::queue::QueuedOutcome;
+    use crate::providers::queued_messages::QueuedOutcome;
     let (_home, agent, _events, _group, mut child) = queue_agent().await;
     let _ = child.kill().await;
     queue(&agent, "first").await;

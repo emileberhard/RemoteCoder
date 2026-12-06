@@ -1825,7 +1825,7 @@ Claude. The `RC_CLAUDE_*` settings are in
     an existing id.
   - Busy threads are refused per thread; there is no host-wide Claude turn cap.
 - **Queued messages are gateway-owned.** `QueuedMessages`
-  (`src/providers/claude/queued_messages.rs`) keeps one private
+  (`src/providers/queued_messages.rs`) keeps one private
   `remotecoder-history/<key>.queue` file per thread beside `.minted`, written
   under that thread's shared private-state lock and removed when empty. An
   unreadable or unknown-version file fails visibly and is never overwritten.
@@ -1853,9 +1853,9 @@ Claude. The `RC_CLAUDE_*` settings are in
     hold change; delivery state and failure counts are not listed. It is
     stored and routed like other scoped Claude content.
   - The supervisor owns drain coalescing: a turn's completion or stream failure
-    requests a drain. The drain owner (`src/gateway/claude_queue.rs`) runs
-    beside Claude restart recovery in the same task slot, so shutdown aborts
-    it, and never waits for recovery as a whole: each thread drains only once
+    requests a drain. The shared drain owner (`src/gateway/thread_queue.rs`)
+    serves Claude and Gemini in one task. Shutdown aborts it. Each thread
+    drains only once
     its own restart item is gone, and recovery's end sweeps every queue. It
     runs at most four threads at a time with a 30 s sweep. It admits the head
     through the ordinary `turn/start` admission, dispatch validation and
@@ -2180,7 +2180,8 @@ decision.
   completed `read_file` of an image completes as `imageView` carrying a stored
   copy as `rcMedia`, as Claude's `Read` does; ACP carries no pixels for it.
   ACP updates fill in arguments, output and status as they arrive. Edits carry
-  a unified diff. `agy` saves each image a tool returns into its own
+  a complete reversible hunk, or the full text for a new file, when the patch
+  fits the step-details budget. `agy` saves each image a tool returns into its own
   conversation folder and writes `[Resource offloaded to file://…]` in the
   output instead of an ACP image block (verified on agy 1.5.20); that file
   becomes the item's `rcMedia`, for MCP and built-in tools alike.
@@ -2197,26 +2198,41 @@ decision.
   using stable IDs derived from the turn and native step index. History replays
   those same items. A failed native read emits no checkpoint and logs its
   reason once per turn; context changes alone never prove a compaction.
+- **Explicit compaction.** Gemini explicit compaction uses a provider-owned `/compact` turn. It emits only native checkpoint items and marks the turn `rcCompaction`. After-turn requests require an exact, single-use grant. Compaction is interrupted across restarts and sends no completion alert.
 - **Unhandled updates.** The journal records an unfamiliar ACP update kind on
   first sight and includes its count in a turn-end event. These events carry
   only the kind and turn identity, with no ACP frame contents.
-- **Manual names win.** `thread/name/set` goes straight to
-  `Antigravity::rename` for opted-in clients only. It never touches
-  conversation marks, so no marks delta, `marks/read` entry or
-  `thread/name/updated` reaches a legacy socket. The provider saves the name
-  with `renamed` set; every later save keeps a manual name, and Gemini's
-  `session_info_update` titles stop applying. Manual and Gemini titles save
-  and publish under one provider title lock, so a Gemini title saved before
-  a manual name is never published after it. `conversation/title/regenerate` stays refused: it needs a side
-  question in the conversation's own context, which ACP cannot ask without
-  adding a turn.
+- **Manual names win.** Rename and Regenerate Name share the gateway rename
+  owner. Manual names set the conversation mark. Regeneration asks a side
+  question and clears the mark. The provider saves either name with `renamed`
+  set and serializes title publication so Gemini's title cannot overwrite it.
+  Completion review uses provider history to maintain titles and done
+  suggestions. Gemini supplies its own initial title.
+- **Native forks.** Side questions and whole-thread forks use `session/fork`.
+  During a turn they share its worker and keep their updates out of the parent
+  transcript. Idle side workers reject permission requests and yield to turns.
+  The per-thread `native-forks` sidecar owns ancestry and discarded sessions.
+  Discards are removed only while the thread's native store has no worker.
+  A whole-thread fork copies the closed database before publishing history and
+  returns the same envelope as `thread/resume`, with `forkedFromId` in the thread.
 - **Workspace and input.** The stored conversation directory is the process
   cwd and the ACP session cwd. Inputs include composed application text,
   attachment and visual-context text, inline images and application context.
   Reopened history displays a bounded marker for each submitted image.
   A missing directory refuses admission and preserves the conversation's ids.
   A leading slash is refused so typed text cannot execute a CLI slash command.
-  A second message while a turn runs is refused as `conflict`.
+  While a turn runs, queue-aware clients can queue a separate turn or steer the
+  running one. The gateway's Gemini queue adapter shares handlers and drain
+  permits with Claude and supplies the same conversation context as a direct
+  turn. A stopped user turn pauses Gemini's FIFO until another user turn starts
+  or a client starts an entry with Send Now or its Stop continuation. Recovery
+  precedes draining.
+- **Voice Mode.** A Codex realtime shadow handles speech. Gemini executes the
+  spoken input in the same conversation, using the same voice instructions
+  whether the user starts in text or voice. The exact Gemini executor can end
+  the active voice session with `end_voice_call`.
+- **Agent roster.** Gemini roots expose the shared roster for delegated jobs.
+  Their native subagent inventory is empty with complete coverage.
 - **One process per turn.** The gateway spawns
   `agy acp --gemini-dir ~/.gemini --app-data-dir remotecoder/<thread id> --dangerously-skip-permissions --process-per-session --disable-telemetry`
   in its own process group with the same PATH and SHELL policy as Claude.
@@ -2370,7 +2386,8 @@ decision.
   status. Re-run the guard and parse probe (`antigravity-quota.mjs`) on
   every `agy` pin bump.
 - **Status and failures.** `antigravity/status` reports `enabled`, `status`,
-  the plan tier, whether a native Gemini model is available and the quota. A setup
+  the plan tier, whether a native Gemini model is available, the quota and the
+  Gemini features this gateway serves. A setup
   failure keeps the gateway running: status reports `unavailable` with the
   reason, no Gemini row is offered, and every other Antigravity method returns
   `unavailable`. An unexpected failure during a turn marks it interrupted and
@@ -2519,11 +2536,11 @@ The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
   aligned with the desktop client except for `realtimeStartInstructions`, which
   supplies `prompts/voice-call-agent.md` to the Codex executor. Leave
   `delegationAckFiller` and `handoffOwner` unset on that path.
-- Claude voice uses a host-default Codex realtime shadow thread with client-owned
-  typed handoffs; only this path sends `handoffOwner: "client"`. The gateway
-  runs those handoffs against the warm Claude runtime and streams commentary and
-  final output back to the realtime model. Further spoken instructions steer the
-  in-flight Claude stream instead of starting a competing process.
+- Claude and Gemini voice use a host-default Codex realtime shadow thread with
+  client-owned typed handoffs and `handoffOwner: "client"`. The gateway runs each
+  handoff on the conversation's executor and streams commentary and final output
+  back to the realtime model. Additional spoken instructions steer an active turn.
+  Agent hang-up requires the conversation's exact provider.
 - Claude delegation mirrors the upstream desktop client
   (`src/voice/handoff.rs`):
   - At most one delegation is active; the newest wins when the user speaks
@@ -2563,7 +2580,7 @@ The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
     `<transcript_delta>`, and replay strips that envelope.
   - A handoff binds only when the CLI echoes its exact input UUID, so an earlier
     turn's completion cannot consume a queued spoken request.
-- Joining voice observes any running Claude turn and speaks its later assistant
+- Joining voice observes any running Claude or Gemini turn and speaks its later assistant
   messages through `thread/realtime/appendSpeech`; it never dispatches a
   replacement task. Explicit spoken requests use the handoff append/complete
   protocol, and leaving voice stops only that output route.

@@ -19,6 +19,7 @@ import {
 } from "../protocol/boundary";
 import type { QueuedSubmission } from "../protocol/generated/v2/QueuedSubmission";
 import type { UserInput } from "../protocol/generated/v2/UserInput";
+import { supportsFeature } from "./antigravity-status";
 import { appendAttachedFiles } from "./attached-files";
 import {
   blank,
@@ -428,8 +429,8 @@ export class TurnDispatcher {
     };
     if (mode === "queue" && draft.provider === "claude" && !this.actions.claudeQueue(host.host.id))
       throw new Error("This host does not support queued Claude messages.");
-    if (mode === "queue" && draft.provider === "antigravity")
-      throw new Error("Gemini conversations cannot queue messages.");
+    if (mode === "queue" && !supportsFeature(host.antigravity, draft.provider, "queue"))
+      throw new Error("This host does not support queued Gemini messages.");
     const input = this.inputs(draft);
     const fence = this.current().selection;
     if (!draft.cwd) throw new Error("Choose a host working directory before sending");
@@ -689,9 +690,9 @@ export class TurnDispatcher {
     this.publish();
   }
   compactionUnavailableReason(): string | undefined {
-    const { conversation, draft } = this.current();
+    const { host, conversation, draft } = this.current();
     if (!conversation) return "Open an existing conversation to compact its context.";
-    if (!providerTraits(conversation.header.provider).compactsOnRequest)
+    if (!supportsFeature(host?.antigravity, conversation.header.provider, "compaction"))
       return `Compaction isn't available in ${providerNames[conversation.header.provider]} chats.`;
     if (conversation.status !== "ready") return "Wait for the conversation to finish loading.";
     if (compactionBlocksSending(this.compactions.get(addressKey(conversation.address))))
@@ -1021,7 +1022,7 @@ export class TurnDispatcher {
       this.publish();
       return;
     }
-    if (conversation.header.provider === "antigravity") return;
+    if (!supportsFeature(this.current().host?.antigravity, conversation.header.provider, "queue")) return;
     if (conversation.header.provider === "claude" && !this.actions.claudeQueue(conversation.address.hostId))
       return;
     await session.refreshQueue();

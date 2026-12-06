@@ -6,6 +6,7 @@ pub mod claude;
 pub mod codex;
 pub(crate) mod external;
 pub(crate) mod input;
+pub(crate) mod queued_messages;
 pub(crate) mod router;
 pub(crate) mod session_context;
 mod tool_items;
@@ -35,6 +36,16 @@ pub(crate) enum ConversationProvider {
 }
 
 impl ConversationProvider {
+    pub(crate) fn for_thread(thread: &str) -> Self {
+        if antigravity::is_antigravity_thread_id(thread) {
+            Self::Antigravity
+        } else if claude::is_claude_thread_id(thread) {
+            Self::Claude
+        } else {
+            Self::Codex
+        }
+    }
+
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -42,4 +53,9 @@ impl ConversationProvider {
             Self::Antigravity => "antigravity",
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn recorded_edit_hunk(old: &str, new: &str) -> Option<String> {
+    tool_items::single_hunk(old, new)
 }

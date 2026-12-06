@@ -18,6 +18,12 @@ const EVENT_QUEUE: usize = 1024;
 const OUTGOING_QUEUE: usize = 64;
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Copy)]
+pub(super) enum Permissions {
+    Bypass,
+    RejectAll,
+}
+
 pub(super) struct AcpEvent {
     pub(super) session_id: String,
     pub(super) update: Value,
@@ -94,15 +100,12 @@ impl AcpProcess {
         store: &Path,
         coordination_socket: Option<&Path>,
         inference: Option<RouterEnvironment<'_>>,
+        permissions: Permissions,
     ) -> std::io::Result<(Self, mpsc::Receiver<AcpEvent>)> {
         let mut command = agy_command(settings, account);
         command
             .current_dir(cwd)
-            .args([
-                "acp",
-                "--dangerously-skip-permissions",
-                "--process-per-session",
-            ])
+            .args(["acp", "--process-per-session"])
             .arg("--gemini-dir")
             .arg(&settings.profile_dir)
             .arg("--app-data-dir")
@@ -110,6 +113,9 @@ impl AcpProcess {
             .arg("--disable-telemetry")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
+        if matches!(permissions, Permissions::Bypass) {
+            command.arg("--dangerously-skip-permissions");
+        }
         if let Some(socket) = coordination_socket {
             command.env("RC_AGENT_JOB_SOCKET", socket);
         }
@@ -143,6 +149,7 @@ impl AcpProcess {
             Arc::clone(&pending),
             outgoing.clone(),
             events,
+            permissions,
         ));
         Ok((
             Self {
@@ -310,8 +317,9 @@ async fn read_lines(
     pending: Pending,
     outgoing: mpsc::Sender<Vec<u8>>,
     events: mpsc::Sender<AcpEvent>,
+    permissions: Permissions,
 ) {
-    let reason = read_until_closed(stdout, &pending, &outgoing, &events).await;
+    let reason = read_until_closed(stdout, &pending, &outgoing, &events, permissions).await;
     let calls = std::mem::replace(
         &mut *pending.lock().expect("ACP pending map poisoned"),
         Calls::Closed(reason),
@@ -328,6 +336,7 @@ async fn read_until_closed(
     pending: &Pending,
     outgoing: &mpsc::Sender<Vec<u8>>,
     events: &mpsc::Sender<AcpEvent>,
+    permissions: Permissions,
 ) -> &'static str {
     let mut reader = BufReader::new(stdout);
     let mut line = Vec::new();
@@ -350,6 +359,40 @@ async fn read_until_closed(
         };
         let method = message.get("method").and_then(Value::as_str);
         match (method, message.get("id")) {
+            (Some("session/request_permission"), Some(id))
+                if matches!(permissions, Permissions::RejectAll) =>
+            {
+                let params = message.get("params").unwrap_or(&Value::Null);
+                let rejected = params["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|option| option["kind"] == "reject_once")
+                    .and_then(|option| option["optionId"].as_str());
+                let outcome = match rejected {
+                    Some(option) => json!({"outcome":"selected","optionId":option}),
+                    None => json!({"outcome":"cancelled"}),
+                };
+                if let Some(session_id) = params["sessionId"].as_str()
+                    && events
+                        .send(AcpEvent {
+                            session_id: session_id.to_owned(),
+                            update: json!({"sessionUpdate":"permission_request"}),
+                        })
+                        .await
+                        .is_err()
+                {
+                    return "event consumer stopped";
+                }
+                let mut bytes = serde_json::to_vec(&json!({
+                    "jsonrpc":"2.0","id":id,"result":{"outcome":outcome}
+                }))
+                .unwrap_or_default();
+                bytes.push(b'\n');
+                if outgoing.send(bytes).await.is_err() {
+                    return "input closed";
+                }
+            }
             (Some(_), Some(id)) => {
                 let reply = json!({"jsonrpc":"2.0","id":id,"error":{
                     "code":-32601,"message":"RemoteCoder does not provide this capability"

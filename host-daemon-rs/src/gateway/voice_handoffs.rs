@@ -1,7 +1,6 @@
 use super::{Gateway, voice_append_request};
 use crate::gateway::turn_state::text_preview;
 use crate::notifications::is_realtime_item_stream_notification;
-use crate::providers::claude::TurnControlError;
 use crate::time::unix_seconds;
 use crate::voice::handoff::BoundTurn;
 use crate::voice::handoff::{
@@ -48,41 +47,44 @@ impl Gateway {
             let mut missing: Option<(BoundTurn, u32)> = None;
             loop {
                 tokio::time::sleep(Duration::from_secs(VOICE_WATCHDOG_TICK_SECONDS)).await;
-                let Some((bound_turn, conversation_thread_id, unconsumed_handoff)) = gateway
-                    .voice
-                    .with_live_realtime_thread(&realtime_thread_id, |active| {
-                        (
-                            active.delegations.bound_turn(),
-                            active.conversation_thread_id.clone(),
-                            active
-                                .delegations
-                                .unconsumed_handoff_id()
-                                .map(str::to_string),
-                        )
-                    })
+                let Some((bound_turn, conversation_thread_id, executor, unconsumed_handoff)) =
+                    gateway
+                        .voice
+                        .with_live_realtime_thread(&realtime_thread_id, |active| {
+                            (
+                                active.delegations.bound_turn(),
+                                active.conversation_thread_id.clone(),
+                                active.executor,
+                                active
+                                    .delegations
+                                    .unconsumed_handoff_id()
+                                    .map(str::to_string),
+                            )
+                        })
                 else {
                     return;
                 };
                 if let Some(handoff_id) = unconsumed_handoff {
-                    let agent = gateway.claude_agent();
-                    let exists = match agent {
-                        Some(agent) => agent.has_runtime(&conversation_thread_id).await,
-                        None => false,
-                    };
+                    let exists = gateway
+                        .executor_exists(executor, &conversation_thread_id)
+                        .await;
                     if !exists {
                         gateway
                             .fail_external_voice_handoff(
                                 &realtime_thread_id,
                                 &handoff_id,
-                                "Claude stopped before accepting the spoken input",
+                                executor.handoff_stopped(),
                                 HandoffFailureScope::WhileUnconsumed,
                             )
                             .await;
                     }
                 }
-                let executor_turn_id = match (&bound_turn, gateway.claude_agent()) {
-                    (Some(_), Some(agent)) => agent.active_turn_id(&conversation_thread_id).await,
-                    _ => None,
+                let executor_turn_id = if bound_turn.is_some() {
+                    gateway
+                        .executor_active_turn(executor, &conversation_thread_id)
+                        .await
+                } else {
+                    None
                 };
                 let missing_turn =
                     bound_turn.filter(|bound| executor_turn_id.as_deref() != Some(bound.turn_id()));
@@ -405,7 +407,7 @@ impl Gateway {
         let Some((session, inherited_turn_id, transcript_delta, session_draining)) = self
             .voice
             .with_realtime_thread_draining(realtime_thread_id, |session, draining| {
-                if !session.uses_external_executor {
+                if !session.executor.is_external() {
                     return None;
                 }
                 let transcript_delta = session
@@ -499,18 +501,6 @@ impl Gateway {
                 return;
             }
         };
-        let mut delegation = if is_tail {
-            crate::providers::claude::ClaudeUserInput::transcript_tail(text)
-        } else {
-            crate::providers::claude::ClaudeUserInput::text(text)
-        };
-        delegation.client_id = Some(input_id.clone());
-
-        let Some(session_uuid) =
-            crate::providers::claude::session_uuid_from_thread_id(&session.conversation_thread_id)
-        else {
-            return;
-        };
         let _admission = match self.admission.admit(&session.conversation_thread_id) {
             Ok(admission) => admission,
             Err(error) => {
@@ -524,64 +514,16 @@ impl Gateway {
                 return;
             }
         };
-        let first_turn = self
-            .claude_history
-            .session_path(session_uuid.to_string())
+        let input = super::voice_executor::VoiceInput {
+            text,
+            client_id: input_id.clone(),
+            is_tail,
+        };
+        match self
+            .executor_submit(session.executor, &session, &input, inherited_turn_id)
             .await
-            .is_err();
-        let Some(agent) = self.claude_agent() else {
-            self.fail_external_voice_handoff(
-                realtime_thread_id,
-                handoff_id,
-                "Claude agent is not running",
-                failure_scope,
-            )
-            .await;
-            return;
-        };
-
-        let active_turn_id = match inherited_turn_id {
-            Some(turn_id) => Some(turn_id),
-            None => agent.active_turn_id(&session.conversation_thread_id).await,
-        };
-        let steered = active_turn_id.is_some();
-        let turn_request = crate::providers::claude::ClaudeTurnRequest {
-            claude_account: None,
-            thread_id: session.conversation_thread_id.clone(),
-            session_uuid: session_uuid.to_string(),
-            first_turn,
-            input: delegation.clone(),
-            selection: crate::providers::claude::ClaudeSelection {
-                model: session.model.clone(),
-                effort: session.effort.clone(),
-                fast: agent
-                    .fast_mode(&session.conversation_thread_id, &session.model)
-                    .await,
-            },
-            cwd: session.cwd.clone(),
-        };
-        let started_turn = if let Some(active_turn_id) = active_turn_id {
-            match agent
-                .steer(
-                    &session.conversation_thread_id,
-                    &active_turn_id,
-                    &delegation,
-                )
-                .await
-            {
-                Ok(()) => Ok(active_turn_id),
-                // The inherited turn finished between binding and steering.
-                // The utterance must still reach the executor.
-                Err(TurnControlError::NotRunning { .. }) => {
-                    agent.start_turn_with_recorded_selection(turn_request).await
-                }
-                Err(TurnControlError::Failed(err)) => Err(err),
-            }
-        } else {
-            agent.start_turn_with_recorded_selection(turn_request).await
-        };
-        match started_turn {
-            Ok(turn_id) => {
+        {
+            Ok((turn_id, steered)) => {
                 if session_draining {
                     return;
                 }

@@ -34,7 +34,11 @@ extension ChatWorkspaceModel {
         switch provider {
         case .codex: return target.codexModels.catalog?.entries.map(\.option).filter { $0.provider == .codex } ?? []
         case .claude: return ClaudeModelCatalog.families(in: target.codexModels.catalog)
-        case .antigravity: return []
+        case .antigravity:
+            let visibility = target.modelPickerPreferences.modelVisibility(for: .antigravity)
+            return target.codexModels.catalog?.entries.map(\.option).filter {
+                $0.provider == .antigravity && target.modelCatalog.isVisible($0, using: visibility)
+            } ?? []
         }
     }
 

@@ -249,7 +249,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         guard changeSummary?.summarizes(conversation: activeSessionID, directory: workingDirectory) != true else { return }
         changeSummary?.stop()
         changeSummary = activeSessionID.flatMap { conversation in
-            guard AgentProvider.provider(forThreadID: conversation).tracksChanges else { return nil }
+            guard target.supports(.changes, threadID: conversation) else { return nil }
             return workingDirectory.map {
                 ChangeSummaryModel(conversation: conversation, directory: $0, client: target.gatewayClient,
                                    views: changesViews(of: conversation),
@@ -894,7 +894,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     var slashCommandSuggestions: [ComposerSlashCommand] {
-        currentAgentProvider.compactsOnRequest ? ComposerSlashCommand.suggestions(for: composerControlInput) : []
+        let supportsCompaction = activeSessionID.map { target.supports(.compaction, threadID: $0) }
+            ?? target.supports(.compaction, provider: currentAgentProvider)
+        return supportsCompaction ? ComposerSlashCommand.suggestions(for: composerControlInput) : []
     }
 
     var slashCommandError: String? {
@@ -912,7 +914,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     var compactionUnavailableReason: String? {
         guard target.acceptsWork, acceptsConversationInput else { return "This conversation cannot accept commands." }
         guard let threadID = activeSessionID, selectedConversation != nil else { return "Open an existing conversation to compact its context." }
-        guard currentAgentProvider.compactsOnRequest else { return "Compaction isn't available in \(currentAgentProvider.displayName) chats." }
+        guard target.supports(.compaction, threadID: threadID) else { return "Compaction isn't available in \(currentAgentProvider.displayName) chats." }
         guard loadingTranscriptID == nil, areConversationSettingsReady else { return "Wait for the conversation to finish loading." }
         guard compaction?.blocksSending != true else { return "Wait for compaction to finish or refresh its status." }
         guard composerAttachments.isEmpty, !isStagingFiles else { return "Remove attachments before compacting." }
@@ -2381,6 +2383,11 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     func captureVoiceStart(resumableThreadID: String?) throws -> RealtimeVoicePreparation.Start {
         guard let model = selectedModel else { throw ModelSelectionError.noModelForVoice }
+        let supportsVoice = resumableThreadID.map { target.supports(.voice, threadID: $0) }
+            ?? target.supports(.voice, provider: model.provider)
+        if !supportsVoice {
+            throw RealtimeVoiceConversationContextError.settingsRejected("Gemini Voice Mode is unavailable on this host")
+        }
         let cwd = workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !cwd.isEmpty else { throw AgentProviderError.workingDirectoryRequired(model.provider) }
         return .init(

@@ -12,7 +12,9 @@ mod wire;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub(crate) use provider::{Antigravity, AntigravityEvent, JobRefusal, JobTurn, TurnRequest};
+pub(crate) use provider::{
+    Antigravity, AntigravityEvent, JobRefusal, JobTurn, TurnEvidence, TurnRequest,
+};
 pub(crate) use settings::AntigravitySettings;
 
 const THREAD_PREFIX: &str = "antigravity_";

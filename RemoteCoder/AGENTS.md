@@ -677,10 +677,11 @@ entrypoint linked above.
   including messages queued by another device. Failed queue reads stay unknown.
   Stop with nothing pending ends the work; retirement cancels the continuation.
 - A queued message lives in its thread's server-owned queue, never in an
-  app-side execution queue: Codex's native queue, or the gateway's Claude queue
-  where `host/info.claudeQueue` is true (`ChatTargetModel.supportsQueue` for the
-  composer; queue reads and the Stop continuation resolve `host/info` first through
-  `queueSupport`, and a host known not to queue Claude unconfirms its receipts).
+  app-side execution queue. Codex uses its native queue. Claude uses the gateway
+  queue when `host/info.claudeQueue` is true, and Gemini uses it when the host
+  advertises `queue` in Antigravity status. The composer uses
+  `ChatTargetModel.supportsQueue` and reads resolve available support through
+  `queueSupport`. A host known to lack support unconfirms its receipts.
   Its submission carries a queue receipt;
   its row stays in its own `local-` turn below every turn that starts before it
   (`ConversationState.ensureTurn`) and reads "Queueing", "Queued", "Not sent"
@@ -692,7 +693,7 @@ entrypoint linked above.
   the queue before its canonical user item arrives. A restored receipt is
   unconfirmed until listed. The canonical `userMessage` with the matching
   `clientId` moves the row into its turn as an ordinary first message. Stop
-  pauses the queue (both providers skip dispatch after an interrupt); a queued row
+  pauses automatic queue dispatch after an interrupt. A queued row
   offers Send Now (`thread/queue/start`, only while no turn runs), Edit and
   Remove from Queue (`thread/queue/delete`). Edit (`TurnDispatcher.editQueued`,
   offered only for `ChatMessage.restorableComposerContent`, so never for images
@@ -1330,19 +1331,16 @@ entrypoint linked above.
   context path. Opened turns replay from gateway history as Claude's do.
   History classifies Antigravity IDs in separate requests, and a Gemini job
   with verified ancestry uses the ordinary subagent header and Back action.
-  Antigravity conversations have no roster of their own.
   When the host advertises `steersRunningTurns` in its Antigravity status,
   Composer Send steers the matching active turn through `turn/steer`, including
   when the conversation belongs to a job. Gateway-discovered Gemini models use
   the same model visibility policy as other harnesses. The `antigravity/` prefix
   distinguishes them from models routed through Claude Code.
   `AgentProvider.provider(forModelID:)` keeps a saved prefixed id with
-  Antigravity before the catalog loads. `AgentProvider` owns which chat
-  actions a provider supports (`forksConversations`, `compactsOnRequest`,
-  `tracksChanges`, `regeneratesTitles`, `asksAsyncQuestions`); Antigravity
-  offers none of them, so its chats show no edit, fork, compact, changes,
-  regenerate or question reads. Rename works. `ChatTargetModel` holds each
-  host's Antigravity status and quota (`docs/usage-status.md`).
+  Antigravity before the catalog loads. Each host's Antigravity status
+  advertises title regeneration, compaction, whole-chat forks, changes, queue,
+  voice and agents when available. `ChatTargetModel` gates these actions from
+  that status. Gemini has no turn-boundary forks or async questions.
 - **Model defaults and restoration.**
   - `NewChatDefaults` owns independent new-chat model and reasoning policies:
     last manually selected (the default) or a fixed choice in Settings.

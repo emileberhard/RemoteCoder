@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { IsolatedGateway } from "./isolated-gateway.mjs";
-import { completion, connect, neonRow, ok, opted, reply, turn } from "./antigravity-client.mjs";
+import { assertForksSwept, completion, connect, history, neonRow, ok, opted, reply, turn } from "./antigravity-client.mjs";
 
 const [binary, agy, migrationFixture, generatedPrompt] = process.argv.slice(2);
 assert(binary && agy, "usage: bun antigravity-acceptance.mjs <gateway-binary> <absolute-agy-binary> [copied-migration-fixture] [generated-prompt]");
@@ -164,7 +164,7 @@ try {
     assert.equal(command.exitCode, 0);
     const edit = tools.filter(item => item.type === "fileChange").flatMap(item => item.changes)
         .find(change => change.path.endsWith("/probe-result.txt"));
-    assert.match(edit?.diff ?? "", /^@@ -0,0 \+1,1 @@/m);
+    assert.equal(edit?.diff?.trim(), nonce);
     assert(Object.hasOwn(command, "processId"));
     assert(tools.some(item => item.type === "dynamicToolCall" && JSON.stringify(item).includes("probe-note.txt")
         && JSON.stringify(item.contentItems).includes(nonce)), "the file read did not display its result");
@@ -398,9 +398,158 @@ try {
     assert(!mentionsAntigravity(legacyMarks), "an old client read Antigravity marks");
     const codex = ok(await legacyAfter.rpc("thread/start", { cwd: lab.root }));
     record("old-client-codex-thread", { started: Boolean(codex.thread?.id) });
+    await parityPhases(restarted, lab, row.id, workspace);
     console.log(JSON.stringify({ passed: true, receipt }));
 } finally {
     await broker.stop(true);
     await lab.stop().catch(() => lab.forceStop());
     await lab.removeRoot();
+}
+
+
+async function parityPhases(client, lab, model, cwd) {
+    const thread = ok(await client.rpc("thread/start", { provider: "antigravity", model, cwd })).thread.id;
+    ok(await client.rpc("conversation/marks/update", {
+        changes: [{ op: "setPurpose", threadId: thread, purpose: "probe" }],
+    }));
+    const features = ok(await client.rpc("antigravity/status")).features;
+    for (const feature of ["titleRegeneration", "compaction", "fork", "changes", "queue", "agents"])
+        assert(features.includes(feature), `Missing Gemini feature ${feature}`);
+
+    const marker = randomBytes(10).toString("hex");
+    const seed = await turn(client, thread, `Remember the code ${marker} for the parity probe. Reply ACK.`);
+    const completed = async (id, on = thread) => {
+        const terminal = (await client.until(completion(on, id))).params.turn;
+        assert.equal(terminal.status, "completed", terminal.error?.message);
+        return terminal;
+    };
+    await completed(seed);
+    const identify = () => okRequest("conversation/title/regenerate", { threadId: thread });
+    const okRequest = (method, params) => client.rpc(method, params).then(ok);
+    const startShell = async seconds => {
+        const id = await turn(client, thread, `Use your command tool to run exactly /bin/sleep ${seconds} in the foreground, then reply ACK.`);
+        await client.until(frame => frame.method === "item/started" && frame.params?.turnId === id
+            && frame.params.item.type === "commandExecution" && frame.params.item.command.includes(`sleep ${seconds}`));
+        return id;
+    };
+    const stop = async id => {
+        await okRequest("turn/interrupt", { threadId: thread, turnId: id });
+        assert.equal((await client.until(completion(thread, id))).params.turn.status, "interrupted");
+    };
+    const items = snapshot => snapshot.turns.flatMap(entry => entry.items.map(item => item.id));
+    const named = async () => {
+        const start = client.frames.length;
+        const { name } = await identify();
+        assert(name?.trim());
+        await client.until(frame => client.frames.indexOf(frame) >= start && frame.method === "thread/name/updated"
+            && frame.params?.threadId === thread && frame.params.threadName === name);
+        assert.equal(client.frames.slice(start).filter(frame => frame.method === "thread/name/updated"
+            && frame.params?.threadId === thread && frame.params.threadName === name).length, 1);
+        return name;
+    };
+    const before = await history(client, thread);
+    await named();
+    assert.deepEqual(items(await history(client, thread)), items(before));
+    await assertForksSwept(lab, thread);
+    const namingTurn = await startShell(85);
+    const runningBefore = (await history(client, thread)).turns.find(entry => entry.id === namingTurn).items;
+    const name = await named();
+    const namedHistory = await history(client, thread);
+    assert.deepEqual(namedHistory.turns.map(entry => entry.id), [seed, namingTurn]);
+    assert.deepEqual(items({ turns: namedHistory.turns.slice(0, 1) }), items(before));
+    const runningAfter = namedHistory.turns[1].items;
+    assert.deepEqual(runningAfter.slice(0, runningBefore.length).map(item => item.id), runningBefore.map(item => item.id));
+    assert(!runningAfter.some(item => JSON.stringify(item).includes(name)));
+    await stop(namingTurn);
+    await assertForksSwept(lab, thread);
+    record("regenerate-idle-and-running", { checked: true });
+
+    const verifyCompaction = async action => {
+        const start = client.frames.length;
+        await action();
+        const started = (await client.until(frame => client.frames.indexOf(frame) >= start
+            && frame.method === "turn/started" && frame.params?.threadId === thread
+            && frame.params.turn.rcCompaction === true)).params.turn.id;
+        const terminal = await completed(started);
+        assert.equal(terminal.rcCompaction, true);
+        const live = client.frames.filter(frame => frame.method === "item/completed" && frame.params?.turnId === started)
+            .map(frame => frame.params.item.type);
+        const stored = (await history(client, thread)).turns.find(entry => entry.id === started);
+        assert.equal(stored.rcCompaction, true);
+        assert(live.length > 0 && live.every(type => type === "contextCompaction"));
+        assert.deepEqual(stored.items.map(item => item.type), live);
+        await assertForksSwept(lab, thread);
+    };
+    await verifyCompaction(() => okRequest("thread/compact/start", { threadId: thread }));
+    await verifyCompaction(async () => {
+        const id = await turn(client, thread, "Call the RemoteCoder compact_context tool now, then reply ACK. Do not send a slash command.");
+        const audit = await dispatched(lab, thread, id, ["compact_context"]);
+        assert.equal(audit.get("compact_context").outcome, "ok");
+        await completed(id);
+    });
+    record("compaction-composer-and-tool", { checked: true });
+
+    const fork = async running => {
+        const source = await history(client, thread);
+        const { thread: target } = await okRequest("thread/fork", { threadId: thread });
+        assert.equal(target.forkedFromId, thread);
+        const copied = await history(client, target.id);
+        assert.equal(copied.forkedFromId, thread);
+        assert.deepEqual(copied.turns.map(entry => entry.id), source.turns.map(entry => entry.id));
+        if (running) assert.equal(copied.turns.at(-1).status, "interrupted");
+        else assert.deepEqual(items(copied), items(source));
+        const answer = await turn(client, target.id, "What exact code did I ask you to remember for the parity probe? Answer with the code only.");
+        await completed(answer, target.id);
+        assert(reply(client.frames, target.id, answer).includes(marker));
+        if (!running) await assertForksSwept(lab, thread);
+    };
+    const refused = await client.rpc("thread/fork", { threadId: thread, lastTurnId: seed });
+    assert.equal(refused.error?.code, -32602);
+    await fork(false);
+    const forkTurn = await startShell(80);
+    await fork(true);
+    const evidence = await okRequest("turn/inspect", { threadId: thread, turnId: forkTurn });
+    assert.equal(evidence.activity, "running");
+    await stop(forkTurn);
+    const ended = await okRequest("turn/inspect", { threadId: thread, turnId: forkTurn });
+    assert.equal(ended.outcome.status, "interrupted");
+    await assertForksSwept(lab, thread);
+    record("fork-idle-and-running-and-turn-inspection", { checked: true });
+
+    const edited = join(cwd, "parity-patch.txt");
+    await writeFile(edited, "before-parity\n");
+    const edit = await turn(client, thread, "Use your native edit tool to replace before-parity with after-parity in parity-patch.txt. Keep the final newline.");
+    await completed(edit);
+    assert((await history(client, thread)).turns.at(-1).items.some(item => item.type === "fileChange"));
+    const changes = await okRequest("changes/turn", { threadId: thread });
+    assert.equal(changes.status, "ready");
+    assert(changes.files.some(file => file.patch?.includes("-before-parity\n+after-parity")));
+    await assertForksSwept(lab, thread);
+    record("reversible-edit", { checked: true });
+
+    const add = text => {
+        const clientUserMessageId = randomUUID();
+        return okRequest("thread/queue/add", { threadId: thread, clientUserMessageId, input: [{ type: "text", text }] })
+            .then(result => { assert.equal(result.queuedSubmission.id, clientUserMessageId); return clientUserMessageId; });
+    };
+    const orderTurn = await startShell(15);
+    const first = await add("Reply FIRST.");
+    const second = await add("Reply SECOND.");
+    await completed(orderTurn);
+    const queuedTurn = async clientId => (await client.until(frame => frame.method === "item/completed"
+        && frame.params?.threadId === thread && frame.params.item.clientId === clientId)).params.turnId;
+    await completed(await queuedTurn(second));
+    const afterQueue = await history(client, thread);
+    assert.deepEqual(afterQueue.turns.slice(-2).map(entry => entry.items[0].clientId), [first, second]);
+    const stopped = await startShell(45);
+    const retained = await add("Reply HELD.");
+    await stop(stopped);
+    const queue = await okRequest("thread/queue/list", { threadId: thread });
+    assert.deepEqual(queue.data.map(entry => entry.id), [retained]);
+    assert(!(await history(client, thread)).turns.some(entry => entry.items[0]?.clientId === retained));
+    const sent = await okRequest("thread/queue/start", { threadId: thread, queuedSubmissionId: retained });
+    await completed(sent.turn.id);
+    assert.equal(await queuedTurn(retained), sent.turn.id);
+    await assertForksSwept(lab, thread);
+    record("queue-fifo-stop-and-send-now", { checked: true });
 }

@@ -55,6 +55,14 @@ async def mark_purpose(ws, *, next_id, thread_id: str, purpose: str, timeout_s: 
         print(f"warning: {thread_id} was not marked as {purpose}: {error}", file=sys.stderr)
 
 
+def provider_of(thread_id: str) -> str:
+    if thread_id.startswith("antigravity_"):
+        return "antigravity"
+    if thread_id.startswith("claude_"):
+        return "claude"
+    return "codex"
+
+
 def _norm_turn_id(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
@@ -125,7 +133,7 @@ async def _run_probe_turn(
         started["thread"] = thread_id
         if on_thread is not None:
             on_thread(thread_id)
-        actual_provider = "claude" if thread_id.startswith("claude_") else "codex"
+        actual_provider = provider_of(thread_id)
         if actual_provider != turn.get("provider", "codex"):
             raise RuntimeError(f"Probe requested {turn.get('provider', 'codex')} but gateway admitted {actual_provider}")
 
@@ -223,7 +231,7 @@ async def _run_gateway_turn(
         if not isinstance(thread, dict):
             raise RuntimeError("thread/start returned no thread")
         thread_id = str(thread.get("id") or "")
-        actual_provider = "claude" if thread_id.startswith("claude_") else "codex"
+        actual_provider = provider_of(thread_id)
         if actual_provider == "claude" and provider == "codex" and (
             sandbox != "dangerFullAccess" or not network_access or approval_policy != "never"
         ):

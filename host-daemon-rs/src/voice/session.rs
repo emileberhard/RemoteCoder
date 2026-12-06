@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::observability::voice::VoiceLog;
+use crate::providers::ConversationProvider;
 use crate::time::unix_seconds;
 use crate::voice::farewell::FarewellWatch;
 use crate::voice::handoff::VoiceDelegations;
@@ -69,7 +70,7 @@ pub(crate) struct VoiceSession {
     pub(crate) model: String,
     pub(crate) effort: Option<String>,
     pub(crate) cwd: String,
-    pub(crate) uses_external_executor: bool,
+    pub(crate) executor: VoiceExecutor,
     pub(crate) delegations: VoiceDelegations,
     pub(crate) tail_flush_dispatched: bool,
     pub(crate) greeted: bool,
@@ -91,7 +92,7 @@ impl VoiceSession {
             json!({
                 "realtimeThreadId": self.realtime_thread_id,
                 "conversationThreadId": self.conversation_thread_id,
-                "provider": if self.uses_external_executor { "claude" } else { "codex" },
+                "provider": self.executor.provider_name(),
                 "model": self.model,
                 "effort": self.effort,
                 "cwd": self.cwd,
@@ -655,12 +656,12 @@ impl VoiceCoordinator {
         &self,
         _transition: &VoiceTransition<'_>,
         conversation_thread_id: &str,
-        provider_is_claude: bool,
+        provider: ConversationProvider,
     ) -> Option<AgentHangup> {
         let mut state = self.state();
         let session = state.phase.live_session_mut().filter(|session| {
             session.conversation_thread_id == conversation_thread_id
-                && session.uses_external_executor == provider_is_claude
+                && session.executor.provider() == provider
         })?;
         if let Some(watch) = &mut session.farewell {
             return Some(
@@ -908,6 +909,39 @@ impl VoiceCoordinator {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VoiceExecutor {
+    Native,
+    Claude,
+    Antigravity,
+}
+
+impl VoiceExecutor {
+    pub(crate) fn is_external(self) -> bool {
+        self != Self::Native
+    }
+
+    pub(crate) fn provider(self) -> ConversationProvider {
+        match self {
+            Self::Native => ConversationProvider::Codex,
+            Self::Claude => ConversationProvider::Claude,
+            Self::Antigravity => ConversationProvider::Antigravity,
+        }
+    }
+
+    pub(crate) fn provider_name(self) -> &'static str {
+        self.provider().as_str()
+    }
+
+    pub(crate) fn handoff_stopped(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude stopped before accepting the spoken input",
+            Self::Antigravity => "Gemini stopped before accepting the spoken input",
+            Self::Native => "Codex stopped before accepting the spoken input",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -935,7 +969,7 @@ mod tests {
             model: "sonnet".to_string(),
             effort: None,
             cwd: "/tmp".to_string(),
-            uses_external_executor: true,
+            executor: VoiceExecutor::Claude,
             delegations: VoiceDelegations::new(),
             tail_flush_dispatched: false,
             greeted: false,

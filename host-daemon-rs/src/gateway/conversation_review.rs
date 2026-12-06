@@ -1,6 +1,7 @@
 //! Best-effort turn review for both providers. No work queues; the thread
 //! itself writes the new title through a side question on its warm prompt cache.
 use super::Gateway;
+use crate::providers::ConversationProvider;
 use crate::providers::claude::{
     is_claude_thread_id,
     projection::{ItemsListParams, TurnsListParams},
@@ -128,6 +129,9 @@ impl Runtime {
         ) else {
             return;
         };
+        if ConversationProvider::for_thread(thread) == ConversationProvider::Antigravity {
+            return;
+        }
         let Some(gateway) = self.gateway.upgrade() else {
             return;
         };
@@ -200,11 +204,16 @@ impl Outcome {
 
 impl Gateway {
     fn trace_identity(&self, thread: &str, turn: Option<&str>, trigger: &str) -> Value {
-        let claude = is_claude_thread_id(thread);
+        let provider = ConversationProvider::for_thread(thread);
+        let account = match provider {
+            ConversationProvider::Claude => Some(crate::accounts::types::DEFAULT_CLAUDE),
+            ConversationProvider::Codex => Some(crate::accounts::types::DEFAULT_CODEX),
+            ConversationProvider::Antigravity => None,
+        };
         json!({
-            "threadId":thread,"turnId":turn,"trigger":trigger,"provider":if claude { "claude" } else { "codex" },
-            "accountId":if claude { crate::accounts::types::DEFAULT_CLAUDE } else { crate::accounts::types::DEFAULT_CODEX },
-            "accountGeneration":1,
+            "threadId":thread,"turnId":turn,"trigger":trigger,"provider":provider.as_str(),
+            "accountId":account,
+            "accountGeneration":account.map(|_| 1),
             "host":nix::unistd::gethostname().ok().and_then(|name| name.into_string().ok()),
             "gateway":crate::build_identity::IDENTITY,"writer":"sideQuestion","titleCharacterLimit":MAX_TITLE_CHARACTERS
         })
@@ -407,8 +416,18 @@ impl Gateway {
 
     async fn review_turns(&self, thread: &str, direction: &str, limit: u32) -> Result<Value> {
         let params = json!({"threadId":thread,"sortDirection":direction,"limit":limit,"itemsView":"summary"});
-        if !is_claude_thread_id(thread) {
-            return self.call_control("thread/turns/list", params).await;
+        match ConversationProvider::for_thread(thread) {
+            ConversationProvider::Codex => {
+                return self.call_control("thread/turns/list", params).await;
+            }
+            ConversationProvider::Antigravity => {
+                return Ok(self
+                    .antigravity()
+                    .context("Gemini is unavailable")?
+                    .turns_page(serde_json::from_value(params)?)
+                    .await?);
+            }
+            ConversationProvider::Claude => {}
         }
         let params: TurnsListParams = serde_json::from_value(params)?;
         let active_turn = self.claude_active_turn_id(thread).await;
@@ -430,17 +449,26 @@ impl Gateway {
         for _ in 0..MAX_HISTORY_PAGES {
             let params =
                 json!({"threadId":thread,"sortDirection":"asc","limit":50,"cursor":cursor});
-            let page = if is_claude_thread_id(thread) {
-                let params: ItemsListParams = serde_json::from_value(params)?;
-                self.claude_history
-                    .read_projection(thread, None, move |projection, file, _| {
-                        projection.items_page(file, &params)
-                    })
-                    .await
-                    .map(|(page, _)| page)
-                    .map_err(|error| anyhow::anyhow!("review history unavailable: {error:?}"))?
-            } else {
-                self.call_control("thread/items/list", params).await?
+            let page = match ConversationProvider::for_thread(thread) {
+                ConversationProvider::Claude => {
+                    let params: ItemsListParams = serde_json::from_value(params)?;
+                    self.claude_history
+                        .read_projection(thread, None, move |projection, file, _| {
+                            projection.items_page(file, &params)
+                        })
+                        .await
+                        .map(|(page, _)| page)
+                        .map_err(|error| anyhow::anyhow!("review history unavailable: {error:?}"))?
+                }
+                ConversationProvider::Codex => {
+                    self.call_control("thread/items/list", params).await?
+                }
+                ConversationProvider::Antigravity => {
+                    self.antigravity()
+                        .context("Gemini is unavailable")?
+                        .items_page(serde_json::from_value(params)?)
+                        .await?
+                }
             };
             if self.is_draining() {
                 return Ok(None);
@@ -490,12 +518,17 @@ impl Gateway {
 
     pub(super) async fn review_header(&self, thread: &str) -> Result<Value> {
         let params = json!({"threadId":thread,"includeTurns":false});
-        if is_claude_thread_id(thread) {
-            self.claude_thread_response(&params)
+        match ConversationProvider::for_thread(thread) {
+            ConversationProvider::Claude => self
+                .claude_thread_response(&params)
                 .await
-                .map_err(|error| anyhow::anyhow!("review header unavailable: {error:?}"))
-        } else {
-            self.call_control("thread/read", params).await
+                .map_err(|error| anyhow::anyhow!("review header unavailable: {error:?}")),
+            ConversationProvider::Codex => self.call_control("thread/read", params).await,
+            ConversationProvider::Antigravity => Ok(self
+                .antigravity()
+                .context("Gemini is unavailable")?
+                .read_thread(&params)
+                .await?),
         }
     }
 

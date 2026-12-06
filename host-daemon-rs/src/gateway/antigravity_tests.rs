@@ -164,22 +164,30 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
     }
 
     let rename = object(json!({"threadId": thread, "name": "Mine"}));
-    for (client, rx, renamed) in [
-        (&legacy, &mut legacy_rx, false),
-        (&opted, &mut opted_rx, true),
-    ] {
-        drain(rx);
-        gateway
-            .handle_antigravity_rpc(client, AntigravityMethod::Rename, &rename)
-            .await
-            .unwrap();
-        let answer = next(rx, |frame| frame["id"] == 1).await;
-        assert_eq!(answer.get("error").is_none(), renamed, "{answer}");
-    }
-    let named = next(&mut opted_rx, |frame| {
-        frame["method"] == "thread/name/updated"
-    })
-    .await;
+    drain(&mut legacy_rx);
+    gateway
+        .handle_antigravity_rpc(&legacy, AntigravityMethod::Rename, &rename)
+        .await
+        .unwrap();
+    let answer = next(&mut legacy_rx, |frame| frame["id"] == 1).await;
+    assert!(answer.get("error").is_some(), "{answer}");
+
+    drain(&mut opted_rx);
+    gateway
+        .handle_antigravity_rpc(&opted, AntigravityMethod::Rename, &rename)
+        .await
+        .unwrap();
+    let relevant = |frame: &Value| frame["id"] == 1 || frame["method"] == "thread/name/updated";
+    let first = next(&mut opted_rx, relevant).await;
+    let second = next(&mut opted_rx, relevant).await;
+    let (answer, named) = if first["id"] == 1 {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(answer["id"], 1);
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert_eq!(named["method"], "thread/name/updated");
     assert_eq!(named["params"]["threadId"], thread.as_str());
     assert_eq!(named["params"]["threadName"], "Mine");
     let leaked: Vec<Value> = drain(&mut legacy_rx)
@@ -192,7 +200,7 @@ async fn only_clients_that_opt_in_see_or_reach_antigravity() {
         .read(crate::time::unix_seconds() as i64)
         .await
         .unwrap();
-    assert!(!mentions_antigravity(&json!(marks)), "{}", json!(marks));
+    assert!(marks.threads[&thread].manual_name);
     gateway
         .handle_antigravity_rpc(
             &opted,

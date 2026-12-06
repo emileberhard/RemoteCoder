@@ -46,7 +46,6 @@ mod turns;
 
 pub(crate) use jobs::ClaudeJobInspection;
 pub(crate) use messages::ParentMessage;
-pub(crate) use queue::{QueueAddError, QueuedOutcome};
 pub(crate) use restart_capture::ResumeDelivery;
 
 const STOP_GRACE_PERIOD: Duration = Duration::from_secs(5);
@@ -530,8 +529,8 @@ pub(crate) struct ClaudeSupervisor {
     live_prefix_budget: Arc<crate::providers::claude::translate::live::LivePrefixBudget>,
     turn_settled: tokio::sync::Notify,
     conversation_index: crate::providers::claude::conversation_index::Store,
-    queued_messages: Arc<crate::providers::claude::queued_messages::QueuedMessages>,
-    queue_drains: queue::QueueDrains,
+    queued_messages: Arc<crate::providers::queued_messages::QueuedMessages>,
+    queue_drains: crate::providers::queued_messages::QueueDrains,
     queued_writes: queue::QueuedWrites,
     job_changes: tokio::sync::watch::Sender<()>,
 }
@@ -552,12 +551,12 @@ impl ClaudeSupervisor {
             conversation_index: crate::providers::claude::conversation_index::Store::new(
                 settings.claude_home.clone(),
             ),
-            queued_messages: Arc::new(
-                crate::providers::claude::queued_messages::QueuedMessages::open(
-                    settings.claude_home.clone(),
+            queued_messages: Arc::new(crate::providers::queued_messages::QueuedMessages::open(
+                crate::providers::claude::conversation_index::history_directory(
+                    &settings.claude_home,
                 ),
-            ),
-            queue_drains: queue::QueueDrains::default(),
+            )),
+            queue_drains: crate::providers::queued_messages::QueueDrains::default(),
             queued_writes: queue::QueuedWrites::default(),
             models: super::claude_models::Catalog::new(settings.router.clone()),
             settings,

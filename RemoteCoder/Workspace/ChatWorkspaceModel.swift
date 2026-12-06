@@ -1088,7 +1088,8 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             canLoadMore: model.conversationList.canLoadOlder,
             hasDiscardedHeaders: model.conversationList.hasDiscardedHeaders,
             unloadedPins: model.conversationList.unloadedPinnedThreads,
-            providers: accountDirectory.router.conversationProviders[model.hostID]
+            providers: accountDirectory.router.conversationProviders[model.hostID],
+            antigravityFeatures: model.antigravityStatus?.features ?? []
         )
     }
 
@@ -1767,7 +1768,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     }
 
     func regenerateTitle(at address: ConversationAddress, onFailure: @escaping @MainActor (String) -> Void) {
-        guard let owner = model(for: address.hostID), owner.conversationList.marks.nameActions(for: address.threadID).canRegenerateName else { return }
+        guard let owner = model(for: address.hostID), nameActions(for: address)?.canRegenerateName == true else { return }
         owner.regenerateTitle(threadID: address.threadID, onFailure: onFailure)
     }
 
@@ -1786,11 +1787,13 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     }
 
     func nameActions(for address: ConversationAddress) -> ConversationNameActions? {
-        model(for: address.hostID)?.conversationList.marks.nameActions(for: address.threadID)
+        guard let owner = model(for: address.hostID) else { return nil }
+        return owner.conversationList.marks.nameActions(for: address.threadID,
+            regenerates: owner.supports(.titleRegeneration, threadID: address.threadID))
     }
 
     func rename(_ address: ConversationAddress, name: String, onFailure: @escaping @MainActor (String) -> Void) {
-        guard let owner = model(for: address.hostID), owner.conversationList.marks.nameActions(for: address.threadID).canRename else { return }
+        guard let owner = model(for: address.hostID), nameActions(for: address)?.canRename == true else { return }
         if owner.conversationList.marks.usesPinFlag {
             owner.renameThread(threadID: address.threadID, name: name, onFailure: onFailure)
         } else {

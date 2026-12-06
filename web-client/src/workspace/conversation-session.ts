@@ -589,9 +589,13 @@ export class ConversationSession {
     const read = ++conversation.queueRead;
     try {
       if (conversation.header.provider === "antigravity") {
-        conversation.queue = { status: "ready", value: { entries: [], hold: null } };
-        this.publish();
-        return;
+        const status = this.host.antigravity;
+        if (!status) return;
+        if (!status.features.has("queue")) {
+          conversation.queue = { status: "ready", value: { entries: [], hold: null } };
+          this.publish();
+          return;
+        }
       }
       if (conversation.header.provider === "claude") {
         const supported = await this.actions.claudeQueue(this.host.host.id);

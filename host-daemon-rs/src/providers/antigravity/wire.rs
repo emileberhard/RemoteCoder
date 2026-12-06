@@ -2,8 +2,8 @@ use serde_json::{Value, json};
 
 use super::routes::{SUBSCRIPTION, TurnLaunch};
 use super::store::{
-    Header, Step, StepKind, ThreadRecord, ToolDetails, ToolProjection, ToolStatus, TurnRecord,
-    TurnStatus,
+    Header, Step, StepKind, ThreadRecord, ToolDetails, ToolProjection, ToolStatus, TurnKind,
+    TurnRecord, TurnStatus,
 };
 use crate::providers::tool_items::{self, CommandExecution, McpCall};
 
@@ -322,13 +322,16 @@ fn reply_items(turn: &TurnRecord) -> Vec<(String, Value, i64, Option<i64>)> {
 }
 
 pub(super) fn turn_items(turn: &TurnRecord) -> Vec<Value> {
-    let mut items = vec![user_item(turn)];
+    let mut items: Vec<_> = (turn.kind == TurnKind::User)
+        .then(|| user_item(turn))
+        .into_iter()
+        .collect();
     items.extend(reply_items(turn).into_iter().map(|(_, item, _, _)| item));
     items
 }
 
 pub(super) fn turn(turn: &TurnRecord, items: Vec<Value>, view: &str) -> Value {
-    json!({
+    let mut value = json!({
         "id": turn.id,
         "items": items,
         "itemsView": view,
@@ -338,7 +341,15 @@ pub(super) fn turn(turn: &TurnRecord, items: Vec<Value>, view: &str) -> Value {
         "startedAt": turn.started_at_ms.div_euclid(1000),
         "completedAt": turn.completed_at_ms.map(|ms| ms.div_euclid(1000)),
         "durationMs": turn.completed_at_ms.map(|ms| (ms - turn.started_at_ms).max(0)),
-    })
+    });
+    mark_compaction(turn, &mut value);
+    value
+}
+
+fn mark_compaction(turn: &TurnRecord, value: &mut Value) {
+    if turn.kind == TurnKind::Compaction {
+        value["rcCompaction"] = json!(true);
+    }
 }
 
 fn turn_error(turn: &TurnRecord) -> Value {
@@ -369,16 +380,18 @@ pub(super) fn item_entries(record: &ThreadRecord, turn_id: Option<&str>) -> Vec<
         if turn_id.is_some_and(|wanted| wanted != turn.id) {
             continue;
         }
-        entries.push(ItemEntry {
-            id: turn.user_item_id.clone(),
-            value: json!({
-                "startedAtMs": turn.started_at_ms,
-                "completedAtMs": turn.started_at_ms,
-                "isComplete": true,
-                "turnId": turn.id,
-                "item": user_item(turn),
-            }),
-        });
+        if turn.kind == TurnKind::User {
+            entries.push(ItemEntry {
+                id: turn.user_item_id.clone(),
+                value: json!({
+                    "startedAtMs": turn.started_at_ms,
+                    "completedAtMs": turn.started_at_ms,
+                    "isComplete": true,
+                    "turnId": turn.id,
+                    "item": user_item(turn),
+                }),
+            });
+        }
         for (id, item, started, completed) in reply_items(turn) {
             let mut entry = json!({
                 "startedAtMs": started,
@@ -404,7 +417,7 @@ pub(super) fn status_changed(status: Value) -> Value {
 }
 
 pub(super) fn turn_started(thread_id: &str, turn: &TurnRecord) -> Value {
-    notification(
+    let mut value = notification(
         "turn/started",
         json!({
             "threadId": thread_id,
@@ -421,7 +434,9 @@ pub(super) fn turn_started(thread_id: &str, turn: &TurnRecord) -> Value {
                 "rcResumed": turn.restart.is_some(),
             },
         }),
-    )
+    );
+    mark_compaction(turn, &mut value["params"]["turn"]);
+    value
 }
 
 pub(super) fn turn_completed(thread_id: &str, turn: &TurnRecord) -> Value {
@@ -449,6 +464,7 @@ pub(super) fn turn_completed(thread_id: &str, turn: &TurnRecord) -> Value {
             "failureClass": turn.failure_class,
         },
     });
+    mark_compaction(turn, &mut value);
     let error = turn_error(turn);
     if !error.is_null() {
         value["error"] = error;

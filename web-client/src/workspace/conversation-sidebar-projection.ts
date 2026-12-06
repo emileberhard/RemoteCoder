@@ -1,6 +1,7 @@
 import { conversationAddress, type ExecutionTarget } from "../execution-context";
-import { providerForThread, providerTraits } from "../protocol/agent-provider";
+import { providerForThread } from "../protocol/agent-provider";
 import { type Address, addressKey } from "../protocol/boundary";
+import { type AntigravityStatus, supportsFeature } from "./antigravity-status";
 import type { Draft } from "./composer-draft-store";
 import type { ConversationActivityState } from "./conversation-activity";
 import type { ConversationDrawerArrangement } from "./conversation-drawer-preferences";
@@ -43,6 +44,7 @@ export type ConversationSidebarHostInput = Readonly<{
   canLoadMore: boolean;
   marksStatus: "unread" | "loading" | "ready" | "failed";
   providers?: ConversationProviderChoices;
+  antigravity?: AntigravityStatus;
 }>;
 export type ConversationSidebarRow = Readonly<{
   id: string;
@@ -178,6 +180,7 @@ function rowMarkState(
   settled: boolean,
   unread: boolean | null,
   activity: ConversationActivityState,
+  antigravity: AntigravityStatus | undefined,
 ): Omit<ConversationRowMarkState, "title"> {
   const settlement =
     marks === undefined
@@ -192,7 +195,7 @@ function rowMarkState(
     canRename: !!marks && (marks.schemaVersion >= 5 || pin),
     canRegenerateName:
       !!marks &&
-      providerTraits(providerForThread(threadId)).regeneratesTitles &&
+      supportsFeature(antigravity, providerForThread(threadId), "titleRegeneration") &&
       (marks.schemaVersion >= 5 || !pin),
     isUnread: unread,
     settlement,
@@ -218,7 +221,7 @@ export function conversationTitle(thread: ConversationHeader, pinName: string | 
 }
 export function conversationRowMarkState(
   thread: ConversationHeader,
-  host: RankInput,
+  host: RankInput & Pick<ConversationSidebarHostInput, "antigravity">,
   now: number,
   captured?: Rank,
 ): ConversationRowMarkState {
@@ -237,6 +240,7 @@ export function conversationRowMarkState(
       !pin && held.isSettled,
       live.isUnread,
       host.activity.get(thread.id) ?? "unknown",
+      host.antigravity,
     ),
   };
 }
@@ -341,7 +345,15 @@ export function projectConversationSidebar(
         continue;
       const asks = host.questionAskTimes.get(thread.id);
       const activity = host.activity.get(thread.id) ?? "unknown";
-      const markState = rowMarkState(marks, thread.id, pin, settled, live.isUnread, activity);
+      const markState = rowMarkState(
+        marks,
+        thread.id,
+        pin,
+        settled,
+        live.isUnread,
+        activity,
+        host.antigravity,
+      );
       const row: ConversationSidebarRow = {
         id,
         address,

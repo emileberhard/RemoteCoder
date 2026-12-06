@@ -541,6 +541,22 @@ mod tests {
     }
 
     #[test]
+    fn reverses_gemini_edit_hunks() {
+        for (old, new) in [
+            ("a\nb\nc\nd\ne\nf\ng\nh\ni\n", "a\nb\nc\nd\nE\nf\ng\nh\ni\n"),
+            ("b\nc\n", "a\nb\nc\n"),
+            ("a\nb\n", "a\n"),
+            ("a\nb", "a\nB"),
+            ("a\nb\n", "completely different"),
+            ("a\nx\nx\nb\n", "a\nx\nb\n"),
+        ] {
+            let patch = crate::providers::recorded_edit_hunk(old, new).unwrap();
+            assert_eq!(reverse(new, &patch).as_deref(), Some(old), "{patch}");
+        }
+        assert!(crate::providers::recorded_edit_hunk("same", "same").is_none());
+    }
+
+    #[test]
     fn reverses_edits_including_insertions_deletions_and_missing_final_newlines() {
         let edits = "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n@@ -3,2 +3,2 @@\n three\n-4\n\\ No newline at end of file\n+four\n\\ No newline at end of file\n";
         assert_eq!(

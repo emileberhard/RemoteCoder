@@ -398,7 +398,10 @@ impl AgentService<'_> {
                             .await
                             .map(|value| value["thread"].clone())
                     } else {
-                        Err(anyhow!("Antigravity threads have no Codex thread header"))
+                        self.gateway
+                            .review_header(thread)
+                            .await
+                            .map(|response| response["thread"].clone())
                     }
                 })
                 .await;

@@ -2598,7 +2598,7 @@ pub(super) fn external_voice_session() -> VoiceSession {
         model: "sonnet".to_string(),
         effort: Some("high".to_string()),
         cwd: "/tmp".to_string(),
-        uses_external_executor: true,
+        executor: crate::voice::session::VoiceExecutor::Claude,
         delegations: VoiceDelegations::new(),
         tail_flush_dispatched: false,
         greeted: false,
@@ -2978,7 +2978,7 @@ async fn voice_same_thread_replacement_uses_closed_as_its_receipt_and_keeps_erro
         let mut session = external_voice_session();
         session.realtime_thread_id = "codex-thread".into();
         session.conversation_thread_id = "codex-thread".into();
-        session.uses_external_executor = false;
+        session.executor = crate::voice::session::VoiceExecutor::Native;
         gateway.voice.seed(None, Some(session.clone()));
         let transition = gateway.voice.transition().await;
         let mut admission = gateway
@@ -3115,7 +3115,7 @@ async fn voice_start_timeout_preserves_the_pending_transport_and_sends_no_succes
     let mut previous = external_voice_session();
     previous.realtime_thread_id = "codex-thread".into();
     previous.conversation_thread_id = "codex-thread".into();
-    previous.uses_external_executor = false;
+    previous.executor = crate::voice::session::VoiceExecutor::Native;
     gateway.voice.seed(None, Some(previous));
     let (client_tx, _client_rx) = mpsc::channel(4);
     gateway.clients.insert(1, test_client(1, client_tx));
@@ -3530,7 +3530,7 @@ async fn codex_agent_hangup_waits_for_speech_then_tombstones_before_stopping() {
     gateway.clients.insert(7, test_client(7, client_tx));
     let session = VoiceSession {
         conversation_thread_id: "realtime-1".to_string(),
-        uses_external_executor: false,
+        executor: crate::voice::session::VoiceExecutor::Native,
         ..external_voice_session()
     };
     gateway.voice.seed(None, Some(session));
@@ -4424,7 +4424,7 @@ async fn claude_voice_start_uses_a_shadow_thread_and_client_owned_v3_handoffs() 
     let response = start.await.expect("start task").expect("voice start");
     assert_eq!(response.realtime_thread_id, "shadow-realtime-thread");
     let session = gateway.voice.session().expect("active voice session");
-    assert!(session.uses_external_executor);
+    assert!(session.executor.is_external());
     assert_eq!(
         session.conversation_thread_id,
         "claude_74625c52-f095-4eee-a771-abc123"
@@ -5547,7 +5547,7 @@ async fn a_codex_tool_call_is_answered_on_control_and_never_broadcast() {
         .requests;
     let mut session = external_voice_session();
     session.conversation_thread_id = "thread-1".to_string();
-    session.uses_external_executor = false;
+    session.executor = crate::voice::session::VoiceExecutor::Native;
     gateway.voice.seed(None, Some(session));
 
     gateway

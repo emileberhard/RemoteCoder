@@ -17,8 +17,9 @@ import {
 } from "lucide-react";
 import { type Ref, useCallback, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { droppedFiles } from "../../../platform/dropped-files";
-import { providerNames, providerTraits } from "../../../protocol/agent-provider";
+import { providerNames } from "../../../protocol/agent-provider";
 import type { Provider } from "../../../protocol/boundary";
+import { supportsFeature } from "../../../workspace/antigravity-status";
 import { draftHasContent } from "../../../workspace/composer-draft-store";
 import {
   type DraftContent,
@@ -115,7 +116,7 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
   const compacting = compactionBlocksSending(compaction);
   const command = parseSlashCommand(draft.text);
   const commandProvider = provider ?? draft.provider;
-  const suggestions = providerTraits(commandProvider).compactsOnRequest
+  const suggestions = supportsFeature(workspace.selectedHost?.antigravity, commandProvider, "compaction")
     ? slashCommandSuggestions(draft.text)
     : [];
   const sendDisabledReason = uploading
@@ -155,7 +156,8 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
     hasContent &&
     !sendDisabledReason &&
     (conversation?.header.provider === "codex" ||
-      (conversation?.header.provider === "claude" && workspace.claudeQueue(conversation.address.hostId)));
+      (conversation?.header.provider === "claude" && workspace.claudeQueue(conversation.address.hostId)) ||
+      (conversation?.header.provider === "antigravity" && workspace.supports(conversation.address, "queue")));
   const editText = (text: string) => {
     const current = workspace.draft;
     if (current.text === text) return;

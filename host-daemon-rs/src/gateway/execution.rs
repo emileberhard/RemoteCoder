@@ -1,5 +1,6 @@
 use super::Gateway;
 use crate::providers::claude::conversation_index::TurnRecovery;
+use crate::providers::{ConversationProvider, antigravity::TurnEvidence};
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
 use crate::runtime::recovery::RecoveryPhase;
@@ -96,10 +97,12 @@ impl Gateway {
         }
         let mut inspection = Inspection::new(request);
         let result = tokio::time::timeout(LOOKUP_DEADLINE, async {
-            if crate::providers::claude::is_claude_thread_id(&inspection.thread_id) {
-                self.inspect_claude(&mut inspection).await
-            } else {
-                self.inspect_codex(&mut inspection).await
+            match ConversationProvider::for_thread(&inspection.thread_id) {
+                ConversationProvider::Claude => self.inspect_claude(&mut inspection).await,
+                ConversationProvider::Codex => self.inspect_codex(&mut inspection).await,
+                ConversationProvider::Antigravity => {
+                    self.inspect_antigravity(&mut inspection).await
+                }
             }
         })
         .await;
@@ -116,6 +119,39 @@ impl Gateway {
             }
         }
         Ok(json!(inspection))
+    }
+
+    async fn inspect_antigravity(&self, inspection: &mut Inspection) -> Result<()> {
+        let Some(provider) = self.antigravity() else {
+            inspection.outcome = unknown("providerUnavailable");
+            return Ok(());
+        };
+        match provider
+            .turn_evidence(&inspection.thread_id, &inspection.turn_id)
+            .await?
+        {
+            TurnEvidence::Running if !self.is_draining() => {
+                inspection.activity = Activity::Running;
+                inspection.outcome = unknown("turnRunning");
+            }
+            TurnEvidence::Running | TurnEvidence::Recovering => {
+                inspection.activity = Activity::Recovering;
+                inspection.outcome = unknown("restartPending");
+            }
+            TurnEvidence::Ended { status, error } => {
+                inspection.activity = Activity::Inactive;
+                inspection.outcome = Outcome::Known {
+                    status: serde_json::from_value(json!(status))?,
+                    error: error.map(|message| TerminalError {
+                        message: Some(message.chars().take(2048).collect()),
+                        codex_error_info: None,
+                        http_status_code: None,
+                    }),
+                };
+            }
+            TurnEvidence::Unknown => inspection.outcome = unknown("turnNotFound"),
+        }
+        Ok(())
     }
 
     async fn inspect_claude(&self, inspection: &mut Inspection) -> Result<()> {

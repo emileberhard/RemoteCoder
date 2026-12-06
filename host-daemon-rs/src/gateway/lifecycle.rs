@@ -135,17 +135,15 @@ impl Gateway {
         let gateway = Arc::clone(self);
         let task = tokio::spawn(async move {
             let recovery = async {
-                gateway.recover_claude_restart().await;
+                if gateway.claude_agent().is_some() {
+                    gateway.recover_claude_restart().await;
+                }
                 if let Some(agent) = gateway.claude_agent() {
                     agent.sweep_queue_drains();
                 }
             };
             let drains = async {
-                if let Some(agent) = gateway.claude_agent()
-                    && gateway.serves_claude_queue()
-                {
-                    Arc::clone(&gateway).claude_queue_loop(agent).await;
-                }
+                Arc::clone(&gateway).thread_queue_loop().await;
             };
             tokio::join!(recovery, drains);
         });
@@ -799,7 +797,11 @@ mod tests {
             .await
             .unwrap();
         let error = gateway
-            .claude_queue_start(1, &json!({"threadId": THREAD, "queuedSubmissionId": "m"}))
+            .thread_queue_rpc(
+                "thread/queue/start",
+                1,
+                &json!({"threadId": THREAD, "queuedSubmissionId": "m"}),
+            )
             .await
             .unwrap_err();
         assert_eq!(error.code, RpcCode::InvalidRequest, "{error:?}");

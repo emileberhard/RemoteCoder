@@ -155,10 +155,14 @@ deduplicated; this does not promise exactly-once external side effects.
 
 ## Execution recovery
 
+Gemini rules support fresh and exact persistent conversations and use the
+execution host's Gemini catalog. They use the same active-turn and terminal
+evidence as other providers. Gemini checkpoints are unavailable.
+
 The service asks the execution gateway `turn/inspect` with the exact
-`{threadId, turnId}`. The authenticated connection selects the host; both providers
-use their host-default profiles. This read does not admit new work or alter
-provider execution.
+`{threadId, turnId}`. The authenticated connection selects the host, and each
+provider uses its host-default profile. This read does not admit new work or
+alter provider execution.
 
 The response preserves `threadId` and the requested `turnId`, and names the
 resolved `executionTurnId`. `activity` is `running`, `recovering`, `inactive`, or

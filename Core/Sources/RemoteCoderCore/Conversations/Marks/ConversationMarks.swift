@@ -248,9 +248,8 @@ struct ConversationMarks: Codable, Equatable, Sendable {
 
     func isPinned(_ threadID: String) -> Bool { threads[threadID]?.isPinned == true }
 
-    func nameActions(for threadID: String) -> ConversationNameActions {
+    func nameActions(for threadID: String, regenerates: Bool) -> ConversationNameActions {
         let pinned = isPinned(threadID)
-        let regenerates = AgentProvider.provider(forThreadID: threadID).regeneratesTitles
         return ConversationNameActions(canRename: usesPinFlag || pinned, canRegenerateName: regenerates && (usesPinFlag || !pinned),
                                        pinRequiresDisplayedTitle: !usesPinFlag, renameUsesLegacyPinName: !usesPinFlag)
     }

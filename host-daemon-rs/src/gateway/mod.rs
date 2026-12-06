@@ -48,7 +48,6 @@ use tracing::{info, warn};
 
 pub(crate) mod calls;
 mod claude_live;
-mod claude_queue;
 mod control;
 mod conversation_changes;
 mod conversation_review;
@@ -64,6 +63,7 @@ mod push;
 mod queue;
 mod renames;
 mod rpc_methods;
+pub(crate) mod thread_queue;
 pub(crate) use rpc_methods::ConversationProviderChange;
 mod side_question;
 mod subscriptions;
@@ -71,6 +71,7 @@ mod transport;
 mod turn_state;
 mod turns;
 mod voice;
+mod voice_executor;
 mod voice_handoffs;
 
 // 5s is too aggressive for large JSON-RPC payloads (e.g. thread/read that includes
@@ -770,10 +771,10 @@ impl Gateway {
             self.jobs
                 .apply_pending_stops(crate::agents::jobs::model::Provider::Claude)
                 .await?;
-            self.spawn_claude_restart_recovery().await;
         }
 
         self.recover_antigravity().await?;
+        self.spawn_claude_restart_recovery().await;
         self.jobs.start_driver()?;
         crate::cluster::driver::start(self)?;
         Ok(())

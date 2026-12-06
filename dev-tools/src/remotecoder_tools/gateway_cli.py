@@ -58,7 +58,7 @@ from .rpc import (
     _ws_connect,
     _ws_recv_json,
 )
-from .turns import PURPOSES, _completed_turn_exit_code, _run_gateway_turn
+from .turns import PURPOSES, _completed_turn_exit_code, _run_gateway_turn, provider_of
 
 
 async def cmd_config(args: argparse.Namespace) -> int:
@@ -411,7 +411,7 @@ async def cmd_steer(args: argparse.Namespace) -> int:
                 if matches:
                     turn_id = matches[0]
                     break
-                provider = "claude" if thread_id.startswith("claude_") else "codex"
+                provider = provider_of(thread_id)
                 coverage = snapshot.get("coverage")
                 inventory_available = isinstance(coverage, dict) and coverage.get(provider) is True
                 if asyncio.get_running_loop().time() >= deadline:
@@ -515,6 +515,15 @@ async def cmd_thread_list(args: argparse.Namespace) -> int:
 
 
 async def cmd_claude_turn(args: argparse.Namespace) -> int:
+    return await _run_external_turn(args, "claude")
+
+
+async def cmd_antigravity_turn(args: argparse.Namespace) -> int:
+    return await _run_external_turn(args, "antigravity")
+
+
+async def _run_external_turn(args: argparse.Namespace, provider: str) -> int:
+    account = getattr(args, "claude_account", None)
     async with event_log(args.event_log) as record:
         input_items: list[dict[str, Any]] = []
         if args.prompt:
@@ -548,7 +557,7 @@ async def cmd_claude_turn(args: argparse.Namespace) -> int:
         async with _turn_connection(args, args.timeout, record) as (ws, ready, mark_send_attempted):
             params = ready.get("params")
             capabilities = params.get("capabilities") if isinstance(params, dict) else None
-            if args.claude_account is not None and (not isinstance(capabilities, dict) or capabilities.get("claudeAccount") is not True):
+            if account is not None and (not isinstance(capabilities, dict) or capabilities.get("claudeAccount") is not True):
                 raise RuntimeError("This gateway does not support Claude account preferences; upgrade it before dispatch")
             ids = iter(range(1, 1_000_000))
             thread_id = ""
@@ -561,8 +570,8 @@ async def cmd_claude_turn(args: argparse.Namespace) -> int:
             run = await _run_gateway_turn(
                 ws, next_id=ids.__next__, prompt=args.prompt, resume=args.resume,
                 model=args.model, cwd=args.cwd, approval_policy="never", sandbox="dangerFullAccess",
-                network_access=True, timeout_s=args.timeout, provider="claude",
-                input_items=input_items, effort=args.effort, claude_account=args.claude_account, resume_rpc=False, purpose=args.purpose,
+                network_access=True, timeout_s=args.timeout, provider=provider,
+                input_items=input_items, effort=args.effort, claude_account=account, resume_rpc=False, purpose=args.purpose,
                 on_thread=set_thread, on_turn=turn_started, on_event=show, on_submit=mark_send_attempted,
             )
 
@@ -665,6 +674,44 @@ def _add_turn_flags(s: argparse.ArgumentParser) -> None:
         default=None,
         metavar="PATH",
         help="write received thread/turn messages as JSONL",
+    )
+
+
+def _add_external_turn_flags(s: argparse.ArgumentParser, provider: str) -> None:
+    s.add_argument("prompt", nargs="?", default="", help="prompt text (optional when --image-path is given)")
+    s.add_argument(
+        "--image-path",
+        action="append",
+        default=None,
+        metavar="PATH",
+        help="attach an image (repeatable); auto-converts PNG to JPEG",
+    )
+    s.add_argument("--resume", default=None, help=f"existing {provider}_<uuid> thread id")
+    if provider == "claude":
+        s.add_argument("--claude-account", default=None, metavar="ID", help="prefer this llm-router Claude subscription account")
+    s.add_argument("--cwd", default=str(Path.cwd()), help="working directory for the turn")
+    s.add_argument("--model", default="claude-fable-5" if provider == "claude" else None, help="model (omit for the provider default)")
+    s.add_argument(
+        "--effort",
+        choices=["low", "medium", "high", "xhigh", "max"] if provider == "claude" else None,
+        default=None,
+        help="reasoning effort",
+    )
+    s.add_argument("--timeout", type=float, default=180.0, help="recv timeout in seconds")
+    s.add_argument("--show-deltas", action="store_true", help="stream assistant text as it arrives")
+    s.add_argument("--show-items", action="store_true", help="print item/started and item/completed")
+    s.add_argument("--show-all", action="store_true", help="print every JSON-RPC message")
+    s.add_argument(
+        "--event-log",
+        default=None,
+        metavar="PATH",
+        help="write the thread/turn lifecycle and received messages as JSONL",
+    )
+    s.add_argument(
+        "--purpose",
+        choices=PURPOSES,
+        default=None,
+        help="mark a new thread as a probe (hidden from the drawer) or an automation (never unread)",
     )
 
 
@@ -940,42 +987,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=float, default=10.0, help="recv timeout in seconds")
     s.set_defaults(func=cmd_steer)
 
-    s = sub.add_parser("claude-turn", help="run one Claude turn and stream its notifications")
-    s.add_argument("prompt", nargs="?", default="", help="prompt text (optional when --image-path is given)")
-    s.add_argument(
-        "--image-path",
-        action="append",
-        default=None,
-        metavar="PATH",
-        help="attach an image (repeatable); auto-converts PNG to JPEG",
-    )
-    s.add_argument("--resume", default=None, help="existing claude_<uuid> thread id")
-    s.add_argument("--claude-account", default=None, metavar="ID", help="prefer this llm-router Claude subscription account")
-    s.add_argument("--cwd", default=str(Path.cwd()), help="working directory for the turn")
-    s.add_argument("--model", default="claude-fable-5", help="model (default: claude-fable-5)")
-    s.add_argument(
-        "--effort",
-        choices=["low", "medium", "high", "xhigh", "max"],
-        default=None,
-        help="reasoning effort",
-    )
-    s.add_argument("--timeout", type=float, default=180.0, help="recv timeout in seconds")
-    s.add_argument("--show-deltas", action="store_true", help="stream assistant text as it arrives")
-    s.add_argument("--show-items", action="store_true", help="print item/started and item/completed")
-    s.add_argument("--show-all", action="store_true", help="print every JSON-RPC message")
-    s.add_argument(
-        "--event-log",
-        default=None,
-        metavar="PATH",
-        help="write the thread/turn lifecycle and received messages as JSONL",
-    )
-    s.add_argument(
-        "--purpose",
-        choices=PURPOSES,
-        default=None,
-        help="mark a new thread as a probe (hidden from the drawer) or an automation (never unread)",
-    )
-    s.set_defaults(func=cmd_claude_turn)
+    for provider, label, handler in (
+        ("claude", "Claude", cmd_claude_turn),
+        ("antigravity", "Gemini", cmd_antigravity_turn),
+    ):
+        s = sub.add_parser(f"{provider}-turn", help=f"run one {label} turn and stream its notifications")
+        _add_external_turn_flags(s, provider)
+        s.set_defaults(func=handler)
 
     s = sub.add_parser(
         "e2e-claude-steer-live",

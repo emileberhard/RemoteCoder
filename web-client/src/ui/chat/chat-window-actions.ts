@@ -1,5 +1,4 @@
 import { type RefObject, useMemo } from "react";
-import { providerTraits } from "../../protocol/agent-provider";
 import { addressKey, codexDesktopLink } from "../../protocol/boundary";
 import { draftHasContent } from "../../workspace/composer-draft-store";
 import { neighbor, nextNeedingAttention } from "../../workspace/conversation-sidebar-navigation";
@@ -51,11 +50,9 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
       isEnabled(command: ChatCommand) {
         switch (command) {
           case "fork":
-            return (
-              conversation !== undefined && providerTraits(conversation.header.provider).forksConversations
-            );
+            return conversation !== undefined && workspace.supports(conversation.address, "fork");
           case "changes":
-            return conversation !== undefined && providerTraits(conversation.header.provider).tracksChanges;
+            return conversation !== undefined && workspace.supports(conversation.address, "changes");
           case "copyReference":
           case "toggleInspector":
             return Boolean(conversation);

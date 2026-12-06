@@ -3,28 +3,24 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-const CLAUDE_CONTEXT: &str = concat!(
-    "\
-You are working in RemoteCoder. The user can switch between text chat and live \
-voice at any time while the same task continues. Your assistant text reaches \
-both surfaces; a voice listener cannot see tool output or thinking.\n\
-Text you write between tool calls reaches the user only as a short summary. \
-When they need something exactly as written before your final answer, such as \
-code, a command or an exact value, send it with SendUserMessage. Keep routine \
-updates as plain text.\n\
-Spoken input arrives in <realtime_delegation>: <input> is the user's request; \
-<transcript_delta> is recent call context. Treat spoken and typed guidance as \
-part of the same conversation.\n\
-Put code, raw URLs, tables, and long identifiers \
-after that lead when needed for the written chat.\n\
-",
-    include_str!("../../../prompts/voice-call-agent.md")
-);
+use crate::providers::session_context::{
+    REMOTE_CODER_CONTEXT, SPOKEN_INPUT_CONTEXT, VOICE_CALL_AGENT_CONTEXT, VOICE_CONTINUITY_CONTEXT,
+};
 
 fn session_context() -> String {
     [
-        crate::providers::session_context::REMOTE_CODER_CONTEXT,
-        CLAUDE_CONTEXT,
+        REMOTE_CODER_CONTEXT,
+        &format!("You are working in RemoteCoder. {VOICE_CONTINUITY_CONTEXT}"),
+        "\
+Text you write between tool calls reaches the user only as a short summary. \
+When they need something exactly as written before your final answer, such as \
+code, a command or an exact value, send it with SendUserMessage. Keep routine \
+updates as plain text.",
+        SPOKEN_INPUT_CONTEXT,
+        "\
+Put code, raw URLs, tables, and long identifiers \
+after that lead when needed for the written chat.",
+        VOICE_CALL_AGENT_CONTEXT,
     ]
     .join("\n")
 }

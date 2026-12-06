@@ -297,7 +297,7 @@ enum ConversationProjection {
                 reference: publication.reference, itemID: id)))
         }
         let turnID = turn.id
-        let forks = AgentProvider.provider(forThreadID: threadID).forksConversations
+        let forks = AgentProvider.provider(forThreadID: threadID).forksAtTurnBoundaries
         let jobID = GatewayNotificationRouting.jobID(threadID: threadID, turnID: turnID)
         let showsTurn = state.showsTurn(turn)
         let showsLiveTail = turn.isActive && state.window?.newer == nil

@@ -170,7 +170,9 @@ and the next turn's start (or now). Codex records each edit's hunks, with any
 `structuredPatch` or the created content, which the translator renders into
 the same `diff` field. A record without content, such as `NotebookEdit`, has
 a null `diff`; its file is counted in `unlistedFiles`, never shown as
-unchanged.
+unchanged. New Gemini edit records keep a complete reversible hunk, or the
+full content of a created file, when it fits the tool-details budget. Older
+Gemini patches retain their original format.
 
 - Turns are read newest first with ten item pages shared between them. Each
   child agent active since the examined turn started is read back only as far

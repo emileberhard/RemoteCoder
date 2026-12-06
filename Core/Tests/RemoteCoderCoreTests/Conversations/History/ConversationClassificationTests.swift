@@ -40,7 +40,6 @@ struct ConversationClassificationTests {
         #expect(header.isDelegatedAgent)
         #expect(header.agentParentAddress(localHostID: hostID) == ConversationAddress(hostID: hostID, threadID: "parent"))
         #expect(header.acceptsDirectInput)
-        #expect(!AgentProvider.provider(forThreadID: header.id).managesAgents)
     }
 
     @Test(arguments: [false, true])

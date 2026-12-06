@@ -63,6 +63,8 @@ pub(super) struct ThreadRecord {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct TurnRecord {
+    #[serde(default, skip_serializing_if = "TurnKind::is_user")]
+    pub(super) kind: TurnKind,
     pub(super) id: String,
     pub(super) user_item_id: String,
     pub(super) agent_item_id: String,
@@ -262,6 +264,20 @@ impl Step {
             *status = ToolStatus::Failed;
         }
         true
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum TurnKind {
+    #[default]
+    User,
+    Compaction,
+}
+
+impl TurnKind {
+    fn is_user(&self) -> bool {
+        *self == Self::User
     }
 }
 
@@ -561,11 +577,40 @@ pub(super) fn turn_reservation(prompt_bytes: usize) -> u64 {
         + TURN_OVERHEAD_BYTES
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeForks {
+    version: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    forked_from: Option<String>,
+    discard: Vec<String>,
+}
+
+#[derive(Debug)]
+pub(super) struct DiscardsFull;
+
+impl std::fmt::Display for DiscardsFull {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Too many native Gemini forks are waiting for cleanup")
+    }
+}
+
+impl std::error::Error for DiscardsFull {}
+
+pub(super) fn valid_native_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 pub(super) struct Store {
     dir: PathBuf,
     default_route: Mutex<String>,
     index: Mutex<Index>,
     publication: Mutex<()>,
+    native_forks: Mutex<()>,
     #[cfg(test)]
     reached: Mutex<Vec<ThreadRecord>>,
 }
@@ -600,6 +645,7 @@ impl Store {
             default_route: Mutex::new(default_route),
             index: Mutex::default(),
             publication: Mutex::default(),
+            native_forks: Mutex::default(),
             #[cfg(test)]
             reached: Mutex::default(),
         };
@@ -634,6 +680,113 @@ impl Store {
 
     fn path(&self, thread_id: &str) -> PathBuf {
         self.dir.join(format!("{thread_id}.json"))
+    }
+
+    fn fork_path(&self, thread_id: &str) -> Result<PathBuf> {
+        anyhow::ensure!(
+            super::valid_thread_id(thread_id),
+            "invalid Antigravity thread id"
+        );
+        Ok(self
+            .dir
+            .with_file_name("native-forks")
+            .join(format!("{thread_id}.json")))
+    }
+
+    fn read_forks(path: &Path) -> Result<NativeForks> {
+        let bytes = private_state::read_bounded(path, 32 << 10).map_err(|error| match error {
+            private_state::ReadError::Io(error) => anyhow::Error::from(error),
+            private_state::ReadError::NotRegular => {
+                anyhow::anyhow!("Antigravity fork state must be a regular file")
+            }
+            private_state::ReadError::TooLargeBeforeRead
+            | private_state::ReadError::TooLargeAfterRead => {
+                anyhow::anyhow!("Antigravity fork state exceeds its size limit")
+            }
+        })?;
+        let Some(bytes) = bytes else {
+            return Ok(NativeForks {
+                version: 1,
+                forked_from: None,
+                discard: Vec::new(),
+            });
+        };
+        let forks: NativeForks = serde_json::from_slice(&bytes)?;
+        anyhow::ensure!(forks.version == 1, "unknown Antigravity fork state version");
+        anyhow::ensure!(
+            forks.discard.len() <= 64
+                && forks.discard.iter().all(|id| valid_native_id(id))
+                && forks
+                    .forked_from
+                    .as_deref()
+                    .is_none_or(super::valid_thread_id),
+            "invalid Antigravity fork state"
+        );
+        Ok(forks)
+    }
+
+    fn update_forks(
+        &self,
+        thread_id: &str,
+        edit: impl FnOnce(&mut NativeForks) -> Result<()>,
+    ) -> Result<()> {
+        let _lock = self
+            .native_forks
+            .lock()
+            .expect("Antigravity native forks poisoned");
+        let path = self.fork_path(thread_id)?;
+        let mut forks = Self::read_forks(&path)?;
+        edit(&mut forks)?;
+        private_state::ensure_private_directory(&self.dir.with_file_name("native-forks"))?;
+        private_state::replace(&path, &serde_json::to_vec(&forks)?)?;
+        Ok(())
+    }
+
+    pub(super) fn fork_origin(&self, thread_id: &str) -> Result<Option<String>> {
+        Ok(Self::read_forks(&self.fork_path(thread_id)?)?.forked_from)
+    }
+
+    pub(super) fn set_fork_origin(&self, thread_id: &str, source: &str) -> Result<()> {
+        self.update_forks(thread_id, |forks| {
+            forks.forked_from = Some(source.to_owned());
+            Ok(())
+        })
+    }
+
+    pub(super) fn delete_fork_state(&self, thread_id: &str) -> Result<()> {
+        let _lock = self
+            .native_forks
+            .lock()
+            .expect("Antigravity native forks poisoned");
+        match fs::remove_file(self.fork_path(thread_id)?) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => Ok(result?),
+        }
+    }
+
+    pub(super) fn discards(&self, thread_id: &str) -> Result<Vec<String>> {
+        Ok(Self::read_forks(&self.fork_path(thread_id)?)?.discard)
+    }
+
+    pub(super) fn add_discard(&self, thread_id: &str, session_id: &str) -> Result<()> {
+        anyhow::ensure!(
+            valid_native_id(session_id),
+            "invalid native Antigravity session id"
+        );
+        self.update_forks(thread_id, |forks| {
+            if !forks.discard.iter().any(|id| id == session_id) {
+                anyhow::ensure!(forks.discard.len() < 64, DiscardsFull);
+                forks.discard.push(session_id.to_owned());
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn remove_discards(&self, thread_id: &str, removed: &[String]) -> Result<()> {
+        self.update_forks(thread_id, |forks| {
+            forks.discard.retain(|id| !removed.contains(id));
+            Ok(())
+        })
     }
 
     pub(super) fn default_route(&self) -> String {
@@ -1023,6 +1176,7 @@ mod tests {
         );
         record.turns = (0..100)
             .map(|turn| TurnRecord {
+                kind: TurnKind::User,
                 id: format!("turn-{turn}"),
                 user_item_id: format!("user-{turn}"),
                 agent_item_id: format!("agent-{turn}"),

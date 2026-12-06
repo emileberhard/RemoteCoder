@@ -159,7 +159,9 @@ completion alert received by a loopback broker. A SIGTERM during a command
 must resume the same thread, turn and native session, retain prior context,
 and leave a completed append with exactly one effect. It also checks the
 leading-slash refusal, workspace file reads and edits, shell
-output and a RemoteCoder MCP call, and an old client that sees no Antigravity rows, threads or
+output and a RemoteCoder MCP call, title regeneration and whole-session forks
+while idle and active, explicit compaction from both entry points, reversible
+edits, FIFO and Stop, exact turn inspection, fork cleanup, and an old client that sees no Antigravity rows, threads or
 replay and still starts a Codex thread. Each step prints identities and
 statuses only. Run it only where `agy` is installed and signed in; a host
 without Neon access fails the first step instead of testing another model.
@@ -201,7 +203,7 @@ The shared client helpers both probes use live in `probes/antigravity-client.mjs
   by running it without arguments on both hosts.
 - **Exit status:** a turn command succeeds only after the matching
   `turn/completed` reports `status: completed`, so a failed or interrupted turn is
-  nonzero and a scheduler never records it as success. `turn` and `claude-turn`
+  nonzero and a scheduler never records it as success. `turn`, `claude-turn` and `antigravity-turn`
   accept `--event-log PATH` for a JSONL lifecycle trace. `rpc` prints the matching
   response, including a JSON-RPC error, and exits 0. It exits 75 (`EX_TEMPFAIL`)
   with an `error:` line for a transient connection failure (refused, reset or

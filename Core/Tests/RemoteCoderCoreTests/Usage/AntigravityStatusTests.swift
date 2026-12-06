@@ -4,6 +4,14 @@ import Testing
 @testable import RemoteCoderCore
 
 struct AntigravityStatusTests {
+    @Test func decodesOnlyKnownFeatures() throws {
+        let decoder = JSONDecoder()
+        let current = try decoder.decode(AntigravityStatus.self, from: Data(#"{"enabled":true,"features":["fork","future","queue"]}"#.utf8))
+        let legacy = try decoder.decode(AntigravityStatus.self, from: Data(#"{"enabled":true}"#.utf8))
+        #expect(current.features == [.fork, .queue])
+        #expect(legacy.features.isEmpty)
+    }
+
     private func decode(_ json: String) throws -> AntigravityStatus {
         try JSONDecoder().decode(AntigravityStatus.self, from: Data(json.utf8))
     }

@@ -490,6 +490,9 @@ private struct ChatScreen: View {
 
     private var voiceModeOpener: (() -> Void)? {
         #if os(iOS)
+        let supportsVoice = screen.openThreadID.map { screen.target.supports(.voice, threadID: $0) }
+            ?? screen.target.supports(.voice, provider: screen.currentAgentProvider)
+        guard supportsVoice else { return nil }
         return { openVoiceChat(startsFreshChat: false) }
         #else
         return nil

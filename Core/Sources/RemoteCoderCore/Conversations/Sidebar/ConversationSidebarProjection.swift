@@ -23,6 +23,7 @@ struct ConversationSidebarRow: Identifiable, Equatable, Sendable {
     let activity: CodexGatewayDaemon.ActivityState?
     var canRename = false
     var canRegenerateName = true
+    var canFork = true
     var isAutomation = false
     var forkSource: ConversationAddress? = nil
     var questionCount: Int? = nil
@@ -207,6 +208,7 @@ struct ConversationSidebarHostInput {
     var hasDiscardedHeaders = false
     var unloadedPins: [UnloadedPinnedConversation] = []
     var providers: ConversationProviderChoices? = nil
+    var antigravityFeatures: Set<AntigravityFeature> = []
 
     var target: ExecutionTarget { ExecutionTarget(hostID: hostID) }
 }
@@ -303,7 +305,9 @@ enum ConversationSidebarProjection {
                 if host.marks.purpose(of: thread.id) == .probe, !live.isLive, !isSelected { continue }
                 let pinnedName = host.marks.pinName(for: thread.id)
                 let isPinned = host.marks.isPinned(thread.id)
-                let nameActions = host.marks.nameActions(for: thread.id)
+                let gemini = AgentProvider.provider(forThreadID: thread.id) == .antigravity
+                let nameActions = host.marks.nameActions(for: thread.id,
+                    regenerates: !gemini || host.antigravityFeatures.contains(.titleRegeneration))
                 let isAutomation = host.marks.purpose(of: thread.id) == .automation
                 let isSettled = !isPinned && rank.isSettled && !(arrangement.unreadOnly && isUnread)
                 if arrangement.unreadOnly, !isSelected, isSettled || (!isUnread && !rank.isUnread) { continue }
@@ -327,6 +331,7 @@ enum ConversationSidebarProjection {
                     activity: activity,
                     canRename: nameActions.canRename,
                     canRegenerateName: nameActions.canRegenerateName,
+                    canFork: !gemini || host.antigravityFeatures.contains(.fork),
                     isAutomation: isAutomation,
                     forkSource: thread.forkedFromThreadID.map { ConversationAddress(hostID: host.hostID, threadID: $0) },
                     questionCount: questionCount,

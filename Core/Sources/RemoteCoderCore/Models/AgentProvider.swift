@@ -9,8 +9,6 @@ enum AgentProvider: String, Codable, Sendable, CaseIterable {
     case claude
     case antigravity
 
-    var managesAgents: Bool { self != .antigravity }
-
     /// Thread ids the gateway assigns to this provider.
     static let claudeThreadPrefix = "claude_"
     static let antigravityThreadPrefix = "antigravity_"
@@ -40,28 +38,7 @@ enum AgentProvider: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    var forksConversations: Bool {
-        switch self {
-        case .codex, .claude: true
-        case .antigravity: false
-        }
-    }
-
-    var compactsOnRequest: Bool {
-        switch self {
-        case .codex, .claude: true
-        case .antigravity: false
-        }
-    }
-
-    var tracksChanges: Bool {
-        switch self {
-        case .codex, .claude: true
-        case .antigravity: false
-        }
-    }
-
-    var regeneratesTitles: Bool {
+    var forksAtTurnBoundaries: Bool {
         switch self {
         case .codex, .claude: true
         case .antigravity: false

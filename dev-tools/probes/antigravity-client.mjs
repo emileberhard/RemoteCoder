@@ -75,3 +75,29 @@ export async function neonRow(client) {
     }
     throw new Error("The Neon row never appeared");
 }
+
+export function history(client, threadId) {
+    return client.rpc("thread/read", { threadId, includeTurns: true }).then(ok).then(result => result.thread);
+}
+
+export async function assertForksSwept(lab, threadId) {
+    const saved = lab.path(`.remote-coder/antigravity/threads/${threadId}.json`);
+    const sidecar = Bun.file(lab.path(`.remote-coder/antigravity/native-forks/${threadId}.json`));
+    const store = lab.path(`.gemini/remotecoder/${threadId}`);
+    const ls = async directory => {
+        try {
+            return await (await import("node:fs/promises")).readdir(`${store}/${directory}`);
+        } catch (error) {
+            if (error.code !== "ENOENT") throw error;
+            return [];
+        }
+    };
+    await lab.waitFor(async () => {
+        const { sessionId } = await Bun.file(saved).json();
+        if (await sidecar.exists() && (await sidecar.json()).discard.length !== 0) return false;
+        const [conversations, brains, annotations] = await Promise.all(["conversations", "brain", "annotations"].map(ls));
+        return conversations.every(name => [".db", ".db-wal", ".db-shm"].some(ext => name === sessionId + ext))
+            && brains.every(name => name === sessionId)
+            && annotations.every(name => name === sessionId + ".pbtxt");
+    }, 30);
+}

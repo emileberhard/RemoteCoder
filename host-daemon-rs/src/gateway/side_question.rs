@@ -1,6 +1,6 @@
 use super::Gateway;
 use crate::notifications::notification_thread_id;
-use crate::providers::claude::is_claude_thread_id;
+use crate::providers::ConversationProvider;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -126,8 +126,17 @@ pub(super) struct SideAnswer {
 
 impl Gateway {
     pub(super) async fn side_question(&self, thread: &str, question: &str) -> Result<SideAnswer> {
-        if !is_claude_thread_id(thread) {
-            return self.codex_side_question(thread, question).await;
+        match ConversationProvider::for_thread(thread) {
+            ConversationProvider::Codex => return self.codex_side_question(thread, question).await,
+            ConversationProvider::Antigravity => {
+                let provider = self.antigravity().context("Gemini is unavailable")?;
+                let text = provider.side_question(thread, question).await?;
+                return Ok(SideAnswer {
+                    text,
+                    usage: Value::Null,
+                });
+            }
+            ConversationProvider::Claude => {}
         }
         let agent = self.claude_agent().context("Claude is unavailable")?;
         let warm = agent
