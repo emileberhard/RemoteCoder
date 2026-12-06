@@ -2063,9 +2063,9 @@ impl Antigravity {
                 (Some((config, route, key, extra_models)), model_id)
             }
         };
-        self.sweep_discards(&context.thread_id)
-            .await
-            .map_err(|error| error.message)?;
+        if let Err(error) = self.sweep_discards(&context.thread_id).await {
+            tracing::warn!(error = %error.message, "Antigravity fork cleanup failed");
+        }
         let cwd = &context.cwd;
         let (process, events) = AcpProcess::spawn(
             &self.settings,
