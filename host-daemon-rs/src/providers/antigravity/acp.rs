@@ -251,7 +251,7 @@ pub(super) fn agy_command(settings: &AntigravitySettings, account: &str) -> Comm
         .env("USER", account)
         .env("LOGNAME", account)
         .env("TMPDIR", std::env::temp_dir())
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .process_group(0);
