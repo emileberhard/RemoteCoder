@@ -712,6 +712,21 @@ impl Store {
         Ok(Self::read_forks(&self.fork_path(thread_id)?)?.forked_from)
     }
 
+    pub(super) fn set_fork_origin(&self, thread_id: &str, source: &str) -> Result<()> {
+        self.update_forks(thread_id, |forks| {
+            forks.forked_from = Some(source.to_owned());
+            Ok(())
+        })
+    }
+
+    pub(super) fn delete_fork_state(&self, thread_id: &str) -> Result<()> {
+        let _lock = self.native_forks.lock().expect("Antigravity native forks poisoned");
+        match fs::remove_file(self.fork_path(thread_id)?) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => Ok(result?),
+        }
+    }
+
     pub(super) fn discards(&self, thread_id: &str) -> Result<Vec<String>> {
         Ok(Self::read_forks(&self.fork_path(thread_id)?)?.discard)
     }

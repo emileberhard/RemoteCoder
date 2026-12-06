@@ -225,6 +225,13 @@ extension GatewayClient {
         through boundary: ForkBoundary?,
         serviceTier: CodexAppServerV2.ServiceTierOverride?
     ) async throws -> CodexAppServerV2.ThreadForkResponse {
+        if AgentProvider.provider(forThreadID: threadID) == .antigravity, boundary == nil {
+            let thread: CodexAppServerV2.Thread = try await callDecodable(
+                method: "thread/fork", params: .object(["threadId": .string(threadID)]), timeout: timeouts.threadSetup
+            )
+            return .init(thread: thread, model: thread.model ?? "", modelProvider: thread.modelProvider ?? "antigravity",
+                         cwd: thread.cwd, reasoningEffort: thread.reasoningEffort)
+        }
         let (lastTurnID, lastItemID): (String?, String?) = switch boundary {
         case nil: (nil, nil)
         case .turnEnd(let turnID): (turnID, nil)

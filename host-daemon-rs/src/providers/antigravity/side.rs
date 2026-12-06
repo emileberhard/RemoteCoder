@@ -67,6 +67,80 @@ impl ForkCollectors {
 }
 
 impl Antigravity {
+    pub(super) fn thread_header(&self, header: &Header, turns: Vec<Value>) -> Result<Value, RpcError> {
+        let mut result = wire::thread(header, turns);
+        if let Some(origin) = self.store.fork_origin(&header.thread_id).map_err(save_error)? {
+            result["forkedFromId"] = json!(origin);
+        }
+        Ok(result)
+    }
+
+    pub(crate) async fn fork_thread(self: &Arc<Self>, thread_id: &str) -> Result<Value, RpcError> {
+        let mut record = self.snapshot(thread_id).await?;
+        let ForkOutcome::Detached { session_id } = self.on_fork(thread_id, ForkWork::Detach).await? else {
+            unreachable!("Gemini detach returns a session id");
+        };
+        let source_root = self.settings.profile_dir.join(AntigravitySettings::thread_store(thread_id));
+        let new_id = new_thread_id();
+        let root = self.settings.profile_dir.join(AntigravitySettings::thread_store(&new_id));
+        let file = format!("{session_id}.db");
+        let store = Arc::clone(&self.store);
+        let source = thread_id.to_owned();
+        let owner = Arc::clone(self);
+        let (reply, result) = oneshot::channel();
+        self.tasks.spawn(async move {
+            let preparation = async {
+                let folder = root.join("conversations");
+                let copied = async {
+                    tokio::fs::create_dir_all(&folder).await?;
+                    tokio::fs::copy(source_root.join("conversations").join(&file), folder.join(&file)).await?;
+                    Ok::<_, std::io::Error>(())
+                }.await;
+                {
+                    let _admission = owner.admission.lock().await;
+                    store.add_discard(&source, &session_id).map_err(|error| {
+                        if error.is::<super::super::store::DiscardsFull>() {
+                            RpcError::new(RpcCode::Capacity, error.to_string())
+                        } else {
+                            save_error(error)
+                        }
+                    })?;
+                    let active = owner.active.lock().expect("Antigravity turns poisoned").contains_key(&source);
+                    let side = owner.side.lock().expect("Antigravity side workers poisoned").contains_key(&source);
+                    if !active && !side {
+                        owner.sweep_discards(&source).await?;
+                    }
+                }
+                copied.map_err(|error| save_error(error.into()))?;
+                store.set_fork_origin(&new_id, &source).map_err(save_error)?;
+                record.thread_id = new_id.clone();
+                record.session_id = Some(session_id);
+                if let Some(last) = record.turns.last() {
+                    let activity = last.steps.last().map(|step| step.completed_at_ms.unwrap_or(step.started_at_ms))
+                        .or(last.completed_at_ms).unwrap_or(last.started_at_ms);
+                    record.updated_at = activity.div_euclid(1000);
+                    if last.status == TurnStatus::InProgress {
+                        for turn in &mut record.turns {
+                            turn.restart = None;
+                        }
+                        record.settle_unfinished(TurnStatus::Interrupted, "Forked while this response was running", activity);
+                    }
+                }
+                owner.persist(record).await
+            }.await;
+            let response = match preparation {
+                Ok(record) => owner.thread_header(&record.header(), Vec::new()),
+                Err(error) => {
+                    let _ = tokio::fs::remove_dir_all(&root).await;
+                    let _ = store.delete_fork_state(&new_id);
+                    Err(error)
+                }
+            };
+            let _ = reply.send(response);
+        });
+        result.await.map_err(|_| RpcError::new(RpcCode::Internal, "Gemini fork publication stopped"))?
+    }
+
     pub(crate) async fn side_question(self: &Arc<Self>, thread_id: &str, question: &str) -> Result<String, RpcError> {
         match self.on_fork(thread_id, ForkWork::Ask { question: question.to_owned() }).await? {
             ForkOutcome::Answer(text) => Ok(text),

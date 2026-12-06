@@ -345,6 +345,17 @@ async fn antigravity_rpc(
                 provider.start_thread(params).await
             }
         }
+        AntigravityMethod::ThreadFork => {
+            if params.get("lastTurnId").is_some() || params.get("lastItemId").is_some() {
+                return Err(RpcError::new(RpcCode::InvalidParams, "Gemini conversations fork as a whole"));
+            }
+            let source = field("threadId");
+            let thread = provider.fork_thread(source).await?;
+            if let Some(target) = thread["id"].as_str() {
+                gateway.copy_visual_state(source, target).await;
+            }
+            Ok(thread)
+        }
         AntigravityMethod::ThreadResume => provider.resume_thread(params).await,
         AntigravityMethod::ThreadRead => provider.read_thread(params).await,
         AntigravityMethod::ItemsPage => {
@@ -435,6 +446,7 @@ pub(super) fn legacy_notification(message: &mut Value) {
 
 fn project_response(method: AntigravityMethod, value: &mut Value, routes: bool) {
     match method {
+        AntigravityMethod::ThreadFork => project_thread(value, routes),
         AntigravityMethod::ThreadStart
         | AntigravityMethod::ThreadResume
         | AntigravityMethod::ThreadRead => {

@@ -3290,3 +3290,6 @@ gateway's conversation-links context (`host-daemon-rs/AGENTS.md`). `ChatWorkspac
 transcript links and `ChatRootView.onOpenURL`, routing through `ExternalEventRouter` into the
 single main window. The optional `item` uses the same locate path. The configured host must
 resolve uniquely.
+
+Gemini whole-conversation forks copy a closed ACP fork database into a new
+per-thread native store and publish a bounded history copy with `forkedFromId`.

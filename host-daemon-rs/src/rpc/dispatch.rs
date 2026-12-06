@@ -947,11 +947,13 @@ pub(crate) enum AntigravityMethod {
     ClassifyAgents,
     RegenerateTitle,
     CompactStart,
+    ThreadFork,
 }
 
 const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
     ("conversation/title/regenerate", AntigravityMethod::RegenerateTitle, RequestLifetime::Command),
     ("thread/compact/start", AntigravityMethod::CompactStart, RequestLifetime::Command),
+    ("thread/fork", AntigravityMethod::ThreadFork, RequestLifetime::Command),
     (
         "antigravity/status",
         AntigravityMethod::Status,
@@ -1371,8 +1373,8 @@ mod tests {
         );
         assert_eq!(owned("conversation/title/regenerate", json!({"threadId": thread})), AntigravityMethod::RegenerateTitle);
         assert_eq!(owned("thread/compact/start", json!({"threadId": thread})), AntigravityMethod::CompactStart);
+        assert_eq!(owned("thread/fork", json!({"threadId": thread})), AntigravityMethod::ThreadFork);
         for (method, params) in [
-            ("thread/fork", json!({"threadId": thread})),
             (
                 "thread/start",
                 json!({"provider": "antigravity", "threadId": thread}),

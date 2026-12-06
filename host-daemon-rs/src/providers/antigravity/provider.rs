@@ -84,7 +84,7 @@ pub(crate) enum AntigravityEvent {
         cwd: String,
     },
     ActiveTurnsChanged,
-    CompactionRequested(crate::turns::ledger::TurnKey),
+    CompactionRequested(crate::turns::TurnKey),
     QuotaChanged,
     SessionContextUnavailable {
         thread_id: String,
@@ -699,7 +699,7 @@ impl Antigravity {
         );
         let record = self.persist(record).await?;
         Ok(json!({
-            "thread": wire::thread(&record.header(), Vec::new()),
+            "thread": self.thread_header(&record.header(), Vec::new())?,
             "model": wire::model_id(&record.model),
             "modelProvider": wire::MODEL_PROVIDER,
             "cwd": cwd,
@@ -715,13 +715,13 @@ impl Antigravity {
         } else {
             Vec::new()
         };
-        Ok(json!({"thread": wire::thread(&record.header(), turns)}))
+        Ok(json!({"thread": self.thread_header(&record.header(), turns)?}))
     }
 
     pub(crate) async fn resume_thread(&self, params: &Value) -> Result<Value, RpcError> {
         let record = self.snapshot(thread_param(params)?).await?;
         Ok(json!({
-            "thread": wire::thread(&record.header(), Vec::new()),
+            "thread": self.thread_header(&record.header(), Vec::new())?,
             "model": wire::model_id(&record.model),
             "modelProvider": wire::MODEL_PROVIDER,
             "cwd": record.cwd,
@@ -834,7 +834,7 @@ impl Antigravity {
             .unwrap_or_default()
         });
         Ok(json!({
-            "data": page.iter().map(|header| wire::thread(header, Vec::new())).collect::<Vec<_>>(),
+            "data": page.iter().map(|header| self.thread_header(header, Vec::new())).collect::<Result<Vec<_>, _>>()?,
             "nextCursor": next_cursor,
         }))
     }
@@ -2473,7 +2473,7 @@ impl Antigravity {
         }
         if compact_after {
             let _ = self.events.send(AntigravityEvent::CompactionRequested(
-                crate::turns::ledger::TurnKey::new(&context.thread_id, &turn.id),
+                crate::turns::TurnKey::new(&context.thread_id, &turn.id),
             )).await;
         }
         let _ = context.finished.send(true);
