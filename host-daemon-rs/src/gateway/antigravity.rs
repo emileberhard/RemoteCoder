@@ -310,6 +310,9 @@ async fn antigravity_rpc(
 ) -> RpcResult {
     let field = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
     match method {
+        AntigravityMethod::ChangesSummary => gateway.changes_rpc("changes/summary", params.clone()).await,
+        AntigravityMethod::ChangesCheckouts => gateway.changes_rpc("changes/checkouts", params.clone()).await,
+        AntigravityMethod::ChangesTurn => gateway.changes_rpc("changes/turn", params.clone()).await,
         AntigravityMethod::ClassifyAgents => {
             gateway
                 .agent_service()

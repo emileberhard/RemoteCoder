@@ -40,34 +40,35 @@ pub(super) fn file_change(
     })
 }
 
-pub(super) fn unified_diff(path: &str, old: Option<&str>, new: &str, line: usize) -> String {
-    let old_name = old.map_or_else(|| "/dev/null".into(), |_| format!("a/{path}"));
-    let old_count = old.map_or(0, |text| text.lines().count());
-    let new_count = new.lines().count();
-    let old_line = if old_count == 0 {
-        line.saturating_sub(1)
-    } else {
-        line
-    };
-    let new_line = if new_count == 0 {
-        line.saturating_sub(1)
-    } else {
-        line
-    };
-    let mut diff = format!(
-        "--- {old_name}\n+++ b/{path}\n@@ -{old_line},{old_count} +{new_line},{new_count} @@\n"
-    );
-    for (prefix, text) in [('-', old.unwrap_or_default()), ('+', new)] {
-        for line in text.lines() {
+pub(super) fn single_hunk(old: &str, new: &str) -> Option<String> {
+    if old == new {
+        return None;
+    }
+    let old: Vec<_> = old.split_inclusive('\n').collect();
+    let new: Vec<_> = new.split_inclusive('\n').collect();
+    let leading = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let trailing = old[leading..].iter().rev().zip(new[leading..].iter().rev())
+        .take_while(|(a, b)| a == b).count();
+    let from = leading.saturating_sub(3);
+    let old_end = old.len() - trailing;
+    let new_end = new.len() - trailing;
+    let context = trailing.min(3);
+    let old_count = old_end + context - from;
+    let new_count = new_end + context - from;
+    let old_start = from + usize::from(old_count != 0);
+    let new_start = from + usize::from(new_count != 0);
+    let mut diff = format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@\n");
+    for (prefix, lines) in [(' ', &old[from..leading]), ('-', &old[leading..old_end]),
+                            ('+', &new[leading..new_end]), (' ', &old[old_end..old_end + context])] {
+        for line in lines {
             diff.push(prefix);
             diff.push_str(line);
-            diff.push('\n');
-        }
-        if !text.is_empty() && !text.ends_with('\n') {
-            diff.push_str("\\ No newline at end of file\n");
+            if !line.ends_with('\n') {
+                diff.push_str("\n\\ No newline at end of file\n");
+            }
         }
     }
-    diff
+    Some(diff)
 }
 
 pub(super) struct McpCall<'a> {

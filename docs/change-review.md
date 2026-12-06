@@ -337,3 +337,7 @@ stays a thin host boundary.
 - Expanding hidden context, a split view and staging from the app are left
   out. Each needs a further RPC or a write path; add them when the read-only
   review proves insufficient.
+
+Gemini contributes completed file edits to turn review. New records keep a
+complete reversible patch when it fits the tool details budget. Older Gemini
+patches retain their original format.

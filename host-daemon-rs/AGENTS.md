@@ -2180,7 +2180,8 @@ decision.
   completed `read_file` of an image completes as `imageView` carrying a stored
   copy as `rcMedia`, as Claude's `Read` does; ACP carries no pixels for it.
   ACP updates fill in arguments, output and status as they arrive. Edits carry
-  a unified diff. `agy` saves each image a tool returns into its own
+  a complete reversible hunk, or the full text for a new file, when the patch
+  fits the step-details budget. `agy` saves each image a tool returns into its own
   conversation folder and writes `[Resource offloaded to file://…]` in the
   output instead of an ACP image block (verified on agy 1.5.20); that file
   becomes the item's `rcMedia`, for MCP and built-in tools alike.

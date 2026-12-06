@@ -1,5 +1,5 @@
 use crate::agents::tools::NAMESPACE;
-use crate::providers::tool_items::unified_diff;
+use crate::providers::tool_items::single_hunk;
 use crate::storage::tool_media::{ToolMediaStore, media_type_for_path};
 use serde_json::{Map, Value, json};
 use tracing::warn;
@@ -205,7 +205,7 @@ pub(super) fn tool_update(
         if fresh.cwd.is_some() {
             details.cwd = fresh.cwd;
         }
-        if fresh.diff.is_some() {
+        if update["content"].as_array().is_some_and(|items| items.iter().any(|item| item["type"] == "diff")) {
             details.diff = fresh.diff;
         }
         if fresh.process_id.is_some() {
@@ -421,18 +421,12 @@ fn tool_details(update: &Value, cwd: &std::path::Path, result: ToolResult) -> To
         })
         .map(|path| limited(path, 512));
     let added = diff.is_some_and(|diff| diff["oldText"].is_null());
-    let unified = diff.zip(path.as_deref()).map(|(diff, path)| {
-        let line = update
-            .pointer("/locations/0/line")
-            .and_then(Value::as_u64)
-            .and_then(|line| usize::try_from(line).ok())
-            .unwrap_or(1)
-            .max(1);
-        let old = diff["oldText"]
-            .as_str()
-            .map(|text| bounded_prefix(text, 1024));
-        let new = diff["newText"].as_str().unwrap_or_default();
-        unified_diff(path, old, bounded_prefix(new, 1024), line)
+    let patch = diff.and_then(|diff| {
+        let new = diff["newText"].as_str()?;
+        match diff["oldText"].as_str() {
+            Some(old) => single_hunk(old, new),
+            None => Some(new.to_owned()),
+        }
     });
     let command = matches!(projection(update), ToolProjection::Command);
     let explicit_cwd = raw
@@ -466,7 +460,7 @@ fn tool_details(update: &Value, cwd: &std::path::Path, result: ToolResult) -> To
         process_id,
         result: result.result,
         media: result.media,
-        diff: unified,
+        diff: patch,
         ..ToolDetails::default()
     }
 }

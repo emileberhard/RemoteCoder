@@ -948,12 +948,18 @@ pub(crate) enum AntigravityMethod {
     RegenerateTitle,
     CompactStart,
     ThreadFork,
+    ChangesSummary,
+    ChangesCheckouts,
+    ChangesTurn,
 }
 
 const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
     ("conversation/title/regenerate", AntigravityMethod::RegenerateTitle, RequestLifetime::Command),
     ("thread/compact/start", AntigravityMethod::CompactStart, RequestLifetime::Command),
     ("thread/fork", AntigravityMethod::ThreadFork, RequestLifetime::Command),
+    ("changes/summary", AntigravityMethod::ChangesSummary, RequestLifetime::Query),
+    ("changes/checkouts", AntigravityMethod::ChangesCheckouts, RequestLifetime::Query),
+    ("changes/turn", AntigravityMethod::ChangesTurn, RequestLifetime::Query),
     (
         "antigravity/status",
         AntigravityMethod::Status,

@@ -53,3 +53,8 @@ impl ConversationProvider {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) fn recorded_edit_hunk(old: &str, new: &str) -> Option<String> {
+    tool_items::single_hunk(old, new)
+}
