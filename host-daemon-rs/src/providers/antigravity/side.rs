@@ -123,12 +123,9 @@ impl Antigravity {
                 let folder = root.join("conversations");
                 let copied = async {
                     tokio::fs::create_dir_all(&folder).await?;
-                    tokio::fs::copy(
-                        source_root.join("conversations").join(&file),
-                        folder.join(&file),
-                    )
-                    .await?;
-                    Ok::<_, std::io::Error>(())
+                    let session = source_root.join("conversations").join(&file);
+                    let copy = folder.join(&file);
+                    tokio::task::spawn_blocking(move || snapshot_session(&session, &copy)).await?
                 }
                 .await;
                 {
@@ -154,7 +151,7 @@ impl Antigravity {
                         owner.sweep_discards(&source).await?;
                     }
                 }
-                copied.map_err(|error| save_error(error.into()))?;
+                copied.map_err(save_error)?;
                 let mut record = snapshot?;
                 store
                     .set_fork_origin(&new_id, &source)
@@ -673,4 +670,13 @@ impl Antigravity {
         .map_err(|error| save_error(error.into()))?
         .map_err(save_error)
     }
+}
+
+fn snapshot_session(session: &Path, copy: &Path) -> anyhow::Result<()> {
+    let copy = copy
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("The Gemini fork store path is not UTF-8"))?;
+    rusqlite::Connection::open_with_flags(session, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
+        .execute("VACUUM INTO ?1", [copy])?;
+    Ok(())
 }

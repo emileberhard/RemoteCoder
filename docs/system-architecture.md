@@ -761,8 +761,9 @@ inside the note are escaped. Live translation, plain and `queued_command` replay
 headers/previews and exact-delivery evidence remove this envelope; conversation
 review, title generation and voice context consume those cleaned user items.
 
-A Gemini whole-conversation fork copies the closed ACP fork database into a new
-per-thread store and then publishes the display history. The reply has the
+A Gemini whole-conversation fork snapshots the closed ACP fork database through
+SQLite into a new per-thread store, so changes still in its write-ahead log come
+along, and then publishes the display history. The reply has the
 same envelope as `thread/resume`, with `forkedFromId` in the thread header.
 Gemini adds no fork context note.
 

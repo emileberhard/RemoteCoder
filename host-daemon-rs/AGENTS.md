@@ -2212,8 +2212,10 @@ decision.
   transcript. Idle side workers reject permission requests and yield to turns.
   The per-thread `native-forks` sidecar owns ancestry and discarded sessions.
   Discards are removed only while the thread's native store has no worker.
-  A whole-thread fork copies the closed database before publishing history and
-  returns the same envelope as `thread/resume`, with `forkedFromId` in the thread.
+  A whole-thread fork takes the closed session through SQLite (`VACUUM INTO`)
+  before publishing history, never as a file copy: `agy` can still hold the
+  fork's last writes in its write-ahead log. It returns the same envelope as
+  `thread/resume`, with `forkedFromId` in the thread.
 - **Workspace and input.** The stored conversation directory is the process
   cwd and the ACP session cwd. Inputs include composed application text,
   attachment and visual-context text, inline images and application context.

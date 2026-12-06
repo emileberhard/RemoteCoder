@@ -35,6 +35,7 @@ answers = queue.Queue()
 cancelled = threading.Event()
 SESSION = "fake-session"
 fork_number = 0
+forks = []
 
 def conversations():
     profile = sys.argv[sys.argv.index("--gemini-dir") + 1]
@@ -260,7 +261,14 @@ while True:
         fork_number += 1
         fork_id = "fork-%d-%d" % (os.getpid(), fork_number)
         os.makedirs(conversations(), exist_ok=True)
-        open(os.path.join(conversations(), fork_id + ".db"), "w").close()
+        fork = sqlite3.connect(os.path.join(conversations(), fork_id + ".db"), isolation_level=None)
+        fork.execute("PRAGMA journal_mode=WAL")
+        fork.execute("PRAGMA wal_autocheckpoint=0")
+        fork.execute("CREATE TABLE trajectory_meta (cascade_id TEXT)")
+        fork.execute("INSERT INTO trajectory_meta VALUES (?)", (SESSION,))
+        fork.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        fork.execute("UPDATE trajectory_meta SET cascade_id = ?", (fork_id,))
+        forks.append(fork)
         result(request, {"sessionId": fork_id, "configOptions": current()})
     elif method == "session/prompt":
         if request["params"]["sessionId"].startswith("fork-"):
@@ -1812,7 +1820,7 @@ async fn native_fork_uses_its_turn_worker_and_sweeps_only_after_exit() {
         .join(".gemini")
         .join(AntigravitySettings::thread_store(&thread))
         .join("conversations");
-    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 3);
     let active = harness.provider.active_turn_id(&thread).unwrap();
     harness.provider.interrupt(&thread, &active).await.unwrap();
     let events = harness.until_completed().await;
@@ -1832,6 +1840,42 @@ async fn native_fork_uses_its_turn_worker_and_sweeps_only_after_exit() {
             .len(),
         1
     );
+    harness.provider.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_thread_fork_during_a_turn_carries_changes_still_in_the_write_ahead_log() {
+    let mut harness = Harness::start("normal").await;
+    let thread = harness.thread().await;
+    harness.turn(&thread, "quiet until cancelled").await;
+    wait_for_request(&harness, |request| request["method"] == "session/prompt").await;
+    let forked = harness.provider.fork_thread(&thread).await.unwrap();
+    let copy = harness
+        .root
+        .join(".gemini")
+        .join(AntigravitySettings::thread_store(
+            forked["thread"]["id"].as_str().unwrap(),
+        ))
+        .join("conversations");
+    let session = std::fs::read_dir(&copy)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let identity: String = rusqlite::Connection::open(&session)
+        .unwrap()
+        .query_row("SELECT cascade_id FROM trajectory_meta", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        Some(identity.as_str()),
+        session.file_stem().and_then(|name| name.to_str())
+    );
+    let active = harness.provider.active_turn_id(&thread).unwrap();
+    harness.provider.interrupt(&thread, &active).await.unwrap();
+    harness.until_completed().await;
     harness.provider.shutdown().await;
 }
 
