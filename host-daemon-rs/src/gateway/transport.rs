@@ -1156,6 +1156,14 @@ impl Gateway {
         }
         if account_context::requires_admission(method, object.get("params").unwrap_or(&Value::Null))
             && !crate::rpc::dispatch::claude_route(method, object)
+            && !object.get("params").and_then(|params| {
+                let key = if method.starts_with("thread/realtime/") {
+                    "conversationThreadId"
+                } else {
+                    "threadId"
+                };
+                params[key].as_str()
+            }).is_some_and(crate::providers::antigravity::is_antigravity_thread_id)
             && !self.codex_ready().await
         {
             return Err(self.codex_unavailable().await.into());

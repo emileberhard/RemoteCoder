@@ -2210,6 +2210,11 @@ decision.
   a manual name is never published after it. `conversation/title/regenerate` stays refused: it needs a side
   question in the conversation's own context, which ACP cannot ask without
   adding a turn.
+- **Native forks.** Side questions and whole-thread forks use `session/fork`.
+  During a turn they share its worker and keep their updates out of the parent
+  transcript. Idle side workers reject permission requests and yield to turns.
+  The per-thread `native-forks` sidecar owns ancestry and discarded sessions.
+  Discards are removed only while the thread's native store has no worker.
 - **Workspace and input.** The stored conversation directory is the process
   cwd and the ACP session cwd. Inputs include composed application text,
   attachment and visual-context text, inline images and application context.
@@ -2370,7 +2375,8 @@ decision.
   status. Re-run the guard and parse probe (`antigravity-quota.mjs`) on
   every `agy` pin bump.
 - **Status and failures.** `antigravity/status` reports `enabled`, `status`,
-  the plan tier, whether a native Gemini model is available and the quota. A setup
+  the plan tier, whether a native Gemini model is available, the quota and the
+  Gemini features this gateway serves. A setup
   failure keeps the gateway running: status reports `unavailable` with the
   reason, no Gemini row is offered, and every other Antigravity method returns
   `unavailable`. An unexpected failure during a turn marks it interrupted and

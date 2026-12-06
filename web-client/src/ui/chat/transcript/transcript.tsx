@@ -323,7 +323,7 @@ export function Transcript({
   const renderRow = (row: Row, reply = false, visual?: VisualPublication & { earlier: boolean }) => {
     const turnEnd =
       reply &&
-      traits.forksConversations &&
+      traits.forksAtTurnBoundaries &&
       !conversation.newer &&
       conversation.activeTurnId !== undefined &&
       row.entry.turnId !== conversation.activeTurnId;
@@ -346,7 +346,7 @@ export function Transcript({
           reply={turnEnd}
           countChanges={
             reply &&
-            traits.tracksChanges &&
+            traits.forksAtTurnBoundaries && workspace.supports(conversation.address, "changes") &&
             !conversation.newer &&
             conversation.activeTurnId !== undefined &&
             row.entry.turnId !== conversation.activeTurnId &&
@@ -361,7 +361,7 @@ export function Transcript({
           edit={edits.get(row.entry.item.id)}
           forkItem={
             !turnEnd &&
-            traits.forksConversations &&
+            traits.forksAtTurnBoundaries &&
             workspace.supportsItemForks(conversation.address) &&
             row.entry.isComplete === true &&
             row.entry.item.type === "agentMessage" &&

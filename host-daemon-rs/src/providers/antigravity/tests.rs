@@ -976,7 +976,7 @@ async fn a_call_after_agy_exits_fails_at_once_with_the_reason() {
     let root = directory.path().canonicalize().unwrap();
     let settings = AntigravitySettings::for_test(&fake_agent(&root, "exit_at_start"), &root);
     let (process, mut events) =
-        super::acp::AcpProcess::spawn(&settings, "tester", &root, Path::new("store"), None, None)
+        super::acp::AcpProcess::spawn(&settings, "tester", &root, Path::new("store"), None, None, super::acp::Permissions::Bypass)
             .unwrap();
     while events.recv().await.is_some() {}
     assert!(matches!(
@@ -1223,7 +1223,7 @@ async fn shutdown_closes_input_so_the_agent_exits_without_being_killed() {
     let root = directory.path().canonicalize().unwrap();
     let settings = AntigravitySettings::for_test(&fake_agent(&root, "normal"), &root);
     let (process, _events) =
-        super::acp::AcpProcess::spawn(&settings, "tester", &root, Path::new("store"), None, None)
+        super::acp::AcpProcess::spawn(&settings, "tester", &root, Path::new("store"), None, None, super::acp::Permissions::Bypass)
             .unwrap();
     process
         .call("initialize", json!({"protocolVersion": 1}))

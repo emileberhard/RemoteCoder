@@ -1,10 +1,19 @@
+import type { Provider } from "../protocol/boundary";
 import { object, optionalString } from "../protocol/boundary";
 import { type ProviderUsage, presentation, type UsageAccount, usageRows } from "./account-usage-store";
 import type { HostState } from "./host-services";
 import { type UsageWindow, usageWindows } from "./usage-window";
 
+const features = ["titleRegeneration", "compaction", "fork", "changes", "queue", "voice", "agents"] as const;
+export type AntigravityFeature = (typeof features)[number];
+
+export function supportsFeature(status: AntigravityStatus | undefined, provider: Provider, feature: AntigravityFeature): boolean {
+  return provider !== "antigravity" || status?.features.has(feature) === true;
+}
+
 export type AntigravityStatus = Readonly<{
   enabled: boolean;
+  features: ReadonlySet<AntigravityFeature>;
   steersRunningTurns: boolean;
   health: "ready" | "unavailable" | "unknown";
   plan: string | null;
@@ -34,8 +43,10 @@ export function antigravityStatus(value: unknown): AntigravityStatus {
       revision: Number(raw.revision),
     };
   }
+  const offered = Array.isArray(status.features) ? status.features : [];
   return {
     enabled,
+    features: new Set(features.filter((feature) => offered.includes(feature))),
     steersRunningTurns: optionalFlag(status.steersRunningTurns) === true,
     health: status.status === "ok" ? "ready" : status.status === "unavailable" ? "unavailable" : "unknown",
     plan: optionalString(status.plan),

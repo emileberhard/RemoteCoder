@@ -16,7 +16,6 @@ import {
   WandSparkles,
   Waypoints,
 } from "lucide-react";
-import { providerForThread, providerTraits } from "../../protocol/agent-provider";
 import { type Address, codexDesktopLink } from "../../protocol/boundary";
 import type { ConversationSidebarRow } from "../../workspace/conversation-sidebar-projection";
 import { chatCommands } from "../chat/chat-commands";
@@ -116,7 +115,7 @@ export function ConversationRowMenu({
           </MenuItem>
         )
       )}
-      {providerTraits(providerForThread(address.threadId)).forksConversations && (
+      {workspace.supports(address, "fork") && (
         <MenuItem icon={<ForkIcon size={16} />} onSelect={() => run(() => workspace.fork(address))}>
           Fork
         </MenuItem>

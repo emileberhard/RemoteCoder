@@ -1330,19 +1330,16 @@ entrypoint linked above.
   context path. Opened turns replay from gateway history as Claude's do.
   History classifies Antigravity IDs in separate requests, and a Gemini job
   with verified ancestry uses the ordinary subagent header and Back action.
-  Antigravity conversations have no roster of their own.
   When the host advertises `steersRunningTurns` in its Antigravity status,
   Composer Send steers the matching active turn through `turn/steer`, including
   when the conversation belongs to a job. Gateway-discovered Gemini models use
   the same model visibility policy as other harnesses. The `antigravity/` prefix
   distinguishes them from models routed through Claude Code.
   `AgentProvider.provider(forModelID:)` keeps a saved prefixed id with
-  Antigravity before the catalog loads. `AgentProvider` owns which chat
-  actions a provider supports (`forksConversations`, `compactsOnRequest`,
-  `tracksChanges`, `regeneratesTitles`, `asksAsyncQuestions`); Antigravity
-  offers none of them, so its chats show no edit, fork, compact, changes,
-  regenerate or question reads. Rename works. `ChatTargetModel` holds each
-  host's Antigravity status and quota (`docs/usage-status.md`).
+  Antigravity before the catalog loads. Each host's Antigravity status
+  advertises title regeneration, compaction, whole-chat forks, changes, queue,
+  voice and agents when available. `ChatTargetModel` gates these actions from
+  that status. Gemini has no turn-boundary forks or async questions.
 - **Model defaults and restoration.**
   - `NewChatDefaults` owns independent new-chat model and reasoning policies:
     last manually selected (the default) or a fixed choice in Settings.

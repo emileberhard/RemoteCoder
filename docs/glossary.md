@@ -134,3 +134,6 @@ One line per term, with the type that owns it and the document that holds its co
 | Lease | Exclusive, expiring ownership of a mutable mirror, cache or device during an operation | `scripts/build_support.py` | [Owned operations](owned-operations.md) |
 | Worker | A private process that carries out an owned operation on behalf of a gateway lease | `agent-calls/`, `dev-tools/` | [Owned operations](owned-operations.md) |
 | Acceptance | Evidence that the exact deployed artifact behaves correctly on its real boundary, separate from build, install and launch | per feature contract | [Repository model](repository-model.md) |
+
+**Gemini feature list** comes from the gateway Antigravity status. The provider’s
+`side.rs` owns native fork work and its store owns the ancestry and discard sidecar.

@@ -16,44 +16,28 @@ export const providerNames: Record<Provider, string> = {
 
 type ProviderTraits = {
   replaysFromGatewayHistory: boolean;
-  forksConversations: boolean;
-  compactsOnRequest: boolean;
-  tracksChanges: boolean;
-  regeneratesTitles: boolean;
+  forksAtTurnBoundaries: boolean;
   asksAsyncQuestions: boolean;
-  managesAgents: boolean;
   speedTiers: boolean;
 };
 
 const traits: Record<Provider, ProviderTraits> = {
   codex: {
     replaysFromGatewayHistory: false,
-    forksConversations: true,
-    compactsOnRequest: true,
-    tracksChanges: true,
-    regeneratesTitles: true,
+    forksAtTurnBoundaries: true,
     asksAsyncQuestions: true,
-    managesAgents: true,
     speedTiers: true,
   },
   claude: {
     replaysFromGatewayHistory: true,
-    forksConversations: true,
-    compactsOnRequest: true,
-    tracksChanges: true,
-    regeneratesTitles: true,
+    forksAtTurnBoundaries: true,
     asksAsyncQuestions: false,
-    managesAgents: true,
     speedTiers: true,
   },
   antigravity: {
     replaysFromGatewayHistory: true,
-    forksConversations: false,
-    compactsOnRequest: false,
-    tracksChanges: false,
-    regeneratesTitles: false,
+    forksAtTurnBoundaries: false,
     asksAsyncQuestions: false,
-    managesAgents: false,
     speedTiers: false,
   },
 };

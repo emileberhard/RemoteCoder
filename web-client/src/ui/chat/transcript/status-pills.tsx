@@ -11,7 +11,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import { RpcError } from "../../../gateway";
-import { providerTraits } from "../../../protocol/agent-provider";
 import { addressKey, object } from "../../../protocol/boundary";
 import type { ClusterCoverage } from "../../../workspace/cluster-coverage";
 import {
@@ -97,8 +96,7 @@ export function ConversationStatusPills({
     mounted: boolean;
   }>({ dirty: true, mounted: false });
 
-  const traits = providerTraits(conversation.header.provider);
-  const tracksChanges = traits.tracksChanges;
+  const tracksChanges = workspace.supports(address, "changes");
   const refreshChanges = useCallback(() => {
     const state = changesState.current;
     if (!state.mounted || !tracksChanges) return;
@@ -167,8 +165,8 @@ export function ConversationStatusPills({
     };
   }, [transport, threadId, chatVisible, refreshChanges]);
 
-  const managesAgents = traits.managesAgents;
-  const agentsRead = useRead(`${transport.hostId}:${threadId}:agents`, async (signal) => {
+  const managesAgents = workspace.supports(address, "agents");
+  const agentsRead = useRead(`${transport.hostId}:${threadId}:agents:${managesAgents}`, async (signal) => {
     if (!managesAgents) return { warnings: [], agents: [], coverage: [] };
     try {
       return parseAgents(await transport.request("conversation/agents/list", { threadId }, { signal }));

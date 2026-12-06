@@ -43,7 +43,7 @@ struct ConversationHistoryActions {
         }
         items.append(readToggle(for: row))
         if let toggle = muteToggle(for: row) { items.append(toggle) }
-        if AgentProvider.provider(forThreadID: row.address.threadID).forksConversations {
+        if row.canFork {
             items.append(ContextMenuItem(title: "Fork", systemImage: "arrow.triangle.branch") { fork(row.address) })
         }
         if let source = row.forkSource {

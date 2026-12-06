@@ -336,7 +336,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     func agents(threadID: String) -> ConversationAgentsModel? {
-        guard AgentProvider.provider(forThreadID: threadID).managesAgents else { return nil }
+        guard supports(.agents, threadID: threadID) else { return nil }
         let agents = agentsModel(threadID: threadID)
         recentConversations.record(agents)
         return agents
@@ -1140,7 +1140,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
                 let hot = top.filter { self.turns.turn(forThread: $0) == nil }
                 let candidates = unsettled.filter(self.conversationWarmer.needsWarm)
                 let agentCandidates = top.filter {
-                    AgentProvider.provider(forThreadID: $0).managesAgents && self.recentConversations.agents(threadID: $0) == nil
+                    self.supports(.agents, threadID: $0) && self.recentConversations.agents(threadID: $0) == nil
                 }
                 guard !candidates.isEmpty || !agentCandidates.isEmpty else { continue }
                 let ranks = unsettled.prefix(5).enumerated().map { "\($0.offset + 1):\($0.element.id)" }.joined(separator: ",")
@@ -1177,11 +1177,15 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         screenShowing(threadID)?.selectionIsCurrent(revision: revision, threadID: threadID) ?? false
     }
 
+    func supports(_ feature: AntigravityFeature, threadID: String) -> Bool {
+        AgentProvider.provider(forThreadID: threadID) != .antigravity || antigravityStatus?.features.contains(feature) == true
+    }
+
     func supportsQueue(threadID: String) -> Bool {
         switch AgentProvider.provider(forThreadID: threadID) {
         case .codex: true
         case .claude: directories.information?.claudeQueue == true
-        case .antigravity: false
+        case .antigravity: supports(.queue, threadID: threadID)
         }
     }
 
@@ -1197,7 +1201,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         switch AgentProvider.provider(forThreadID: threadID) {
         case .codex: true
         case .claude: await directories.resolveInformation().map { $0.claudeQueue == true }
-        case .antigravity: false
+        case .antigravity: antigravityStatus.map { $0.features.contains(.queue) }
         }
     }
 

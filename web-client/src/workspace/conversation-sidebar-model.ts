@@ -378,6 +378,7 @@ export class ConversationSidebarModel {
       header,
       {
         marks: state.marks.marks,
+        antigravity: state.host.antigravity,
         activity: conversation?.activeTurnId
           ? new Map([[address.threadId, "working"]])
           : state.activity.states,
@@ -452,6 +453,7 @@ export class ConversationSidebarModel {
         ],
         canLoadMore: Object.values(host.cursors).some((cursor) => typeof cursor === "string"),
         providers: this.hosts.accountUsage.conversationProviders(host),
+        antigravity: host.antigravity,
       };
       const previous = state.input;
       if (

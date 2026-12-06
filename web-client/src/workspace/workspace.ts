@@ -1,3 +1,4 @@
+import { type AntigravityFeature, supportsFeature } from "./antigravity-status";
 import {
   conversationAddress,
   decodeTarget,
@@ -1203,6 +1204,8 @@ export class Workspace {
     if (selection === this.selection) await this.selectConversation({ ...host.target, threadId: header.id });
     else this.publish();
   }
+  readonly supports = (address: Address, feature: AntigravityFeature) =>
+    supportsFeature(this.hosts.get(address).antigravity, providerForThread(address.threadId), feature);
   readonly claudeQueue = (hostId: string) =>
     this.directoryOwners.get(hostId)?.directories.claudeQueue === true;
   readonly supportsItemForks = (address: Address) =>

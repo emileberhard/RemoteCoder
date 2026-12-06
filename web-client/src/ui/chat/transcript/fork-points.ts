@@ -6,7 +6,7 @@ export type EditBase = Readonly<{ lastTurnId: string | null; text: string }>;
 
 export function editBases(conversation: Conversation): ReadonlyMap<string, EditBase> {
   const bases = new Map<string, EditBase>();
-  if (!providerTraits(conversation.header.provider).forksConversations) return bases;
+  if (!providerTraits(conversation.header.provider).forksAtTurnBoundaries) return bases;
   const turns: Row[][] = [];
   for (const row of conversation.rows) {
     const last = turns.at(-1);

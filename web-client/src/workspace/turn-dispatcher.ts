@@ -1,3 +1,4 @@
+import { supportsFeature } from "./antigravity-status";
 import {
   conversationAddress,
   decodeAddress,
@@ -689,9 +690,9 @@ export class TurnDispatcher {
     this.publish();
   }
   compactionUnavailableReason(): string | undefined {
-    const { conversation, draft } = this.current();
+    const { host, conversation, draft } = this.current();
     if (!conversation) return "Open an existing conversation to compact its context.";
-    if (!providerTraits(conversation.header.provider).compactsOnRequest)
+    if (!supportsFeature(host?.antigravity, conversation.header.provider, "compaction"))
       return `Compaction isn't available in ${providerNames[conversation.header.provider]} chats.`;
     if (conversation.status !== "ready") return "Wait for the conversation to finish loading.";
     if (compactionBlocksSending(this.compactions.get(addressKey(conversation.address))))
