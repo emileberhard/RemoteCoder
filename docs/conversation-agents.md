@@ -134,8 +134,9 @@ preserve the child identity in the parent's timeline, and tapping one opens the
 child's conversation. The roster lists the conversation's direct agents, newest
 first, under Active (working, waiting or unknown) and Done (completed,
 interrupted or failed), each with its status and model. Gemini parents list
-their RemoteCoder-delegated agents. A row's context menu moves the agent or
-stops it.
+their RemoteCoder-delegated agents and report complete, empty native coverage.
+Gemini child titles come from provider history. A row's context menu moves the
+agent or stops it.
 
 `daemon/activeTurns` retains detailed execution inventory and adds `agentOwners`
 for same-account root activity grouping. Each completed ownership observation
@@ -172,6 +173,3 @@ policy, not a gateway defect.
 Recorded cross-home children can be inspected and controlled from the parent;
 their native descendants are inspected through that child account's own roster,
 with this coverage boundary shown explicitly.
-
-Gemini roots list delegated agents through the same roster. Gemini has no
-native subagent inventory. Child Gemini titles come from provider history.

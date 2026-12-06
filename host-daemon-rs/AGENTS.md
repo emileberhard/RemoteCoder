@@ -2213,6 +2213,8 @@ decision.
   transcript. Idle side workers reject permission requests and yield to turns.
   The per-thread `native-forks` sidecar owns ancestry and discarded sessions.
   Discards are removed only while the thread's native store has no worker.
+  A whole-thread fork copies the closed database before publishing history and
+  returns the same envelope as `thread/resume`, with `forkedFromId` in the thread.
 - **Workspace and input.** The stored conversation directory is the process
   cwd and the ACP session cwd. Inputs include composed application text,
   attachment and visual-context text, inline images and application context.
@@ -2220,9 +2222,17 @@ decision.
   A missing directory refuses admission and preserves the conversation's ids.
   A leading slash is refused so typed text cannot execute a CLI slash command.
   While a turn runs, queue-aware clients can queue a separate turn or steer the
-  running one. Gemini shares the gateway queue handlers and drain permits with
-  Claude. A stopped user turn pauses Gemini's FIFO until another user turn
-  starts. Recovery precedes draining.
+  running one. The gateway's Gemini queue adapter shares handlers and drain
+  permits with Claude and supplies the same conversation context as a direct
+  turn. A stopped user turn pauses Gemini's FIFO until another user turn starts
+  or a client starts an entry with Send Now or its Stop continuation. Recovery
+  precedes draining.
+- **Voice Mode.** A Codex realtime shadow handles speech. Gemini executes the
+  spoken input in the same conversation, using the same voice instructions
+  whether the user starts in text or voice. The exact Gemini executor can end
+  the active voice session with `end_voice_call`.
+- **Agent roster.** Gemini roots expose the shared roster for delegated jobs.
+  Their native subagent inventory is empty with complete coverage.
 - **One process per turn.** The gateway spawns
   `agy acp --gemini-dir ~/.gemini --app-data-dir remotecoder/<thread id> --dangerously-skip-permissions --process-per-session --disable-telemetry`
   in its own process group with the same PATH and SHELL policy as Claude.
@@ -2526,11 +2536,11 @@ The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
   aligned with the desktop client except for `realtimeStartInstructions`, which
   supplies `prompts/voice-call-agent.md` to the Codex executor. Leave
   `delegationAckFiller` and `handoffOwner` unset on that path.
-- Claude voice uses a host-default Codex realtime shadow thread with client-owned
-  typed handoffs; only this path sends `handoffOwner: "client"`. The gateway
-  runs those handoffs against the warm Claude runtime and streams commentary and
-  final output back to the realtime model. Further spoken instructions steer the
-  in-flight Claude stream instead of starting a competing process.
+- Claude and Gemini voice use a host-default Codex realtime shadow thread with
+  client-owned typed handoffs and `handoffOwner: "client"`. The gateway runs each
+  handoff on the conversation's executor and streams commentary and final output
+  back to the realtime model. Additional spoken instructions steer an active turn.
+  Agent hang-up requires the conversation's exact provider.
 - Claude delegation mirrors the upstream desktop client
   (`src/voice/handoff.rs`):
   - At most one delegation is active; the newest wins when the user speaks
@@ -2570,7 +2580,7 @@ The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
     `<transcript_delta>`, and replay strips that envelope.
   - A handoff binds only when the CLI echoes its exact input UUID, so an earlier
     turn's completion cannot consume a queued spoken request.
-- Joining voice observes any running Claude turn and speaks its later assistant
+- Joining voice observes any running Claude or Gemini turn and speaks its later assistant
   messages through `thread/realtime/appendSpeech`; it never dispatches a
   replacement task. Explicit spoken requests use the handoff append/complete
   protocol, and leaving voice stops only that output route.
@@ -2753,6 +2763,3 @@ complete pairs; native package evaluation accepts only current. Every import
 attempt validates source columns against the target before file writes, even
 when reusing a persisted plan. Never discard a newer source column to fit an
 older host: require a native target upgrade first.
-
-Gemini roots expose the shared agent roster for delegated jobs; their native
-subagent inventory is empty with complete coverage.

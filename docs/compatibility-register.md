@@ -132,6 +132,7 @@ an old backup keeps its item until the check passes.
 | Claude native-subagent stores `<claude home>/remotecoder-agents/*.json` and their `.lock` files | None: nothing reads them; the install backup (`runtime/install/claude_state.rs`) and the applied profile migration (`accounts/claude_migration.rs`) still copy them | Gateways before 4.7.0 projected Claude Task subagents from them, so a rollback gateway still reads them | No supported rollback gateway predates 4.7.0; then delete the directory on each host |
 | Gemini dedicated-profile import into `~/.gemini/antigravity-cli` | `migrate` in `providers/antigravity/migration.rs` | Gateways before 4.42.0 kept Gemini sessions under `<state>/antigravity/gemini`; the copy ends with the `native-profile-migrated` receipt | Every host with the provider holds `native-profile-migrated` or has no `<state>/antigravity/gemini` |
 | Gemini shared-store split into per-thread stores | `split_thread_stores` in `providers/antigravity/migration.rs` | Earlier gateways kept every thread's native session in `~/.gemini/antigravity-cli`, where sibling `agy` workers resumed each other's conversations; the copy ends with the `thread-stores-migrated` receipt, and the shared copies stay for rollback and transcript links | Every host with the provider holds `thread-stores-migrated` and no supported rollback gateway predates per-thread stores |
+| Gemini turn kind | `TurnRecord` in `providers/antigravity/store.rs` | User turns omit `kind`; explicit compaction stores `"kind":"compaction"`. Older readers ignore the field, and current readers default older records to user turns | Keep the missing-field default while pre-compaction records remain readable |
 
 ## Tools and other repositories
 
@@ -207,5 +208,3 @@ Native package approval checks only the named current schema pair.
   history no longer includes legacy embeds.
 - `window.remotecoder.sent` returns constant null. Remove once retained pages
   and active Codex tool declarations no longer refer to it.
-
-Gemini turn records omit `kind` for user turns and store `"kind":"compaction"` for explicit compaction. Older readers ignore this field.

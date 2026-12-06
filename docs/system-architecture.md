@@ -731,7 +731,7 @@ Claude reads only this key. Antigravity uses the standard app-context envelope
 for the steer, then sends a concurrent `session/prompt` on the active ACP worker.
 Voice steers originate in gateway handoffs and carry no app screen note.
 
-The gateway owns fork context and builds the same wording for both providers,
+The gateway owns fork context and builds the same wording for Codex and Claude,
 using the source's name, otherwise preview, and cwd. A fork that ends inside a turn
 (a Claude item fork, or a Codex `thread/fork` with `lastItemId`) adds that the
 task continues in the source and is not to be continued unless the user asks, that files may have changed, and that background agents,
@@ -760,6 +760,11 @@ in the reserved `<remotecoder_note>` envelope, before images. Envelope character
 inside the note are escaped. Live translation, plain and `queued_command` replay,
 headers/previews and exact-delivery evidence remove this envelope; conversation
 review, title generation and voice context consume those cleaned user items.
+
+A Gemini whole-conversation fork copies the closed ACP fork database into a new
+per-thread store and then publishes the display history. The reply has the
+same envelope as `thread/resume`, with `forkedFromId` in the thread header.
+Gemini adds no fork context note.
 
 The reviewed boundary keeps screen capture in the app and provider persistence
 in the gateway. Reusing additional context, native injection and the existing
@@ -2196,8 +2201,9 @@ availability flag is true.
 
 Queued messages share one wire contract (`thread/queue/*`) and one scheduler per
 thread: the oldest message starts as its own turn when the running one
-completes or fails, and the queue pauses after an interrupt until
-`thread/queue/start`. On Codex threads Codex's durable native queue is that
+completes or fails. After an interrupt, the client that stopped the turn can
+continue with the first queued message through `thread/queue/start`. A bare
+interrupt leaves the queue paused. On Codex threads Codex's durable native queue is that
 scheduler; the gateway governs the add, start and delete mutations like other
 new work and keeps a bounded durable lease of the messages it queued, so a
 successor turn is attributed by its `clientUserMessageId`, never by position,
@@ -2208,14 +2214,17 @@ through the ordinary `turn/start` admission and capture path, so the same
 attribution and reporting apply; `host/info.claudeQueue` advertises it once the
 drain owner can run. Each thread's drain waits only for that thread's restart
 recovery, and an entry whose input was written is settled from the session
-transcript, never requeued blindly.
+transcript, never requeued blindly. Gemini uses the same gateway handlers and
+drain permits through its own adapter. It stores queue entries separately from
+restart continuation and starts them with the same voice context and conversation
+links as direct turns. Send Now records the calling device as turn driver.
 `thread/queue/changed` is stored like other thread notifications; clients read
 `thread/queue/list` after it, on reconnect and after relaunch. The app edits a
 queued message with `thread/queue/delete` alone, saving the text to the draft
-before dropping its write-ahead receipt, so both providers need no update or
+before dropping its write-ahead receipt, so the providers need no update or
 reorder RPC.
-`host-daemon-rs/AGENTS.md` (*Gateway RPCs*, and *Claude provider* for the
-Claude queue) owns the contract.
+`host-daemon-rs/AGENTS.md` (*Gateway RPCs*, *Claude provider* and *Antigravity provider*)
+owns the contract.
 
 Conversation agent inspection preserves collected native headers when optional
 execution enrichment is incomplete. External jobs and exact ancestry come from
@@ -3291,9 +3300,3 @@ gateway's conversation-links context (`host-daemon-rs/AGENTS.md`). `ChatWorkspac
 transcript links and `ChatRootView.onOpenURL`, routing through `ExternalEventRouter` into the
 single main window. The optional `item` uses the same locate path. The configured host must
 resolve uniquely.
-
-Gemini whole-conversation forks copy a closed ACP fork database into a new
-per-thread native store and publish a bounded history copy with `forkedFromId`.
-
-The gateway drains Claude and Gemini queues through the shared thread queue
-owner. Gemini persists queued messages separately from restart continuation.
