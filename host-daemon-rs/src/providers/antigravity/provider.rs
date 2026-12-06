@@ -807,12 +807,16 @@ impl Antigravity {
 
     fn resumed_thread_response(&self, record: &ThreadRecord) -> Result<Value, RpcError> {
         let header = record.header();
+        let effort = match &header.applied_effort {
+            Some(applied) => applied.as_deref(),
+            None => Some(record.effort.as_str()),
+        };
         Ok(json!({
             "thread": self.thread_header(&header, Vec::new())?,
             "model": wire::model_id(&record.model),
             "modelProvider": wire::MODEL_PROVIDER,
             "cwd": record.cwd,
-            "reasoningEffort": header.applied_effort.as_ref().unwrap_or(&record.effort),
+            "reasoningEffort": effort,
             "rcSelectedEffort": record.effort,
         }))
     }

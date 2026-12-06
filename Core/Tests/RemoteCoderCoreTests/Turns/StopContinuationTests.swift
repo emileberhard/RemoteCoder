@@ -569,7 +569,7 @@ actor StopSocket {
                 case "daemon/activeTurns":
                     try await reply(request, result: .object([
                         "epoch": .string("fixture"), "revision": .number(1), "activeTurns": .array([]),
-                        "coverage": .object(["codex": .bool(true), "claude": .bool(true)]),
+                        "coverage": .object(["codex": .bool(true), "claude": .bool(true), "antigravity": .bool(true)]),
                         "externalActivity": .object(["sessions": .array([]), "claudeAvailable": .bool(true), "codexAvailable": .bool(true)]),
                         "agentOwners": .object([:]),
                     ]))
