@@ -1177,8 +1177,12 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         screenShowing(threadID)?.selectionIsCurrent(revision: revision, threadID: threadID) ?? false
     }
 
+    func supports(_ feature: AntigravityFeature, provider: AgentProvider) -> Bool {
+        provider != .antigravity || antigravityStatus?.features.contains(feature) == true
+    }
+
     func supports(_ feature: AntigravityFeature, threadID: String) -> Bool {
-        AgentProvider.provider(forThreadID: threadID) != .antigravity || antigravityStatus?.features.contains(feature) == true
+        supports(feature, provider: AgentProvider.provider(forThreadID: threadID))
     }
 
     func supportsQueue(threadID: String) -> Bool {

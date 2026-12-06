@@ -345,7 +345,9 @@ fileprivate struct ChatWindowActionContext {
         if !acceptsComposerAttachments { enabled.remove(.attachFile) }
         if fastModel == nil { enabled.remove(.toggleFastMode) }
         if (screen.conversationAgents?.roster.count ?? 0) == 0 { enabled.remove(.showAgents) }
-        if screen.workingDirectory == nil || conversation.map({ screen.target.supports(.changes, threadID: $0.threadID) }) != true { enabled.remove(.reviewChanges) }
+        let supportsChanges = conversation.map { screen.target.supports(.changes, threadID: $0.threadID) }
+            ?? screen.target.supports(.changes, provider: screen.currentAgentProvider)
+        if screen.workingDirectory == nil || !supportsChanges { enabled.remove(.reviewChanges) }
         if conversation.map({ screen.target.supports(.fork, threadID: $0.threadID) }) != true { enabled.remove(.fork) }
         if screen.agentParent == nil { enabled.remove(.returnToParent) }
         let canSettle = settlement == .unsettled && conversation.map { workspace.isRunning($0) } == false

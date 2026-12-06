@@ -894,7 +894,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     var slashCommandSuggestions: [ComposerSlashCommand] {
-        (activeSessionID.map { target.supports(.compaction, threadID: $0) } ?? (currentAgentProvider != .antigravity)) ? ComposerSlashCommand.suggestions(for: composerControlInput) : []
+        let supportsCompaction = activeSessionID.map { target.supports(.compaction, threadID: $0) }
+            ?? target.supports(.compaction, provider: currentAgentProvider)
+        return supportsCompaction ? ComposerSlashCommand.suggestions(for: composerControlInput) : []
     }
 
     var slashCommandError: String? {
@@ -2381,7 +2383,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     func captureVoiceStart(resumableThreadID: String?) throws -> RealtimeVoicePreparation.Start {
         guard let model = selectedModel else { throw ModelSelectionError.noModelForVoice }
-        if model.provider == .antigravity, target.antigravityStatus?.features.contains(.voice) != true {
+        let supportsVoice = resumableThreadID.map { target.supports(.voice, threadID: $0) }
+            ?? target.supports(.voice, provider: model.provider)
+        if !supportsVoice {
             throw RealtimeVoiceConversationContextError.settingsRejected("Gemini Voice Mode is unavailable on this host")
         }
         let cwd = workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
