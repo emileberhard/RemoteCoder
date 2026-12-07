@@ -83,7 +83,7 @@ def run_lab(parent_fd, mode, version):
         client.setblocking(False)
         assert client.connect_ex((host, 443)) in (0, errno.EINPROGRESS)
         wait_until(lambda: "SYN_RECV" in state(), 5)
-        assert maintenance_drain.active_conntrack({443})
+        assert not maintenance_drain.active_conntrack({443})
         half_open = subprocess.run(
             [
                 "ss",
@@ -112,6 +112,7 @@ def run_lab(parent_fd, mode, version):
         client.settimeout(8)
         if mode == "keep":
             wait_until(lambda: "ESTABLISHED" in state(), 4)
+            assert maintenance_drain.active_conntrack({443})
             accepted, _ = listener.accept()
             with accepted:
                 accepted.settimeout(4)

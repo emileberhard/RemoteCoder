@@ -56,9 +56,13 @@ def topology() -> dict:
 
 
 def this_host() -> str:
-    if sys.platform == "darwin":
-        return subprocess.run(["/usr/sbin/scutil", "--get", "LocalHostName"], check=True, capture_output=True, text=True).stdout.strip()
-    return socket.gethostname().split(".")[0]
+    if sys.platform != "darwin":
+        return socket.gethostname().split(".")[0]
+    for key in ("HostName", "LocalHostName"):
+        result = subprocess.run(["/usr/sbin/scutil", "--get", key], capture_output=True, text=True)
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip().split(".")[0]
+    raise RelayError("scutil reports neither HostName nor LocalHostName")
 
 
 def run(command: list[str], *, input: bytes | None = None) -> bytes:

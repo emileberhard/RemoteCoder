@@ -88,6 +88,30 @@ class RelayProvisioningTests(unittest.TestCase):
             timer["Timer"]["Unit"], "remote-coder-relay-maintenance.service"
         )
 
+    def test_host_identity_survives_a_bonjour_rename(self):
+        maintainer = types.ModuleType("maintainer_config")
+        maintainer.load = dict
+        maintainer.path = lambda: Path("/unused/maintainer.json")
+        spec = importlib.util.spec_from_file_location(
+            "relay_fixture", ROOT / "scripts/relay.py"
+        )
+        relay = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"maintainer_config": maintainer}):
+            spec.loader.exec_module(relay)
+        names = {"HostName": "studio\n", "LocalHostName": "studio-2\n"}
+
+        def scutil(command, **_):
+            value = names.get(command[2], "")
+            return subprocess.CompletedProcess(command, 0 if value else 1, value, "")
+
+        with (
+            patch.object(relay.sys, "platform", "darwin"),
+            patch.object(relay.subprocess, "run", side_effect=scutil),
+        ):
+            self.assertEqual(relay.this_host(), "studio")
+            del names["HostName"]
+            self.assertEqual(relay.this_host(), "studio-2")
+
     def test_provisioning_transports_the_policy_and_activation_owner(self):
         maintainer = types.ModuleType("maintainer_config")
         maintainer.load = dict

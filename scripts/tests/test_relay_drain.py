@@ -149,10 +149,17 @@ class RelayDrainTests(unittest.TestCase):
             patch.object(drain, "haproxy_busy") as haproxy,
         ):
             for values, expected in (
-                ((20001, False, False), "tracked connections on port 20001"),
-                ((False, 8888, False), "listener queue on port 8888"),
-                ((False, False, True), "HAProxy connections or sessions"),
-                ((False, False, False), None),
+                (
+                    ((443, "SYN_RECV"), False, False),
+                    "tracked connections on port 443 (SYN_RECV; HAProxy idle)",
+                ),
+                (
+                    ((20001, "ESTABLISHED"), False, True),
+                    "tracked connections on port 20001 (ESTABLISHED; HAProxy busy)",
+                ),
+                ((None, 8888, False), "listener queue on port 8888"),
+                ((None, False, True), "HAProxy connections or sessions"),
+                ((None, False, False), None),
             ):
                 conntrack.return_value, queues.return_value, haproxy.return_value = (
                     values
@@ -339,6 +346,14 @@ class RelayDrainTests(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         drain.tracked_ports()
 
+    def test_unadmitted_handshakes_do_not_block(self):
+        with patch.object(
+            drain,
+            "command",
+            return_value="tcp 6 50 SYN_RECV\ntcp 6 90 SYN_SENT\ntcp 6 10 TIME_WAIT\n",
+        ):
+            self.assertIsNone(drain.active_conntrack({443}))
+
     def test_nonterminal_entries_block_in_both_families_and_unknown_state_fails(self):
         calls = []
 
@@ -346,10 +361,10 @@ class RelayDrainTests(unittest.TestCase):
             calls.append(args)
             if args[3] == "ipv6" and args[-1] == "8888":
                 return "tcp 6 90 ESTABLISHED\n"
-            return "tcp 6 10 TIME_WAIT\ntcp 6 10 CLOSE\n"
+            return "tcp 6 10 TIME_WAIT\ntcp 6 10 CLOSE\ntcp 6 50 SYN_RECV\n"
 
         with patch.object(drain, "command", side_effect=command):
-            self.assertTrue(drain.active_conntrack({443, 8888}))
+            self.assertEqual(drain.active_conntrack({443, 8888}), (8888, "ESTABLISHED"))
         self.assertEqual(len(calls), 4)
         with (
             patch.object(drain, "command", return_value="tcp 6 3 NEW_STATE\n"),

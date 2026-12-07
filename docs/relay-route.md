@@ -41,7 +41,12 @@ app ═══════════ inner TLS, pinned gateway LAN SPKI, end to
   stop command flushes the ruleset, including the ingress fence.
 - **Maintenance ingress.** The checked-in firewall fragment rejects TCP packets
   to port 443 classified as new while keeping tracked existing connections;
-  handshakes already in progress can still complete. Provisioning stages the
+  handshakes already in progress can still complete. Idle and drain checks
+  count only admitted connections, not handshakes: internet hosts leave
+  unanswered half-open entries for about a minute, which would otherwise keep
+  the relay from ever looking idle. A handshake that completes after the last
+  clean check is cut by the reboot before it carries a request, and its client
+  reconnects. Provisioning stages the
   fragment and an HAProxy startup guard that applies it whenever the maintenance
   marker exists. These are not a complete maintenance workflow. The future owner
   must establish tracking before admission, persist and recover its fence, account
@@ -97,6 +102,9 @@ app ═══════════ inner TLS, pinned gateway LAN SPKI, end to
   on failure, after the 06:33 window.
 - **HAProxy** terminates TLS 1.3 on 443 with a self-signed P-256 certificate
   whose SPKI the app pins, and passes only streams that begin with `CONNECT `.
+  A client must finish that handshake within 10 s, so an unauthenticated
+  peer cannot hold a connection slot or keep maintenance from finding the
+  relay idle.
 - **tinyproxy** requires Basic auth (it answers 407 and closes; URLSession
   retries with the credential), allows `CONNECT` only to the ports in the
   topology, and denies every host name except the relay names, which
