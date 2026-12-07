@@ -97,6 +97,9 @@ app ═══════════ inner TLS, pinned gateway LAN SPKI, end to
   on failure, after the 06:33 window.
 - **HAProxy** terminates TLS 1.3 on 443 with a self-signed P-256 certificate
   whose SPKI the app pins, and passes only streams that begin with `CONNECT `.
+  A client must finish that handshake within 10 s, so an unauthenticated
+  peer cannot hold a connection slot or keep maintenance from finding the
+  relay idle.
 - **tinyproxy** requires Basic auth (it answers 407 and closes; URLSession
   retries with the credential), allows `CONNECT` only to the ports in the
   topology, and denies every host name except the relay names, which
