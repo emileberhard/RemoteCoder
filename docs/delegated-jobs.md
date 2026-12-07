@@ -309,6 +309,15 @@ retained provider environments no longer name per-job sockets. Full-access clien
 credential owner for other operations. This preserves the current same-user
 trust boundary, not a hostile same-UID security sandbox.
 
+Before a fresh Codex start, `spawn_agent` reads Codex usage from the local
+gateway (`account/rateLimits/read`), also for `--host` starts, because cluster
+members share one Codex account. When a general allowance window has 10% or
+less left, it admits nothing and exits 4 (`kind: lowUsage`); the message asks
+the calling agent to let the user choose between Codex anyway and a model
+outside Codex. `--despite-low-usage` carries that choice and skips the check.
+Unreadable usage skips the check with a stderr note. Continuations are never
+checked.
+
 Local and remote starts share caller proof and scope inheritance. `spawn_agent`
 has no read-only preset: an unrestricted caller's launch uses full scope, and
 read-only scope remains only on retained conversations launched before its

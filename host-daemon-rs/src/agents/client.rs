@@ -109,6 +109,8 @@ pub(crate) struct SpawnArgs {
     service_tier: Option<String>,
     #[arg(long, conflicts_with = "service_tier")]
     fast: bool,
+    #[arg(long, conflicts_with = "resume")]
+    despite_low_usage: bool,
     #[arg(long)]
     cwd: Option<PathBuf>,
     #[arg(long)]
@@ -589,6 +591,9 @@ async fn spawn(endpoint: &Endpoint, arguments: SpawnArgs) -> Result<Value> {
     if let Some(route) = &arguments.route {
         select_gemini_route(&mut selected, route)?;
     }
+    if provider == Provider::Codex && !arguments.despite_low_usage {
+        refuse_low_codex_usage(endpoint).await?;
+    }
     let params = StartParams {
         job_id: new_job_id(provider, arguments.job_id)?,
         spec: JobSpec {
@@ -601,6 +606,77 @@ async fn spawn(endpoint: &Endpoint, arguments: SpawnArgs) -> Result<Value> {
         caller,
     };
     admission(endpoint, "agent/jobs/start", params.job_id.clone(), params).await
+}
+
+async fn refuse_low_codex_usage(endpoint: &Endpoint) -> Result<()> {
+    let local = Endpoint {
+        local: endpoint.local.clone(),
+        host: None,
+    };
+    let windows = match rpc::<_, Value>(&local, "account/rateLimits/read", json!({}))
+        .await
+        .and_then(|limits| crate::accounts::codex_usage_windows(&limits))
+    {
+        Ok(windows) => windows,
+        Err(error) => {
+            eprintln!("Codex usage is unknown, so the low-usage check was skipped: {error:#}");
+            return Ok(());
+        }
+    };
+    match low_codex_usage_refusal(&windows, crate::time::unix_seconds()) {
+        Some(refusal) => Err(RpcFailure(refusal).into()),
+        None => Ok(()),
+    }
+}
+
+fn low_codex_usage_refusal(
+    windows: &[crate::accounts::types::UsageWindow],
+    now: f64,
+) -> Option<Value> {
+    const LOW_LEFT_PERCENT: f64 = 10.0;
+    let low = windows
+        .iter()
+        .filter(|window| window.model.is_none() && 100.0 - window.used_percent <= LOW_LEFT_PERCENT)
+        .map(|window| {
+            let left = format!("{}: {:.0}% left", window.label, 100.0 - window.used_percent);
+            match window.resets_at {
+                Some(resets_at) => format!(
+                    "{left}, resets {}, in {}",
+                    crate::time::rfc3339_millis(resets_at),
+                    remaining(resets_at - now)
+                ),
+                None => left,
+            }
+        })
+        .collect::<Vec<_>>();
+    if low.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "kind": "lowUsage",
+        "class": "refused",
+        "retryable": false,
+        "message": format!(
+            "Codex usage is nearly exhausted ({}). No agent was started. Tell the user and ask \
+             whether to start this Codex agent anyway or to use a model outside Codex instead, \
+             such as Claude; every Codex model draws on the same allowance. Wait for their \
+             answer: never add --despite-low-usage or switch models on your own. If they choose \
+             Codex, rerun the same command with --despite-low-usage.",
+            low.join("; ")
+        ),
+    }))
+}
+
+fn remaining(seconds: f64) -> String {
+    let minutes = (seconds.max(0.0) / 60.0).round() as i64;
+    let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+    if days > 0 {
+        format!("{days} d {hours} h")
+    } else if hours > 0 {
+        format!("{hours} h {minutes} min")
+    } else {
+        format!("{minutes} min")
+    }
 }
 
 fn continuation_arguments(arguments: &SpawnArgs) -> Result<()> {
@@ -1393,6 +1469,29 @@ pub(crate) async fn run(command: AgentCommand, json: bool, env_file: Option<&Pat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_codex_usage_refuses_with_exit_four_and_names_the_override() {
+        let now = 1_000_000.0;
+        let window = |used_percent: f64, model: Option<&str>| crate::accounts::types::UsageWindow {
+            id: "codex:primary".into(),
+            label: "Weekly".into(),
+            duration_minutes: Some(10080),
+            used_percent,
+            resets_at: Some(now + 2.5 * 86_400.0),
+            model: model.map(str::to_owned),
+            observed_at: None,
+        };
+        assert!(
+            low_codex_usage_refusal(&[window(89.0, None), window(99.0, Some("other"))], now)
+                .is_none()
+        );
+        let refusal = low_codex_usage_refusal(&[window(96.0, None)], now).unwrap();
+        assert_eq!(cluster::error_exit(&refusal), 4);
+        let message = refusal["message"].as_str().unwrap();
+        assert!(message.contains("Weekly: 4% left, resets 1970-01-15T01:46:40.000Z, in 2 d 12 h"));
+        assert!(message.contains("--despite-low-usage"));
+    }
 
     #[test]
     fn ultrafast_is_an_explicit_launch_and_resume_tier() {

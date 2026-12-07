@@ -7,7 +7,7 @@ mod snapshots;
 mod tests;
 pub mod types;
 mod usage;
-pub(crate) use usage::codex_identity_in_workspace;
+pub(crate) use usage::{codex_identity_in_workspace, codex_usage_windows};
 
 use crate::accounts::types::{AccountId, AccountSnapshot, AccountState};
 use crate::config::HostPaths;
