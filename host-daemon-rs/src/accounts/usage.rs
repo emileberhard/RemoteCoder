@@ -53,19 +53,25 @@ pub(crate) fn apply_codex(
         return Ok(());
     }
     if let Some(limits) = limits {
-        if let Some(buckets) = limits["rateLimitsByLimitId"]
-            .as_object()
-            .filter(|b| !b.is_empty())
-        {
-            for (key, bucket) in buckets {
-                codex_windows(&mut snapshot.windows, key, bucket)?;
-            }
-        } else if let Some(bucket) = limits.get("rateLimits") {
-            codex_windows(&mut snapshot.windows, "codex", bucket)?;
-        }
+        snapshot.windows = codex_usage_windows(limits)?;
         snapshot.observed_at = Some(unix_seconds());
     }
     Ok(())
+}
+
+pub(crate) fn codex_usage_windows(limits: &Value) -> Result<Vec<UsageWindow>> {
+    let mut windows = Vec::new();
+    if let Some(buckets) = limits["rateLimitsByLimitId"]
+        .as_object()
+        .filter(|b| !b.is_empty())
+    {
+        for (key, bucket) in buckets {
+            codex_windows(&mut windows, key, bucket)?;
+        }
+    } else if let Some(bucket) = limits.get("rateLimits") {
+        codex_windows(&mut windows, "codex", bucket)?;
+    }
+    Ok(windows)
 }
 
 pub(crate) fn retain_codex_usage(
