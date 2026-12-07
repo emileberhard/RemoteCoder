@@ -149,10 +149,17 @@ class RelayDrainTests(unittest.TestCase):
             patch.object(drain, "haproxy_busy") as haproxy,
         ):
             for values, expected in (
-                ((20001, False, False), "tracked connections on port 20001"),
-                ((False, 8888, False), "listener queue on port 8888"),
-                ((False, False, True), "HAProxy connections or sessions"),
-                ((False, False, False), None),
+                (
+                    ((443, "SYN_RECV"), False, False),
+                    "tracked connections on port 443 (SYN_RECV; HAProxy idle)",
+                ),
+                (
+                    ((20001, "ESTABLISHED"), False, True),
+                    "tracked connections on port 20001 (ESTABLISHED; HAProxy busy)",
+                ),
+                ((None, 8888, False), "listener queue on port 8888"),
+                ((None, False, True), "HAProxy connections or sessions"),
+                ((None, False, False), None),
             ):
                 conntrack.return_value, queues.return_value, haproxy.return_value = (
                     values
@@ -349,7 +356,7 @@ class RelayDrainTests(unittest.TestCase):
             return "tcp 6 10 TIME_WAIT\ntcp 6 10 CLOSE\n"
 
         with patch.object(drain, "command", side_effect=command):
-            self.assertTrue(drain.active_conntrack({443, 8888}))
+            self.assertEqual(drain.active_conntrack({443, 8888}), (8888, "ESTABLISHED"))
         self.assertEqual(len(calls), 4)
         with (
             patch.object(drain, "command", return_value="tcp 6 3 NEW_STATE\n"),

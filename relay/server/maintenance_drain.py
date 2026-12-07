@@ -173,7 +173,7 @@ def active_conntrack(ports, deadline=None):
                 if len(fields) < 4 or fields[0] != "tcp" or fields[3] not in TCP_STATES:
                     raise RuntimeError("unknown conntrack TCP entry")
                 if fields[3] not in TERMINAL_STATES:
-                    return port
+                    return port, fields[3]
     return None
 
 
@@ -279,9 +279,10 @@ def _live_work(expected_identity, deadline):
     ports = tracked_ports()
     if haproxy_identity(deadline) != expected_identity:
         raise RuntimeError("HAProxy generation changed")
-    port = active_conntrack(ports, deadline)
-    if port:
-        busy = f"tracked connections on port {port}"
+    if tracked := active_conntrack(ports, deadline):
+        port, state = tracked
+        accepted = "busy" if haproxy_busy(deadline) else "idle"
+        busy = f"tracked connections on port {port} ({state}; HAProxy {accepted})"
     elif queue_port := listener_queues(ports):
         busy = f"listener queue on port {queue_port}"
     elif haproxy_busy(deadline):
