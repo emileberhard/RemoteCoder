@@ -16,6 +16,7 @@ CONNTRACK = "/usr/sbin/conntrack"
 NFT = "/usr/sbin/nft"
 LEGACY = ("/usr/sbin/iptables-legacy", "/usr/sbin/ip6tables-legacy")
 TERMINAL_STATES = {"TIME_WAIT", "CLOSE"}
+HANDSHAKE_STATES = {"SYN_SENT", "SYN_RECV", "SYN_SENT2"}
 TCP_STATES = {
     "SYN_SENT",
     "SYN_RECV",
@@ -172,7 +173,7 @@ def active_conntrack(ports, deadline=None):
                 fields = line.split()
                 if len(fields) < 4 or fields[0] != "tcp" or fields[3] not in TCP_STATES:
                     raise RuntimeError("unknown conntrack TCP entry")
-                if fields[3] not in TERMINAL_STATES:
+                if fields[3] not in TERMINAL_STATES | HANDSHAKE_STATES:
                     return port, fields[3]
     return None
 

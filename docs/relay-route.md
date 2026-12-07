@@ -41,7 +41,12 @@ app ═══════════ inner TLS, pinned gateway LAN SPKI, end to
   stop command flushes the ruleset, including the ingress fence.
 - **Maintenance ingress.** The checked-in firewall fragment rejects TCP packets
   to port 443 classified as new while keeping tracked existing connections;
-  handshakes already in progress can still complete. Provisioning stages the
+  handshakes already in progress can still complete. Idle and drain checks
+  count only admitted connections, not handshakes: internet hosts leave
+  unanswered half-open entries for about a minute, which would otherwise keep
+  the relay from ever looking idle. A handshake that completes after the last
+  clean check is cut by the reboot before it carries a request, and its client
+  reconnects. Provisioning stages the
   fragment and an HAProxy startup guard that applies it whenever the maintenance
   marker exists. These are not a complete maintenance workflow. The future owner
   must establish tracking before admission, persist and recover its fence, account
