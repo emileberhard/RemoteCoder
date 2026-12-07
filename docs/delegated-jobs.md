@@ -310,7 +310,7 @@ credential owner for other operations. This preserves the current same-user
 trust boundary, not a hostile same-UID security sandbox.
 
 Before a fresh Codex start, `spawn_agent` reads Codex usage from the local
-gateway (`account/rateLimits/read`), also for `--host` starts, because cluster
+gateway (`account/rateLimits/read`), also for `--host` starts, assuming cluster
 members share one Codex account. When a general allowance window has 10% or
 less left, it admits nothing and exits 4 (`kind: lowUsage`); the message asks
 the calling agent to let the user choose between Codex anyway and a model
