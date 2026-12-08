@@ -2250,6 +2250,13 @@ decision.
   unavailable capability and fails the turn if a configured prompt cannot
   be appended. The operator owns the native profile, rules, skills and
   configured MCP servers; the gateway owns `~/.gemini/remotecoder/`.
+  Every ACP process also gets the operator's agy CLI options from
+  `~/.gemini/config/remotecoder-agy.conf`, such as
+  `AGY_CLI_AUTO_COMPACT_OVERRIDE`, which agy reads only from its environment.
+  The file holds `NAME=value` lines, blank lines and `#` comments, and is read
+  at every start, so a change applies from the next turn; a missing file adds
+  nothing. A name outside `AGY_CLI_*`, a duplicate or the gateway-owned
+  `AGY_CLI_DISABLE_AUTO_UPDATE` fails the start, naming the file and line.
   The first turn calls `session/new` and later turns use the exact native
   `session/resume` id. On upgrade, the gateway copies dedicated-profile
   conversation stores and their native artifacts into the normal profile
