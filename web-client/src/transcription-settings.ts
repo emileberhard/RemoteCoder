@@ -29,7 +29,7 @@ export const transcriptionModelNames: Record<TranscriptionModel, string> = {
   elevenLabsScribeV2: "Scribe v2",
   assemblyAIUniversal35Pro: "Universal-3.5 Pro",
   assemblyAIUniversal35ProRealtime: "Universal-3.5 Pro Realtime",
-  azureMAITranscribe2: "MAI-Transcribe-2",
+  azureMAITranscribe2: "MAI-Transcribe-2.5",
 };
 export const streamingTranscriptionModels: ReadonlySet<TranscriptionModel> = new Set([
   "elevenLabsScribeV2Realtime",

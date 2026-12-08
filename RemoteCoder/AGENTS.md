@@ -2015,7 +2015,9 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
     start that captured nothing ends quietly and discards its empty recording.
     Any failed start keeps its recording only when it holds audio
     (`closeAfterFailedStart`).
-  - Azure MAI-Transcribe-2 records locally and uploads FLAC at stop. The public
+  - Azure MAI-Transcribe-2.5 records locally and uploads FLAC at stop, with
+    profanity unmasked and its result still labelled with the
+    `azure/MAI-Transcribe-2/batch` library ID shared with Mumla. The public
     router origin buffers progressive uploads, so RemoteCoder does not create a
     `ProgressiveRealtimeTranscriptionSession`. SpeechKit keeps that capability
     for other clients. `DictationUploadAudio` owns the upload format for saved

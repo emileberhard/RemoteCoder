@@ -75,7 +75,7 @@ enum TranscriptionModel: String, CaseIterable, Identifiable, Sendable {
         case .elevenLabsScribeV2: "Scribe v2"
         case .assemblyAIUniversal35Pro: "Universal-3.5 Pro"
         case .assemblyAIUniversal35ProRealtime: "Universal-3.5 Pro Realtime"
-        case .azureMAITranscribe2: "MAI-Transcribe-2"
+        case .azureMAITranscribe2: "MAI-Transcribe-2.5"
         }
     }
 
@@ -152,7 +152,7 @@ enum TranscriptionSettings {
     static let syncedKeys: Set<String> = [modelKey, languageKey, voicesKey, voiceForgottenAtKey]
 
     static func defaultVoices(for model: TranscriptionModel) -> DictationVoiceSelection {
-        model == DictationVoicePolicy.labelledModel.selection ? .onlyMine : .everyone
+        model == DictationVoicePolicy.labelledModel ? .onlyMine : .everyone
     }
 
     static func voiceChoice(defaults: UserDefaults) -> DictationVoiceSelection? {

@@ -70,8 +70,8 @@ struct TranscriptionSettingsSection: View {
             .drillDownPickerStyle()
             if workspace.dictationVoiceSelection == .onlyMine {
                 LabeledContent("My Voice", value: voices.status(for: hostID).rawValue)
-                if selectedModel != DictationVoicePolicy.labelledModel.selection {
-                    Text("When another voice is heard, audio is also sent to \(DictationVoicePolicy.labelledModel.selection.provider.name) through your gateway. Filtered text comes from \(DictationVoicePolicy.labelledModel.selection.provider.name).")
+                if selectedModel != DictationVoicePolicy.labelledModel {
+                    Text("When another voice is heard, audio is also sent to \(DictationVoicePolicy.labelledModel.provider.name) through your gateway. Filtered text comes from \(DictationVoicePolicy.labelledModel.provider.name).")
                         .scaledFont(.footnote)
                         .foregroundStyle(.secondary)
                 }

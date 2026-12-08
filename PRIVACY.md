@@ -53,7 +53,7 @@ device, enters diagnostics, syncs to iCloud or enters device backups. Each app
 and device keeps its own template. Everyone stops using and learning it.
 
 Only Mine is the default when the selected dictation model is Azure
-MAI-Transcribe-2. Other models default to Everyone until you explicitly choose
+MAI-Transcribe-2.5. Other models default to Everyone until you explicitly choose
 Only Mine. When another voice is detected and the local template is trusted,
 Only Mine sends the recording to Azure through the gateway for an additional
 speaker-attributed transcription. This can happen even when another speech

@@ -1,5 +1,5 @@
-SpeechKit 0.12.0
-Source: https://github.com/emileberhard/SpeechKit/tree/0.12.0
+SpeechKit 0.13.0
+Source: https://github.com/emileberhard/SpeechKit/tree/0.13.0
 
 MIT License
 

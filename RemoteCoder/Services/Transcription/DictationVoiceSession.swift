@@ -67,7 +67,7 @@ nonisolated final class DictationVoiceSession: Sendable {
                 try Task.checkCancellation()
                 if case .unavailable(let error) = state.withLock({ $0 }) { return failed(original, error: error) }
                 let transcript = DictationTranscript(text: result.text, everyone: result.everyone,
-                    model: result.outcome.droppedCount > 0 ? DictationVoicePolicy.labelledModel.selection.batchLibraryID : original.model,
+                    model: result.outcome.droppedCount > 0 ? DictationVoicePolicy.labelledModel.batchLibraryID : original.model,
                     everyoneModel: original.model, outcome: result.outcome)
                 return Resolution(transcript: transcript, check: .success(result), upload: uploadTime.withLock { $0 }, wait: started.duration(to: .now))
             } catch {

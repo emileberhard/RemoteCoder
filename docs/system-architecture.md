@@ -2771,14 +2771,14 @@ The workspace owns one `DictationVoiceProfiles` store in the device's app
 container, shared by per-host controllers and independent of the optional
 dictation library. The explicit Voices choice and forget timestamp use existing
 preference sync; biometric templates never sync or enter backups. Without an
-explicit choice, Azure MAI-Transcribe-2 defaults to Only Mine and other models to
+explicit choice, Azure MAI-Transcribe-2.5 defaults to Only Mine and other models to
 Everyone. The effective capture model resolves this default once at capture.
 
 The existing capture sink supplies a separate 16 kHz mono PCM16 feed when the
 provider uses another rate. The same recognition chunks reach the shared check
 and the check, which hands its admitted audio to the label request. At stop the check may request Azure
 speaker phrases through the existing relay, overlapping ordinary transcription.
-When the watcher heard nothing, a line break in an Azure MAI-Transcribe-2
+When the watcher heard nothing, a line break in an Azure MAI-Transcribe-2.5
 transcript, which marks another speaker, requests them once that transcript
 arrives; `DictationVoicePolicy` states this for that model only, because other
 models break lines at paragraphs.
@@ -2814,7 +2814,7 @@ works while the gateway or Tailscale is unavailable. The delivered key has only
 the router `dictation` operation, never inference, synthesis, Copilot or account
 access. It is separate from the gateway's router key.
 
-MAI-Transcribe-2 uploads FLAC at stop, including Only Mine's labelled request;
+MAI-Transcribe-2.5 uploads FLAC at stop, including Only Mine's labelled request;
 `DictationUploadAudio` owns the format choice and SpeechKit owns the lossless
 encoder. ElevenLabs and AssemblyAI retain their realtime WebSockets. Dead
 OpenAI/Gemini dictation models and Gemini cleanup have been removed. Historical
