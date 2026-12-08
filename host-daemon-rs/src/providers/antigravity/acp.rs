@@ -17,6 +17,8 @@ const MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
 const EVENT_QUEUE: usize = 1024;
 const OUTGOING_QUEUE: usize = 64;
 const EXIT_GRACE: Duration = Duration::from_secs(2);
+const OPERATOR_ENVIRONMENT: &str = "config/remotecoder-agy.conf";
+const GATEWAY_OWNED_SETTING: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
 
 #[derive(Clone, Copy)]
 pub(super) enum Permissions {
@@ -104,6 +106,7 @@ impl AcpProcess {
     ) -> std::io::Result<(Self, mpsc::Receiver<AcpEvent>)> {
         let mut command = agy_command(settings, account);
         command
+            .envs(operator_environment(&settings.profile_dir)?)
             .current_dir(cwd)
             .args(["acp", "--process-per-session"])
             .arg("--gemini-dir")
@@ -251,11 +254,66 @@ pub(super) fn agy_command(settings: &AntigravitySettings, account: &str) -> Comm
         .env("USER", account)
         .env("LOGNAME", account)
         .env("TMPDIR", std::env::temp_dir())
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .env(GATEWAY_OWNED_SETTING, "true")
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .process_group(0);
     command
+}
+
+fn operator_environment(profile_dir: &Path) -> std::io::Result<Vec<(String, String)>> {
+    let path = profile_dir.join(OPERATOR_ENVIRONMENT);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(std::io::Error::new(
+                error.kind(),
+                format!("cannot read {}: {error}", path.display()),
+            ));
+        }
+    };
+    parse_operator_environment(&text, &path)
+        .map_err(|problem| std::io::Error::new(std::io::ErrorKind::InvalidData, problem))
+}
+
+pub(super) fn parse_operator_environment(
+    text: &str,
+    path: &Path,
+) -> Result<Vec<(String, String)>, String> {
+    let mut settings: Vec<(String, String)> = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let problem = match line.split_once('=') {
+            None => "expected NAME=value".to_owned(),
+            Some((name, _)) if !is_agy_cli_setting(name) => {
+                format!("{name} is not an AGY_CLI_ setting")
+            }
+            Some((GATEWAY_OWNED_SETTING, _)) => {
+                format!("{GATEWAY_OWNED_SETTING} is set by the gateway")
+            }
+            Some((name, _)) if settings.iter().any(|(seen, _)| seen == name) => {
+                format!("{name} is set twice")
+            }
+            Some((name, value)) => {
+                settings.push((name.to_owned(), value.to_owned()));
+                continue;
+            }
+        };
+        return Err(format!("{} line {}: {problem}", path.display(), index + 1));
+    }
+    Ok(settings)
+}
+
+fn is_agy_cli_setting(name: &str) -> bool {
+    name.strip_prefix("AGY_CLI_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    })
 }
 
 pub(super) struct GroupChild {

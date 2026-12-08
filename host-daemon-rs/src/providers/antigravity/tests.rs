@@ -47,7 +47,7 @@ EXTRA_MODELS = os.environ.get("AGY_LLM_GATEWAY_EXTRA_MODELS")
 def reader():
     for line in sys.stdin:
         message = json.loads(line)
-        log.write(json.dumps({**message, "_processCwd": os.getcwd(), "_argv": sys.argv[1:], "_pid": os.getpid(), "_coordinationSocket": os.environ.get("RC_AGENT_JOB_SOCKET"), "_gatewayExtraModels": EXTRA_MODELS}) + "\n"); log.flush()
+        log.write(json.dumps({**message, "_processCwd": os.getcwd(), "_argv": sys.argv[1:], "_pid": os.getpid(), "_coordinationSocket": os.environ.get("RC_AGENT_JOB_SOCKET"), "_gatewayExtraModels": EXTRA_MODELS, "_compactOverride": os.environ.get("AGY_CLI_AUTO_COMPACT_OVERRIDE")}) + "\n"); log.flush()
         if message.get("method") == "session/cancel":
             cancelled.set()
         (incoming if "method" in message else answers).put(message)
@@ -2062,5 +2062,72 @@ async fn a_stopped_gemini_queue_pauses_and_an_invalid_start_holds() {
     ));
     let queue = harness.provider.queued_messages(&thread).await.unwrap();
     assert!(queue.hold.is_some() && queue.entry("bad").is_some());
+    harness.provider.shutdown().await;
+}
+
+#[test]
+fn operator_agy_settings_accept_only_cli_settings_the_gateway_does_not_own() {
+    let path = Path::new("agy.conf");
+    assert_eq!(
+        super::acp::parse_operator_environment(
+            "# compaction\n\nAGY_CLI_AUTO_COMPACT_OVERRIDE=400000\n",
+            path
+        )
+        .unwrap(),
+        [(
+            "AGY_CLI_AUTO_COMPACT_OVERRIDE".to_owned(),
+            "400000".to_owned()
+        )]
+    );
+    for (text, problem) in [
+        (
+            "AGY_CLI_A=1\nPATH=/tmp\n",
+            "agy.conf line 2: PATH is not an AGY_CLI_ setting",
+        ),
+        (
+            "AGY_LLM_GATEWAY_URL=http://127.0.0.1\n",
+            "agy.conf line 1: AGY_LLM_GATEWAY_URL is not an AGY_CLI_ setting",
+        ),
+        (
+            "AGY_CLI_DISABLE_AUTO_UPDATE=false\n",
+            "agy.conf line 1: AGY_CLI_DISABLE_AUTO_UPDATE is set by the gateway",
+        ),
+        (
+            "AGY_CLI_A=1\nAGY_CLI_A=2\n",
+            "agy.conf line 2: AGY_CLI_A is set twice",
+        ),
+        ("AGY_CLI_A\n", "agy.conf line 1: expected NAME=value"),
+    ] {
+        assert_eq!(
+            super::acp::parse_operator_environment(text, path).unwrap_err(),
+            problem
+        );
+    }
+}
+
+#[tokio::test]
+async fn operator_agy_settings_reach_the_next_turn_without_a_restart() {
+    let mut harness = Harness::start("normal").await;
+    let config = harness.root.join(".gemini/config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("remotecoder-agy.conf"),
+        "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000\n",
+    )
+    .unwrap();
+    let thread = harness.thread().await;
+    harness.turn(&thread, "hello").await;
+    harness.until_completed().await;
+    let prompts: Vec<Value> = harness
+        .requests()
+        .into_iter()
+        .filter(|request| request["method"] == "session/prompt")
+        .collect();
+    assert!(!prompts.is_empty());
+    assert!(
+        prompts
+            .iter()
+            .all(|request| request["_compactOverride"] == "400000")
+    );
     harness.provider.shutdown().await;
 }
