@@ -2146,9 +2146,25 @@ decision.
 - **Turn launch.** `resolve_launch` chooses once from the conversation
   override, else the host default. `subscription` uses native `agy`. Explicit router ids must still be offered at launch, and reach agy
   through the configured inference origin's `/via/<route>` with the router
-  credential, GenAI wire protocol and exact thread and turn headers. The
-  launch never sets `AGY_LLM_GATEWAY_MODELS`; agy reads the route's actual
-  limits. A requested `auto` is the gateway's Auto decision, never a direct
+  credential, GenAI wire protocol and exact thread and turn headers. Before
+  each routed launch and side question the gateway writes agy's documented
+  `models.list` into `~/.gemini/config/config.json`, keeping agy's other keys
+  and rewriting only on change. It lists every model of the router's Auto
+  catalog, which carries the smallest window and output limit across providers,
+  as one `<model>-<level>` entry per native `thought_level` choice (one plain
+  entry when the model does not think or no levels are known). agy collapses
+  those entries into one model with a `thought_level` option. agy compacts at
+  `maxTokens` minus `maxOutputTokens`, which no environment variable or
+  setting changes in ACP mode, so each entry declares the router's output
+  limit and `maxTokens = min(window, autoCompactTokens + output)` from the
+  operator's required `~/.gemini/config/remotecoder.json`
+  (`{"autoCompactTokens": 400000}`, linked from `~/configs`). Without that file
+  routed turns fail and name it. The list replaces agy's gateway discovery, so
+  the launch sets neither `AGY_LLM_GATEWAY_MODELS` nor
+  `AGY_LLM_GATEWAY_EXTRA_MODELS`, which would replace it or add unsized
+  duplicates that compact at agy's 256K fallback; the route's own catalog
+  still decides whether the model is offered. Native turns ignore the list:
+  Google's server sets their window. A requested `auto` is the gateway's Auto decision, never a direct
   router launch: it selects native while Gemini quota remains, refreshes unknown
   evidence once with a deadline, and uses the router's `auto` once quota is
   exhausted. RemoteCoder neither reads nor shows Google AI credits: agy's ACP
@@ -2156,12 +2172,15 @@ decision.
   Unknown after refresh keeps native. A host default naming a route the
   router no longer offers fails the turn and says the fix is in Accounts &
   Usage. Restart recovery preserves the saved launch and exact turn id.
-- **Effort and outcome.** The thread store retains the selected effort. A
-  native turn applies it only when its session offers `thought_level`. A
-  routed turn selects `<model>-<effort>`, which agy turns into Gemini's
-  `thinkingLevel`. Every routed turn lists all of the model's effort variants
-  because agy discards earlier thought signatures whose model is absent from
-  the list. Automatic uses the plain model id and reports Automatic.
+- **Effort and outcome.** The thread store retains the selected effort.
+  Native and routed turns select the plain model id and apply the effort
+  through `thought_level` when the session offers it, and record the level the
+  session confirms; agy sends it as Gemini's `thinkingLevel`. Changing effort
+  keeps earlier thought signatures because the model stays the same. agy drops
+  signatures recorded under a model absent from the current list, so a
+  conversation last routed through the retired `<model>-<effort>` ids loses
+  its earlier signatures once; Gemini validates signatures only in the current
+  turn, and every launch, recovery included, starts a new one.
   The turn records its resolved route and updates it with the
   router's served provider when known. A router turn outcome comes from
   `/accounts/gemini-turns`. For native turns and router outcomes without an
@@ -2250,13 +2269,6 @@ decision.
   unavailable capability and fails the turn if a configured prompt cannot
   be appended. The operator owns the native profile, rules, skills and
   configured MCP servers; the gateway owns `~/.gemini/remotecoder/`.
-  Every ACP process also gets the operator's agy CLI options from
-  `~/.gemini/config/remotecoder-agy.conf`, such as
-  `AGY_CLI_AUTO_COMPACT_OVERRIDE`, which agy reads only from its environment.
-  The file holds `NAME=value` lines, blank lines and `#` comments, and is read
-  at every start, so a change applies from the next turn; a missing file adds
-  nothing. A name outside `AGY_CLI_*`, a duplicate or the gateway-owned
-  `AGY_CLI_DISABLE_AUTO_UPDATE` fails the start, naming the file and line.
   The first turn calls `session/new` and later turns use the exact native
   `session/resume` id. On upgrade, the gateway copies dedicated-profile
   conversation stores and their native artifacts into the normal profile

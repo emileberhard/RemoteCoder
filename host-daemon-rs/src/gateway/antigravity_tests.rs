@@ -288,11 +288,11 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         }))
     }
 
-    let prompt_receipt = |thread: &str, turn: &str, model: &str| {
+    let prompt_receipt = |thread: &str, turn: &str, effort: Value| {
         json!({
             "headers": {"X-Llm-Router-Thread": thread, "X-Llm-Router-Turn": turn},
-            "model": model,
-            "extraModels": "gemini-router-fixture-low,gemini-router-fixture-medium,gemini-router-fixture-high,gemini-router-fixture-xhigh",
+            "model": "gemini-router-fixture",
+            "effort": effort,
         })
     };
 
@@ -324,6 +324,12 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
     let key = root.join("key");
     std::fs::write(&key, "fixture-only-router-key").unwrap();
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::create_dir_all(root.join(".gemini/config")).unwrap();
+    std::fs::write(
+        root.join(".gemini/config/remotecoder.json"),
+        r#"{"autoCompactTokens": 400000}"#,
+    )
+    .unwrap();
 
     let gateway = crate::test_support::TestGateway::new();
     gateway.set_inference_router(Arc::new(
@@ -464,11 +470,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         *calls.lock().unwrap(),
         vec![(
             "auto".to_owned(),
-            prompt_receipt(
-                thread,
-                turn["id"].as_str().unwrap(),
-                "gemini-router-fixture"
-            )
+            prompt_receipt(thread, turn["id"].as_str().unwrap(), Value::Null)
         )],
     );
     let resumed = provider
@@ -544,7 +546,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         calls.lock().unwrap().last().unwrap(),
         &(
             "auto".to_owned(),
-            prompt_receipt(&job, &job_turn, "gemini-router-fixture")
+            prompt_receipt(&job, &job_turn, Value::Null)
         )
     );
     assert!(
@@ -598,7 +600,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
         calls.lock().unwrap().last().unwrap(),
         &(
             "vertex".to_owned(),
-            prompt_receipt(&pinned, &pinned_turn, "gemini-router-fixture")
+            prompt_receipt(&pinned, &pinned_turn, Value::Null)
         )
     );
 
@@ -634,7 +636,7 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
             prompt_receipt(
                 thread,
                 defaulted["params"]["turn"]["id"].as_str().unwrap(),
-                "gemini-router-fixture-high",
+                json!("high"),
             )
         )
     );

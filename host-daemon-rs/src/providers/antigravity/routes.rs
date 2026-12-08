@@ -43,9 +43,29 @@ pub(super) struct RouterTurnError {
 
 pub(super) type Models = BTreeMap<String, String>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RouterModel {
+    pub(super) name: String,
+    pub(super) window_tokens: u64,
+    pub(super) output_tokens: u64,
+    pub(super) thinking: bool,
+}
+
+pub(super) type RouterModels = BTreeMap<String, RouterModel>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViaModel {
+    name: String,
+    display_name: Option<String>,
+    input_token_limit: u64,
+    output_token_limit: u64,
+    thinking: bool,
+}
+
 struct CachedModels {
     refreshed_at: Instant,
-    result: anyhow::Result<Models, Arc<anyhow::Error>>,
+    result: anyhow::Result<RouterModels, Arc<anyhow::Error>>,
 }
 
 #[derive(Default)]
@@ -86,7 +106,7 @@ impl GeminiRouter {
             .collect())
     }
 
-    pub(super) async fn auto_models(&self) -> anyhow::Result<Models> {
+    pub(super) async fn auto_models(&self) -> anyhow::Result<RouterModels> {
         self.config()?;
         let mut cache = self.auto_models.lock().await;
         if let Some(cached) = cache.as_ref()
@@ -112,7 +132,7 @@ impl GeminiRouter {
             .map_err(anyhow::Error::msg)
     }
 
-    pub(super) async fn models(&self, route: &str) -> anyhow::Result<Models> {
+    pub(super) async fn models(&self, route: &str) -> anyhow::Result<RouterModels> {
         let router = self.router.as_ref().ok_or(RouterError::NotConfigured)?;
         let value = router.gemini_models(route).await?;
         let models = value
@@ -122,15 +142,20 @@ impl GeminiRouter {
         Ok(models
             .iter()
             .filter_map(|model| {
-                let id = model.get("name")?.as_str()?.strip_prefix("models/")?;
-                if !valid_model_id(id) {
+                let model: ViaModel = serde_json::from_value(model.clone()).ok()?;
+                let id = model.name.strip_prefix("models/")?;
+                if !valid_model_id(id) || model.input_token_limit == 0 {
                     return None;
                 }
-                let name = model
-                    .get("displayName")
-                    .and_then(Value::as_str)
-                    .unwrap_or(id);
-                Some((id.to_owned(), name.to_owned()))
+                Some((
+                    id.to_owned(),
+                    RouterModel {
+                        name: model.display_name.unwrap_or_else(|| id.to_owned()),
+                        window_tokens: model.input_token_limit,
+                        output_tokens: model.output_token_limit,
+                        thinking: model.thinking,
+                    },
+                ))
             })
             .collect())
     }
@@ -208,7 +233,7 @@ mod tests {
                 if backend_requests.fetch_add(1, Ordering::Relaxed) == 0 {
                     (
                         StatusCode::OK,
-                        Json(json!({"models": [{"name": "models/gemini-fixture", "displayName": "Gemini Fixture"}]})),
+                        Json(json!({"models": [{"name": "models/gemini-fixture", "displayName": "Gemini Fixture", "inputTokenLimit": 200000, "outputTokenLimit": 8192, "thinking": true}]})),
                     )
                 } else {
                     (
@@ -224,7 +249,15 @@ mod tests {
         let warm = GeminiRouter::new(Some(Arc::clone(&router)));
         let cold = GeminiRouter::new(Some(router));
 
-        let expected = Models::from([("gemini-fixture".to_owned(), "Gemini Fixture".to_owned())]);
+        let expected = RouterModels::from([(
+            "gemini-fixture".to_owned(),
+            RouterModel {
+                name: "Gemini Fixture".to_owned(),
+                window_tokens: 200000,
+                output_tokens: 8192,
+                thinking: true,
+            },
+        )]);
         assert_eq!(warm.auto_models().await.unwrap(), expected);
         assert_eq!(requests.load(Ordering::Relaxed), 1);
 

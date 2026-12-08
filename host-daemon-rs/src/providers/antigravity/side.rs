@@ -392,17 +392,10 @@ impl Antigravity {
                 let key = config
                     .key()
                     .map_err(|error| ForkError::internal(error.to_string()))?;
-                let (_, extra) = router_model_selection(
-                    &record.model,
-                    &record.effort,
-                    &self
-                        .catalog
-                        .lock()
-                        .expect("Antigravity catalog poisoned")
-                        .efforts,
-                )
-                .map_err(ForkError::internal)?;
-                Some((config, route, key, extra))
+                self.install_router_models()
+                    .await
+                    .map_err(ForkError::internal)?;
+                Some((config, route, key))
             }
         };
         if stop.is_cancelled() {
@@ -414,16 +407,15 @@ impl Antigravity {
             cwd,
             &AntigravitySettings::thread_store(&record.thread_id),
             None,
-            router.as_ref().map(|(config, route, key, extra)| {
-                super::super::acp::RouterEnvironment {
+            router.as_ref().map(
+                |(config, route, key)| super::super::acp::RouterEnvironment {
                     base: config.inference_base(),
                     route,
                     key,
-                    extra_models: extra,
                     thread: &record.thread_id,
                     turn: &side_id,
-                }
-            }),
+                },
+            ),
             Permissions::RejectAll,
         )
         .map_err(|error| ForkError::internal(error.to_string()))?;

@@ -490,7 +490,14 @@ impl Antigravity {
 
     pub(crate) async fn model_rows(self: &Arc<Self>) -> Vec<Value> {
         self.spawn_discovery();
-        let mut models = self.gemini_router.auto_models().await.unwrap_or_default();
+        let mut models: Models = self
+            .gemini_router
+            .auto_models()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, model)| (id, model.name))
+            .collect();
         let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
         models.extend(catalog.models.clone());
         models
@@ -2030,8 +2037,8 @@ impl Antigravity {
         launch: &TurnLaunch,
     ) -> Result<OpenSession, String> {
         let selection = &context.selection;
-        let (inference, model_id) = match launch {
-            TurnLaunch::Native => (None, selection.model.clone()),
+        let inference = match launch {
+            TurnLaunch::Native => None,
             TurnLaunch::Router { route } => {
                 let models = if route == AUTO {
                     self.gemini_router.auto_models().await
@@ -2045,15 +2052,7 @@ impl Antigravity {
                         selection.model
                     ));
                 }
-                let (model_id, extra_models) = router_model_selection(
-                    &selection.model,
-                    &selection.effort,
-                    &self
-                        .catalog
-                        .lock()
-                        .expect("Antigravity catalog poisoned")
-                        .efforts,
-                )?;
+                self.install_router_models().await?;
                 let config = self
                     .gemini_router
                     .config()
@@ -2064,7 +2063,7 @@ impl Antigravity {
                     .await
                     .map_err(|_| "Could not read the llm-router key")?
                     .map_err(|error| error.to_string())?;
-                (Some((config, route, key, extra_models)), model_id)
+                Some((config, route, key))
             }
         };
         if let Err(error) = self.sweep_discards(&context.thread_id).await {
@@ -2079,16 +2078,13 @@ impl Antigravity {
             context.coordination_socket.as_deref(),
             inference
                 .as_ref()
-                .map(
-                    |(config, route, key, extra_models)| super::acp::RouterEnvironment {
-                        base: config.inference_base(),
-                        route,
-                        key,
-                        extra_models,
-                        thread: &context.thread_id,
-                        turn: &context.turn_id,
-                    },
-                ),
+                .map(|(config, route, key)| super::acp::RouterEnvironment {
+                    base: config.inference_base(),
+                    route,
+                    key,
+                    thread: &context.thread_id,
+                    turn: &context.turn_id,
+                }),
             Permissions::Bypass,
         )
         .map_err(|error| format!("Antigravity could not start in {}: {error}", cwd.display()))?;
@@ -2156,9 +2152,8 @@ impl Antigravity {
                 (session_id, result)
             }
         };
-        let native = matches!(launch, TurnLaunch::Native);
-
         let config = result.get("configOptions").cloned().unwrap_or(Value::Null);
+        let model_id = &selection.model;
         if !config_choices(&config, "model").any(|(value, _)| value == model_id)
             && current_value(&config, "model") != Some(model_id.as_str())
         {
@@ -2167,9 +2162,9 @@ impl Antigravity {
             ));
         }
         let config = self
-            .confirm(&process, &session_id, config, "model", &model_id)
+            .confirm(&process, &session_id, config, "model", model_id)
             .await?;
-        if native && config_option(&config, "thought_level").is_some() {
+        if config_option(&config, "thought_level").is_some() {
             let config = if context.selection.effort.is_empty() {
                 config
             } else {
@@ -2188,12 +2183,6 @@ impl Antigravity {
                 Vec::new()
             })
             .await;
-        } else if !native && !selection.effort.is_empty() {
-            self.update_turn(context, |turn, _| {
-                turn.applied_effort = Some(selection.effort.clone());
-                Vec::new()
-            })
-            .await;
         }
         Ok(OpenSession {
             process,
@@ -2201,6 +2190,30 @@ impl Antigravity {
             session_id,
             token,
         })
+    }
+
+    async fn install_router_models(&self) -> Result<(), String> {
+        let models = self
+            .gemini_router
+            .auto_models()
+            .await
+            .map_err(|_| "Could not read Gemini models from llm-router")?;
+        let efforts = self
+            .catalog
+            .lock()
+            .expect("Antigravity catalog poisoned")
+            .efforts
+            .clone();
+        let profile = self.settings.profile_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let compact_at = super::model_list::auto_compact_tokens(&profile)?;
+            super::model_list::install(
+                &profile,
+                super::model_list::entries(&models, &efforts, compact_at),
+            )
+        })
+        .await
+        .map_err(|_| "Writing agy's Gemini model list stopped".to_owned())?
     }
 
     async fn confirm(
@@ -3007,29 +3020,6 @@ async fn call(
         .within(limit)
         .await
         .map_err(|error| error.describe())
-}
-
-pub(super) fn router_model_selection(
-    model: &str,
-    effort: &str,
-    efforts: &[String],
-) -> Result<(String, String), String> {
-    let variants: Vec<_> = efforts
-        .iter()
-        .map(|level| format!("{model}-{level}"))
-        .collect();
-    let selected = if effort.is_empty() {
-        model.to_owned()
-    } else {
-        let index = efforts
-            .iter()
-            .position(|level| level == effort)
-            .ok_or_else(|| {
-                format!("Gemini model {model} does not offer thinking level {effort}")
-            })?;
-        variants[index].clone()
-    };
-    Ok((selected, variants.join(",")))
 }
 
 fn model_row(

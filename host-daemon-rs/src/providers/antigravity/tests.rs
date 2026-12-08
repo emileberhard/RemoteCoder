@@ -42,12 +42,21 @@ def conversations():
     store = sys.argv[sys.argv.index("--app-data-dir") + 1]
     return os.path.join(profile, store, "conversations")
 
-EXTRA_MODELS = os.environ.get("AGY_LLM_GATEWAY_EXTRA_MODELS")
+def router_models():
+    path = os.path.join(sys.argv[sys.argv.index("--gemini-dir") + 1], "config", "config.json")
+    models = {}
+    for entry in json.load(open(path))["models"]["list"]:
+        base, _, level = entry["modelId"].rpartition("-")
+        if level in ("low", "medium", "high", "xhigh"):
+            models.setdefault(base, []).append(level)
+        else:
+            models.setdefault(entry["modelId"], [])
+    return models
 
 def reader():
     for line in sys.stdin:
         message = json.loads(line)
-        log.write(json.dumps({**message, "_processCwd": os.getcwd(), "_argv": sys.argv[1:], "_pid": os.getpid(), "_coordinationSocket": os.environ.get("RC_AGENT_JOB_SOCKET"), "_gatewayExtraModels": EXTRA_MODELS, "_compactOverride": os.environ.get("AGY_CLI_AUTO_COMPACT_OVERRIDE")}) + "\n"); log.flush()
+        log.write(json.dumps({**message, "_processCwd": os.getcwd(), "_argv": sys.argv[1:], "_pid": os.getpid(), "_coordinationSocket": os.environ.get("RC_AGENT_JOB_SOCKET")}) + "\n"); log.flush()
         if message.get("method") == "session/cancel":
             cancelled.set()
         (incoming if "method" in message else answers).put(message)
@@ -72,12 +81,13 @@ def config(model):
         if option["id"] == "model":
             option["currentValue"] = model
     if os.getenv("AGY_LLM_GATEWAY_URL"):
+        models = router_models()
         for option in options:
             if option["id"] == "model":
-                option["options"].append({"value": "gemini-router-fixture", "name": "Router Fixture"})
-                option["options"].extend({"value": model, "name": model}
-                    for model in (EXTRA_MODELS or "").split(",") if model)
-        return [option for option in options if option["id"] != "thought_level"]
+                option["options"] = [{"value": model, "name": model} for model in models]
+            if option["id"] == "thought_level":
+                option["options"] = [{"value": level, "name": level} for level in models.get(model, [])]
+        return [option for option in options if option["id"] != "thought_level" or option["options"]]
     return options
 
 state = {"model": "gemini-3.8-flash" if MODE == "neon_unselected" else "gemini-4-neon",
@@ -98,7 +108,7 @@ def prompt(request):
         assert "AGY_LLM_GATEWAY_MODELS" not in os.environ
         headers = json.loads(os.environ["AGY_LLM_GATEWAY_HEADERS"])
         assert headers["X-Llm-Router-Thread"].startswith("antigravity_")
-        payload = {"headers": headers, "model": state["model"], "extraModels": EXTRA_MODELS}
+        payload = {"headers": headers, "model": state["model"], "effort": state["effort"]}
         import urllib.request
         fixture_request = urllib.request.Request(os.environ["AGY_LLM_GATEWAY_URL"] + "/fixture/prompt",
             data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
@@ -438,21 +448,55 @@ fn request(thread: &str, text: &str) -> TurnRequest {
 }
 
 #[test]
-fn router_model_selection_uses_catalog_order_for_every_effort() {
-    use super::provider::router_model_selection;
+fn agy_model_list_compacts_at_the_policy_within_each_router_window() {
+    use super::model_list::{entries, install};
+    use super::routes::{RouterModel, RouterModels};
 
-    let model = "gemini-4-neon";
-    let efforts = ["high", "low", "xhigh"].map(str::to_owned);
-    let variants = "gemini-4-neon-high,gemini-4-neon-low,gemini-4-neon-xhigh";
-    for (effort, selected) in [("low", "gemini-4-neon-low"), ("", model)] {
-        assert_eq!(
-            router_model_selection(model, effort, &efforts).unwrap(),
-            (selected.to_owned(), variants.to_owned())
-        );
-    }
+    let model = |window_tokens, thinking| RouterModel {
+        name: String::new(),
+        window_tokens,
+        output_tokens: 65536,
+        thinking,
+    };
+    let models = RouterModels::from([
+        ("gemini-4-neon".to_owned(), model(1048576, true)),
+        ("gemini-3.8-flash".to_owned(), model(200000, true)),
+        ("gemini-image".to_owned(), model(65536, false)),
+    ]);
+    let efforts = ["low", "high"].map(str::to_owned);
+    let entry =
+        |id: &str, max: u64| json!({"modelId": id, "maxTokens": max, "maxOutputTokens": 65536});
     assert_eq!(
-        router_model_selection(model, "medium", &efforts).unwrap_err(),
-        "Gemini model gemini-4-neon does not offer thinking level medium"
+        entries(&models, &efforts, 400000),
+        [
+            entry("gemini-3.8-flash-low", 200000),
+            entry("gemini-3.8-flash-high", 200000),
+            entry("gemini-4-neon-low", 465536),
+            entry("gemini-4-neon-high", 465536),
+            entry("gemini-image", 65536),
+        ]
+    );
+    assert_eq!(
+        entries(&models, &[], 400000)[0],
+        entry("gemini-3.8-flash", 200000)
+    );
+
+    let profile = tempfile::tempdir().unwrap();
+    let config = profile.path().join("config/config.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        r#"{"plugins":{"swarm":{"enabled":true}},"models":{"list":[]}}"#,
+    )
+    .unwrap();
+    install(profile.path(), vec![entry("gemini-4-neon-low", 465536)]).unwrap();
+    let written: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    assert_eq!(
+        written,
+        json!({
+            "plugins": {"swarm": {"enabled": true}},
+            "models": {"list": [entry("gemini-4-neon-low", 465536)]},
+        })
     );
 }
 
@@ -1111,13 +1155,6 @@ async fn a_thinking_level_change_reaches_the_next_prompt_and_survives_completion
     harness.until_completed().await;
     assert_eq!(harness.selected_effort(&thread).await, "xhigh");
     assert_eq!(harness.requested_efforts(), ["medium", "low", "xhigh"]);
-    assert!(
-        harness
-            .requests()
-            .iter()
-            .filter(|request| request["method"] == "session/prompt")
-            .all(|request| request["_gatewayExtraModels"] == Value::Null)
-    );
 }
 
 #[tokio::test]
@@ -2062,72 +2099,5 @@ async fn a_stopped_gemini_queue_pauses_and_an_invalid_start_holds() {
     ));
     let queue = harness.provider.queued_messages(&thread).await.unwrap();
     assert!(queue.hold.is_some() && queue.entry("bad").is_some());
-    harness.provider.shutdown().await;
-}
-
-#[test]
-fn operator_agy_settings_accept_only_cli_settings_the_gateway_does_not_own() {
-    let path = Path::new("agy.conf");
-    assert_eq!(
-        super::acp::parse_operator_environment(
-            "# compaction\n\nAGY_CLI_AUTO_COMPACT_OVERRIDE=400000\n",
-            path
-        )
-        .unwrap(),
-        [(
-            "AGY_CLI_AUTO_COMPACT_OVERRIDE".to_owned(),
-            "400000".to_owned()
-        )]
-    );
-    for (text, problem) in [
-        (
-            "AGY_CLI_A=1\nPATH=/tmp\n",
-            "agy.conf line 2: PATH is not an AGY_CLI_ setting",
-        ),
-        (
-            "AGY_LLM_GATEWAY_URL=http://127.0.0.1\n",
-            "agy.conf line 1: AGY_LLM_GATEWAY_URL is not an AGY_CLI_ setting",
-        ),
-        (
-            "AGY_CLI_DISABLE_AUTO_UPDATE=false\n",
-            "agy.conf line 1: AGY_CLI_DISABLE_AUTO_UPDATE is set by the gateway",
-        ),
-        (
-            "AGY_CLI_A=1\nAGY_CLI_A=2\n",
-            "agy.conf line 2: AGY_CLI_A is set twice",
-        ),
-        ("AGY_CLI_A\n", "agy.conf line 1: expected NAME=value"),
-    ] {
-        assert_eq!(
-            super::acp::parse_operator_environment(text, path).unwrap_err(),
-            problem
-        );
-    }
-}
-
-#[tokio::test]
-async fn operator_agy_settings_reach_the_next_turn_without_a_restart() {
-    let mut harness = Harness::start("normal").await;
-    let config = harness.root.join(".gemini/config");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(
-        config.join("remotecoder-agy.conf"),
-        "AGY_CLI_AUTO_COMPACT_OVERRIDE=400000\n",
-    )
-    .unwrap();
-    let thread = harness.thread().await;
-    harness.turn(&thread, "hello").await;
-    harness.until_completed().await;
-    let prompts: Vec<Value> = harness
-        .requests()
-        .into_iter()
-        .filter(|request| request["method"] == "session/prompt")
-        .collect();
-    assert!(!prompts.is_empty());
-    assert!(
-        prompts
-            .iter()
-            .all(|request| request["_compactOverride"] == "400000")
-    );
     harness.provider.shutdown().await;
 }

@@ -1,5 +1,6 @@
 mod acp;
 mod migration;
+mod model_list;
 mod outcome;
 mod provider;
 mod quota;
