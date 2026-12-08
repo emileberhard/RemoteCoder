@@ -86,8 +86,8 @@ struct RemoteCoderTranscriptionService: TranscriptionService {
 
 enum AzureSpeechConfiguration {
     static func make(access: SpeechProviderAccess) throws -> AzureSpeechProviderConfiguration {
-        try AzureSpeechProviderConfiguration(access: access, model: .maiTranscribe2,
-            modelOptions: .init(transcribeStyle: .clean))
+        try AzureSpeechProviderConfiguration(access: access, model: .maiTranscribe25,
+            modelOptions: .init(transcribeStyle: .clean), profanityFilter: AzureSpeechProfanityFilter.none)
     }
 }
 

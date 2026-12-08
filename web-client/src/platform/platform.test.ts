@@ -712,7 +712,7 @@ describe("dictation transcription follows the native batch engines", () => {
   const audio = new Blob(["recorded microphone audio"], { type: "audio/webm" });
   const signal = new AbortController().signal;
 
-  test("Azure MAI-Transcribe-2 receives native's clean definition and 16 kHz PCM WAV", async () => {
+  test("Azure MAI-Transcribe-2.5 receives native's clean, unmasked definition and 16 kHz PCM WAV", async () => {
     const { sent, fetch } = relay([{ combinedPhrases: [{ text: "Hej" }, { text: "and hello" }] }]);
     const text = await transcribeRecording(
       "host-1",
@@ -731,7 +731,12 @@ describe("dictation transcription follows the native batch engines", () => {
     const form = formOf(sent[0]);
     expect([...form.keys()]).toEqual(["definition", "audio"]);
     expect(JSON.parse(String(form.get("definition")))).toEqual({
-      enhancedMode: { enabled: true, model: "MAI-Transcribe-2", modelOptions: { transcribeStyle: "clean" } },
+      enhancedMode: {
+        enabled: true,
+        model: "MAI-Transcribe-2.5",
+        modelOptions: { transcribeStyle: "clean" },
+      },
+      profanityFilterMode: "None",
     });
     const wav = new DataView(await (form.get("audio") as File).arrayBuffer());
     expect(wav.byteLength).toBe(50);

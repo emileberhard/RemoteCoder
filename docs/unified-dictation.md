@@ -47,7 +47,7 @@ itself unless it recorded an account switch after they started.
 Provider output and any speaker-filtered Azure output are separately identified
 immutable versions. The raw selected-provider result is the parent of the
 filtered result. Historical cleanup versions retain their original provenance. Each version names the model that produced its text, using the existing
-result kinds. Only Mine defaults to on for MAI-Transcribe-2; other models require
+result kinds. Only Mine defaults to on for MAI-Transcribe-2.5; other models require
 an explicit choice before a second Azure request. The workspace owns one local
 voice template independently of this library, with live learning and one replay
 of recent local library originals. Composer drafts retain everyone’s text for Restore Everyone until the
@@ -219,7 +219,7 @@ access needs neither the gateway nor Tailscale. Provider credentials remain on
 llm-router. Installation revocation does not revoke an already delivered router
 key; revoke that host's dictation key on the router to invalidate its copies.
 
-Azure MAI-Transcribe-2 uploads at stop through the public router origin;
+Azure MAI-Transcribe-2.5 uploads at stop through the public router origin;
 `DictationUploadAudio` selects lossless FLAC for both saved recordings and Only
 Mine labels. SpeechKit owns the encoder and preserves the local PCM recovery
 copy. ElevenLabs and AssemblyAI realtime modes use the router directly.

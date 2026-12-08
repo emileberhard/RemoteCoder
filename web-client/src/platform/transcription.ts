@@ -66,12 +66,17 @@ async function azure(
   const samples = await decode(audio, azureSampleRate);
   if (signal.aborted) throw canceled();
   if (samples.length > azureSampleBudget)
-    throw new Error("The recording is too long for MAI-Transcribe-2 dictation");
+    throw new Error("The recording is too long for MAI-Transcribe-2.5 dictation");
   const body = new FormData();
   body.append(
     "definition",
     JSON.stringify({
-      enhancedMode: { enabled: true, model: "MAI-Transcribe-2", modelOptions: { transcribeStyle: "clean" } },
+      enhancedMode: {
+        enabled: true,
+        model: "MAI-Transcribe-2.5",
+        modelOptions: { transcribeStyle: "clean" },
+      },
+      profanityFilterMode: "None",
       ...(languages.length === 1 ? { locales: languages } : {}),
     }),
   );
@@ -162,7 +167,7 @@ function wait(milliseconds: number, signal: AbortSignal) {
 export async function decodeMono(audio: Blob, sampleRate: number): Promise<Float32Array> {
   const decoded = await new OfflineAudioContext(1, 1, sampleRate).decodeAudioData(await audio.arrayBuffer());
   if (decoded.length > azureSampleBudget)
-    throw new Error("The recording is too long for MAI-Transcribe-2 dictation");
+    throw new Error("The recording is too long for MAI-Transcribe-2.5 dictation");
   if (decoded.numberOfChannels === 1) return decoded.getChannelData(0);
   const mono = new Float32Array(decoded.length);
   for (let channel = 0; channel < decoded.numberOfChannels; channel++) {
