@@ -392,7 +392,7 @@ impl Antigravity {
                 let key = config
                     .key()
                     .map_err(|error| ForkError::internal(error.to_string()))?;
-                self.install_router_models()
+                self.install_router_models(config, &key)
                     .await
                     .map_err(ForkError::internal)?;
                 Some((config, route, key))

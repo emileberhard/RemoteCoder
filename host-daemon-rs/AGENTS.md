@@ -2152,9 +2152,22 @@ decision.
   and rewriting only on change. It lists every model of the router's Auto
   catalog, which carries the smallest window and output limit across providers,
   as one `<model>-<level>` entry per native `thought_level` choice (one plain
-  entry when the model does not think or no levels are known). agy collapses
-  those entries into one model with a `thought_level` option. agy compacts at
-  `maxTokens` minus `maxOutputTokens`, which no environment variable or
+  entry when the model does not think or no levels are known), keeping only
+  the entries agy knows natively. A throwaway `agy models` run on the candidate
+  list names those with agy's own display names and echoes any other entry by
+  id; the run repeats on the named entries until agy names all of them,
+  because agy names an entry such as `gemini-3.5-flash-medium` only beside
+  another it does not know. agy gives every entry it does not know a
+  placeholder from a pool of 32 enum slots (`MODEL_PLACEHOLDER_M334` to
+  `M365`), skips the rest, and sends it to the gateway under its suffixed id,
+  which the router cannot serve. A conversation stores its model as that slot
+  and, on its first generation after a restart, uses the slot over the
+  session's selected model. A conversation routed before 4.56.1, when every
+  routed model was a pool entry, therefore resumes on whatever pool entry now
+  holds its slot. With an empty pool the slot resolves to nothing and agy uses
+  the selected model. agy collapses the entries into one model with a
+  `thought_level` option. agy compacts at `maxTokens` minus
+  `maxOutputTokens`, which no environment variable or
   setting changes in ACP mode, so each entry declares the router's output
   limit and `maxTokens = min(window, autoCompactTokens + output)` from the
   operator's required `~/.gemini/config/remotecoder.json`

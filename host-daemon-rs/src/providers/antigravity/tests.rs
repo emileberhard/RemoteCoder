@@ -18,6 +18,11 @@ const FAKE_AGENT: &str = r#"
 import json, os, sqlite3, sys, threading, queue, time
 if sys.argv[1:2] == ["probe"] or MODE == "exit_at_start":
     sys.exit(0)
+if sys.argv[1:2] == ["models"]:
+    listed = json.load(open(os.path.join(os.environ["HOME"], ".gemini", "config", "config.json")))["models"]["list"]
+    for entry in listed:
+        print(entry["modelId"] + "\t" + (entry["modelId"] if "custom" in entry["modelId"] else "Known " + entry["modelId"]))
+    sys.exit(0)
 if sys.argv[1:3] == ["-p", "/usage"]:
     with open(LOG + ".usage", "a") as usage_log:
         usage_log.write(" ".join(sys.argv[1:]) + "\n")

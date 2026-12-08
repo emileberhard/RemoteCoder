@@ -57,7 +57,7 @@ use super::routes::{
     AUTO, AUTO_NAME, GeminiRouter, InferenceRoute, Models, SUBSCRIPTION, TurnLaunch,
 };
 use super::store::TurnSelection;
-use crate::providers::router::Router;
+use crate::providers::router::{Router, RouterConfig};
 
 const MAX_ACTIVE_TURNS: usize = 8;
 const INITIALIZE_LIMIT: Duration = Duration::from_secs(30);
@@ -2052,7 +2052,6 @@ impl Antigravity {
                         selection.model
                     ));
                 }
-                self.install_router_models().await?;
                 let config = self
                     .gemini_router
                     .config()
@@ -2063,6 +2062,7 @@ impl Antigravity {
                     .await
                     .map_err(|_| "Could not read the llm-router key")?
                     .map_err(|error| error.to_string())?;
+                self.install_router_models(&config, &key).await?;
                 Some((config, route, key))
             }
         };
@@ -2192,7 +2192,7 @@ impl Antigravity {
         })
     }
 
-    async fn install_router_models(&self) -> Result<(), String> {
+    async fn install_router_models(&self, config: &RouterConfig, key: &str) -> Result<(), String> {
         let models = self
             .gemini_router
             .auto_models()
@@ -2205,15 +2205,19 @@ impl Antigravity {
             .efforts
             .clone();
         let profile = self.settings.profile_dir.clone();
-        tokio::task::spawn_blocking(move || {
-            let compact_at = super::model_list::auto_compact_tokens(&profile)?;
-            super::model_list::install(
-                &profile,
-                super::model_list::entries(&models, &efforts, compact_at),
-            )
-        })
-        .await
-        .map_err(|_| "Writing agy's Gemini model list stopped".to_owned())?
+        let compact_at = super::model_list::auto_compact_tokens(&profile)?;
+        let candidates = super::model_list::entries(&models, &efforts, compact_at);
+        let gateway = format!("{}/via/{AUTO}", config.inference_base());
+        let list = super::model_list::known_to_agy(
+            &self.settings,
+            &self.account,
+            (&gateway, key),
+            candidates,
+        )
+        .await?;
+        tokio::task::spawn_blocking(move || super::model_list::install(&profile, list))
+            .await
+            .map_err(|_| "Writing agy's Gemini model list stopped".to_owned())?
     }
 
     async fn confirm(

@@ -308,12 +308,12 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
             ]},
         })) }))
         .route("/via/:route/v1beta/models", get(|Path(route): Path<String>| async move {
-            let model = if route == "copilot" { "gemini-4-neon" } else { "gemini-router-fixture" };
-            Json(json!({"models": [{
+            let models: &[&str] = if route == "copilot" { &["gemini-4-neon"] } else { &["gemini-router-fixture", "gemini-custom-fixture"] };
+            Json(json!({"models": models.iter().map(|model| json!({
                 "name": format!("models/{model}"), "baseModelId": model, "displayName": "Router Fixture",
                 "inputTokenLimit": 60000, "outputTokenLimit": 4000, "thinking": true,
                 "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"],
-            }]}))
+            })).collect::<Vec<_>>()}))
         }))
         .route("/via/:route/fixture/prompt", post(prompt))
         .route("/accounts/gemini-turns", get(outcome))
@@ -472,6 +472,20 @@ async fn router_launch_uses_exact_turn_identity_and_projects_legacy_clients() {
             "auto".to_owned(),
             prompt_receipt(thread, turn["id"].as_str().unwrap(), Value::Null)
         )],
+    );
+    let installed: Value =
+        serde_json::from_slice(&std::fs::read(root.join(".gemini/config/config.json")).unwrap())
+            .unwrap();
+    assert!(
+        installed["models"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["modelId"]
+                .as_str()
+                .unwrap()
+                .starts_with("gemini-router-fixture")),
+        "{installed}"
     );
     let resumed = provider
         .resume_thread(&json!({"threadId": thread}))

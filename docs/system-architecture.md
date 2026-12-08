@@ -680,7 +680,9 @@ The native discovery catalog and router's Auto catalog supply model rows.
 The individual route confirms the model before sending. Sessions apply effort
 through `thought_level` when offered. Routed sessions read their models from
 the `models.list` the gateway writes into agy's config, sized so agy compacts
-at the operator's `autoCompactTokens` within each router window.
+at the operator's `autoCompactTokens` within each router window. It holds only
+the entries agy knows natively, so no entry takes one of agy's placeholder
+model slots, which a resumed conversation would otherwise rebind to.
 After the process stops, a private router outcome or a bounded read-only
 native session check establishes a provider failure. Stored turns carry
 `rcInferenceRoute` for route-aware clients, including the actual provider
