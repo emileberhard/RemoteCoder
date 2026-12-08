@@ -716,6 +716,13 @@ impl ClaudeSupervisor {
         self.conversation_index.turn(thread_id, turn_id).await
     }
 
+    #[cfg(test)]
+    pub(crate) fn conversation_index(
+        &self,
+    ) -> &crate::providers::claude::conversation_index::Store {
+        &self.conversation_index
+    }
+
     pub(crate) async fn record_turn_recovery(
         &self,
         thread_id: &str,

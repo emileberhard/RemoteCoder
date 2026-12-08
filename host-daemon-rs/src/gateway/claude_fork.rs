@@ -263,9 +263,7 @@ mod tests {
 
         async fn write_source(&self) {
             self.write_transcript(&self.source_records());
-            let store = crate::providers::claude::conversation_index::Store::new(
-                self.stub.claude_home.clone(),
-            );
+            let store = self.agent.conversation_index();
             for (turn, prompt, reasoning, message, at) in [
                 ("claude-turn-a", "p1", "r1", "msg_1#0", 1_000),
                 ("claude-turn-b", "p2", "r2", "msg_2#0", 2_000),
@@ -360,9 +358,7 @@ mod tests {
         }
 
         async fn index_items(&self, turn: &str, items: &[Value], at: i64) {
-            let store = crate::providers::claude::conversation_index::Store::new(
-                self.stub.claude_home.clone(),
-            );
+            let store = self.agent.conversation_index();
             for (offset, item) in items.iter().enumerate() {
                 let at = at + offset as i64;
                 store
@@ -408,7 +404,7 @@ mod tests {
                 .await;
             page["result"]["data"]
                 .as_array()
-                .unwrap()
+                .unwrap_or_else(|| panic!("thread/turns/list failed: {page}"))
                 .iter()
                 .map(|turn| json!([turn["id"], turn["status"], turn["completedAt"].is_null()]))
                 .collect()
@@ -432,7 +428,7 @@ mod tests {
                 .await;
             page["result"]["data"]
                 .as_array()
-                .unwrap()
+                .unwrap_or_else(|| panic!("thread/turns/list failed: {page}"))
                 .iter()
                 .map(|turn| turn["id"].as_str().unwrap().to_owned())
                 .collect()
@@ -447,7 +443,7 @@ mod tests {
                 .await;
             page["result"]["data"]
                 .as_array()
-                .unwrap()
+                .unwrap_or_else(|| panic!("thread/items/list failed: {page}"))
                 .iter()
                 .map(|entry| entry["item"]["id"].as_str().unwrap().to_owned())
                 .collect()
@@ -532,9 +528,7 @@ mod tests {
     async fn a_fork_from_a_turn_is_a_new_resumable_thread_with_that_history() {
         let fixture = Fixture::new().await;
         let source_before = std::fs::read(fixture.stub.history(SOURCE)).unwrap();
-        let index = crate::providers::claude::conversation_index::Store::new(
-            fixture.stub.claude_home.clone(),
-        );
+        let index = fixture.agent.conversation_index();
         index
             .update_parent(SOURCE_THREAD, |parent| parent.stopped = true)
             .await

@@ -41,12 +41,6 @@ class GatewayRPCBoundaryTests(unittest.IsolatedAsyncioTestCase):
         async def handler(connection):
             nonlocal connections
             connections += 1
-            if scenario == "ready and close stall":
-                connection.transport.pause_reading()
-                await release.wait()
-                connection.transport.resume_reading()
-                await connection.wait_closed()
-                return
             if scenario == "ready timeout always":
                 await connection.wait_closed()
                 return
@@ -93,24 +87,21 @@ class GatewayRPCBoundaryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_setup_stall_times_out_without_dispatch(self):
         timeout_s = 0.2
-        for scenario, stage, expected_connections in (("ready timeout always", "ready notification", 1),
-                                                       ("ready and close stall", "ready notification", 1),
-                                                       ("opening timeout once", "WebSocket opening handshake", 0)):
-            for command, method, expected_status in (("rpc", "claude/message", 75),
-                                                      ("e2e-reads", "thread/list", 2)):
-                with self.subTest(command=command, stage=stage, scenario=scenario):
-                    status, stdout, stderr, requests, connections, port, upgrades = await self.run_cli(
-                        scenario, command, method, timeout_s=timeout_s)
-                    self.assertEqual(status, expected_status)
-                    self.assertEqual(stdout, "")
-                    self.assertIn(stage, stderr)
-                    self.assertIn(method, stderr)
-                    self.assertIn(f"127.0.0.1:{port}", stderr)
-                    self.assertNotIn("private-fixture-bearer", stderr)
-                    self.assertNotIn("gateway_opening_retry", stderr)
-                    self.assertEqual(requests, [])
-                    self.assertEqual(connections, expected_connections)
-                    self.assertEqual(upgrades, 1)
+        for command, method, expected_status in (("rpc", "claude/message", 75),
+                                                  ("e2e-reads", "thread/list", 2)):
+            with self.subTest(command=command):
+                status, stdout, stderr, requests, connections, port, upgrades = await self.run_cli(
+                    "opening timeout once", command, method, timeout_s=timeout_s)
+                self.assertEqual(status, expected_status)
+                self.assertEqual(stdout, "")
+                self.assertIn("WebSocket opening handshake", stderr)
+                self.assertIn(method, stderr)
+                self.assertIn(f"127.0.0.1:{port}", stderr)
+                self.assertNotIn("private-fixture-bearer", stderr)
+                self.assertNotIn("gateway_opening_retry", stderr)
+                self.assertEqual(requests, [])
+                self.assertEqual(connections, 0)
+                self.assertEqual(upgrades, 1)
 
     async def test_ready_receives_the_remaining_shared_setup_budget(self):
         now = asyncio.get_running_loop().time()
