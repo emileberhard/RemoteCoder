@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import WebKit
 
 @MainActor
 final class AppKeyMonitor {
@@ -42,6 +43,8 @@ final class AppKeyMonitor {
     private static func belongsInComposer(_ event: NSEvent, modifiers: NSEvent.ModifierFlags,
                                           responder: NSResponder?) -> Bool {
         if let text = responder as? NSText, text.isEditable { return false }
+        if let view = responder as? NSView,
+           sequence(first: view, next: \.superview).contains(where: { $0 is WKWebView }) { return false }
         if modifiers == .command { return event.charactersIgnoringModifiers == "v" }
         guard modifiers.isDisjoint(with: [.command, .control]), !(responder is NSTableView),
               let scalar = event.characters?.unicodeScalars.first else { return false }
