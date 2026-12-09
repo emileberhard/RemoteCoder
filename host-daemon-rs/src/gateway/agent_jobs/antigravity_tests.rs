@@ -92,17 +92,25 @@ impl Host {
     }
 
     async fn until(&self, id: &JobId, wanted: impl Fn(&ExecutionState) -> bool) -> JobRecord {
-        tokio::time::timeout(Duration::from_secs(30), async {
+        let mut last = None;
+        let reached = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let job = self.gateway.jobs.read(id).await.unwrap().job;
                 if wanted(&job.execution) {
                     return job;
                 }
+                last = Some(job.execution);
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         })
-        .await
-        .expect("the job never reached the expected state")
+        .await;
+        reached.unwrap_or_else(|_| {
+            panic!(
+                "job {} never reached the expected state; last state {last:?}; ACP log:\n{}",
+                id.as_str(),
+                std::fs::read_to_string(self.root.join("antigravity/acp.log")).unwrap_or_default()
+            )
+        })
     }
 
     async fn terminal(&self, id: &JobId) -> Terminal {
