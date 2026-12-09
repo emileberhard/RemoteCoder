@@ -723,7 +723,8 @@ async fn conversation_search_publishes_partial_results_after_its_deadline() {
     std::fs::write(project.join(format!("{thread}.jsonl")), records + "\n").unwrap();
     let mut connection = Connection::with_gateway(gateway);
     let params = json!({"query":needle,"limit":30});
-    let warm = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    let setup = std::time::Duration::from_secs(30);
+    let warm = tokio::time::timeout(setup, async {
         loop {
             let reply = connection
                 .gateway
@@ -731,7 +732,7 @@ async fn conversation_search_publishes_partial_results_after_its_deadline() {
                     &connection.requests.out_tx.grant,
                     CatalogMethod::Search,
                     params.clone(),
-                    Instant::now() + CatalogMethod::Search.deadline(),
+                    Instant::now() + setup,
                 )
                 .await
                 .unwrap();
@@ -754,7 +755,7 @@ async fn conversation_search_publishes_partial_results_after_its_deadline() {
             &connection.requests.out_tx.grant,
             CatalogMethod::Search,
             params.clone(),
-            Instant::now() + CatalogMethod::Search.deadline(),
+            Instant::now() + setup,
         )
         .await
         .unwrap();

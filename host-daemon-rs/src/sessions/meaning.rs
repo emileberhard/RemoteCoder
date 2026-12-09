@@ -295,7 +295,7 @@ mod tests {
         let pid = directory.path().join("pid");
         let slow = Arc::new(provider(vec![
             "-c".into(),
-            "echo $$ > \"$1\"; sleep 30".into(),
+            "echo $$ > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; sleep 30".into(),
             "fixture".into(),
             pid.to_string_lossy().into_owned(),
         ]));

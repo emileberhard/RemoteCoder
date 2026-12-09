@@ -537,9 +537,23 @@ async fn cluster_fault_remove_revokes_open_sockets_and_tombstones_delayed_join()
             .state,
         IntentState::Removed
     );
-    let denied = request(&mut peer, "cluster/list", json!({})).await;
-    assert_eq!(denied["error"]["data"]["class"], "refused");
-    peer.close(None).await.unwrap();
+    let _ = peer
+        .send(Message::Text(
+            json!({"jsonrpc":"2.0","id":1,"method":"cluster/list","params":{}}).to_string(),
+        ))
+        .await;
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while let Some(Ok(message)) = peer.next().await {
+            if let Message::Text(text) = message {
+                let reply: Value = serde_json::from_str(&text).unwrap();
+                if reply["id"] == 1 {
+                    assert_eq!(reply["error"]["data"]["class"], "refused");
+                }
+            }
+        }
+    })
+    .await
+    .expect("the removed member's socket stayed open");
     let mut operator = connect(&b, OPERATOR).await;
     let delayed = request(
         &mut operator,

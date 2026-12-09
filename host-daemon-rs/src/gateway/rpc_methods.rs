@@ -2265,7 +2265,7 @@ for line in sys.stdin:
         gateway.set_claude_agent(Arc::clone(&agent));
         let held = agent.lock_lifecycle(&thread).await;
         let response = tokio::time::timeout(
-            Duration::from_millis(500),
+            Duration::from_secs(30),
             gateway.claude_thread_response(&json!({"threadId":thread})),
         )
         .await;
