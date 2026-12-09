@@ -1114,8 +1114,9 @@ entrypoint linked above.
     leave it. Paste is enabled whenever the clipboard holds attachable content,
     even with no text. When a printable key or ⌘V arrives while no editable text
     view is first responder, `AppKeyMonitor` moves focus to the key window's
-    composer first; the sidebar keeps type-select, and Space and control keys pass
-    through. Switching conversations keeps composer focus.
+    composer first; the sidebar keeps type-select, a focused web view (visuals,
+    diagrams, HTML previews) keeps every key for its own fields, and Space and
+    control keys pass through. Switching conversations keeps composer focus.
   - While a turn runs in a thread whose gateway serves its queue and the draft
     is an ordinary message, the send control is an `AppMenu` with a primary action: a tap or Return steers, and
     a long press (click and hold on the Mac) offers Steer and Queue. Queue keeps
