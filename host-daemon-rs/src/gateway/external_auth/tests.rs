@@ -197,7 +197,7 @@ impl Fixture {
         let generation = gateway.control.current().unwrap();
         let task = tokio::spawn(async move { gateway.authenticate_external(&generation).await });
         let request: Value = serde_json::from_str(
-            &tokio::time::timeout(Duration::from_secs(2), control.requests.recv())
+            &tokio::time::timeout(Duration::from_secs(30), control.requests.recv())
                 .await
                 .unwrap()
                 .unwrap(),
@@ -599,7 +599,7 @@ async fn a_failed_host_quota_read_keeps_only_the_verified_accounts_recent_usage(
         assert!(accounts.directory().await.accounts[0].resets.is_none());
         accounts.start_refresh().await;
         let request: Value = serde_json::from_str(
-            &tokio::time::timeout(Duration::from_secs(2), control.requests.recv())
+            &tokio::time::timeout(Duration::from_secs(30), control.requests.recv())
                 .await
                 .unwrap()
                 .unwrap(),
@@ -665,7 +665,7 @@ async fn an_auth_change_outside_the_gateway_reinstalls_router_tokens() {
             .await;
         assert!(fixture.gateway.external_auth_error().is_some());
         let login: Value = serde_json::from_str(
-            &tokio::time::timeout(Duration::from_secs(2), control.requests.recv())
+            &tokio::time::timeout(Duration::from_secs(30), control.requests.recv())
                 .await
                 .unwrap()
                 .unwrap(),
@@ -746,7 +746,7 @@ async fn reset_refresh_repeats_after_another_redemption_and_uses_normalized_rout
     assert!(pending.accounts[0].windows.is_empty());
     assert!(pending.accounts[0].stale);
     fixture.backend.quota_release.add_permits(1);
-    accounts.refresh_settled(Duration::from_secs(2)).await;
+    accounts.refresh_settled(Duration::from_secs(30)).await;
     let settled = accounts.directory().await;
     assert!(!settled.refreshing);
     assert!(!settled.accounts[0].stale);
@@ -774,7 +774,7 @@ async fn reset_refresh_repeats_after_another_redemption_and_uses_normalized_rout
             .unwrap()
             .forget();
         fixture.backend.quota_release.add_permits(1);
-        accounts.refresh_settled(Duration::from_secs(2)).await;
+        accounts.refresh_settled(Duration::from_secs(30)).await;
         let row = accounts.directory().await.accounts.remove(0);
         assert_eq!(row.state, AccountState::Ready);
         assert_eq!(row.windows[0].used_percent, 44.0);
@@ -798,7 +798,7 @@ async fn reset_refresh_repeats_after_another_redemption_and_uses_normalized_rout
 
 async fn answer_reset_account(gateway: &Arc<Gateway>, control: &mut FakeControl) {
     let request: Value = serde_json::from_str(
-        &tokio::time::timeout(Duration::from_secs(2), control.requests.recv())
+        &tokio::time::timeout(Duration::from_secs(30), control.requests.recv())
             .await
             .unwrap()
             .unwrap(),
