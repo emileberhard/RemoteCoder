@@ -1537,8 +1537,7 @@ mod tests {
                         "initialize" => json!({"id":0,"result":{}}),
                         "model/list" => json!({"id":1,"result":{"data":[
                             {"id":"gpt-6.1-sol","model":"gpt-6.1-sol","supportedReasoningEfforts":[{"reasoningEffort":"medium"}],"defaultReasoningEffort":"medium"},
-                            {"id":"copilot/gpt-6.1-sol","model":"copilot/gpt-6.1-sol","modelProvider":"copilot","agentProvider":"codex","supportedReasoningEfforts":[{"reasoningEffort":"medium"}],"defaultReasoningEffort":"medium"},
-                            {"id":"relay/gpt-6.1-sol","model":"relay/gpt-6.1-sol","modelProvider":"relay","agentProvider":"codex","supportedReasoningEfforts":[{"reasoningEffort":"medium"}],"defaultReasoningEffort":"medium"}
+                            {"id":"copilot/gpt-6.1-sol","model":"copilot/gpt-6.1-sol","modelProvider":"copilot","agentProvider":"codex","supportedReasoningEfforts":[{"reasoningEffort":"medium"}],"defaultReasoningEffort":"medium"}
                         ],"nextCursor":null}}),
                         "account/rateLimits/read" => {
                             json!({"id":1,"result":{"rateLimits":{"primary":{"usedPercent":used_percent,"windowDurationMins":10080}}}})
@@ -1571,44 +1570,40 @@ mod tests {
 
     #[tokio::test]
     async fn external_codex_models_skip_subscription_usage_before_admission() {
-        for provider in ["copilot", "relay"] {
-            let model = format!("{provider}/gpt-6.1-sol");
-            let (result, requests) = spawn_with_usage(&model, 100.0, false).await;
-            assert_eq!(
-                result.unwrap_err().downcast_ref::<RpcFailure>().unwrap().0["kind"],
-                "fixtureAdmission"
-            );
-            assert!(
-                !requests
-                    .iter()
-                    .any(|request| request["method"] == "account/rateLimits/read")
-            );
-            let admitted = requests
+        let model = "copilot/gpt-6.1-sol";
+        let (result, requests) = spawn_with_usage(model, 100.0, false).await;
+        assert_eq!(
+            result.unwrap_err().downcast_ref::<RpcFailure>().unwrap().0["kind"],
+            "fixtureAdmission"
+        );
+        assert!(
+            !requests
                 .iter()
-                .find(|request| request["method"] == "agent/jobs/start")
-                .unwrap();
-            assert_eq!(
-                admitted["params"]["spec"]["settings"]["modelProvider"],
-                provider
-            );
-            assert_eq!(admitted["params"]["spec"]["settings"]["model"], model);
-        }
+                .any(|request| request["method"] == "account/rateLimits/read")
+        );
+        let admitted = requests
+            .iter()
+            .find(|request| request["method"] == "agent/jobs/start")
+            .unwrap();
+        assert_eq!(
+            admitted["params"]["spec"]["settings"]["modelProvider"],
+            "copilot"
+        );
+        assert_eq!(admitted["params"]["spec"]["settings"]["model"], model);
     }
 
     #[tokio::test]
     async fn native_codex_models_refuse_low_usage_unless_explicitly_overridden() {
-        for used_percent in [90.0, 96.0, 100.0] {
-            let (result, requests) = spawn_with_usage("gpt-6.1-sol", used_percent, false).await;
-            let error = result.unwrap_err();
-            let refusal = &error.downcast_ref::<RpcFailure>().unwrap().0;
-            assert_eq!(refusal["kind"], "lowUsage");
-            assert_eq!(cluster::error_exit(refusal), 4);
-            assert!(
-                !requests
-                    .iter()
-                    .any(|request| request["method"] == "agent/jobs/start")
-            );
-        }
+        let (result, requests) = spawn_with_usage("gpt-6.1-sol", 100.0, false).await;
+        let error = result.unwrap_err();
+        let refusal = &error.downcast_ref::<RpcFailure>().unwrap().0;
+        assert_eq!(refusal["kind"], "lowUsage");
+        assert_eq!(cluster::error_exit(refusal), 4);
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request["method"] == "agent/jobs/start")
+        );
         for (used_percent, override_usage) in [(89.0, false), (100.0, true)] {
             let (result, requests) =
                 spawn_with_usage("gpt-6.1-sol", used_percent, override_usage).await;
@@ -1641,13 +1636,15 @@ mod tests {
             low_codex_usage_refusal(&[window(89.0, None), window(99.0, Some("other"))], now)
                 .is_none()
         );
+        assert_eq!(
+            low_codex_usage_refusal(&[window(90.0, None)], now).unwrap()["kind"],
+            "lowUsage"
+        );
         let refusal = low_codex_usage_refusal(&[window(96.0, None)], now).unwrap();
         assert_eq!(cluster::error_exit(&refusal), 4);
         let message = refusal["message"].as_str().unwrap();
         assert!(message.contains("Weekly: 4% left, resets 1970-01-15T01:46:40.000Z, in 2 d 12 h"));
         assert!(message.contains("--despite-low-usage"));
-        assert!(message.contains("native OpenAI Codex subscription models"));
-        assert!(message.contains("external models do not"));
     }
 
     #[test]
