@@ -309,14 +309,34 @@ retained provider environments no longer name per-job sockets. Full-access clien
 credential owner for other operations. This preserves the current same-user
 trust boundary, not a hostile same-UID security sandbox.
 
-Before a fresh Codex start, `spawn_agent` reads Codex usage from the local
+Codex moving family aliases such as `codex-sol` and `codex-luna` select the
+newest numeric native catalog version in that family. An exact available native
+model such as `gpt-6.1-sol` keeps that version; an unavailable older family ID
+such as `gpt-5-sol` retains the newest-family fallback. Exact external catalog IDs
+such as `copilot/gpt-6.1-sol` keep their configured provider and verified harness
+capability, supported effort and no-service-tier contract. A bare ID naming both
+an external entry and an available native family is refused as ambiguous;
+use the native family alias or a distinct external catalog ID.
+
+Before a fresh native OpenAI Codex start (resolved `ExecutionSettings::Codex`
+with `modelProvider: "openai"`), `spawn_agent` reads Codex usage from the local
 gateway (`account/rateLimits/read`), also for `--host` starts, assuming cluster
 members share one Codex account. When a general allowance window has 10% or
 less left, it admits nothing and exits 4 (`kind: lowUsage`); the message asks
 the calling agent to let the user choose between Codex anyway and a model
-outside Codex. `--despite-low-usage` carries that choice and skips the check.
-Unreadable usage skips the check with a stderr note. Continuations are never
-checked.
+outside the OpenAI Codex subscription, such as Claude or an explicit external
+Copilot model. External Codex-harness selections (`modelProvider` other than
+`"openai"`, including `"copilot"` and `"relay"`) neither read nor gate on that
+subscription allowance. `--despite-low-usage` carries the user's override and
+skips the check. Unreadable usage skips the check with a stderr note.
+Continuations are never checked.
+
+The guard uses the resolved catalog provider, not a prediction of llm-router's
+later inference route. A native OpenAI selection remains checked even if the
+router is configured for Copilot or may divert it there after subscription
+exhaustion. Route selection, Copilot model/request eligibility and the decision
+to avoid ChatGPT credits belong to llm-router; native rate-limit reads do not
+prove that a particular request will be served externally.
 
 Local and remote starts share caller proof and scope inheritance. `spawn_agent`
 has no read-only preset: an unrestricted caller's launch uses full scope, and

@@ -167,7 +167,10 @@ pub(super) fn codex(
     {
         newest(requested)
     } else if let Some((_, requested)) = family(&normalized) {
-        let native = newest(requested);
+        let native = models
+            .iter()
+            .find(|model| model.model_provider.is_none() && model.model == normalized)
+            .or_else(|| newest(requested));
         ensure!(
             native.is_none() || external.is_none(),
             "Model {input:?} names both an external model and the native {requested} family; use codex-{requested} for the native model"
@@ -298,17 +301,63 @@ pub(super) mod tests {
 
     #[test]
     fn family_alias_uses_the_newest_numeric_version_and_family_effort() {
+        for input in ["codex-sol", "gpt-5-sol"] {
+            assert_eq!(
+                codex(input, None, None, &catalog()).unwrap(),
+                ExecutionSettings::Codex {
+                    model: "gpt-6.10-sol".into(),
+                    model_provider: "openai".into(),
+                    effort: "medium".into(),
+                    service_tier: None,
+                    cyber_access_program: None,
+                }
+            );
+        }
+        assert!(codex("codex-sol", Some("high"), None, &catalog()).is_err());
+    }
+
+    #[test]
+    fn exact_native_model_keeps_its_version_and_external_id_keeps_its_provider() {
+        let mut models = catalog();
+        models.extend(serde_json::from_value::<Vec<Model>>(serde_json::json!([
+            {"id":"gpt-6.1-sol","model":"gpt-6.1-sol","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}],"defaultReasoningEffort":"low"},
+            {"id":"copilot/gpt-6.1-sol","model":"copilot/gpt-6.1-sol","modelProvider":"copilot","agentProvider":"codex","supportedReasoningEfforts":[{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"}
+        ])).unwrap());
         assert_eq!(
-            codex("gpt-5-sol", None, None, &catalog()).unwrap(),
+            codex("gpt-6.1-sol", Some("high"), Some("fast"), &models).unwrap(),
             ExecutionSettings::Codex {
-                model: "gpt-6.10-sol".into(),
+                model: "gpt-6.1-sol".into(),
                 model_provider: "openai".into(),
-                effort: "medium".into(),
+                effort: "high".into(),
+                service_tier: Some("fast".into()),
+                cyber_access_program: None,
+            }
+        );
+        assert_eq!(
+            codex("gpt-6.1-sol", None, None, &models).unwrap().model(),
+            "gpt-6.1-sol"
+        );
+        for input in ["codex-sol", "gpt-5-sol"] {
+            assert_eq!(
+                codex(input, None, None, &models).unwrap().model(),
+                "gpt-6.10-sol"
+            );
+        }
+        assert_eq!(
+            codex("copilot/gpt-6.1-sol", None, None, &models).unwrap(),
+            ExecutionSettings::Codex {
+                model: "copilot/gpt-6.1-sol".into(),
+                model_provider: "copilot".into(),
+                effort: "high".into(),
                 service_tier: None,
                 cyber_access_program: None,
             }
         );
-        assert!(codex("codex-sol", Some("high"), None, &catalog()).is_err());
+        assert!(codex("copilot/gpt-6.1-sol", None, Some("fast"), &models).is_err());
+        assert!(codex("copilot/gpt-6.1-sol", Some("xhigh"), None, &models).is_err());
+        models.push(serde_json::from_value(serde_json::json!({"id":"gpt-6.1-sol","model":"gpt-6.1-sol","modelProvider":"copilot","agentProvider":"codex","supportedReasoningEfforts":[{"reasoningEffort":"high"}],"defaultReasoningEffort":"high"})).unwrap());
+        assert!(codex("gpt-6.1-sol", None, None, &models).is_err());
+        assert!(codex("codex-sol", None, None, &models).is_ok());
     }
 
     #[test]

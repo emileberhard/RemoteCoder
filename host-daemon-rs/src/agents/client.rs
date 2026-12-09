@@ -591,7 +591,9 @@ async fn spawn(endpoint: &Endpoint, arguments: SpawnArgs) -> Result<Value> {
     if let Some(route) = &arguments.route {
         select_gemini_route(&mut selected, route)?;
     }
-    if provider == Provider::Codex && !arguments.despite_low_usage {
+    if matches!(&selected, ExecutionSettings::Codex { model_provider, .. } if model_provider == "openai")
+        && !arguments.despite_low_usage
+    {
         refuse_low_codex_usage(endpoint).await?;
     }
     let params = StartParams {
@@ -657,9 +659,10 @@ fn low_codex_usage_refusal(
         "class": "refused",
         "retryable": false,
         "message": format!(
-            "Codex usage is nearly exhausted ({}). No agent was started. Tell the user and ask \
-             whether to start this Codex agent anyway or to use a model outside Codex instead, \
-             such as Claude; every Codex model draws on the same allowance. Wait for their \
+            "OpenAI Codex subscription usage is nearly exhausted ({}). No agent was started. Tell the user and ask \
+             whether to start this agent anyway or to use Claude or an explicitly selected \
+             external model such as Copilot instead; native OpenAI Codex subscription models \
+             share this allowance, external models do not. Wait for their \
              answer: never add --despite-low-usage or switch models on your own. If they choose \
              Codex, rerun the same command with --despite-low-usage.",
             low.join("; ")
@@ -1470,6 +1473,158 @@ pub(crate) async fn run(command: AgentCommand, json: bool, env_file: Option<&Pat
 mod tests {
     use super::*;
 
+    async fn spawn_with_usage(
+        model: &str,
+        used_percent: f64,
+        despite_low_usage: bool,
+    ) -> (Result<Value>, Vec<Value>) {
+        use futures_util::{SinkExt, StreamExt};
+        use std::collections::HashMap;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Endpoint {
+            local: GatewayEndpoint::load(&ConfigSources::from_file_vars(HashMap::from([
+                ("RC_CODEX_GATEWAY_BIND_HOST".into(), "127.0.0.1".into()),
+                (
+                    "RC_CODEX_GATEWAY_PORT".into(),
+                    listener.local_addr().unwrap().port().to_string(),
+                ),
+                (
+                    "RC_CODEX_GATEWAY_AUTH_TOKEN".into(),
+                    "isolated-agent-client-test-token-0123456789".into(),
+                ),
+            ])))
+            .unwrap(),
+            host: None,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let arguments = SpawnArgs {
+            provider_or_prompt: "codex".into(),
+            model: Some(model.into()),
+            prompt: Some("isolated fixture".into()),
+            resume: None,
+            model_override: None,
+            effort: None,
+            route: None,
+            service_tier: None,
+            fast: false,
+            despite_low_usage,
+            cwd: Some(directory.path().to_owned()),
+            title: None,
+            job_id: None,
+            caller: CallerArgs {
+                host: None,
+                operator: true,
+                caller_context: None,
+            },
+        };
+        let mut requests = Vec::new();
+        let server = async {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                socket
+                    .send(Message::Text(json!({"method":"daemon/ready"}).to_string()))
+                    .await
+                    .unwrap();
+                while let Some(Ok(Message::Text(text))) = socket.next().await {
+                    let request: Value = serde_json::from_str(&text).unwrap();
+                    if request["method"] == "initialized" {
+                        continue;
+                    }
+                    let response = match request["method"].as_str().unwrap() {
+                        "initialize" => json!({"id":0,"result":{}}),
+                        "model/list" => json!({"id":1,"result":{"data":[
+                            {"id":"gpt-6.1-sol","model":"gpt-6.1-sol","supportedReasoningEfforts":[{"reasoningEffort":"medium"}],"defaultReasoningEffort":"medium"},
+                            {"id":"copilot/gpt-6.1-sol","model":"copilot/gpt-6.1-sol","modelProvider":"copilot","agentProvider":"codex","supportedReasoningEfforts":[{"reasoningEffort":"medium"}],"defaultReasoningEffort":"medium"},
+                            {"id":"relay/gpt-6.1-sol","model":"relay/gpt-6.1-sol","modelProvider":"relay","agentProvider":"codex","supportedReasoningEfforts":[{"reasoningEffort":"medium"}],"defaultReasoningEffort":"medium"}
+                        ],"nextCursor":null}}),
+                        "account/rateLimits/read" => {
+                            json!({"id":1,"result":{"rateLimits":{"primary":{"usedPercent":used_percent,"windowDurationMins":10080}}}})
+                        }
+                        "agent/jobs/start" => {
+                            json!({"id":1,"error":{"kind":"fixtureAdmission","class":"refused","message":"isolated fixture refuses execution"}})
+                        }
+                        method => panic!("unexpected fixture request {method}"),
+                    };
+                    let initialized = request["method"] == "initialize";
+                    if !initialized {
+                        requests.push(request);
+                    }
+                    socket
+                        .send(Message::Text(response.to_string()))
+                        .await
+                        .unwrap();
+                    if !initialized {
+                        break;
+                    }
+                }
+            }
+        };
+        let result = tokio::select! {
+            result = spawn(&endpoint, arguments) => result,
+            () = server => panic!("fixture server stopped"),
+        };
+        (result, requests)
+    }
+
+    #[tokio::test]
+    async fn external_codex_models_skip_subscription_usage_before_admission() {
+        for provider in ["copilot", "relay"] {
+            let model = format!("{provider}/gpt-6.1-sol");
+            let (result, requests) = spawn_with_usage(&model, 100.0, false).await;
+            assert_eq!(
+                result.unwrap_err().downcast_ref::<RpcFailure>().unwrap().0["kind"],
+                "fixtureAdmission"
+            );
+            assert!(
+                !requests
+                    .iter()
+                    .any(|request| request["method"] == "account/rateLimits/read")
+            );
+            let admitted = requests
+                .iter()
+                .find(|request| request["method"] == "agent/jobs/start")
+                .unwrap();
+            assert_eq!(
+                admitted["params"]["spec"]["settings"]["modelProvider"],
+                provider
+            );
+            assert_eq!(admitted["params"]["spec"]["settings"]["model"], model);
+        }
+    }
+
+    #[tokio::test]
+    async fn native_codex_models_refuse_low_usage_unless_explicitly_overridden() {
+        for used_percent in [90.0, 96.0, 100.0] {
+            let (result, requests) = spawn_with_usage("gpt-6.1-sol", used_percent, false).await;
+            let error = result.unwrap_err();
+            let refusal = &error.downcast_ref::<RpcFailure>().unwrap().0;
+            assert_eq!(refusal["kind"], "lowUsage");
+            assert_eq!(cluster::error_exit(refusal), 4);
+            assert!(
+                !requests
+                    .iter()
+                    .any(|request| request["method"] == "agent/jobs/start")
+            );
+        }
+        for (used_percent, override_usage) in [(89.0, false), (100.0, true)] {
+            let (result, requests) =
+                spawn_with_usage("gpt-6.1-sol", used_percent, override_usage).await;
+            assert_eq!(
+                result.unwrap_err().downcast_ref::<RpcFailure>().unwrap().0["kind"],
+                "fixtureAdmission"
+            );
+            assert_eq!(
+                requests
+                    .iter()
+                    .any(|request| request["method"] == "account/rateLimits/read"),
+                !override_usage
+            );
+        }
+    }
+
     #[test]
     fn low_codex_usage_refuses_with_exit_four_and_names_the_override() {
         let now = 1_000_000.0;
@@ -1491,6 +1646,8 @@ mod tests {
         let message = refusal["message"].as_str().unwrap();
         assert!(message.contains("Weekly: 4% left, resets 1970-01-15T01:46:40.000Z, in 2 d 12 h"));
         assert!(message.contains("--despite-low-usage"));
+        assert!(message.contains("native OpenAI Codex subscription models"));
+        assert!(message.contains("external models do not"));
     }
 
     #[test]
