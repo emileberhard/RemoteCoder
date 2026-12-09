@@ -2356,7 +2356,12 @@ decision.
   The job keeps its execution binding across a planned restart. Its open chat
   uses the same composer steering as any other Antigravity thread. Job Message
   steers the exact running job turn and records its delivery identity in the
-  transcript, where retries can find it. Apps without the opt-in header see the job's row with
+  transcript, where retries can find it. A message to a Gemini conversation
+  without a job (`message_agent` to a chat, or a child's reply or completion
+  to its Gemini parent) steers the running turn, or, when the chat is idle,
+  joins its queue so the gateway starts it as the next turn. Either way the
+  delivery id is the steer's or the turn's client id, so a retry is recorded
+  instead of sent again. Apps without the opt-in header see the job's row with
   `openConversation: false`.
 - **Completion push.** Gemini completions use the shared APNs payload and
   the same active-call, mute and delegated-child gates as Codex and Claude.

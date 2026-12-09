@@ -64,10 +64,6 @@ impl Gateway {
             .as_str()
             .context("threadId is required")?;
         let conversation = self.agent_conversation(thread)?;
-        ensure!(
-            conversation.provider != Provider::Antigravity,
-            "Use the operator conversation tools or the app to inspect or stop Antigravity"
-        );
         let origin = self.resolve_job_caller(&caller).await?;
         ensure!(
             !matches!(origin, Origin::Unknown { .. }),
@@ -79,7 +75,11 @@ impl Gateway {
         }
         match action {
             "read"=> {
-                let mut result=if conversation.provider==crate::agents::jobs::model::Provider::Claude {self.claude_thread_response(&json!({"threadId":thread})).await?}else{self.job_native_call("thread/read",json!({"threadId":thread,"includeTurns":false})).await?};
+                let mut result = match conversation.provider {
+                    Provider::Claude => self.claude_thread_response(&json!({"threadId":thread})).await?,
+                    Provider::Codex => self.job_native_call("thread/read",json!({"threadId":thread,"includeTurns":false})).await?,
+                    Provider::Antigravity => self.job_antigravity()?.read_thread(&json!({"threadId":thread,"includeTurns":false})).await?,
+                };
                 self.apply_parent_tags(&mut result).await?;
                 Ok(result)
             }

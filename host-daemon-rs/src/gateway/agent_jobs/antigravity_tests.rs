@@ -591,3 +591,81 @@ async fn a_host_without_agy_refuses_the_job_before_storing_it() {
     );
     assert!(gateway.jobs.store().await.unwrap().read(id).await.is_err());
 }
+
+#[tokio::test]
+async fn a_message_to_a_gemini_chat_starts_its_next_turn_once_or_steers_the_running_one() {
+    let host = Host::start().await;
+    let gateway = host.gateway.jobs.gateway().unwrap();
+    let queue = tokio::spawn(std::sync::Arc::clone(&gateway).thread_queue_loop());
+    let provider = host.provider();
+    let thread = provider
+        .start_thread(&json!({"cwd": host.root.join("work")}))
+        .await
+        .unwrap()["thread"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let message = |id: &str, text: &str| {
+        let request = json!({
+            "threadId": thread, "caller": {"kind": "operator"}, "action": "message",
+            "input": {"deliveryId": id, "text": text},
+        });
+        let gateway = std::sync::Arc::clone(&gateway);
+        async move {
+            let record = gateway
+                .cluster_rpc(
+                    &crate::auth::installation_credentials::Grant::Operator,
+                    "agent/conversation/operate",
+                    request,
+                )
+                .await
+                .unwrap();
+            record["deliveryState"]["kind"].as_str().unwrap().to_owned()
+        }
+    };
+    let read = gateway
+        .cluster_rpc(
+            &crate::auth::installation_credentials::Grant::Operator,
+            "agent/conversation/operate",
+            json!({"threadId": thread, "caller": {"kind": "operator"}, "action": "read"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(read["thread"]["id"], thread);
+    let conversation = gateway.agent_conversation(&thread).unwrap();
+    let redeliver = |id: &'static str, text: &'static str| {
+        let gateway = std::sync::Arc::clone(&gateway);
+        let conversation = conversation.clone();
+        async move {
+            let response = gateway
+                .deliver_job_input(&conversation, id, text, None)
+                .await
+                .unwrap();
+            response["deliveryState"]["kind"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let until_idle = || async {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while provider.active_turn_id(&thread).is_some() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("the turn never ended");
+    };
+
+    assert_eq!(message("idle", "steer hold").await, "accepted");
+    host.until_prompted(1).await;
+    assert_eq!(redeliver("idle", "steer hold").await, "recorded");
+    assert_eq!(message("running", "steered prompt").await, "accepted");
+    until_idle().await;
+    assert_eq!(redeliver("idle", "steer hold").await, "recorded");
+    assert_eq!(redeliver("idle", "other text").await, "blocked");
+    assert_eq!(redeliver("running", "steered prompt").await, "recorded");
+    assert_eq!(host.acp("session/prompt").len(), 2);
+    queue.abort();
+    host.gateway.stop().await.unwrap();
+}

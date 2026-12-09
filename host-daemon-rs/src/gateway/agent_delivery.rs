@@ -30,7 +30,7 @@ impl Gateway {
             Provider::Antigravity => {
                 let state = self
                     .job_antigravity()?
-                    .deliver_job_steer(&conversation.thread_id, expected_turn, delivery_id, text)
+                    .deliver_input(&conversation.thread_id, expected_turn, delivery_id, text)
                     .await?;
                 return Ok(json!({"deliveryId":delivery_id,"deliveryState":state}));
             }

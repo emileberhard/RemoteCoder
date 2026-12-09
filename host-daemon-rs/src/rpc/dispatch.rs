@@ -1128,6 +1128,7 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
 
 const ANTIGRAVITY_NEUTRAL_METHODS: &[&str] = &[
     "daemon/replayNotifications",
+    "agent/conversation/operate",
     "agent/conversation/items",
     "agent/conversation/stop",
 ];
@@ -1526,7 +1527,17 @@ mod tests {
                 "{method} reached Antigravity or a native path"
             );
         }
-        assert!(target("daemon/replayNotifications", json!({"threadId": thread})).is_none());
+        for method in [
+            "daemon/replayNotifications",
+            "agent/conversation/operate",
+            "agent/conversation/items",
+            "agent/conversation/stop",
+        ] {
+            assert!(
+                target(method, json!({"threadId": thread})).is_none(),
+                "{method}"
+            );
+        }
         assert!(target("turn/start", json!({"threadId": "019a"})).is_none());
         assert!(target("thread/start", json!({"provider": "claude"})).is_none());
     }

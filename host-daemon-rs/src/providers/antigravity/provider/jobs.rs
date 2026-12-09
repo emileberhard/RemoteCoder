@@ -5,6 +5,7 @@ use super::super::store::{MAX_CWD_BYTES, MAX_TITLE_BYTES, StepKind, ThreadRecord
 use super::super::{THREAD_PREFIX, bounded_prefix, valid_thread_id};
 use super::{Antigravity, Refusal, TurnRequest, validate_text};
 use crate::agents::jobs::model::DeliveryState;
+use crate::providers::queued_messages::{QueueAddError, QueueWriteUncertain};
 use crate::rpc::RpcError;
 use crate::rpc::error::RpcCode;
 use serde_json::json;
@@ -202,15 +203,27 @@ impl Antigravity {
         })
     }
 
-    pub(crate) async fn deliver_job_steer(
+    pub(crate) async fn deliver_input(
         &self,
         thread_id: &str,
         expected_turn: Option<&str>,
         delivery_id: &str,
         text: &str,
     ) -> Result<DeliveryState, RpcError> {
-        let saved = self.load(thread_id).await?;
+        let saved = self.snapshot(thread_id).await?;
         for turn in saved.turns.iter().rev() {
+            if turn.client_id.as_deref() == Some(delivery_id) {
+                return Ok(if expected_turn.is_none() && turn.input == text {
+                    DeliveryState::Recorded {
+                        receipt: format!("antigravity:{thread_id}/{} input={delivery_id}", turn.id),
+                    }
+                } else {
+                    DeliveryState::Blocked {
+                        reason: "the delivery identity already names a different input or turn"
+                            .into(),
+                    }
+                });
+            }
             if let Some(step) = turn.steps.iter().find(|step| {
                 matches!(&step.kind, StepKind::Steer { client_id: Some(id), .. } if id == delivery_id)
             }) {
@@ -230,6 +243,9 @@ impl Antigravity {
         }
 
         let running = self.active_turn_id(thread_id);
+        if expected_turn.is_none() && running.is_none() {
+            return Ok(self.queue_delivery(thread_id, delivery_id, text).await);
+        }
         let Some(turn_id) = running.filter(|turn| expected_turn.is_none_or(|id| id == turn)) else {
             return Ok(DeliveryState::Blocked {
                 reason:
@@ -255,6 +271,48 @@ impl Antigravity {
                 reason: error.message,
             },
         })
+    }
+
+    async fn queue_delivery(
+        &self,
+        thread_id: &str,
+        delivery_id: &str,
+        text: &str,
+    ) -> DeliveryState {
+        if !self.serves_queue() {
+            return DeliveryState::Blocked {
+                reason:
+                    "this Antigravity conversation cannot queue input yet; input was not submitted"
+                        .into(),
+            };
+        }
+        match self
+            .queue_add(
+                thread_id,
+                delivery_id,
+                json!([{"type":"text", "text":text}]),
+            )
+            .await
+        {
+            Ok(_) => DeliveryState::Accepted {
+                receipt: format!("antigravity:{thread_id} input={delivery_id} queued=true"),
+            },
+            Err(QueueAddError::Started) => DeliveryState::Recorded {
+                receipt: format!("antigravity:{thread_id} input={delivery_id}"),
+            },
+            Err(QueueAddError::Conflict) => DeliveryState::Blocked {
+                reason: "a different message is already queued with this delivery identity".into(),
+            },
+            Err(QueueAddError::Invalid(reason)) => DeliveryState::Blocked { reason },
+            Err(QueueAddError::Failed(error)) if error.is::<QueueWriteUncertain>() => {
+                DeliveryState::Uncertain {
+                    reason: format!("{error:#}"),
+                }
+            }
+            Err(QueueAddError::Failed(error)) => DeliveryState::Blocked {
+                reason: format!("{error:#}"),
+            },
+        }
     }
 
     pub(crate) async fn stop_job(&self, thread_id: &str, input_id: &str) -> Result<(), RpcError> {
