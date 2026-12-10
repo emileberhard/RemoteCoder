@@ -2418,7 +2418,14 @@ decision.
   `usage.total_tokens == 0`, or reads stop. Only `gemini-*` buckets count, a
   missing, null or epoch-zero reset becomes `null`, and errors are fixed short
   reasons, never `agy` output, because the status notification is journaled.
-  Nothing persists. Each finished read, failed or not, updates
+  The quota state stays in memory, but the actor appends each successful
+  read whose windows differ from the last one it recorded to
+  `<state>/antigravity/quota-readings.jsonl` (0600; one JSON array of
+  `UsageWindow`s per line) and rewrites it to its newest half once it passes
+  1 MiB, months of readings. llm-router's usage skill measures how much Neon
+  a Google AI Pro week holds from these readings, which nothing else keeps (the
+  gateway journal lasts about six days). A failed write is logged and never
+  affects the read. Each finished read, failed or not, updates
   `health().quota` (`{windows, error, revision}`, with `revision` counting
   finished reads) and pushes `antigravity/status/changed` with the whole
   status. Re-run the guard and parse probe (`antigravity-quota.mjs`) on

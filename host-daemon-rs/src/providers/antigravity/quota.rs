@@ -1,5 +1,9 @@
 use std::fmt;
+use std::fs::{self, OpenOptions};
 use std::future::Future;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,12 +21,15 @@ use tokio_util::task::TaskTracker;
 use super::acp::{GroupChild, agy_command};
 use super::{AntigravityEvent, AntigravitySettings};
 use crate::accounts::types::UsageWindow;
+use crate::storage::private_state;
 
 const READ_FLOOR: Duration = Duration::from_secs(60);
 const WAIT_MIN_SECS: u64 = 600;
 const WAIT_SPREAD_SECS: u32 = 300;
 const READ_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
+const READINGS_FILE: &str = "quota-readings.jsonl";
+const READINGS_MAX_BYTES: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -373,6 +380,75 @@ impl QuotaHandle {
     }
 }
 
+type ReadingKey = Vec<(String, u64, Option<u64>)>;
+
+struct ReadingLog {
+    path: PathBuf,
+    last: Option<ReadingKey>,
+}
+
+impl ReadingLog {
+    fn new(state_dir: &Path) -> Self {
+        Self {
+            path: state_dir.join(READINGS_FILE),
+            last: None,
+        }
+    }
+
+    fn record(&mut self, windows: &[UsageWindow]) {
+        let key: ReadingKey = windows
+            .iter()
+            .map(|window| {
+                (
+                    window.id.clone(),
+                    window.used_percent.to_bits(),
+                    window.resets_at.map(f64::to_bits),
+                )
+            })
+            .collect();
+        if self.last.as_ref() == Some(&key) {
+            return;
+        }
+        match self.append(windows) {
+            Ok(()) => self.last = Some(key),
+            Err(error) => tracing::warn!(
+                path = %self.path.display(),
+                error = %format!("{error:#}"),
+                "Gemini quota reading not recorded"
+            ),
+        }
+    }
+
+    fn append(&self, windows: &[UsageWindow]) -> anyhow::Result<()> {
+        let mut line = serde_json::to_vec(windows)?;
+        line.push(b'\n');
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&self.path)?;
+        file.write_all(&line)?;
+        if file.metadata()?.len() > READINGS_MAX_BYTES {
+            let contents = fs::read(&self.path)?;
+            private_state::replace(&self.path, newest_lines(&contents, READINGS_MAX_BYTES / 2))?;
+        }
+        Ok(())
+    }
+}
+
+fn newest_lines(contents: &[u8], budget: u64) -> &[u8] {
+    let start = contents
+        .len()
+        .saturating_sub(usize::try_from(budget).unwrap_or(usize::MAX));
+    if start == 0 {
+        return contents;
+    }
+    contents[start..]
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(&[][..], |newline| &contents[start + newline + 1..])
+}
+
 type ReadResult = Result<Vec<UsageWindow>, QuotaError>;
 type ReadFuture = Pin<Box<dyn Future<Output = ReadResult> + Send>>;
 
@@ -394,12 +470,16 @@ pub(super) fn spawn_actor(
         async move {
             let mut state = QuotaState::default();
             let mut read: Option<ReadFuture> = None;
+            let mut readings = ReadingLog::new(&settings.state_dir);
             loop {
                 let event = tokio::select! {
                     biased;
                     () = closing.cancelled() => return,
                     result = finish(&mut read) => {
                         read = None;
+                        if let Ok(windows) = &result {
+                            readings.record(windows);
+                        }
                         QuotaEvent::ReadFinished(result)
                     }
                     () = exhausted.notified() => QuotaEvent::Exhausted,
@@ -457,6 +537,46 @@ mod tests {
     use super::*;
 
     const WAIT: Duration = Duration::from_secs(700);
+
+    fn weekly(used_percent: f64, observed_at: f64) -> Vec<UsageWindow> {
+        vec![UsageWindow {
+            id: "gemini-weekly".to_owned(),
+            label: "Weekly".to_owned(),
+            duration_minutes: Some(10_080),
+            used_percent,
+            resets_at: Some(1_797_115_720.0),
+            model: None,
+            observed_at: Some(observed_at),
+        }]
+    }
+
+    #[test]
+    fn readings_are_recorded_when_they_change() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let mut log = ReadingLog::new(dir.path());
+        log.record(&weekly(2.0, 100.0));
+        log.record(&weekly(2.0, 200.0));
+        log.record(&weekly(5.75, 300.0));
+        let contents = fs::read_to_string(dir.path().join(READINGS_FILE)).expect("readings");
+        let recorded: Vec<(f64, f64)> = contents
+            .lines()
+            .map(|line| {
+                let windows: Vec<UsageWindow> = serde_json::from_str(line).expect("reading");
+                (
+                    windows[0].used_percent,
+                    windows[0].observed_at.expect("observed"),
+                )
+            })
+            .collect();
+        assert_eq!(recorded, [(2.0, 100.0), (5.75, 300.0)]);
+    }
+
+    #[test]
+    fn trimming_keeps_whole_newest_lines() {
+        assert_eq!(newest_lines(b"aaa\nbbb\nccc\n", 5), b"ccc\n");
+        assert_eq!(newest_lines(b"aaa\nbbb\n", 64), b"aaa\nbbb\n");
+        assert_eq!(newest_lines(b"aaaaaaaa\n", 4), b"");
+    }
 
     fn usage(changes: impl FnOnce(&mut Value)) -> Vec<u8> {
         let mut output = json!({
