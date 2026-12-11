@@ -408,6 +408,7 @@ codex-fork-run codex_source +command:
     source_modified="$5"
     shift 5
     cd "$cache_root"
+    export CARGO_NET_GIT_FETCH_WITH_CLI=true
     python3 "$tools/rsync-source.py" sync --delete --exclude .remotecoder-build-tools "$run/" src/
     # Version changes never wipe warm artifacts. Admission failures preserve them.
     python3 "$tools/codex-cache.py" target

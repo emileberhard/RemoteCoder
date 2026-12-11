@@ -83,6 +83,7 @@ class BuildAdmissionTests(unittest.TestCase):
         self.assertEqual({key: environment.get(key) for key in caps}, caps)
         self.assertNotIn("GH_TOKEN_PERSONAL", environment)
         self.assertNotIn("EMIL_BUILD_QOS", environment)
+        self.assertEqual(environment["CARGO_NET_GIT_FETCH_WITH_CLI"], "true")
 
     def test_failed_terminal_publication_preserves_the_previous_record(self):
         with tempfile.TemporaryDirectory() as temporary:

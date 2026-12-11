@@ -102,6 +102,7 @@ def build_environment(
     # zsh reads .zshenv even for noninteractive children. Bash's BASH_ENV and
     # POSIX ENV are not admitted by the allowlist.
     environment["ZDOTDIR"] = tempfile.mkdtemp(prefix="empty-shell-", dir=run)
+    environment["CARGO_NET_GIT_FETCH_WITH_CLI"] = "true"
     return environment
 
 
