@@ -1161,6 +1161,14 @@ struct ChatWorkspaceLifecycleTests {
         #expect(book.activeSessionID == "book-tapped")
         #expect(try isPreviousUnread())
 
+        book.requestTranscriptRow("last-send", anchor: .top, motion: .animated)
+        workspace.select(hostID: fixture.mini.id)
+        let oldVisit = book.transcriptReadingPosition
+        await workspace.handleCompletionNotificationTap(payload: payload)
+        #expect(workspace.selectedScreen === book)
+        #expect(book.pendingTranscriptRequest == nil)
+        #expect(book.transcriptReadingPosition !== oldVisit)
+
         book.resumeConversation(previous)
         #expect(await waitUntil { (try? isPreviousUnread()) == false })
     }

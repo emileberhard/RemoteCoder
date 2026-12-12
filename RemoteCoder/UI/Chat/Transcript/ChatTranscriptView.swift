@@ -366,8 +366,8 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                 nativeRow(inputs.row)
             }
         #else
-        let sentTurn = rows.lastIndex(where: \.startsTurn).flatMap { index in
-            scrollToRow?.anchor == .top && scrollToRow?.rowID == rows[index].id ? index : nil
+        let sentTurn = scrollToRow.flatMap { request in
+            request.anchor == .top ? rows.firstIndex { $0.id == request.rowID && $0.startsTurn } : nil
         }
         ScrollView {
             transcriptRows(rows, reservedBottom: reservedBottom,
@@ -394,7 +394,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .modifier(TranscriptSizeChangeAnchor(follow: follow))
-        .defaultScrollAnchor(.bottom, for: .alignment)
+        .defaultScrollAnchor(sentTurn == nil ? .bottom : .top, for: .alignment)
         .scrollEdgeEffectStyle(.soft, for: .all)
         .transcriptPerfFeature("geometryProjections") { view in
             view

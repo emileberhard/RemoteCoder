@@ -60,6 +60,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private(set) var streamItems: [ChatStreamItem] {
         get {
             access(keyPath: \.streamItems)
+            #if os(iOS)
+            if currentStreamItems.endsAtNewerHistoryEdge,
+               (loadingTranscriptID != nil && searchResumeID == nil) || historyEdges.isSeekingLatest { return [] }
+            #endif
             return currentStreamItems
         }
         set {
@@ -458,9 +462,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     private func admits(_ snapshot: ConversationSnapshot) -> Bool {
         guard target.acceptsWork else { return false }
-        #if os(iOS)
-        if loadingTranscriptID != nil, searchResumeID == nil, snapshot.items.endsAtNewerHistoryEdge { return false }
-        #endif
         return snapshot.conversationID == currentConversationID && snapshot.ownerID == selectedConversation?.identity
             && snapshot.threadID == activeSessionID && snapshot.revision >= presentedRevision
     }
@@ -1204,15 +1205,11 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     #if os(iOS)
-    func returnToLatest() {
+    func beginTranscriptVisit() {
         pendingTranscriptRequest = nil
         searchFindRequest = nil
-        guard endsAtNewerHistoryEdge, let thread = activeConversation else {
-            transcriptReadingPosition = TranscriptReadingPosition()
-            return
-        }
-        showTranscript(identity: transcriptIdentity, threadID: thread.id)
-        resumeConversation(thread)
+        transcriptReadingPosition = TranscriptReadingPosition()
+        if loadingTranscriptID == nil, endsAtNewerHistoryEdge { historyEdges.showLatest() }
     }
     #endif
 

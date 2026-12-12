@@ -284,6 +284,12 @@ struct TranscriptScrollRenderingTests {
         try await settle(scroll)
         #expect(abs(try userBubbleTop(in: controller.view) - nextTop) < 3,
                 "A bar appearing above the composer must not move the top-anchored reader")
+
+        let remote = ChatMessage(role: .user, text: "One more question from elsewhere")
+        await fixture.show([oldUser, oldReply, user, reply, nextUser, nextReply, remote])
+        try await settle(scroll)
+        #expect(abs(scroll.contentOffset.y - nextOffset) < 2)
+        #expect(abs(try userBubbleTop(in: controller.view) - nextTop) < 3)
     }
 
     @Test(arguments: [false, true])

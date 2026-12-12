@@ -1423,13 +1423,16 @@ Send requests animate; find and reveal are instant.
 
 An ordinary iOS switch starts a new visit at the bottom, including a return to
 a different host's open chat. Reselecting the visible chat and closing its
-drawer keep the visit. The screen clears old row commands on return and owns
-its reading measurements independently of session retention. A draft keeps its
+drawer keep the visit. A window selecting another host starts the destination
+screen’s visit and clears its old row commands, including on notification taps.
+The screen owns reading measurements independently of session retention. A draft keeps its
 live scroll owner when it gains a session. The view owns follow mode and its
 mounted range across loading placeholders. Cached rows and expansion flags
 can be reused, but the first frame never targets a previous reading point.
-During ordinary opening a window with a newer edge is withheld until a tail
-read replaces it. Located search results instead admit their targeted window.
+During an ordinary open or a jump to latest, the screen keeps a historical
+window available but hides its rows while fetching the tail. A failed read
+exposes the window with its newer edge for retry. Located search results
+admit their targeted window.
 
 The browser resets follow on address changes and tracks content resizing.
 On Mac each retained `ConversationSession` owns a bookmark and follow mode.
@@ -1582,8 +1585,9 @@ placement use the same `TranscriptLayout.tailPadding` calculation to add only
 the missing latest-turn height before the bottom sentinel. A send
 does not reparent existing bubbles or reset local state. Reserved tail space is
 not message content. On iOS only the current visit's top-targeted user
-message reserves space. An ordinary switch removes this reservation even
-after a short answer. Row commands wait for their mounted target and a positive
+message reserves space. Later rows consume that space even if another device
+sends the next prompt. An ordinary switch removes the reservation even after
+a short answer. Row commands wait for their mounted target and a positive
 viewport. An iOS jump to an offscreen row pauses prefix inserts and page demand
 until the visibility callback sees the row. This prevents a measurement from
 before the jump superseding its destination. User scrolling, another command
@@ -1597,7 +1601,8 @@ animation ending at the bottom does not re-arm follow.
 On iOS the surface remains a SwiftUI `ScrollView`, one `scrollTargetLayout`,
 and `TranscriptPositionBinding`. The initial position targets the bottom
 sentinel. Following uses the bottom size-change anchor. Reading uses the top
-size-change anchor. Short content aligns at the bottom. The last measured height of the status controls lives above the visit
+size-change anchor. Short content aligns at the bottom except when positioning
+a send at the top. The measured height of the status controls lives above the visit
 so a switch can reserve it immediately when controls are present. Position writebacks
 remain unobserved. One 1% target-visibility callback drives visible media, first
 content and history demand, rejecting unchanged membership before scanning rows.

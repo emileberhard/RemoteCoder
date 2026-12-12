@@ -142,6 +142,12 @@ struct ChatHistoryReadTests {
         _ = chat.beginResumeLoad(threadID: threadID)
         await chat.adopt(session)
         #expect(chat.streamItems.isEmpty)
+        chat.finishResumeLoad()
+        chat.historyEdges.retainFailedOpening()
+        #expect(chat.streamItems.endsAtNewerHistoryEdge)
+        #expect(chat.historyEdgeStatus[.newer] == .failed)
+        _ = chat.beginResumeLoad(threadID: threadID)
+        #expect(chat.streamItems.isEmpty)
         let read = await session.beginHistoryRead()
         let history = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(
             directory: fixture.temporaryStorage.storage.root.appending(path: "return-pages")))

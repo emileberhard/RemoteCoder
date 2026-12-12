@@ -87,6 +87,9 @@ final class ChatWindowModel {
         cancelComposerFocus()
         logger.notice("window select id=\(self.logID) from=\(self.selectedTarget?.id ?? "none") to=\(target?.id ?? "none")")
         selectedTarget = target
+        #if os(iOS)
+        selectedScreen?.beginTranscriptVisit()
+        #endif
     }
 
     func requestComposerFocus(for screen: ChatScreenModel, _ focus: @escaping @MainActor () -> Void) {
