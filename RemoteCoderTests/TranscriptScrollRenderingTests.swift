@@ -32,11 +32,11 @@ struct TranscriptScrollRenderingTests {
         try await settle(scroll)
         fixture.readingPosition.capture(scope: fixture.readingScope)
         let before = try #require(fixture.readingPosition.anchor)
-        try #require(messages.dropFirst(3).contains { ChatStreamItem.message($0).id == before.rowID })
+        try #require(before.rowID == reader)
         let height = scroll.contentSize.height
         let offset = scroll.contentOffset.y
         let distanceToEnd = height - (offset + scroll.bounds.height - scroll.adjustedContentInset.bottom)
-        try #require(distanceToEnd > 50, "Target row 9, got \(messages.firstIndex { ChatStreamItem.message($0).id == before.rowID } ?? -1) at \(offset) of \(height)")
+        try #require(distanceToEnd > 50)
         publication.placement = .earlier
         fixture.items[3] = .visual(publication)
         try await settle(scroll)

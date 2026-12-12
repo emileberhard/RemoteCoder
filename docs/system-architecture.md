@@ -1583,8 +1583,11 @@ the missing latest-turn height before the bottom sentinel. A send
 does not reparent existing bubbles or reset local state. Reserved tail space is
 not message content. On iOS only the current visit's top-targeted user
 message reserves space. An ordinary switch removes this reservation even
-after a short answer. With a measured viewport an explicit request targets
-its row as it mounts. The view acknowledges each token once positioning executes.
+after a short answer. Row commands wait for their mounted target and a positive
+viewport. An iOS jump to an offscreen row pauses prefix inserts and page demand
+until the visibility callback sees the row. This prevents a measurement from
+before the jump superseding its destination. User scrolling, another command
+or removal of the row releases the wait.
 Find uses centered, immediate positioning; an anchorless timeline request
 minimally exposes its header. Newer explicit commands supersede older ones.
 Only user-owned movement leaves follow, and only a user scroll ending at the
@@ -1593,8 +1596,8 @@ animation ending at the bottom does not re-arm follow.
 
 On iOS the surface remains a SwiftUI `ScrollView`, one `scrollTargetLayout`,
 and `TranscriptPositionBinding`. The initial position targets the bottom
-sentinel. Following uses the bottom size-change anchor. Reading uses the top size-change anchor. Short content aligns at the
-bottom. The last measured height of the status controls lives above the visit
+sentinel. Following uses the bottom size-change anchor. Reading uses the top
+size-change anchor. Short content aligns at the bottom. The last measured height of the status controls lives above the visit
 so a switch can reserve it immediately when controls are present. Position writebacks
 remain unobserved. One 1% target-visibility callback drives visible media, first
 content and history demand, rejecting unchanged membership before scanning rows.
