@@ -129,6 +129,29 @@ struct ChatHistoryReadTests {
         #expect(!chat.streamItems.endsAtNewerHistoryEdge)
     }
 
+    @Test(.timeLimit(.minutes(2))) func ordinaryReturnWaitsForTheTailInsteadOfPresentingAnOlderWindow() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let (chat, gateway) = try await openInProcess(fixture, entries: 2_100)
+        try await pageFarBack(chat)
+        let session = try #require(chat.selectedConversation)
+        let older = await session.snapshot()
+        try #require(older.items.endsAtNewerHistoryEdge)
+        chat.showTranscript(identity: "return", threadID: threadID)
+        #expect(chat.streamItems.isEmpty)
+        _ = chat.beginResumeLoad(threadID: threadID)
+        await chat.adopt(session)
+        #expect(chat.streamItems.isEmpty)
+        let read = await session.beginHistoryRead()
+        let history = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(
+            directory: fixture.temporaryStorage.storage.root.appending(path: "return-pages")))
+        let tail = try await history.openTail(header: gateway.header, base: read.base)
+        await chat.applyConversationSnapshot(tail, read: read, from: session, source: "gateway")
+        chat.finishResumeLoad()
+        #expect(chat.messages.last?.text == "Message 2099")
+        #expect(!chat.streamItems.endsAtNewerHistoryEdge)
+    }
+
     @Test(.timeLimit(.minutes(2))) func aFailedJumpToTheLatestReadsTheGatewayTailAgainAfterBackgrounding() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }

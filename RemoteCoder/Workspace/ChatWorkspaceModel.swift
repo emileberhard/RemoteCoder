@@ -640,6 +640,9 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         guard settings.hosts.contains(where: { $0.id == hostID }) else { return }
         let target = ExecutionTarget(hostID: hostID)
         guard keyWindow.selectedTarget != target else { return }
+        #if os(iOS)
+        keyWindow.screen(for: target)?.returnToLatest()
+        #endif
         choose(target)
         applyVisibility()
         // A host visited for the first time has not bootstrapped yet.
@@ -1365,6 +1368,11 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         let targetWindow = window ?? keyWindow
         guard let screen = targetWindow.screen(for: address.target) else { return nil }
         let alreadyOpen = screen.openThreadID == address.threadID
+        #if os(iOS)
+        if alreadyOpen, targetWindow.selectedScreen !== screen, opening == nil {
+            screen.returnToLatest()
+        }
+        #endif
         select(target: address.target, in: targetWindow)
         guard alreadyOpen == false || opening != nil else { return nil }
         #if os(macOS) && RC_PERF_HARNESS

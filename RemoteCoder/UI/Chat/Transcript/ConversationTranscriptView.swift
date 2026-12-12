@@ -49,7 +49,9 @@ struct ConversationTranscriptView: View {
         ZStack(alignment: .topLeading) {
             HTMLVisualPreparationHost()
             transcript
+                #if os(macOS)
                 .id(transcriptIdentity)
+                #endif
                 #if os(macOS) && RC_PERF_HARNESS
                 .environment(\.perfTranscriptAddress, screen.activeSessionID.map {
                     ConversationAddress(hostID: screen.hostID, threadID: $0)

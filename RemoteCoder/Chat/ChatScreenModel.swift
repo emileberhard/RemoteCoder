@@ -228,7 +228,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
 
         if normalized != activeSessionID {
+            #if os(macOS)
             transcriptReadingPosition.capture(scope: transcriptSurfaceID)
+            #endif
             rememberConversationSettings()
             conversationAgents = normalized.flatMap(target.agents(threadID:))
             presentedCompletionAt = nil
@@ -320,7 +322,11 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         transcriptIdentity = identity
         resetRendering()
         let retained = target.recentPresentation(threadID: threadID)?.session
+        #if os(macOS)
         transcriptReadingPosition = retained?.readingPosition ?? TranscriptReadingPosition()
+        #else
+        transcriptReadingPosition = TranscriptReadingPosition()
+        #endif
         transcriptRowPresentations = retained?.rowPresentations ?? TranscriptRowPresentations()
         showRecentPresentation(threadID: threadID)
     }
@@ -356,8 +362,11 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     private func showRecentPresentation(threadID: String) {
-        guard let presentation = target.recentPresentation(threadID: threadID),
-              renderedMessages.hasOpeningRendered(presentation.messages) else { return }
+        guard let presentation = target.recentPresentation(threadID: threadID) else { return }
+        #if os(iOS)
+        guard !presentation.items.endsAtNewerHistoryEdge else { return }
+        #endif
+        guard renderedMessages.hasOpeningRendered(presentation.messages) else { return }
         messages = presentation.messages
         projectedForkBoundaries = presentation.forkBoundaries
         editBases = presentation.editBases
@@ -376,10 +385,14 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
         if activeSessionID == nil {
             conversation.rowPresentations.adopt(transcriptRowPresentations, readingPosition: conversation.readingPosition)
+            #if os(macOS)
             conversation.readingPosition.record(isFollowingLatest: transcriptReadingPosition.isFollowingLatest,
-                anchor: transcriptReadingPosition.anchor, mountedStartRowID: transcriptReadingPosition.mountedStartRowID)
+                anchor: transcriptReadingPosition.anchor)
+            #endif
         }
+        #if os(macOS)
         transcriptReadingPosition = conversation.readingPosition
+        #endif
         transcriptRowPresentations = conversation.rowPresentations
         selectedConversation = conversation
         target.questionScopesChanged()
@@ -445,6 +458,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     private func admits(_ snapshot: ConversationSnapshot) -> Bool {
         guard target.acceptsWork else { return false }
+        #if os(iOS)
+        if loadingTranscriptID != nil, searchResumeID == nil, snapshot.items.endsAtNewerHistoryEdge { return false }
+        #endif
         return snapshot.conversationID == currentConversationID && snapshot.ownerID == selectedConversation?.identity
             && snapshot.threadID == activeSessionID && snapshot.revision >= presentedRevision
     }
@@ -1186,6 +1202,19 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         headerNavigation.cancel()
         if searchResumeID != nil { cancelResumeConversationLoad() }
     }
+
+    #if os(iOS)
+    func returnToLatest() {
+        pendingTranscriptRequest = nil
+        searchFindRequest = nil
+        guard endsAtNewerHistoryEdge, let thread = activeConversation else {
+            transcriptReadingPosition = TranscriptReadingPosition()
+            return
+        }
+        showTranscript(identity: transcriptIdentity, threadID: thread.id)
+        resumeConversation(thread)
+    }
+    #endif
 
     func resumeConversation(_ thread: ConversationHeader, opening: ConversationSearchOpening? = nil) {
         headerNavigation.cancel()

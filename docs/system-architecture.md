@@ -1337,8 +1337,7 @@ streaming-tail renders and then rechecks owner, thread and revision. The timeout
 races a cancellable render-notification stream, not the rendering task itself,
 so uncooperative rendering cannot extend the publication deadline.
 
-Opening a conversation is a deliberate short transition, not a blank frame
-followed by reflow. `RecentConversationCache` keeps the last published
+On iOS, the scroll view appears with its first content. `RecentConversationCache` keeps the last published
 presentation and composer settings of the eight most recent conversations:
 presentations at publication and background warm-up, settings when a
 conversation is left, each conversation's agents model with its last list,
@@ -1360,8 +1359,8 @@ its exact thread, including when an earlier attention read preceded transcript
 ownership. Sessions with ready replicas need no binding read; invalidations and
 reconnect retain full refresh.
 A switch shows that presentation in the same main-actor tick as the identity
-change, but only when its latest eight messages already have renders, so no
-placeholder bubble can grow afterwards; otherwise the opening publication waits
+change when the latest eight messages already have renders and, on iOS,
+the window reaches the tail. Otherwise the opening publication waits
 at most 150 ms for those renders, with the same urgent queue reordering and
 cancellable deadline as the streaming tail. The session's authoritative
 snapshot and settings restore then replace the seed; an empty snapshot does not.
@@ -1386,7 +1385,7 @@ backlog fills a batch unless the reader is within two viewports. Following
 mounts at most the latest batch and trims after growth to one and a half batches;
 at scroll rest, reading also trims an unused prefix after it exceeds that budget.
 It retains a full batch above the first visible row and restores the existing
-identity-based reading target. A pending page, restoration, or unavailable
+identity-based reading target. A pending page or unavailable
 identity alignment leaves the prefix intact. Trimming also requires measured
 geometry leaving at least two and a half viewports above the reader; missing
 geometry or a shorter retained batch leaves the prefix intact. This margin and
@@ -1422,25 +1421,24 @@ replaces the content instantly on both platforms: on iOS a crossfade kept both
 transcripts animating on the main thread while the drawer closed over them.
 Send requests animate; find and reveal are instant.
 
-Each retained `ConversationSession` owns its main-actor reading position and
-follow mode. The recent presentation carries a weak reference to the session,
-so a cached switch initializes its first frame synchronously without extending
-session retention. Each screen attaches its own weak scroll owner under its
-stable surface scope. A switch or detach captures only that screen. The latest
-capture writes the session's one persisted position; another screen's live
-viewport remains unchanged. Owners detach with their surfaces and are bounded
-by the target's eight presenting screens. Evicting the session releases its position. Mac restores the
+An ordinary iOS switch starts a new visit at the bottom, including a return to
+a different host's open chat. Reselecting the visible chat and closing its
+drawer keep the visit. The screen clears old row commands on return and owns
+its reading measurements independently of session retention. A draft keeps its
+live scroll owner when it gains a session. The view owns follow mode and its
+mounted range across loading placeholders. Cached rows and expansion flags
+can be reused, but the first frame never targets a previous reading point.
+During ordinary opening a window with a newer edge is withheld until a tail
+read replaces it. Located search results instead admit their targeted window.
+
+The browser resets follow on address changes and tracks content resizing.
+On Mac each retained `ConversationSession` owns a bookmark and follow mode.
+The recent presentation references its session weakly. Each window registers
+its own weak scroll owner, so a switch captures only that window. Mac restores the
 canonical row and exact in-row offset through its native index, prioritizing
 that row until its current measurement is committed. A bookmark carries native
 column, scale and text-layout identity; reconstruction after reflow preserves
-its row fraction, and an obsolete offset cannot escape the saved row. iOS retains
-its mounted boundary and row-relative reading point through its existing scroll
-owner. Empty return placeholders construct no scroll owners: first content
-mounts with the resolved session state. A draft's existing content keeps its
-live owners when it gains a session. iOS viewport ticks only update geometry;
-bookmark capture occurs at switch, detach and idle boundaries through
-`TranscriptReadingCapture`, delegated by the single visibility owner. Its frame
-index is pruned with mounted row membership.
+its row fraction, and an obsolete offset cannot escape the saved row.
 
 Each session also owns `TranscriptRowPresentations`: code expansion, Mermaid
 source, activity detail and question presentation under canonical row identities.
@@ -1453,7 +1451,7 @@ revision-fenced per-turn memo. It seeds future preparations from published
 membership and normalizes overlapping completions off the main actor. Its
 monotonic publication revision rejects older results without republishing
 membership. A cached switch binds these flags before measuring or restoring
-the anchor, so an expanded block preserves the same line. Session eviction
+the anchor, so retained expansions contribute their real height. Session eviction
 releases the flags. Surface-private adapters own focus/confirmation/diagram pins
 and their callbacks. Flag mutation evicts detached roots before notifying
 Observation, while another window keeps its live viewport.
@@ -1474,7 +1472,8 @@ image/diagram preparation and active interaction
 remain outside this retention scope and rebuild from the saved session position.
 Releasing the session position also releases its detached native surface.
 
-The transcript view is keyed by `transcriptIdentity`, which changes only on
+The Mac transcript view is keyed by `transcriptIdentity`. On iOS the content
+is keyed by the visit’s reading owner. Both change only on
 explicit switches (resume, fork, new chat) and never when a draft gains a
 session id mid-turn; a switch publishes identity and items in one main-actor
 tick. iOS stays eager, not a `LazyVStack`: SwiftUI lazy estimates previously
@@ -1582,8 +1581,10 @@ unless Reduce Motion is on. The eager iOS `TranscriptLayout` and native Mac
 placement use the same `TranscriptLayout.tailPadding` calculation to add only
 the missing latest-turn height before the bottom sentinel. A send
 does not reparent existing bubbles or reset local state. Reserved tail space is
-not message content and remains after completion. Row requests wait for mounting
-and a positive viewport; their token is acknowledged once positioning executes.
+not message content. On iOS only the current visit's top-targeted user
+message reserves space. An ordinary switch removes this reservation even
+after a short answer. With a measured viewport an explicit request targets
+its row as it mounts. The view acknowledges each token once positioning executes.
 Find uses centered, immediate positioning; an anchorless timeline request
 minimally exposes its header. Newer explicit commands supersede older ones.
 Only user-owned movement leaves follow, and only a user scroll ending at the
@@ -1591,8 +1592,10 @@ loaded latest history or an explicit latest action re-arms it. A programmatic
 animation ending at the bottom does not re-arm follow.
 
 On iOS the surface remains a SwiftUI `ScrollView`, one `scrollTargetLayout`,
-`TranscriptPositionBinding`, and the existing size-change anchors: bottom while
-following, top while reading, with a bottom initial offset. Position writebacks
+and `TranscriptPositionBinding`. The initial position targets the bottom
+sentinel. Following uses the bottom size-change anchor. Reading uses the top size-change anchor. Short content aligns at the
+bottom. The last measured height of the status controls lives above the visit
+so a switch can reserve it immediately when controls are present. Position writebacks
 remain unobserved. One 1% target-visibility callback drives visible media, first
 content and history demand, rejecting unchanged membership before scanning rows.
 Four geometry projections report height, runway, viewport and bottom state.
@@ -1743,30 +1746,15 @@ and anchors outside ±2; the smallest absolute anchor wins. History edges and
 regroupable timeline headers do not qualify. A reader without a valid target
 gets no automatic slice. iOS reasserts the captured target after its page/reveal update.
 
-Conversation switches retain the canonical row and captured row fraction. The
-initial identity target uses that fraction within 0...1 to keep the saved row
-visible. The existing reading-frame and viewport projections resolve the point
-against the row's current height and viewport, then issue the identity alignment
-once per restoration geometry that changed by more than a point. Requests run
-synchronously inside scroll-geometry actions, so the asynchronous deadline cannot
-stop a geometry that never settles; after eight requests restoration ends with
-`geometryUnsettled` instead of issuing another. An evicted render's placeholder reports
-no reading frame; resolution waits for its rendered entry and real row geometry.
-The geometry gate observes the entry's presence flag; payload-only revisions
-notify its content reader without invalidating the reading-frame modifier.
-`TranscriptReadingCapture` owns the bounded readiness task and restore state.
-Pending restoration does not overwrite the bookmark. A requested point ends
-on arrival or a subsequent idle boundary. Authoritative source removal ends
-with `sourceRemoved`; real geometry still unavailable after the shared one-second
-mounting-readiness bound ends with `renderUnavailable`; an exhausted request
-budget ends with `geometryUnsettled`; leaving the surface
-before completion ends with `detached`. These outcomes cancel the automatic
-identity intent, retain the known bookmark, record the result with the session
-and log it once. They cause no further automatic restore requests. A later
-explicit return retries; user input or an explicit command cancels the attempt
-and resumes capture of the actual viewport. Unknown source membership is not
-treated as removal.
-The native container uses the same terminal outcomes and readiness bound. A
+On iOS, `TranscriptReadingCapture` tracks only the current visit. A rendered
+row supplies its frame, while an evicted render's placeholder supplies none.
+The frame index is pruned with mounted membership. An idle capture allows a
+visual folding above a reader to preserve the same line. A new chat visit
+discards the prior view's saved point, so no restoration request can race
+the initial tail. A tracked touch pauses reveals. Only an interacting scroll
+can yield follow to reading or return to follow at the real end.
+
+The Mac container owns restoration and its one-second readiness bound. A
 missing logical row or unavailable measured host clears its pending anchor,
 keeps the session bookmark and suppresses capture until explicit navigation or
 a later return. Successful native restoration still ends only after the saved
@@ -1775,15 +1763,6 @@ A retained surface matches a saved point only when canonical row, in-row
 offset, viewport fraction and layout identity agree. A bookmark captured in
 another window's width therefore resolves its saved fraction in the returning
 surface's layout even when both windows captured the same absolute offset.
-Restoration clamps the required alignment to ±2,
-limiting amplification of geometry mismatch, and logs the clamp once per mounted
-return. Exact in-row restoration is unavailable where |pH - uh| > 2|H - h|,
-for captured row fraction u and viewport fraction p. The nearest supported
-alignment restores the same row as close to its saved point
-as identity scrolling permits. When H = h, every alignment has the same origin,
-so restoration uses zero. This is a limit of the shared row/viewport anchor.
-iOS continues to use identity positions without content-offset writes or
-persisted document-coordinate anchors.
 
 Mac captures a private visible-point anchor from the current committed index
 and current native bounds immediately before replacing geometry. It chooses

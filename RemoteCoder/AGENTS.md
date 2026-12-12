@@ -803,12 +803,18 @@ entrypoint linked above.
   and rendering. Read it before changing layout or scrolling. This file keeps only
   what must not come back:
   - `ChatTranscriptView` (`UI/Chat/Transcript/`) owns history and follow policy,
-    plus the iOS mounted window, keyed by `.id(model.transcriptIdentity)`. On iOS it owns the
-    SwiftUI scroll surface; on Mac `AppKitTranscriptContainer` owns the native
-    scroll surface and transient geometry. The identity changes
+    plus the iOS mounted window. Its SwiftUI scroll surface is keyed by the
+    visit's reading owner. Keep the measured status control height above it.
+    On Mac `AppKitTranscriptContainer` owns the native scroll surface and
+    transient geometry keyed by transcript identity. The identity changes
     only on explicit switches (resume, fork, new chat), never when a draft gains a
     session id mid-turn, and a switch publishes identity and `streamItems` in one
     main-actor tick.
+  - An ordinary iOS chat switch starts at the real tail even on a cached or
+    cross-host return. Follow belongs to the mounted visit. Keep reading
+    anchors within that visit and honor explicit row requests. A touch without
+    scrolling and layout changes must leave the user's intent alone.
+    Mac retains its session bookmark.
   - iOS keeps its eager, bounded `TranscriptLayout`, never `LazyVStack`:
     SwiftUI lazy estimates previously stranded tall transcripts in blank space.
     Mac passes the bounded loaded source to native logical geometry and hosts

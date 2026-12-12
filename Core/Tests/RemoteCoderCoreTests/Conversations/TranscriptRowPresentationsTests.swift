@@ -92,7 +92,7 @@ struct TranscriptRowPresentationsTests: ConversationHistoryFixtures {
         let anchor = try #require(TranscriptReadingAnchor(rowID: rowID,
             frame: CGRect(x: 0, y: 1_000, width: 600, height: 1_200),
             viewport: CGRect(x: 0, y: 1_756, width: 600, height: 600)))
-        original.readingPosition.record(isFollowingLatest: false, anchor: anchor, mountedStartRowID: rowID)
+        original.readingPosition.record(isFollowingLatest: false, anchor: anchor)
         var cache = RecentConversationCache(capacity: 8)
         cache.record(snapshot, session: original)
         _ = await registry.session(threadID: "away")

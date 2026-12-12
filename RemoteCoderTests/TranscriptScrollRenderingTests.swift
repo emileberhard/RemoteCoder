@@ -10,7 +10,7 @@ import UIKit
 struct TranscriptScrollRenderingTests {
     @Test func foldingVisualAboveReaderPreservesItsPosition() async throws {
         let fixture = TranscriptScrollFixture()
-        let messages = (0..<18).map { index in
+        let messages = (0..<25).map { index in
             let text = index <= 9 ? "Reading row \(index)." : "Reading row \(index).\n\nOne more detail.\n\nA final detail."
             return ChatMessage(role: .user, text: text)
         }
@@ -35,7 +35,8 @@ struct TranscriptScrollRenderingTests {
         try #require(messages.dropFirst(3).contains { ChatStreamItem.message($0).id == before.rowID })
         let height = scroll.contentSize.height
         let offset = scroll.contentOffset.y
-        try #require(height - (offset + scroll.bounds.height - scroll.adjustedContentInset.bottom) > 50)
+        let distanceToEnd = height - (offset + scroll.bounds.height - scroll.adjustedContentInset.bottom)
+        try #require(distanceToEnd > 50, "Target row 9, got \(messages.firstIndex { ChatStreamItem.message($0).id == before.rowID } ?? -1) at \(offset) of \(height)")
         publication.placement = .earlier
         fixture.items[3] = .visual(publication)
         try await settle(scroll)
@@ -71,47 +72,7 @@ struct TranscriptScrollRenderingTests {
         }
     }
 
-    @Test func anEvictedOlderRenderDoesNotResolveItsBookmarkAgainstPlaceholderGeometry() async throws {
-        let fixture = TranscriptScrollFixture()
-        let messages = (0..<12).flatMap { index in [
-            ChatMessage(role: .user, text: "Question \(index)"),
-            ChatMessage(role: .codex, text: String(repeating: "Older reading answer \(index).\n\n", count: 90))
-        ] }
-        let message = messages[5]
-        let rowID = ChatStreamItem.message(message).id
-        await fixture.store.prepare(messages)
-        fixture.store.trim(keeping: Set(messages.suffix(8).map(\.id)))
-        #expect(fixture.store[message.id] == nil)
-        await fixture.store.prepare(messages.filter { $0.id != message.id })
-        let saved = try #require(TranscriptReadingAnchor(rowID: rowID,
-            frame: CGRect(x: 0, y: -100, width: 600, height: 550),
-            viewport: CGRect(x: 0, y: 0, width: 600, height: 500)))
-        fixture.readingPosition.record(isFollowingLatest: false, anchor: saved,
-            mountedStartRowID: ChatStreamItem.message(messages[0]).id)
-        fixture.items = messages.map(ChatStreamItem.message)
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let hosted = HostedWindow(scene: scene)
-        let controller = UIHostingController(rootView: TranscriptScrollFixtureView(fixture: fixture)
-            .environment(AppThemeStore()).environment(\.scenePhase, .active))
-        hosted.show(controller)
-        defer { hosted.close() }
-        let scroll = try await waitForScroll(in: controller.view)
-        try await settle(scroll)
-        fixture.readingPosition.capture(scope: fixture.readingScope)
-        #expect(fixture.store[message.id] == nil)
-        #expect(fixture.readingPosition.anchor == saved)
-        #expect(!fixture.readingPosition.isFollowingLatest)
-        await fixture.store.prepare([message])
-        try await settle(scroll)
-        fixture.readingPosition.capture(scope: fixture.readingScope)
-        let restored = try #require(fixture.readingPosition.anchor)
-        #expect(restored.rowID == rowID)
-        #expect(restored.rowHeight > saved.rowHeight)
-        #expect(abs(restored.rowFraction - saved.rowFraction) * restored.rowHeight < 2)
-        #expect(!fixture.readingPosition.isFollowingLatest)
-    }
-
-    @Test func aRetainedOwnerArrivingAfterAnEmptyMountRestoresReadingBeforeContentAndStaysThere() async throws {
+    @Test func aRetainedReaderOpensAtLatestAndFollowsHistoryAndBarChanges() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let hosted = HostedWindow(scene: scene)
         let fixture = TranscriptScrollFixture()
@@ -129,23 +90,48 @@ struct TranscriptScrollRenderingTests {
         let anchor = try #require(TranscriptReadingAnchor(rowID: rowID,
             frame: CGRect(x: 0, y: 0, width: 600, height: 200),
             viewport: CGRect(x: 0, y: 0, width: 600, height: 800)))
-        saved.record(isFollowingLatest: false, anchor: anchor, mountedStartRowID: ChatStreamItem.message(messages[0]).id)
+        saved.record(isFollowingLatest: false, anchor: anchor)
         fixture.readingPosition = saved
-        await fixture.show(messages)
+        await fixture.show(Array(messages.suffix(4)))
+        let scroll = try await waitForScroll(in: controller.view)
+        let initialHeight = scroll.contentSize.height
+        var largestGap: CGFloat = 0
+        for frame in 0..<90 {
+            if frame == 4 { await fixture.show(messages) }
+            if frame == 10 { fixture.showsBottomBar = true }
+            if frame == 55 {
+                await fixture.show(messages + [ChatMessage(role: .codex,
+                    text: String(repeating: "New content below the retained reader.\n\n", count: 30))])
+            }
+            try await Task.sleep(for: .milliseconds(16))
+            let bottom = scroll.contentOffset.y + scroll.bounds.height - scroll.adjustedContentInset.bottom
+            largestGap = max(largestGap, scroll.contentSize.height - bottom)
+        }
+        #expect(scroll.contentSize.height > initialHeight + scroll.bounds.height)
+        #expect(largestGap < 2)
+        saved.capture(scope: fixture.readingScope)
+        #expect(saved.isFollowingLatest)
+        #expect(saved.anchor == nil)
+    }
+
+    @Test func aShortReturnHasNoSendSpacer() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hosted = HostedWindow(scene: scene)
+        let fixture = TranscriptScrollFixture()
+        await fixture.show([ChatMessage(role: .user, text: "A question that fills at least half the screen width"),
+                            ChatMessage(role: .codex, text: "Answer")])
+        let theme = AppThemeStore()
+        let previousTheme = theme.selectedThemeID
+        theme.selectedThemeID = .caribbeanSunset
+        defer { theme.selectedThemeID = previousTheme }
+        let controller = UIHostingController(rootView: TranscriptScrollFixtureView(fixture: fixture)
+            .environment(theme).environment(\.colorScheme, .light))
+        hosted.show(controller)
+        defer { hosted.close() }
         let scroll = try await waitForScroll(in: controller.view)
         try await settle(scroll)
-        #expect(scroll.contentOffset.y + scroll.bounds.height < scroll.contentSize.height - 100)
-        saved.capture(scope: fixture.readingScope)
-        #expect(!saved.isFollowingLatest)
-        #expect(saved.anchor?.rowID == rowID)
-        let offset = scroll.contentOffset.y
-        await fixture.show(messages + [ChatMessage(role: .codex,
-            text: String(repeating: "New content below the retained reader.\n\n", count: 30))])
-        try await settle(scroll)
-        #expect(abs(scroll.contentOffset.y - offset) < 2)
-        saved.capture(scope: fixture.readingScope)
-        #expect(!saved.isFollowingLatest)
-        #expect(saved.anchor?.rowID == rowID)
+        #expect(scroll.contentSize.height < scroll.bounds.height / 2)
+        #expect(try userBubbleTop(in: controller.view) > scroll.bounds.height / 2)
     }
 
     @Test func compactionCompletionAndContinuationKeepTheTranscriptReaderInPlace() async throws {
@@ -300,47 +286,6 @@ struct TranscriptScrollRenderingTests {
                 "A bar appearing above the composer must not move the top-anchored reader")
     }
 
-    @Test func aReaderRestoredNearTheMountedStartMountsOneBatchAboveAndStaysInPlace() async throws {
-        let messages = (0..<60).flatMap { index in [
-            ChatMessage(role: .user, text: "Question \(index): please explain the next part of this design"),
-            ChatMessage(role: .codex, text: String(repeating: "Answer \(index) explains one more detail.\n\n", count: 6)),
-        ] }
-        let reader = ChatStreamItem.message(messages[80]).id
-        let batchStart = ChatStreamItem.message(messages[20]).id
-        let fixture = TranscriptScrollFixture()
-        let anchor = try #require(TranscriptReadingAnchor(rowID: reader,
-            frame: CGRect(x: 0, y: 0, width: 600, height: 200),
-            viewport: CGRect(x: 0, y: 0, width: 600, height: 800)))
-        fixture.readingPosition.record(isFollowingLatest: false, anchor: anchor,
-            mountedStartRowID: ChatStreamItem.message(messages[70]).id)
-        await fixture.show(messages)
-
-        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let hosted = HostedWindow(scene: scene)
-        let theme = AppThemeStore()
-        let previousTheme = theme.selectedThemeID
-        theme.selectedThemeID = .caribbeanSunset
-        defer { theme.selectedThemeID = previousTheme }
-        let controller = UIHostingController(rootView: TranscriptScrollFixtureView(fixture: fixture)
-            .environment(theme).environment(\.colorScheme, .light))
-        hosted.show(controller)
-        defer { hosted.close() }
-
-        let scroll = try await waitForScroll(in: controller.view)
-        try await waitForReading(fixture, mountedStart: batchStart, reader: reader)
-        try await settle(scroll)
-        fixture.readingPosition.capture(scope: fixture.readingScope)
-        #expect(fixture.readingPosition.mountedStartRowID == batchStart,
-                "Reading five turns below the mounted start mounts exactly one more batch of 25 turns")
-        #expect(fixture.readingPosition.anchor?.rowID == reader)
-        let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
-            controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
-        }
-        Attachment.record(try #require(image.pngData()), named: "bounded-window-reader.png")
-        #expect(abs(try userBubbleTop(in: controller.view) - bubbleRestingTop(in: scroll)) < 3,
-                "Mounting above must restore the reader's row to the top")
-    }
-
     @Test(arguments: [false, true])
     func returningTowardRecentMessagesTrimsThePrefixWithoutLosingTheReaderOrOlderContent(includesUserPrompts: Bool) async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -491,16 +436,6 @@ struct TranscriptScrollRenderingTests {
         throw FixtureError.scrollNotMounted
     }
 
-    private func waitForReading(_ fixture: TranscriptScrollFixture, mountedStart: String, reader: String) async throws {
-        for _ in 0..<250 {
-            fixture.readingPosition.capture(scope: fixture.readingScope)
-            if fixture.readingPosition.mountedStartRowID == mountedStart,
-               fixture.readingPosition.anchor?.rowID == reader { return }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        throw FixtureError.batchNotMounted
-    }
-
     private func scrollView(in view: UIView) -> UIScrollView? {
         if let scroll = view as? UIScrollView { return scroll }
         for child in view.subviews {
@@ -525,7 +460,7 @@ struct TranscriptScrollRenderingTests {
         throw FixtureError.didNotSettle
     }
 
-    private enum FixtureError: Error { case scrollNotMounted, didNotSettle, bubbleNotVisible, batchNotMounted }
+    private enum FixtureError: Error { case scrollNotMounted, didNotSettle, bubbleNotVisible }
 }
 
 @MainActor

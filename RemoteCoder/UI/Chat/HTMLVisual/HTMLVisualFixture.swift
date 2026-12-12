@@ -206,11 +206,6 @@ private final class HTMLVisualFixtureModel {
             let snapshot = ConversationSnapshot(conversationID: conversationID, ownerID: conversationID,
                 threadID: "html-visual-fixture", revision: revision, messages: messages, timelines: [], items: next,
                 lastTurnCompletedAt: nil, presentationRows: TranscriptPresentationRows(rowIDs: Set(next.map(\.id))))
-            if items.isEmpty, let row = Self.argument("-html-visual-fixture-restore").flatMap(Int.init), next.indices.contains(row),
-               let anchor = TranscriptReadingAnchor(rowID: next[row].id, frame: CGRect(x: 0, y: 0, width: 1, height: 400),
-                                                    viewport: CGRect(x: 0, y: 0, width: 1, height: 800)) {
-                readingPosition.record(isFollowingLatest: false, anchor: anchor, mountedStartRowID: next[row].id)
-            }
             rowPresentations.prepareSource(snapshot, readingPosition: readingPosition)
             if ProcessInfo.processInfo.arguments.contains("-html-visual-fixture-defer") && items.isEmpty {
                 deferred = next

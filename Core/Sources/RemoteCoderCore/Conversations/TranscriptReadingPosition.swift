@@ -65,13 +65,6 @@ struct TranscriptReadingAnchor: Equatable, Sendable {
                        rowHeight: rowHeight, viewportHeight: viewportHeight)
     }
 
-    func restorationAlignment(rowHeight: CGFloat, viewportHeight: CGFloat) -> Alignment? {
-        guard rowHeight.isFinite, rowHeight > 0, viewportHeight.isFinite, viewportHeight > 0 else { return nil }
-        let offset = min(rowHeight, max(0, rowFraction * rowHeight))
-        return Self.alignment(rowOffset: offset, viewportFraction: viewportFraction,
-                              rowHeight: rowHeight, viewportHeight: viewportHeight)
-    }
-
     private static func alignment(rowOffset: CGFloat, viewportFraction: CGFloat,
                                   rowHeight: CGFloat, viewportHeight: CGFloat) -> Alignment {
         let space = viewportHeight - rowHeight
@@ -85,11 +78,11 @@ struct TranscriptReadingAnchor: Equatable, Sendable {
 
 struct TranscriptReadingRestoration {
     enum Outcome: String, Equatable, Sendable {
-        case completed, sourceRemoved, renderUnavailable, geometryUnsettled, detached, cancelled
+        case completed, sourceRemoved, renderUnavailable, detached, cancelled
 
         var preservesBookmark: Bool {
             switch self {
-            case .sourceRemoved, .renderUnavailable, .geometryUnsettled, .detached: true
+            case .sourceRemoved, .renderUnavailable, .detached: true
             case .completed, .cancelled: false
             }
         }
@@ -101,22 +94,8 @@ struct TranscriptReadingRestoration {
     }
 
     static let renderReadinessTimeout: Duration = .seconds(1)
-    static let maximumRequests = 8
-    private static let geometryTolerance: CGFloat = 1
-    private struct Geometry {
-        let rowHeight: CGFloat
-        let viewportHeight: CGFloat
-
-        func matches(_ other: Self) -> Bool {
-            abs(rowHeight - other.rowHeight) <= TranscriptReadingRestoration.geometryTolerance
-                && abs(viewportHeight - other.viewportHeight) <= TranscriptReadingRestoration.geometryTolerance
-        }
-    }
-
     let anchor: TranscriptReadingAnchor
     let deadline: ContinuousClock.Instant
-    private var requestedGeometry: Geometry?
-    private var requests = 0
     private(set) var outcome: Outcome?
 
     var isPending: Bool { outcome == nil }
@@ -127,29 +106,6 @@ struct TranscriptReadingRestoration {
     init(anchor: TranscriptReadingAnchor, deadline: ContinuousClock.Instant) {
         self.anchor = anchor
         self.deadline = deadline
-    }
-
-    mutating func update(row: CGRect, viewport: CGRect) -> TranscriptReadingAnchor.Alignment? {
-        guard isPending, row.minY.isFinite, viewport.minY.isFinite,
-              let alignment = anchor.restorationAlignment(rowHeight: row.height, viewportHeight: viewport.height) else { return nil }
-        let destination = row.minY + alignment.fraction * (row.height - viewport.height)
-        if abs(destination - viewport.minY) <= 1 {
-            terminate(.completed)
-            return nil
-        }
-        let geometry = Geometry(rowHeight: row.height, viewportHeight: viewport.height)
-        if requestedGeometry?.matches(geometry) == true { return nil }
-        guard requests < Self.maximumRequests else {
-            terminate(.geometryUnsettled)
-            return nil
-        }
-        requests += 1
-        requestedGeometry = geometry
-        return alignment
-    }
-
-    mutating func finish() {
-        if requestedGeometry != nil { terminate(.completed) }
     }
 
     mutating func expire(at now: ContinuousClock.Instant) {
@@ -180,7 +136,6 @@ final class TranscriptReadingPosition {
     private var sourceRevision: UInt64?
     private(set) var isFollowingLatest = true
     private(set) var anchor: TranscriptReadingAnchor?
-    private(set) var mountedStartRowID: String?
     private(set) var lastRestorationOutcome: TranscriptReadingRestoration.Result?
 
     nonisolated init() {}
@@ -225,14 +180,12 @@ final class TranscriptReadingPosition {
         lastRestorationOutcome = result
     }
 
-    func record(isFollowingLatest: Bool, anchor: TranscriptReadingAnchor?, mountedStartRowID: String?) {
+    func record(isFollowingLatest: Bool, anchor: TranscriptReadingAnchor?) {
         self.isFollowingLatest = isFollowingLatest
         if isFollowingLatest {
             self.anchor = nil
-            self.mountedStartRowID = nil
         } else if let anchor {
             self.anchor = anchor
-            self.mountedStartRowID = mountedStartRowID
         }
     }
 }

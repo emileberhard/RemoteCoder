@@ -1,5 +1,6 @@
 import Foundation
 import SpeechKit
+import SwiftUI
 import Testing
 @testable import RemoteCoder
 
@@ -522,10 +523,15 @@ struct ChatWorkspaceModelTests {
         let miniAddress = ConversationAddress(hostID: fixture.mini.id, threadID: "mini-open")
         let bookAddress = ConversationAddress(hostID: fixture.book.id, threadID: "book-open")
         workspace.selectConversation(at: miniAddress)
+        book.requestTranscriptRow("old-hit", anchor: .center, motion: .instant, highlighted: true)
 
         #expect(workspace.switchConversation(to: bookAddress) == .changed)
         #expect(workspace.selectedScreen === mini)
         #expect(await waitUntil { workspace.selectedScreen === book })
+        #expect(book.pendingTranscriptRequest == nil)
+        book.requestTranscriptRow("current-hit", anchor: .center, motion: .instant, highlighted: true)
+        workspace.selectConversation(at: bookAddress)
+        #expect(book.pendingTranscriptRequest?.rowID == "current-hit")
 
         #expect(workspace.switchConversation(to: miniAddress) == .changed)
         workspace.select(target: book.executionTarget)

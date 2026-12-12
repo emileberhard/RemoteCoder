@@ -5,7 +5,7 @@ import Foundation
 final class TranscriptReadingCapture: TranscriptReadingPositionCapturing {
     enum Mode {
         case latest
-        case reading(mountedStartRowID: String?)
+        case reading
     }
 
     private var frames: [String: CGRect] = [:]
@@ -13,69 +13,6 @@ final class TranscriptReadingCapture: TranscriptReadingPositionCapturing {
     private weak var position: TranscriptReadingPosition?
     private var scope: UUID?
     private var mode: (@MainActor () -> Mode)?
-    private weak var source: TranscriptRowPresentations?
-    private var restoration: TranscriptReadingRestoration?
-    private var readinessTask: Task<Void, Never>?
-    private var request: (@MainActor (String, TranscriptReadingAnchor.Alignment) -> Void)?
-    private var completed: (@MainActor (TranscriptReadingRestoration.Result) -> Void)?
-
-    var isRestoring: Bool { restoration?.isPending == true }
-
-    isolated deinit { readinessTask?.cancel() }
-
-    func bindSource(_ source: TranscriptRowPresentations) {
-        self.source = source
-        sourceMembershipChanged()
-    }
-
-    func beginRestoration(_ anchor: TranscriptReadingAnchor, now: ContinuousClock.Instant,
-                          request: @escaping @MainActor (String, TranscriptReadingAnchor.Alignment) -> Void,
-                          completed: @escaping @MainActor (TranscriptReadingRestoration.Result) -> Void) {
-        readinessTask?.cancel()
-        let deadline = now + TranscriptReadingRestoration.renderReadinessTimeout
-        restoration = TranscriptReadingRestoration(anchor: anchor, deadline: deadline)
-        self.request = request
-        self.completed = completed
-        sourceMembershipChanged()
-        resolveRestoration()
-        guard isRestoring else { return }
-        readinessTask = Task { [weak self] in
-            do { try await Task.sleep(until: deadline, clock: ContinuousClock()) } catch { return }
-            guard !Task.isCancelled, let self, self.restoration?.deadline == deadline else { return }
-            self.expireRestoration(at: .now)
-        }
-    }
-
-    func sourceMembershipChanged() {
-        guard var pending = restoration, pending.isPending else { return }
-        pending.sourceChanged(containsTarget: source?.sourceContains(pending.anchor.rowID))
-        restoration = pending
-        publishOutcome(pending)
-    }
-
-    func expireRestoration(at now: ContinuousClock.Instant) {
-        guard var pending = restoration, pending.isPending else { return }
-        pending.expire(at: now)
-        restoration = pending
-        publishOutcome(pending)
-    }
-
-    func finishRestoration() {
-        guard var pending = restoration, pending.isPending else { return }
-        pending.finish()
-        restoration = pending
-        publishOutcome(pending)
-    }
-
-    func cancelRestoration() {
-        terminateRestoration(.cancelled)
-        readinessTask?.cancel()
-        readinessTask = nil
-        restoration = nil
-        request = nil
-        completed = nil
-        source = nil
-    }
 
     func attach(_ position: TranscriptReadingPosition, scope: UUID, mode: @escaping @MainActor () -> Mode) {
         if let scope = self.scope { self.position?.detach(self, scope: scope) }
@@ -86,26 +23,18 @@ final class TranscriptReadingCapture: TranscriptReadingPositionCapturing {
     }
 
     func detach() {
-        terminateRestoration(.detached)
         captureReadingPosition()
         if let scope { position?.detach(self, scope: scope) }
         position = nil
         scope = nil
         mode = nil
-        readinessTask?.cancel()
-        readinessTask = nil
-        request = nil
-        completed = nil
-        source = nil
     }
 
     func updateViewport(_ viewport: CGRect) {
         self.viewport = viewport
-        resolveRestoration()
     }
     func setFrame(_ frame: CGRect?, rowID: String) {
         frames[rowID] = frame
-        if restoration?.anchor.rowID == rowID { resolveRestoration() }
     }
     func retainRows(_ ids: Set<String>) { frames = frames.filter { ids.contains($0.key) } }
 
@@ -119,46 +48,18 @@ final class TranscriptReadingCapture: TranscriptReadingPositionCapturing {
         return nil
     }
 
-    private func geometry(for rowID: String) -> (row: CGRect, viewport: CGRect)? {
-        frames[rowID].map { ($0, viewport) }
-    }
-
     func captureReadingPosition() {
         guard let position, let mode else { return }
-        if restoration?.permitsCapture == false { return }
         switch mode() {
         case .latest:
-            position.record(isFollowingLatest: true, anchor: nil, mountedStartRowID: nil)
-        case .reading(let start):
+            position.record(isFollowingLatest: true, anchor: nil)
+        case .reading:
             let selection = readingSelection()
-            position.record(isFollowingLatest: false, anchor: selection.steady ?? selection.first, mountedStartRowID: start)
+            position.record(isFollowingLatest: false, anchor: selection.steady ?? selection.first)
         }
     }
 
     func readingTarget() -> TranscriptReadingAnchor? { readingSelection().steady }
-
-    private func resolveRestoration() {
-        guard var pending = restoration, pending.isPending, let geometry = geometry(for: pending.anchor.rowID) else { return }
-        let alignment = pending.update(row: geometry.row, viewport: geometry.viewport)
-        restoration = pending
-        publishOutcome(pending)
-        if let alignment { request?(pending.anchor.rowID, alignment) }
-    }
-
-    private func terminateRestoration(_ outcome: TranscriptReadingRestoration.Outcome) {
-        guard var pending = restoration, pending.isPending else { return }
-        pending.terminate(outcome)
-        restoration = pending
-        publishOutcome(pending)
-    }
-
-    private func publishOutcome(_ restoration: TranscriptReadingRestoration) {
-        guard let result = restoration.result else { return }
-        readinessTask?.cancel()
-        readinessTask = nil
-        position?.recordRestorationOutcome(result)
-        completed?(result)
-    }
 
     private func readingSelection() -> (steady: TranscriptReadingAnchor?, first: TranscriptReadingAnchor?) {
         var steady: TranscriptReadingAnchor?

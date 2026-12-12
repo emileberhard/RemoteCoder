@@ -480,7 +480,6 @@ final class PerfHarness {
             "messageCount": model.map { $0.messages.count as Any } ?? NSNull(),
             "readingRow": reading?.anchor?.rowID ?? NSNull(),
             "readingOffset": reading?.anchor.map { $0.rowOffset as Any } ?? NSNull(),
-            "mountedStartRow": reading?.mountedStartRowID ?? NSNull(),
             "gauges": PerfBuild.gauges,
             "footprintMB": ProcessMetrics.megabytes(ProcessMetrics.footprint()).map { $0 as Any } ?? NSNull(),
         ]

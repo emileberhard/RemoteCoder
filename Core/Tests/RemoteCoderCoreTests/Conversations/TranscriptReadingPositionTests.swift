@@ -48,7 +48,7 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         let anchor = try #require(TranscriptReadingAnchor(rowID: rowID,
             frame: CGRect(x: 0, y: 1_000, width: 600, height: 800),
             viewport: CGRect(x: 0, y: 1_123.5, width: 600, height: 500)))
-        original.readingPosition.record(isFollowingLatest: false, anchor: anchor, mountedStartRowID: "earlier-row")
+        original.readingPosition.record(isFollowingLatest: false, anchor: anchor)
         var cache = RecentConversationCache(capacity: 8)
         cache.record(snapshot, session: original)
         _ = await registry.session(threadID: "away")
@@ -58,7 +58,6 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         #expect(saved.rowID == rowID)
         #expect(saved.origin(rowMinY: -2_000, viewportHeight: 500) == -1_876.5)
         #expect(saved.alignment.fraction == 0.4116666666666667)
-        #expect(restored.mountedStartRowID == "earlier-row")
         #expect(await registry.session(threadID: "reading").readingPosition === restored)
         await registry.invalidate(threadID: "reading")
         await registry.invalidate(threadID: "away")
@@ -114,35 +113,6 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         #expect(captured.matchesDisplayedPoint(captured))
     }
 
-    @Test func identityRestorationResolvesTheSavedPointInsideTheCurrentlyMeasuredRow() throws {
-        let saved = try #require(TranscriptReadingAnchor(rowID: "reading",
-            frame: CGRect(x: 0, y: -100, width: 600, height: 550),
-            viewport: CGRect(x: 0, y: 0, width: 600, height: 500)))
-        #expect(saved.alignment.fraction == 2)
-        let row = CGRect(x: 0, y: 1_000, width: 200, height: 2_000)
-        let viewportHeight: CGFloat = 500
-        let alignment = try #require(saved.restorationAlignment(rowHeight: row.height, viewportHeight: viewportHeight))
-        let restored = row.minY + alignment.fraction * (row.height - viewportHeight)
-        #expect(restored >= row.minY && restored < row.maxY)
-        #expect(abs(restored - 1_363.6363636363637) < 1e-9)
-        #expect(!alignment.isClamped)
-    }
-
-    @Test func identityRestorationClampsAgainstCurrentGeometryWithoutEscapingItsRow() throws {
-        let saved = try #require(TranscriptReadingAnchor(rowID: "reading",
-            frame: CGRect(x: 0, y: -100, width: 600, height: 550),
-            viewport: CGRect(x: 0, y: 0, width: 600, height: 500)))
-        for (height, clamped) in [(CGFloat(450), false), (500, true), (549, true), (550, false), (2_000, false)] {
-            let alignment = try #require(saved.restorationAlignment(rowHeight: height, viewportHeight: 500))
-            let offset = alignment.fraction * (height - 500)
-            #expect(offset >= 0 && offset < height)
-            #expect(abs(alignment.fraction) <= 2)
-            #expect(alignment.isClamped == clamped)
-        }
-        #expect(saved.restorationAlignment(rowHeight: 0, viewportHeight: 500) == nil)
-        #expect(saved.restorationAlignment(rowHeight: 2_000, viewportHeight: 0) == nil)
-    }
-
     @Test func aPresentationEvictionLeavesTheSessionBookmarkAvailableForTheFirstContentMount() async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
@@ -157,7 +127,7 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         let anchor = try #require(TranscriptReadingAnchor(rowID: rowID,
             frame: CGRect(x: 0, y: 1_000, width: 600, height: 800),
             viewport: CGRect(x: 0, y: 1_400, width: 600, height: 300)))
-        original.readingPosition.record(isFollowingLatest: false, anchor: anchor, mountedStartRowID: "first-loaded")
+        original.readingPosition.record(isFollowingLatest: false, anchor: anchor)
         var cache = RecentConversationCache(capacity: 8)
         cache.record(snapshot, session: original)
         for index in 0..<8 {
@@ -171,7 +141,6 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         #expect(resolved === original)
         #expect(!resolved.readingPosition.isFollowingLatest)
         #expect(resolved.readingPosition.anchor == anchor)
-        #expect(resolved.readingPosition.mountedStartRowID == "first-loaded")
         await registry.invalidate(threadID: "reading")
         for index in 0..<8 { await registry.invalidate(threadID: "other-\(index)") }
     }
@@ -188,15 +157,14 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         let anchor = try #require(TranscriptReadingAnchor(rowID: "answer",
             frame: CGRect(x: 0, y: 100, width: 600, height: 800),
             viewport: CGRect(x: 0, y: 200, width: 600, height: 500)))
-        original.readingPosition.record(isFollowingLatest: false, anchor: anchor, mountedStartRowID: "old-start")
+        original.readingPosition.record(isFollowingLatest: false, anchor: anchor)
         var cache = RecentConversationCache(capacity: 8)
         cache.record(snapshot, session: original)
-        original.readingPosition.record(isFollowingLatest: true, anchor: anchor, mountedStartRowID: "old-start")
+        original.readingPosition.record(isFollowingLatest: true, anchor: anchor)
         _ = await registry.session(threadID: "away")
         let restored = try #require(cache.presentation(threadID: "following")?.session?.readingPosition)
         #expect(restored.isFollowingLatest)
         #expect(restored.anchor == nil)
-        #expect(restored.mountedStartRowID == nil)
         await registry.invalidate(threadID: "following")
         await registry.invalidate(threadID: "away")
     }
@@ -232,7 +200,7 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         await registry.invalidate(threadID: "evicted")
         for index in 0..<20 { await registry.invalidate(threadID: "other-\(index)") }
     }
-    @Test func aSwitchRestoresTheNearestSupportedAnchorAtBothBandEdgesAndEqualHeight() throws {
+    @Test func readingTargetsClampAtBothBandEdgesAndEqualHeight() throws {
         let viewport = CGRect(x: 0, y: 0, width: 600, height: 500)
         let cases: [(CGFloat, CGFloat, CGFloat, Bool)] = [
             (-100, 449, -1.9607843137254901, false),
@@ -298,7 +266,7 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
 
         func captureReadingPosition() {
             captures += 1
-            position.record(isFollowingLatest: false, anchor: anchor, mountedStartRowID: nil)
+            position.record(isFollowingLatest: false, anchor: anchor)
         }
     }
 }

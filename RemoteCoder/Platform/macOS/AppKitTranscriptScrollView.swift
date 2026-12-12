@@ -830,7 +830,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
                 frame: CGRect(x: 0, y: -100, width: 600, height: 550),
                 viewport: CGRect(x: 0, y: 0, width: 600, height: 500)) else { return nil }
         let position = TranscriptReadingPosition()
-        position.record(isFollowingLatest: false, anchor: saved, mountedStartRowID: nil)
+        position.record(isFollowingLatest: false, anchor: saved)
         let surface = AppKitTranscriptContainer(presentation: TranscriptNativePresentation(readingPosition: position),
             readingPosition: position, readingScope: UUID())
         let store = RenderedMessageStore(renderer: { _ in [] })
@@ -1253,8 +1253,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
         guard presentation.activity.state == .mounted, restoringReadingAnchor == nil, index != nil else { return }
         guard readingRestoration?.permitsCapture != false else { return }
         let following = isFollowingLatest()
-        readingPosition?.record(isFollowingLatest: following, anchor: following ? nil : readingAnchor(in: documentViewport),
-            mountedStartRowID: nil)
+        readingPosition?.record(isFollowingLatest: following, anchor: following ? nil : readingAnchor(in: documentViewport))
     }
 
     private func publishSample() {

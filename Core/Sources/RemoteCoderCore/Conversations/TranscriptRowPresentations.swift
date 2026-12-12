@@ -114,10 +114,6 @@ final class TranscriptRowPresentations {
     var count: Int { entries.count }
     var sourceIdentity: UUID? { membershipID }
 
-    func sourceContains(_ rowID: String) -> Bool? {
-        membershipID.map { _ in sourceRowIDs.contains(rowID) }
-    }
-
     func state(for rowID: String) -> TranscriptRowPresentationState {
         if let existing = entries[rowID] { return existing }
         let state = TranscriptRowPresentationState(readingPosition: readingPosition)
