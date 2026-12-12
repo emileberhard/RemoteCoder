@@ -4401,6 +4401,13 @@ async fn claude_voice_start_uses_a_shadow_thread_and_client_owned_v3_handoffs() 
     )
     .await;
 
+    let voice_request: Value =
+        serde_json::from_str(&out_rx.recv().await.expect("account voice write"))
+            .expect("voice request json");
+    assert_eq!(voice_request["method"], "account/voiceSettings/write");
+    assert_eq!(voice_request["params"], json!({"voice": "ash"}));
+    answer_internal_request(&gateway, &voice_request, json!({})).await;
+
     let realtime_request: Value =
         serde_json::from_str(&out_rx.recv().await.expect("realtime start request"))
             .expect("realtime request json");
@@ -4415,7 +4422,7 @@ async fn claude_voice_start_uses_a_shadow_thread_and_client_owned_v3_handoffs() 
     assert!(params.get("delegationAckFiller").is_none());
     assert_eq!(params["transport"]["type"], "webrtc");
     assert_eq!(params["transport"]["sdp"], "v=0\r\no=remote-coder\r\n");
-    assert_eq!(params["voice"], "ash");
+    assert!(params.get("voice").is_none());
     assert_eq!(params["prompt"], VOICE_MODE_PROMPT);
     assert_eq!(params["initialItems"].as_array().map(Vec::len), Some(2));
     assert!(params.get("codexResponseHandoffMode").is_none());
@@ -4620,12 +4627,20 @@ async fn codex_voice_start_matches_the_desktop_provisional_thread_request() {
             })
         };
 
+        let voice_request: Value =
+            serde_json::from_str(&out_rx.recv().await.expect("account voice write"))
+                .expect("voice request json");
+        assert_eq!(voice_request["method"], "account/voiceSettings/write");
+        assert_eq!(voice_request["params"], json!({"voice": "cove"}));
+        answer_internal_request(&gateway, &voice_request, json!({})).await;
+
         let realtime_request: Value =
             serde_json::from_str(&out_rx.recv().await.expect("realtime start request"))
                 .expect("realtime request json");
         assert_eq!(realtime_request["method"], "thread/realtime/start");
         let params = &realtime_request["params"];
         assert_eq!(params["threadId"], "codex-provisional-thread");
+        assert!(params.get("voice").is_none());
         assert_eq!(params["realtimeSessionId"], "session-codex");
         assert!(params.get("handoffOwner").is_none());
         assert!(params.get("delegationAckFiller").is_none());

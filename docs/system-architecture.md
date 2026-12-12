@@ -2502,7 +2502,9 @@ realtime service. A Codex voice call lets app-server own handoffs. Claude
 and Gemini calls use an ephemeral host-default Codex realtime shadow thread
 for speech. The voice executor binds delegations to the recorded provider and
 conversation. The gateway translates progress and completion back to the
-realtime model.
+realtime model. Codex takes the call's voice from the ChatGPT account
+preference, so the gateway writes the client's chosen voice there with
+`account/voiceSettings/write` before each `thread/realtime/start`.
 
 The stable voice-session id identifies the logical call across media reconnects.
 A legacy transport-loss notification can reconstruct bounded context on a new

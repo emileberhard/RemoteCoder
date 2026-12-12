@@ -417,18 +417,21 @@ impl Gateway {
             realtime_params["realtimeStartInstructions"] =
                 json!(include_str!("../../prompts/voice-call-agent.md"));
         }
-        if let Some(voice) = voice {
-            realtime_params["voice"] = Value::String(voice);
-        }
         if origin == VoiceSessionOrigin::VoiceMode {
             realtime_params["prompt"] = Value::String(voice_mode_prompt(self.user_name.as_deref()));
         }
 
         let upstream_realtime_started_at = Instant::now();
-        if let Err(err) = self
-            .call_control("thread/realtime/start", realtime_params)
-            .await
-        {
+        let realtime_started = async {
+            if let Some(voice) = voice {
+                self.call_control("account/voiceSettings/write", json!({ "voice": voice }))
+                    .await?;
+            }
+            self.call_control("thread/realtime/start", realtime_params)
+                .await
+        }
+        .await;
+        if let Err(err) = realtime_started {
             self.clear_voice_session_or_drop(client_id, Some(&realtime_thread_id))
                 .await;
             if uses_external_executor {
