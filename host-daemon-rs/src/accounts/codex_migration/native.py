@@ -23,6 +23,7 @@ TABLES = {
         "thread_attachments",
         "guardian_review_feedback",
         "thread_read_receipts",
+        "session_model_ids",
     ],
     "thread_history_1.sqlite": [
         "thread_turns",
@@ -246,6 +247,9 @@ def adopt_database(name, source, target, expected, threads, replace):
             count = 0
             for table in TABLES[name]:
                 information = columns(incoming, table)
+                # Retired homes before state migration 63 have no session ID maps.
+                if table == "session_model_ids" and not information:
+                    continue
                 names = [row[1] for row in information]
                 selected = ",".join(f'"{name}"' for name in names)
                 keys = [
@@ -257,6 +261,7 @@ def adopt_database(name, source, target, expected, threads, replace):
                 where = " AND ".join(f'"{key}" IS ?' for key in keys)
                 thread_column = {
                     "threads": "id",
+                    "session_model_ids": "session_id",
                     "thread_spawn_edges": "child_thread_id",
                     "jobs": "job_key",
                 }.get(table, "thread_id")
