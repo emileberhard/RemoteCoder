@@ -14,6 +14,22 @@ struct ConversationDrawerMotionTests {
         #expect(DrawerMotion.restsOpen(progress: progress, velocity: velocity) == restsOpen)
     }
 
+    @Test func aPauseBetweenDragUpdatesDoesNotHideABusierShorterGap() {
+        var phase = DrawerSwipePhase(start: .init(uptimeNs: 10_000_000, busyNs: 5_000_000))
+        phase.record(.init(uptimeNs: 90_000_000, busyNs: 6_000_000))
+        phase.record(.init(uptimeNs: 112_000_000, busyNs: 26_000_000))
+        #expect(phase.fields("drag") == "dragUs=102000 dragUpdates=2 dragGapUs=80000 dragBusyInGapUs=1000 dragMaxBusyUs=20000 dragMaxBusyAtUs=80000")
+        var spring = DrawerSwipePhase(start: phase.last)
+        spring.record(.init(uptimeNs: 123_000_000, busyNs: 29_000_000))
+        #expect(spring.fields("spring") == "springUs=11000 springUpdates=1 springGapUs=11000 springBusyInGapUs=3000 springMaxBusyUs=3000 springMaxBusyAtUs=0")
+    }
+
+    @Test func replacingAnUnfinishedRunLoopPeriodInvalidatesOnlyThatPhase() {
+        var phase = DrawerSwipePhase(start: .init(uptimeNs: 10_000_000, busyNs: 5_000_000))
+        phase.record(.init(uptimeNs: 11_000_000, busyNs: 4_000_000))
+        #expect(phase.fields("drag") == "drag=discontinuous")
+    }
+
     @Test func grabbingDuringASettleContinuesFromTheCurrentPosition() {
         let motion = DrawerMotion(isOpen: false)
         motion.move(open: true, animated: true)

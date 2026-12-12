@@ -59,6 +59,19 @@ struct ResponsivenessMetricsTests {
         #expect(sampled.completed.hangNanoseconds == 400 * Self.millisecond)
     }
 
+    @Test func motionReadsIncludeOnlyUnaccountedBusyTimeWithoutSettlingTheSampler() {
+        let periods = MainRunLoopBusyPeriods()
+        periods.wake(at: 0)
+        #expect(periods.reading(at: 10 * Self.millisecond).busyNs == 10 * Self.millisecond)
+        #expect(periods.completed == .init())
+        _ = periods.settle(at: 300 * Self.millisecond)
+        #expect(periods.reading(at: 305 * Self.millisecond).busyNs == 305 * Self.millisecond)
+        periods.sleep(at: 310 * Self.millisecond)
+        #expect(periods.reading(at: 350 * Self.millisecond).busyNs == 310 * Self.millisecond)
+        periods.wake(at: 400 * Self.millisecond)
+        #expect(periods.reading(at: 405 * Self.millisecond).busyNs == 315 * Self.millisecond)
+    }
+
     @Test func aSleepWithoutItsWakeIsNotAPeriod() {
         let periods = MainRunLoopBusyPeriods()
         periods.sleep(at: 50 * Self.millisecond)

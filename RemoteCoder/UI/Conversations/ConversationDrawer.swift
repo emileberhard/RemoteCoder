@@ -164,6 +164,7 @@ final class DrawerMotion {
     @ObservationIgnored private var displayLink: CADisplayLink?
     @ObservationIgnored private var frameTimestamp: CFTimeInterval?
     @ObservationIgnored private var movementSignpost: MotionSignpost?
+    @ObservationIgnored private var swipe: DrawerSwipeTiming?
     @ObservationIgnored private var springInterval: OSSignpostIntervalState?
 
     private static let spring = Spring(duration: 0.2, bounce: 0)
@@ -200,18 +201,23 @@ final class DrawerMotion {
 
     func beginTracking() {
         stopSettling()
+        if let restingOpen, let start = ResponsivenessMetrics.shared.mainLoopReading() {
+            swipe = DrawerSwipeTiming(fromOpen: restingOpen, start: start)
+        }
+        movementSignpost = .drawerMovement(fromRestingOpen: restingOpen)
         restingOpen = nil
-        movementSignpost = .drawerMovement()
         dragOrigin = progress
     }
 
     func track(by translation: CGFloat) {
         guard let dragOrigin else { return }
+        swipe?.sample()
         progress = min(max(dragOrigin + translation, 0), 1)
     }
 
     func release(velocity: CGFloat) -> Bool? {
         guard dragOrigin != nil else { return nil }
+        swipe?.release()
         dragOrigin = nil
         let open = Self.restsOpen(progress: progress, velocity: velocity)
         settle(open: open, velocity: velocity)
@@ -221,6 +227,7 @@ final class DrawerMotion {
     func move(open: Bool, animated: Bool) {
         dragOrigin = nil
         if animated {
+            if swipe != nil { endMovement(at: nil) }
             settle(open: open, velocity: displayLink == nil ? 0 : velocity)
         } else {
             stopSettling()
@@ -231,6 +238,7 @@ final class DrawerMotion {
     }
 
     fileprivate func advance(_ link: CADisplayLink) {
+        swipe?.sample()
         let elapsed = link.targetTimestamp - (frameTimestamp ?? link.timestamp)
         frameTimestamp = link.targetTimestamp
         var value = progress
@@ -240,7 +248,7 @@ final class DrawerMotion {
         let reachedTarget = (value - target) * (progress - target) <= 0
         let atRest = abs(value - target) < 0.001 && abs(nextVelocity) < 0.05
         if reachedTarget || atRest {
-            stopSettling()
+            stopSettling(at: target)
             progress = target
             if restingOpen == nil { restingOpen = target == 1 }
         } else {
@@ -258,12 +266,12 @@ final class DrawerMotion {
         target = destination
         self.velocity = velocity
         guard progress != target else {
-            stopSettling()
+            stopSettling(at: target)
             if restingOpen == nil { restingOpen = target == 1 }
             return
         }
+        if movementSignpost == nil { movementSignpost = .drawerMovement(fromRestingOpen: nil) }
         guard displayLink == nil else { return }
-        if movementSignpost == nil { movementSignpost = .drawerMovement() }
         let signposter = AppPerformanceDiagnostics.pointsOfInterest
         springInterval = signposter.beginInterval("DrawerSpring", id: signposter.makeSignpostID())
         let link = CADisplayLink(target: DrawerFrameTarget(motion: self), selector: #selector(DrawerFrameTarget.step(_:)))
@@ -272,15 +280,95 @@ final class DrawerMotion {
         displayLink = link
     }
 
-    private func stopSettling() {
-        if let springInterval { AppPerformanceDiagnostics.pointsOfInterest.endInterval("DrawerSpring", springInterval) }
+    private func endMovement(at destination: CGFloat?) {
         movementSignpost?.end()
-        springInterval = nil
         movementSignpost = nil
+        swipe?.finish(at: destination)
+        swipe = nil
+    }
+
+    private func stopSettling(at destination: CGFloat? = nil) {
+        if let springInterval { AppPerformanceDiagnostics.pointsOfInterest.endInterval("DrawerSpring", springInterval) }
+        endMovement(at: destination)
+        springInterval = nil
         displayLink?.invalidate()
         displayLink = nil
         frameTimestamp = nil
         velocity = 0
+    }
+}
+
+@MainActor
+private struct DrawerSwipeTiming {
+    private static let logger = AppLogger(category: "DrawerSwipe")
+    private let fromOpen: Bool
+    private var drag: DrawerSwipePhase?
+    private var current: DrawerSwipePhase
+
+    init(fromOpen: Bool, start: MainRunLoopBusyPeriods.Reading) {
+        self.fromOpen = fromOpen
+        current = DrawerSwipePhase(start: start)
+    }
+
+    mutating func sample() {
+        if let now = ResponsivenessMetrics.shared.mainLoopReading() { current.record(now) }
+    }
+
+    mutating func release() {
+        sample()
+        drag = current
+        current = DrawerSwipePhase(start: current.last)
+    }
+
+    func finish(at destination: CGFloat?) {
+        let outcome = destination.map { $0 == 1 ? "open" : "closed" } ?? "interrupted"
+        let tracking = (drag ?? current).fields("drag")
+        let spring = drag == nil ? "" : " " + current.fields("spring")
+        Self.logger.info("from=\(fromOpen ? "open" : "closed") end=\(outcome) \(tracking)\(spring)")
+    }
+}
+
+struct DrawerSwipePhase {
+    typealias Reading = MainRunLoopBusyPeriods.Reading
+    private let start: Reading
+    private(set) var last: Reading
+    private var continuous = true
+    private var updates = 0
+    private var maxGap: UInt64 = 0
+    private var busyInGap: UInt64 = 0
+    private var maxBusy: UInt64 = 0
+    private var maxBusyStart: UInt64 = 0
+
+    init(start: Reading) {
+        self.start = start
+        last = start
+    }
+
+    mutating func record(_ now: Reading) {
+        guard now.busyNs >= last.busyNs else {
+            continuous = false
+            last = now
+            return
+        }
+        let gap = now.uptimeNs - last.uptimeNs
+        let busy = now.busyNs - last.busyNs
+        if gap > maxGap {
+            maxGap = gap
+            busyInGap = busy
+        }
+        if busy > maxBusy {
+            maxBusy = busy
+            maxBusyStart = last.uptimeNs - start.uptimeNs
+        }
+        updates += 1
+        last = now
+    }
+
+    func fields(_ phase: String) -> String {
+        guard continuous else { return "\(phase)=discontinuous" }
+        return "\(phase)Us=\((last.uptimeNs - start.uptimeNs) / 1000) \(phase)Updates=\(updates)"
+            + " \(phase)GapUs=\(maxGap / 1000) \(phase)BusyInGapUs=\(busyInGap / 1000)"
+            + " \(phase)MaxBusyUs=\(maxBusy / 1000) \(phase)MaxBusyAtUs=\(maxBusyStart / 1000)"
     }
 }
 

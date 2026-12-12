@@ -56,6 +56,11 @@ final class ResponsivenessMetrics {
         Snapshot(mainRunLoop: busyPeriods.settle(at: now), historyOpens: historyOpens)
     }
 
+    func mainLoopReading() -> MainRunLoopBusyPeriods.Reading? {
+        guard busyPeriods.installed else { return nil }
+        return busyPeriods.reading(at: Self.now())
+    }
+
     func historyOpenStarted(at instant: ContinuousClock.Instant) -> HistoryOpenStart {
         HistoryOpenStart(instant: instant, backgroundEntries: backgroundEntries, startedInBackground: scene == .background)
     }
@@ -116,7 +121,7 @@ final class MainRunLoopBusyPeriods {
     private var counted = false
     private var lastNotice: UInt64?
     private var suppressedNotices = 0
-    private var installed = false
+    private(set) var installed = false
     private let logger = AppLogger(category: "Responsiveness")
 
     @MainActor
@@ -131,6 +136,16 @@ final class MainRunLoopBusyPeriods {
                                                   CFIndex.max, Self.sleepCallout, &context) else { return }
         for observer in [wake, sleep] { CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes) }
         installed = true
+    }
+
+    struct Reading {
+        let uptimeNs: UInt64
+        let busyNs: UInt64
+    }
+
+    func reading(at now: UInt64) -> Reading {
+        let pending = busySince.map { now - $0 - settled } ?? 0
+        return Reading(uptimeNs: now, busyNs: completed.busyNanoseconds + pending)
     }
 
     func settle(at now: UInt64) -> Counters {

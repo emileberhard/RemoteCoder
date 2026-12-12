@@ -184,17 +184,22 @@ struct MotionSignpost {
         MotionSignpost(name: "TranscriptScroll", log: AppPerformanceDiagnostics.transcriptLog)
     }
 
-    static func drawerMovement() -> MotionSignpost {
-        MotionSignpost(name: "DrawerMovement", log: AppPerformanceDiagnostics.drawerLog)
+    static func drawerMovement(fromRestingOpen origin: Bool?) -> MotionSignpost {
+        let metric: StaticString = switch origin {
+        case false: "DrawerOpenSwipe"
+        case true: "DrawerCloseSwipe"
+        case nil: "DrawerTransition"
+        }
+        return MotionSignpost(name: "DrawerMovement", log: AppPerformanceDiagnostics.drawerLog, metric: metric)
     }
 
-    private init(name: StaticString, log: OSLog) {
-        self.name = name
+    private init(name: StaticString, log: OSLog, metric: StaticString? = nil) {
+        self.name = metric ?? name
         self.log = log
         let signposter = AppPerformanceDiagnostics.pointsOfInterest
         pointOfInterest = signposter.beginInterval(name, id: signposter.makeSignpostID())
         animation = OSSignpostID(log: log)
-        mxSignpostAnimationIntervalBegin(log: log, name: name, signpostID: animation)
+        mxSignpostAnimationIntervalBegin(log: log, name: self.name, signpostID: animation)
     }
 
     func end() {

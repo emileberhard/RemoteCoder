@@ -1029,9 +1029,30 @@ reports' history entries are not comparable.
 `TranscriptScroll` (iOS) is both a Points of Interest interval, which
 `perf-trace` reads, and a MetricKit animation interval in category
 `Transcript`, which gives scroll hitch ratio, hitch and animation time.
-`DrawerMovement` (iOS) does the same for the conversation drawer's drag and
-settle in category `Drawer`; its `DrawerSpring` sub-interval is Points of
-Interest only.
+The iOS drawer keeps `DrawerMovement` and its `DrawerSpring` sub-interval in
+Points of Interest for traces. MetricKit category `Drawer` splits that interval
+by how it started. `DrawerOpenSwipe` begins from closed, `DrawerCloseSwipe`
+from open, and `DrawerTransition` covers other starts, including taps and
+grabs during a spring. Swipe intervals include the settling animation, even
+when the drawer springs back. Older builds combine them as `DrawerMovement`.
+The telemetry surface changes after opening settles, so it cannot identify
+the direction of a swipe.
+
+For individual swipes from rest, read category `DrawerSwipe` in the uploaded
+app logs. Each line gives the starting side and the outcome. The `drag`
+phase spans pan recognition through release and `spring` runs from release
+through the final animation callback. A new request can interrupt either
+phase. Each phase reports duration (`Us`), callback count (`Updates`), longest
+gap between callbacks (`GapUs`), main run loop busy time in that gap
+(`BusyInGapUs`), and the largest busy time between callbacks (`MaxBusyUs`)
+with that gap's start relative to the phase (`MaxBusyAtUs`). Times are in
+microseconds. The release callback counts toward drag. Zero spring updates
+means the drag already reached an endpoint or was interrupted before a tick.
+A discontinuous busy counter invalidates that phase. No per-swipe line is
+available without the sampler. A finger at rest can cause an input gap.
+Busy time includes waits and can span several run loop iterations. Neither
+measure establishes a missed frame. Use MetricKit for aggregate hitch time
+and a device trace for attribution.
 `HistorySelectionToFirstContent` uses `mxSignpost`, so MetricKit measures CPU,
 memory and logical writes for it; `OSSignposter` intervals report those as 0.
 Signpost CPU is whole-process during the interval, so it is association, not
