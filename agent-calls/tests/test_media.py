@@ -220,8 +220,6 @@ async def test_listener_entry_failure_closes_media():
                 "to": "+46000000003",
                 "expiresAt": 4_102_444_800,
             }
-        if method == "account/read":
-            return {"account": {"type": "chatgpt"}}
         raise AssertionError(method)
 
     rpc.call = AsyncMock(side_effect=call)
@@ -253,7 +251,7 @@ async def test_listener_entry_failure_closes_media():
 
     telephone.close.assert_awaited_once()
     api.client.aclose.assert_awaited_once()
-    assert [call.args[0] for call in rpc.call.await_args_list] == ["calls/media/details", "account/read"]
+    assert [call.args[0] for call in rpc.call.await_args_list] == ["calls/media/details"]
 
 
 async def test_confirmed_carrier_completion_survives_a_later_provider_outage(tmp_path):
@@ -321,20 +319,18 @@ async def test_a_non_object_carrier_hello_is_refused_as_an_invalid_handshake():
     socket.close.assert_awaited_once_with(code=1008, reason="Invalid call handshake")
 
 
-def test_control_events_interrupt_playback_record_usage_and_reject_non_objects():
+def test_gateway_turn_start_interrupts_playback_and_usage_is_recorded():
     telephone = Mock(event_types=Counter(), interruptions=0, usage=None)
-    TelephoneMedia.channel_message(
-        telephone, json.dumps({"type": "turn.created", "turn": {"role": "user"}})
+    TelephoneMedia.notification(
+        telephone, {"method": "thread/realtime/turn/created", "params": {"role": "user"}}
     )
     telephone.playback.interrupt.assert_called_once()
     assert telephone.interruptions == 1
-    TelephoneMedia.channel_message(
-        telephone, json.dumps({"type": "session.usage.updated", "usage": {"total": 3}})
+    TelephoneMedia.notification(
+        telephone, {"method": "thread/realtime/usage", "params": {"usage": {"seconds": 3}}}
     )
-    assert telephone.usage == {"total": 3}
+    assert telephone.usage == {"seconds": 3}
     telephone.stop.set.assert_not_called()
-    TelephoneMedia.channel_message(telephone, "[]")
-    telephone.stop.set.assert_called_once_with("invalid voice control event")
 
 
 async def test_concurrent_receipt_updates_are_serialized_and_all_durable(tmp_path):

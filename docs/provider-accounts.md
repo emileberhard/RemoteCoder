@@ -347,7 +347,7 @@ and generation is kept, marked stale, for up to 30 minutes. Any failed refresh
 drops older observations entirely. Codex window duration and provider/model scope determine the
 quota label, not the primary/secondary slot.
 
-Both providers use the physical host's default Codex realtime voice runtime.
+All voice sessions use the physical host's llm-router inference key for GPT Live.
 Calls retain their exact host, thread and call ownership; later UI selection
 does not change an ongoing call.
 

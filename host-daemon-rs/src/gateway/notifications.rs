@@ -77,6 +77,20 @@ impl Gateway {
                 .notification_history
                 .record_unretained(),
         };
+        if recorded.is_new
+            && matches!(
+                origin,
+                NotificationOrigin::Client { .. }
+                    | NotificationOrigin::Control { .. }
+                    | NotificationOrigin::Observer { .. }
+            )
+            && matches!(
+                method,
+                "item/started" | "item/completed" | "turn/started" | "turn/completed"
+            )
+        {
+            self.forward_voice_agent_notification(message).await;
+        }
         self.review.ingest(message, recorded.is_new);
         if recorded.is_new && method == "thread/name/updated" {
             self.invalidate_live_activity_title(thread_id.as_deref());

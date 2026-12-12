@@ -653,7 +653,8 @@ impl Gateway {
         params: Value,
     ) -> Result<Value> {
         match method {
-            "calls/host" => Ok(json!({"hostId": self.calls.state.lock().await.host_id})),
+            "calls/host" => Ok(json!({"hostId": self.calls.state.lock().await.host_id,
+                "liveConfigured":self.claude_settings.router.as_ref().is_some_and(|router|router.key().is_ok())})),
             "calls/device/register" => {
                 let device: CallDevice = serde_json::from_value(params)?;
                 device.validate()?;
@@ -849,7 +850,11 @@ impl Gateway {
         ensure!(!self.is_draining(), "gateway is restarting");
         call_principal(self.user_name.as_deref(), request.to != "self")?;
         let (cwd, model, effort) = self.verify_call_origin(caller).await?;
-        self.verify_subscription_voice(&cwd).await?;
+        self.claude_settings
+            .router
+            .as_ref()
+            .context("Voice requires llm-router inference configuration")?
+            .key()?;
         if request.to != "self" {
             ensure!(
                 self.calls.delivery.is_some(),
@@ -1007,12 +1012,8 @@ impl Gateway {
             .voice
             .live_realtime_thread(call_id)
             .context("call has no live voice session")?;
-        self.call_control(
-            "thread/realtime/appendSpeech",
-            json!({"threadId": thread_id, "text": message}),
-        )
-        .await?;
-        Ok(())
+        self.confirm_live(&thread_id, "instructions", message.into())
+            .await
     }
 
     async fn end_agent_call(self: &Arc<Self>, call_id: &str, reason: &str) -> Result<CallRecord> {

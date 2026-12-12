@@ -28,7 +28,7 @@ use crate::push::PushService;
 use crate::rpc::dispatch::ClientRequest;
 use crate::runtime::recovery::{RecoveryJournal, RecoveryStore};
 use crate::turns::{ActiveTurn, PendingTurnStart, ThreadQueue, TurnContext, TurnKey, TurnLedger};
-use crate::voice::handoff::{VoiceAppend, VoiceOutputTarget};
+mod live;
 use crate::voice::session::VoiceCoordinator;
 use anyhow::{Context, Result, anyhow};
 use dashmap::DashMap;
@@ -232,24 +232,6 @@ struct ActiveTasksLiveActivitySnapshot {
     finished: live_activity::FinishedTurns,
 }
 
-fn voice_append_request(thread_id: &str, append: &VoiceAppend) -> (&'static str, Value) {
-    match &append.target {
-        VoiceOutputTarget::Handoff(handoff_id) => (
-            "thread/realtime/handoff/append",
-            serde_json::json!({
-                "threadId": thread_id,
-                "handoffId": handoff_id,
-                "text": append.text,
-                "phase": "commentary",
-            }),
-        ),
-        VoiceOutputTarget::Conversation => (
-            "thread/realtime/appendSpeech",
-            serde_json::json!({ "threadId": thread_id, "text": append.text }),
-        ),
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct DaemonReady {
     pub codex_pid: i32,
@@ -361,6 +343,7 @@ pub(crate) struct Gateway {
     antigravity_setup_failure: std::sync::OnceLock<String>,
     claude_notification_task: Mutex<Option<JoinHandle<()>>>,
     voice: VoiceCoordinator,
+    live: std::sync::Mutex<Option<live::Handle>>,
     mcp_tokens: McpTokens,
     navigation: Arc<NavigationManager>,
     calls: calls::AgentCalls,
@@ -599,6 +582,7 @@ impl Gateway {
             antigravity_setup_failure: std::sync::OnceLock::new(),
             claude_notification_task: Mutex::new(None),
             voice: VoiceCoordinator::default(),
+            live: Default::default(),
             mcp_tokens: McpTokens::new(),
             navigation,
             calls: calls::AgentCalls::new(calls_path, call_delivery),
@@ -954,14 +938,12 @@ impl Gateway {
     }
 
     async fn stop_voice_for_shutdown(&self) {
-        let unused_shadows = self.voice.shadows.close();
         if let Some(session) = self.voice.take_for_shutdown() {
             session.close_log("shutdown");
 
-            let params = serde_json::json!({ "threadId": session.realtime_thread_id });
             match tokio::time::timeout(
                 Duration::from_secs(SHUTDOWN_INTERRUPT_GRACE_SECONDS),
-                self.call_control("thread/realtime/stop", params),
+                self.stop_live(&session.realtime_thread_id),
             )
             .await
             {
@@ -975,15 +957,6 @@ impl Gateway {
                 log.drain(Duration::from_secs(SHUTDOWN_INTERRUPT_GRACE_SECONDS))
                     .await;
             }
-        }
-        if tokio::time::timeout(
-            Duration::from_secs(SHUTDOWN_INTERRUPT_GRACE_SECONDS),
-            self.delete_unused_voice_shadow_threads(unused_shadows),
-        )
-        .await
-        .is_err()
-        {
-            warn!("timed out deleting unused voice shadow threads for shutdown");
         }
     }
 

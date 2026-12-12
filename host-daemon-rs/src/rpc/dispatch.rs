@@ -585,7 +585,6 @@ const METHOD_SPECS: &[MethodSpec] = &[
         NEW_WORK | ADMISSION | IDENTITY,
         ThreadCompactStart
     ),
-    spec!("thread/realtime/start", Native, None, NEW_WORK),
     spec!("review/start", Native, None, ADMISSION | IDENTITY),
     spec!(
         "conversation/agents/list",

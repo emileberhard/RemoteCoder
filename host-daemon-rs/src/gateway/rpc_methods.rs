@@ -750,6 +750,37 @@ impl Gateway {
         Ok(())
     }
 
+    pub(super) async fn observed_codex_turn(&self, thread_id: &str) -> Option<String> {
+        let core = self.core.lock().await;
+        core.turns
+            .active_on_thread(thread_id)
+            .map(|turn| turn.turn_id.clone())
+            .or_else(|| {
+                core.app_server_active_turns_by_thread
+                    .get(thread_id)
+                    .map(|turn| turn.turn_id.clone())
+            })
+    }
+
+    pub(super) async fn current_codex_turn(&self, thread_id: &str) -> Result<Option<String>> {
+        Ok(
+            if let Some(turn_id) = self.observed_codex_turn(thread_id).await {
+                Some(turn_id)
+            } else {
+                let turns = self.call_control("thread/turns/list", json!({
+                "threadId": thread_id, "limit": 1, "sortDirection": "desc", "itemsView": "summary",
+            })).await?;
+                turns["data"]
+                    .as_array()
+                    .context("Codex returned no turn list")?
+                    .iter()
+                    .find(|turn| turn["status"] == "inProgress")
+                    .and_then(|turn| turn["id"].as_str())
+                    .map(str::to_string)
+            },
+        )
+    }
+
     async fn apply_active_codex_settings(&self, mut update: Value) -> Result<Value> {
         let thread_id = update["threadId"]
             .as_str()
@@ -770,31 +801,7 @@ impl Gateway {
             Some("active") => {}
             status => bail!("Codex thread activity is unavailable: {status:?}"),
         }
-        let observed_turn_id = {
-            let core = self.core.lock().await;
-            core.turns
-                .active_on_thread(thread_id)
-                .map(|turn| turn.turn_id.clone())
-                .or_else(|| {
-                    core.app_server_active_turns_by_thread
-                        .get(thread_id)
-                        .map(|turn| turn.turn_id.clone())
-                })
-        };
-        let turn_id = if let Some(turn_id) = observed_turn_id {
-            Some(turn_id)
-        } else {
-            let turns = self.call_control("thread/turns/list", json!({
-                "threadId": thread_id, "limit": 1, "sortDirection": "desc", "itemsView": "summary",
-            })).await?;
-            turns["data"]
-                .as_array()
-                .context("Codex returned no turn list")?
-                .iter()
-                .find(|turn| turn["status"] == "inProgress")
-                .and_then(|turn| turn["id"].as_str())
-                .map(str::to_string)
-        };
+        let turn_id = self.current_codex_turn(thread_id).await?;
         let Some(turn_id) = turn_id else {
             return Ok(json!({ "status": "nextTurn" }));
         };

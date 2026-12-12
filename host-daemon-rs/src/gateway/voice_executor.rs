@@ -5,7 +5,9 @@ use crate::providers::claude::{ClaudeUserInput, TurnControlError, session_uuid_f
 use crate::rpc::RpcError;
 use crate::rpc::error::RpcCode;
 use crate::voice::session::{VoiceExecutor, VoiceSession};
+use anyhow::Context;
 use serde_json::json;
+use std::sync::Arc;
 
 pub(super) struct VoiceInput {
     pub(super) text: String,
@@ -51,7 +53,7 @@ impl Gateway {
             VoiceExecutor::Antigravity => Ok(Some(
                 self.job_antigravity()?.recorded_selection(thread).await?,
             )),
-            VoiceExecutor::Native => Ok(None),
+            VoiceExecutor::Native => Ok(Some(self.read_codex_voice_settings(thread).await?)),
         }
     }
 
@@ -64,7 +66,7 @@ impl Gateway {
             VoiceExecutor::Antigravity => self
                 .antigravity()
                 .is_some_and(|provider| provider.owns_thread(thread)),
-            VoiceExecutor::Native => false,
+            VoiceExecutor::Native => self.control.current().is_some(),
         }
     }
 
@@ -76,12 +78,12 @@ impl Gateway {
         match executor {
             VoiceExecutor::Claude => self.claude_agent()?.active_turn_id(thread).await,
             VoiceExecutor::Antigravity => self.antigravity()?.active_turn_id(thread),
-            VoiceExecutor::Native => None,
+            VoiceExecutor::Native => self.observed_codex_turn(thread).await,
         }
     }
 
     pub(super) async fn executor_submit(
-        &self,
+        self: &Arc<Self>,
         executor: VoiceExecutor,
         session: &VoiceSession,
         input: &VoiceInput,
@@ -123,10 +125,68 @@ impl Gateway {
                 })?;
                 Ok((turn.to_owned(), false))
             }
-            VoiceExecutor::Native => Err(RpcError::new(
-                RpcCode::Internal,
-                "Native voice does not delegate",
-            )),
+            VoiceExecutor::Native => {
+                let thread = &session.conversation_thread_id;
+                if input.is_tail {
+                    self.call_control("thread/inject_items",json!({"threadId":thread,"items":[{"type":"message","role":"user","content":[{"type":"input_text","text":input.text}]}]})).await?;
+                    return Ok((input.client_id.clone(), false));
+                }
+                let mut params = json!({"threadId":thread,"clientUserMessageId":input.client_id,
+                    "input":[{"type":"text","text":input.text}],
+                    "additionalContext":{"remote_coder_voice":{"kind":"application","value":include_str!("../../prompts/voice-call-agent.md")}}
+                });
+                let expected = match inherited_turn {
+                    Some(id) => Some(id),
+                    None => {
+                        let snapshot = self
+                            .call_control(
+                                "thread/read",
+                                json!({"threadId":thread,"includeTurns":false}),
+                            )
+                            .await?;
+                        match snapshot
+                            .pointer("/thread/status/type")
+                            .and_then(|v| v.as_str())
+                        {
+                            Some("idle") => None,
+                            Some("active") => Some(
+                                self.current_codex_turn(thread)
+                                    .await?
+                                    .context("No exact active Codex turn for voice")?,
+                            ),
+                            _ => {
+                                return Err(RpcError::new(
+                                    RpcCode::Unavailable,
+                                    "Codex voice conversation unavailable",
+                                ));
+                            }
+                        }
+                    }
+                };
+                let (turn, steered) = if let Some(id) = expected {
+                    params["expectedTurnId"] = json!(id);
+                    let response = self.call_control("turn/steer", params).await?;
+                    if response["turnId"] != id {
+                        return Err(RpcError::new(
+                            RpcCode::Internal,
+                            "Unexpected Codex steer receipt",
+                        ));
+                    }
+                    (id, true)
+                } else {
+                    let response = self.job_start_codex_input(params).await?;
+                    (
+                        response["turn"]["id"]
+                            .as_str()
+                            .context("Missing Codex turn ID")?
+                            .to_owned(),
+                        false,
+                    )
+                };
+                self.device_tools
+                    .record_turn_driver(session.owner_client_id, thread, &turn);
+                Ok((turn, steered))
+            }
         }
     }
 

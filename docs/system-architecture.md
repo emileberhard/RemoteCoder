@@ -2492,13 +2492,23 @@ socket alive and reconnecting in the background. See
 
 RemoteCoder Voice Mode sends authenticated signaling/control metadata through
 the gateway while WebRTC audio flows directly between the phone and OpenAI's
-realtime service. A Codex voice call lets app-server own handoffs. Claude
-and Gemini calls use an ephemeral host-default Codex realtime shadow thread
-for speech. The voice executor binds delegations to the recorded provider and
-conversation. The gateway translates progress and completion back to the
-realtime model. Codex takes the call's voice from the ChatGPT account
-preference, so the gateway writes the client's chosen voice there with
-`account/voiceSettings/write` before each `thread/realtime/start`.
+Live service. The gateway creates `gpt-live-1.1` on the configured inference
+router with the selected voice, instructions and newest bounded history.
+The returned Live session id is the phone's realtime thread id. It is separate
+from the executor conversation. After media connects, one gateway task attaches
+with the same key and the turns header. It requires the echoed header and
+matching session snapshot before writing. Installed phones report connection
+once per call, so automatic media recovery initiates bounded attachment without
+a second greeting. The carrier waits for attachment before dialing.
+
+The gateway translates one transcript delta stream per speaker and uses final
+turns for history. It deduplicates replayed events and delegation IDs for the
+life of the transport. A bounded worker submits spoken requests to the original
+Codex, Claude or Gemini conversation. Codex uses the normal tracked turn start
+or an exact turn steer, retaining conversation permissions. Live thinking carries
+progress, commentary carries results and unscoped instructions carry steering.
+One outstanding append at a time is matched by client event ID. A lost receipt
+never authorizes replay. Closure drains the transcript tail.
 
 The stable voice-session id identifies the logical call across media reconnects.
 A legacy transport-loss notification can reconstruct bounded context on a new
@@ -2506,8 +2516,7 @@ media transport without creating another agent conversation. An explicit provide
 closure is terminal: its reason is preserved, and the gateway fences automatic
 reclaim even for older clients. A new explicit user start remains distinct.
 Provider errors marked nonterminal remain diagnostic and do not retry speech.
-Replacement waits for the predecessor's actual closure receipt, because the stop
-RPC only admits its operation and a Codex conversation can reuse the same thread.
+Replacement waits for the predecessor to close before installing new media.
 
 The iOS call lifecycle has explicit call and connection identities. Hang-up
 enters `stopping` until cleanup completes; transcript tails remain recordable
@@ -2718,7 +2727,7 @@ RPC acknowledges `nextTurn` with a warning so the app retains the new settings.
 A Voice Mode call the user starts greets them once. When its first WebRTC
 connection and the system audio session are both up, the app plays a short cue
 on the call route and sends `voice/session/connected`. The gateway asks GPT Live
-for a short greeting through `appendSpeech`. A connected call plays the matching
+for a short greeting through Live commentary. A connected call plays the matching
 end cue before releasing the route. Both cues are optional and the end cue can
 hold system audio only for its own length.
 `VoiceSession` records the greeting, so a repeated report or a media reconnect within
@@ -2729,7 +2738,7 @@ User-started Voice Mode gives GPT Live its speaking and delegation policy in
 `host-daemon-rs/prompts/voice-mode.md`. GPT Live acknowledges requests and says
 goodbye. Both executors get the same spoken-work brief in
 `host-daemon-rs/prompts/voice-call-agent.md` and relay findings and results. A
-successful Claude delegation without assistant text sends an empty completion.
+successful Claude delegation without assistant text retires silently.
 The gateway watches the streamed assistant reply for a sign-off in response to
 a user line. Continuing the reply can invalidate the sign-off, and user speech
 cancels the automatic close. It closes after 1.5 s without voice output, capped
@@ -2738,7 +2747,7 @@ at 10 s after arming, without waiting for transcript finalization.
 A turn completing in the live call's conversation skips its user alert, even
 if the call ends by the time that alert reaches the delivery queue.
 
-Joining Claude voice observes existing work through `appendSpeech`; only spoken
+Joining Claude voice observes existing work through Live commentary; only spoken
 requests create handoffs. Handoffs bind to the provider's echo of the exact input
 UUID, even if a previous turn finishes before that input is consumed. Synthetic
 runtime context and CLI model-change echoes never become visible user input or

@@ -271,43 +271,12 @@ impl Gateway {
                 matches!(thread["status"]["type"].as_str(), Some("idle" | "active")),
                 "Codex conversation is not loaded and available in this gateway runtime"
             );
-            ensure!(
-                thread["modelProvider"] == "openai",
-                "voice requires the native OpenAI subscription provider"
-            );
             Ok((
                 required_string(thread, "cwd")?.to_string(),
                 required_string(thread, "model")?.to_string(),
                 thread["reasoningEffort"].as_str().map(str::to_string),
             ))
         }
-    }
-
-    pub(super) async fn verify_subscription_voice(&self, cwd: &str) -> Result<()> {
-        let account = self
-            .call_control("account/read", json!({"refreshToken": false}))
-            .await?;
-        ensure!(
-            matches!(
-                account["account"]["type"].as_str(),
-                Some("chatgpt" | "chatgptAuthTokens")
-            ),
-            "a ChatGPT subscription login is required; API-key voice is not a fallback"
-        );
-        let config = self
-            .call_control("config/read", json!({"includeLayers": false, "cwd": cwd}))
-            .await?;
-        for key in [
-            "experimental_realtime_ws_base_url",
-            "experimental_realtime_webrtc_call_base_url",
-            "experimental_realtime_ws_backend_prompt",
-        ] {
-            ensure!(
-                config["config"][key].is_null(),
-                "agent calls do not support configured {key} overrides"
-            );
-        }
-        Ok(())
     }
 
     pub(super) async fn deliver_native_call(&self, call_id: &str) -> Result<()> {

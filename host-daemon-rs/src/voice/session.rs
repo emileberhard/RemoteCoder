@@ -9,7 +9,6 @@ use crate::providers::ConversationProvider;
 use crate::time::unix_seconds;
 use crate::voice::farewell::FarewellWatch;
 use crate::voice::handoff::VoiceDelegations;
-use crate::voice::shadows::ShadowPool;
 
 /// Grace window after a requested voice stop during which the transcript-tail
 /// flush handoff can still arrive and dispatch to the executor.
@@ -343,7 +342,6 @@ impl Drop for VoiceTransition<'_> {
 pub(crate) struct VoiceCoordinator {
     transition: tokio::sync::Mutex<()>,
     state: Mutex<VoiceState>,
-    pub(crate) shadows: ShadowPool,
 }
 
 impl VoiceCoordinator {
@@ -489,12 +487,6 @@ impl VoiceCoordinator {
                 false
             }
         }
-    }
-
-    pub(crate) fn owns_start(&self, client_id: u64, realtime_session_id: &str) -> bool {
-        self.state().phase.owner().is_some_and(|owner| {
-            owner.client_id == client_id && owner.realtime_session_id == realtime_session_id
-        })
     }
 
     pub(crate) fn clear(
@@ -734,6 +726,7 @@ impl VoiceCoordinator {
         self.state().phase.owner().cloned()
     }
 
+    #[cfg(test)]
     pub(crate) fn owner_client_of_realtime_thread(&self, realtime_thread_id: &str) -> Option<u64> {
         match &self.state().phase {
             VoicePhase::Starting {
@@ -917,10 +910,6 @@ pub(crate) enum VoiceExecutor {
 }
 
 impl VoiceExecutor {
-    pub(crate) fn is_external(self) -> bool {
-        self != Self::Native
-    }
-
     pub(crate) fn provider(self) -> ConversationProvider {
         match self {
             Self::Native => ConversationProvider::Codex,

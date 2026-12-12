@@ -356,6 +356,14 @@ pub(crate) fn claude_catalog_fixture_address() -> SocketAddr {
                             "has_more": false
                         }))
                     }));
+                    let app=app.route("/v1/live/sessions",axum::routing::post(|headers:axum::http::HeaderMap,axum::Json(body):axum::Json<serde_json::Value>|async move{
+                        assert_eq!(headers["authorization"],"Bearer test-router-key");
+                        assert_eq!(body["session"]["model"],"gpt-live-1.1");
+                        assert_eq!(body["session"]["delegation"]["type"],"client");
+                        assert_eq!(body["transport"]["type"],"webrtc");
+                        assert!(body["session"]["instructions"].is_string());
+                        (axum::http::StatusCode::CREATED,axum::Json(serde_json::json!({"session":{"id":"rtc_fixture"},"transport":{"type":"webrtc","sdp":"answer"}})))
+                    }));
                     axum::serve(tokio::net::TcpListener::from_std(listener).unwrap(), app).await.unwrap();
                 });
         });

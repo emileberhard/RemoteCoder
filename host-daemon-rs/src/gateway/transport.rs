@@ -5,7 +5,6 @@ use super::{
     send_client_upstream,
 };
 use crate::notifications::history::NotificationOrigin;
-use crate::notifications::realtime_notification_method;
 use crate::observability::journal::Source;
 use crate::providers::codex::daemon::{CodexWebSocket, MAX_WEBSOCKET_BYTES};
 use crate::rpc::dispatch::{
@@ -1441,17 +1440,6 @@ impl Gateway {
                     if parsed.as_ref().is_some_and(|message| {
                         message["method"] == crate::providers::codex::router::REFRESH_METHOD
                     }) {
-                        continue;
-                    }
-
-                    // The client's app-server connection and the gateway's control
-                    // connection are both subscribed during a hosted voice call.
-                    // The control connection is the sole realtime delivery owner.
-                    if parsed
-                        .as_ref()
-                        .and_then(realtime_notification_method)
-                        .is_some()
-                    {
                         continue;
                     }
 

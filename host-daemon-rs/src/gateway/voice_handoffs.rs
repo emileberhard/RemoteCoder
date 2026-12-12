@@ -1,11 +1,11 @@
-use super::{Gateway, voice_append_request};
+use super::{
+    Gateway,
+    live::{Append, Handoff},
+};
 use crate::gateway::turn_state::text_preview;
-use crate::notifications::is_realtime_item_stream_notification;
 use crate::time::unix_seconds;
 use crate::voice::handoff::BoundTurn;
-use crate::voice::handoff::{
-    TranscriptEntry, VoiceAppend, VoiceCompletion, VoiceOutputTarget, tool_activity_label,
-};
+use crate::voice::handoff::{VoiceAppend, VoiceCompletion, VoiceOutputTarget, tool_activity_label};
 use crate::voice::session::{
     VOICE_STOP_TAIL_GRACE_SECONDS, VOICE_WATCHDOG_ORPHAN_TICKS, VOICE_WATCHDOG_TICK_SECONDS,
     VoiceSessionOwner, VoiceTransportEnd,
@@ -14,7 +14,7 @@ use anyhow::Context;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum HandoffFailureScope {
@@ -70,7 +70,7 @@ impl Gateway {
                         .await;
                     if !exists {
                         gateway
-                            .fail_external_voice_handoff(
+                            .fail_voice_handoff(
                                 &realtime_thread_id,
                                 &handoff_id,
                                 executor.handoff_stopped(),
@@ -186,10 +186,7 @@ impl Gateway {
         }
     }
 
-    pub(super) async fn handle_voice_control_notification(self: &Arc<Self>, raw: &str) {
-        let Ok(message) = serde_json::from_str::<Value>(raw) else {
-            return;
-        };
+    pub(super) async fn handle_voice_notification(self: &Arc<Self>, message: &Value) {
         let Some(method) = message.get("method").and_then(Value::as_str) else {
             return;
         };
@@ -197,46 +194,9 @@ impl Gateway {
             return;
         };
 
-        if method.starts_with("thread/realtime/") {
-            let thread_id = params
-                .get("threadId")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            match method {
-                "thread/realtime/sdp" => info!(
-                    thread_id,
-                    sdp_bytes = params
-                        .get("sdp")
-                        .and_then(|value| value.as_str())
-                        .map_or(0, str::len),
-                    "realtime SDP answer received from Codex"
-                ),
-                "thread/realtime/error" => warn!(
-                    thread_id,
-                    message = params
-                        .get("message")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("unknown realtime error"),
-                    "realtime Codex error notification"
-                ),
-                "thread/realtime/closed" => info!(
-                    thread_id,
-                    reason = params
-                        .get("reason")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("unspecified"),
-                    "realtime Codex session closed"
-                ),
-                "thread/realtime/transcript/delta" | "thread/realtime/outputAudio/delta" => {}
-                method if is_realtime_item_stream_notification(method) => {}
-                _ => info!(thread_id, method, "realtime Codex notification"),
-            }
-        }
-
         let device_input = (method == "thread/realtime/transcript/done"
             && params.get("role").and_then(Value::as_str) == Some("user"))
-            || (method == "thread/realtime/itemAdded"
-                && params.pointer("/item/type").and_then(Value::as_str) == Some("handoff_request"));
+            || method == "thread/realtime/delegated";
         if device_input
             && let Some((client, thread)) =
                 params
@@ -254,10 +214,7 @@ impl Gateway {
             self.device_tools.record_driver(client, &thread);
         }
 
-        if matches!(
-            method,
-            "thread/realtime/transcript/delta" | "thread/realtime/outputAudio/delta"
-        ) {
+        if method == "thread/realtime/transcript/delta" {
             let thread_id = params
                 .get("threadId")
                 .and_then(Value::as_str)
@@ -267,9 +224,7 @@ impl Gateway {
                 .voice
                 .with_live_realtime_thread(thread_id, |active| {
                     let farewell = active.farewell.as_mut()?;
-                    if method == "thread/realtime/outputAudio/delta" {
-                        farewell.voice_output(now);
-                    } else if params["role"] == "user" {
+                    if params["role"] == "user" {
                         farewell.user_speech();
                     } else if params["role"] == "assistant" {
                         let delta = params["delta"].as_str()?;
@@ -313,16 +268,6 @@ impl Gateway {
             return;
         }
 
-        if method == "thread/realtime/itemAdded" {
-            if let Some(item) = params
-                .get("item")
-                .filter(|item| item.get("type").and_then(Value::as_str) == Some("handoff_request"))
-            {
-                self.start_external_voice_handoff(params, item).await;
-            }
-            return;
-        }
-
         if matches!(method, "thread/realtime/closed" | "thread/realtime/error") {
             let thread_id = params
                 .get("threadId")
@@ -359,26 +304,28 @@ impl Gateway {
         }
     }
 
-    async fn start_external_voice_handoff(&self, params: &Value, item: &Value) {
-        let realtime_thread_id = params
-            .get("threadId")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let handoff_id = item
-            .get("handoff_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let input = item
-            .get("input_transcript")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        if realtime_thread_id.is_empty() || handoff_id.is_empty() || input.is_empty() {
-            return;
-        }
+    pub(super) async fn start_voice_handoff(
+        self: &Arc<Self>,
+        realtime_thread_id: &str,
+        handoff: Handoff,
+    ) {
+        let (scope, input, transcript_delta) = match handoff {
+            Handoff::Request {
+                scope,
+                input,
+                transcript,
+            } => (Some(scope), input, transcript),
+            Handoff::Tail(transcript) => (
+                None,
+                "The call ended. This transcript is context only. Do not act on it or reply."
+                    .to_owned(),
+                transcript,
+            ),
+        };
+        let handoff_id = scope.as_deref().unwrap_or("tail");
+        let is_tail = scope.is_none();
         if self.is_draining() {
-            self.fail_external_voice_handoff(
+            self.fail_voice_handoff(
                 realtime_thread_id,
                 handoff_id,
                 "Gateway is restarting; reconnect and try again",
@@ -387,35 +334,14 @@ impl Gateway {
             .await;
             return;
         }
-        let transcript_entries: Vec<TranscriptEntry> = item
-            .get("active_transcript")
-            .and_then(Value::as_array)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(|entry| {
-                        Some(TranscriptEntry {
-                            role: entry.get("role").and_then(Value::as_str)?.to_string(),
-                            text: entry.get("text").and_then(Value::as_str)?.to_string(),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let input_id = crate::ids::new_session_uuid();
-        let Some((session, inherited_turn_id, transcript_delta, session_draining)) = self
+        let input_id = crate::ids::hash_uuid("live-delegation", &[realtime_thread_id, handoff_id]);
+        let Some((session, inherited_turn_id)) = self
             .voice
             .with_realtime_thread_draining(realtime_thread_id, |session, draining| {
-                if !session.executor.is_external() {
+                if draining != is_tail || session.tail_flush_dispatched {
                     return None;
                 }
-                let transcript_delta = session
-                    .delegations
-                    .take_transcript_delta(&transcript_entries);
-                let session_draining =
-                    draining || crate::voice::handoff::transcript_tail_envelope(&input).is_some();
-                let inherited_turn_id = if session_draining {
+                let inherited_turn_id = if is_tail {
                     // Post-stop transcript-tail flush: dispatch to the executor so
                     // the chat records how the call ended, but register no
                     // delegation — the realtime side is gone.
@@ -449,18 +375,13 @@ impl Gateway {
                     );
                     outcome.inherited_turn_id
                 };
-                Some((
-                    session.clone(),
-                    inherited_turn_id,
-                    transcript_delta,
-                    session_draining,
-                ))
+                Some((session.clone(), inherited_turn_id))
             })
             .flatten()
         else {
             return;
         };
-        let failure_scope = if session_draining {
+        let failure_scope = if is_tail {
             HandoffFailureScope::NotRegistered
         } else {
             HandoffFailureScope::Registered
@@ -468,18 +389,17 @@ impl Gateway {
         info!(
             handoff_id,
             input_preview = %text_preview(&input, 80),
-            tail_flush = session_draining,
+            tail_flush = is_tail,
             "voice delegation requested"
         );
-        let envelope = if session_draining {
-            crate::voice::handoff::transcript_tail_envelope(&input).map(str::to_string)
-        } else {
-            None
-        };
-        let is_tail = envelope.is_some();
-        let text = envelope.unwrap_or_else(|| {
-            crate::voice::handoff::delegation_envelope(&input, &transcript_delta)
-        });
+        let mut text = crate::voice::handoff::delegation_envelope(&input, &transcript_delta);
+        if is_tail {
+            text = text.replacen(
+                "<realtime_delegation>",
+                "<realtime_delegation>\n  <source>transcript_tail_flush</source>",
+                1,
+            );
+        }
         let text = match self
             .call_handoff_context(&session.realtime_session_id)
             .await
@@ -491,7 +411,7 @@ impl Gateway {
             Ok(text) => text,
             Err(error) => {
                 warn!(%error, "call handoff context unavailable");
-                self.fail_external_voice_handoff(
+                self.fail_voice_handoff(
                     realtime_thread_id,
                     handoff_id,
                     "Call context could not be loaded",
@@ -504,7 +424,7 @@ impl Gateway {
         let _admission = match self.admission.admit(&session.conversation_thread_id) {
             Ok(admission) => admission,
             Err(error) => {
-                self.fail_external_voice_handoff(
+                self.fail_voice_handoff(
                     realtime_thread_id,
                     handoff_id,
                     &error.to_string(),
@@ -514,6 +434,14 @@ impl Gateway {
                 return;
             }
         };
+        if !is_tail
+            && self
+                .voice
+                .with_live_realtime_thread(realtime_thread_id, |_| ())
+                .is_none()
+        {
+            return;
+        }
         let input = super::voice_executor::VoiceInput {
             text,
             client_id: input_id.clone(),
@@ -524,10 +452,13 @@ impl Gateway {
             .await
         {
             Ok((turn_id, steered)) => {
-                if session_draining {
+                if is_tail {
                     return;
                 }
                 self.voice.with_realtime_thread(realtime_thread_id, |active| {
+                    if session.executor==crate::voice::session::VoiceExecutor::Native {
+                        active.delegations.bind_input(&input_id,&turn_id);
+                    }
                     active.delegations.note_dispatched(handoff_id);
                     active.log_event(
                         "handoff/dispatched",
@@ -537,11 +468,11 @@ impl Gateway {
                 });
             }
             Err(err) => {
-                if session_draining {
+                if is_tail {
                     warn!(error = %err.message, "transcript tail flush could not reach the executor");
                     return;
                 }
-                self.fail_external_voice_handoff(
+                self.fail_voice_handoff(
                     realtime_thread_id,
                     handoff_id,
                     &err.message,
@@ -555,7 +486,7 @@ impl Gateway {
     /// The failure completion of a registered delegation is only sent while it
     /// is still the active one, so a completed or superseded delegation can
     /// never be re-completed with failure text.
-    async fn fail_external_voice_handoff(
+    async fn fail_voice_handoff(
         &self,
         realtime_thread_id: &str,
         handoff_id: &str,
@@ -590,17 +521,35 @@ impl Gateway {
             return;
         }
         warn!(handoff_id, message, "voice delegation failed to start");
-        let _ = self
-            .send_control_request_untracked(
-                "thread/realtime/handoff/complete",
-                serde_json::json!({
-                    "threadId": realtime_thread_id,
-                    "handoffId": handoff_id,
-                    "text": format!("The delegated task could not start: {message}"),
-                    "phase": "final_answer",
-                }),
-            )
-            .await;
+        self.voice_output(
+            realtime_thread_id,
+            "commentary",
+            Some(handoff_id.to_owned()),
+            format!("The delegated task could not start: {message}"),
+        );
+    }
+
+    fn voice_output(
+        &self,
+        id: &str,
+        kind: &'static str,
+        delegation: Option<String>,
+        content: String,
+    ) {
+        if content.trim().is_empty() {
+            return;
+        }
+        if let Err(error) = self.queue_live(
+            id,
+            Append {
+                kind,
+                content,
+                delegation,
+                receipt: None,
+            },
+        ) {
+            warn!(%error,"Live update not queued");
+        }
     }
 
     pub(super) async fn forward_voice_agent_notification(&self, message: &Value) {
@@ -685,6 +634,15 @@ impl Gateway {
                     session
                         .delegations
                         .note_agent_message(turn_id, text, unix_seconds())
+                        .or_else(|| {
+                            if session.executor == crate::voice::session::VoiceExecutor::Native
+                                && item["phase"] == "commentary"
+                            {
+                                session.delegations.native_commentary(turn_id, text)
+                            } else {
+                                None
+                            }
+                        })
                         .map(|append| (session.realtime_thread_id.clone(), append))
                 }) else {
                     return;
@@ -762,10 +720,16 @@ impl Gateway {
     ) {
         self.log_voice_append(realtime_thread_id, &append, synthesized)
             .await;
-        let (method, params) = voice_append_request(realtime_thread_id, &append);
-        if let Err(error) = self.call_control(method, params).await {
-            debug!(%error, "voice update arrived after realtime closed");
-        }
+        let kind = match append.target {
+            VoiceOutputTarget::Conversation => "commentary",
+            VoiceOutputTarget::Handoff(_) => "thinking",
+        };
+        self.voice_output(
+            realtime_thread_id,
+            kind,
+            append.target.handoff_id().map(String::from),
+            append.text,
+        );
     }
 
     async fn send_voice_completion(&self, realtime_thread_id: &str, completion: VoiceCompletion) {
@@ -790,23 +754,11 @@ impl Gateway {
                     }),
                 );
             });
-        let (method, params) = match &completion.target {
-            VoiceOutputTarget::Handoff(handoff_id) => (
-                "thread/realtime/handoff/complete",
-                serde_json::json!({
-                    "threadId": realtime_thread_id,
-                    "handoffId": handoff_id,
-                    "text": completion.text,
-                    "phase": "final_answer",
-                }),
-            ),
-            VoiceOutputTarget::Conversation => (
-                "thread/realtime/appendSpeech",
-                serde_json::json!({ "threadId": realtime_thread_id, "text": completion.text }),
-            ),
-        };
-        if let Err(err) = self.call_control(method, params).await {
-            debug!(error = %err, "voice handoff completion arrived after realtime closed");
-        }
+        self.voice_output(
+            realtime_thread_id,
+            "commentary",
+            completion.target.handoff_id().map(String::from),
+            completion.text,
+        );
     }
 }

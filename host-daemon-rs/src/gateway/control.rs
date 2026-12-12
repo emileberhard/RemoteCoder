@@ -1,12 +1,10 @@
-use super::notifications::compact_notification;
-use super::transport::ClientFrame;
 use super::{
     AppServerActiveTurn, CODEX_UPSTREAM_INIT_TIMEOUT_SECONDS, ClientCommand, ClientTx, Gateway,
     NativeMutationTransport, PendingControlReply, SEND_TIMEOUT_SECONDS,
     UPSTREAM_OUTBOUND_QUEUE_SIZE, UPSTREAM_SEND_TIMEOUT_SECONDS, send_client_upstream,
 };
 use crate::notifications::history::NotificationOrigin;
-use crate::notifications::{notification_thread_id, realtime_notification_method};
+use crate::notifications::notification_thread_id;
 use crate::observability::journal::Source;
 use crate::providers::codex::daemon::CodexWebSocket;
 use crate::rpc::error::RpcCode;
@@ -283,10 +281,6 @@ impl Gateway {
                                     Ok(())
                                 });
                                 self.wake_pending_renames();
-                                self.spawn_stale_voice_shadow_cleanup();
-                                if self.claude_settings.enabled {
-                                    self.spawn_default_voice_shadow_prewarm();
-                                }
                             }
                             Ok(Err(error)) => {
                                 warn!(%error, "Codex restart recovery failed");
@@ -354,7 +348,6 @@ impl Gateway {
                 .clear();
             self.questions.disconnected().await;
             self.clear_app_server_turn_inventory().await;
-            self.voice.shadows.invalidate();
             self.refresh_provider_health().await;
             if control_ready {
                 info!("Codex control connection lost after becoming ready");
@@ -477,25 +470,13 @@ impl Gateway {
         if let Some(message) = parsed.as_ref() {
             self.handle_app_server_status_notification(message).await;
         }
-        let realtime_route = if let Some(message) = parsed.as_ref()
-            && let Some(method) = realtime_notification_method(message)
+        if let Some(message) = parsed
+            .as_ref()
+            .filter(|message| message.get("method").is_some())
         {
-            let thread_id = notification_thread_id(message);
-            let owner_client_id = thread_id
-                .as_deref()
-                .and_then(|thread| self.voice.owner_client_of_realtime_thread(thread));
-            Some((method.to_string(), thread_id, owner_client_id))
-        } else {
-            None
-        };
-        self.handle_voice_control_notification(&raw).await;
-        let notification_sequence = match parsed.as_ref() {
-            Some(message) if message.get("method").is_some() => {
-                self.record_agent_notification_value(&raw, message, origin)
-                    .await
-            }
-            _ => None,
-        };
+            self.record_agent_notification_value(&raw, message, origin)
+                .await;
+        }
 
         // Codex asking the gateway to run one of its own tools. Answered here
         // and never broadcast: no client declared these, so no client can
@@ -579,61 +560,6 @@ impl Gateway {
             if !has_method {
                 return;
             }
-        }
-
-        // Hosted realtime notifications reach the client only through this
-        // owner-aware control route, never through its proxy connection.
-        if let Some((method, thread_id, owner_client_id)) = realtime_route {
-            if let Some(owner_client_id) = owner_client_id
-                && let Some(tx) = self
-                    .clients
-                    .get(&owner_client_id)
-                    .map(|entry| entry.value().clone())
-            {
-                let payload = match parsed.as_ref() {
-                    Some(message) => {
-                        let compacted = match compact_notification(
-                            &raw,
-                            message,
-                            self.tool_media.as_ref(),
-                        )
-                        .await
-                        {
-                            Ok(compacted) => compacted,
-                            Err(error) => {
-                                warn!(owner_client_id, %error, "failed to encode control notification");
-                                return;
-                            }
-                        };
-                        let (frame, client_message) = match compacted {
-                            Some((frame, compacted)) => (frame, Some(compacted)),
-                            None => (ClientFrame::from_raw(&raw), None),
-                        };
-                        match frame.stamp(
-                            client_message.as_ref().unwrap_or(message),
-                            notification_sequence,
-                        ) {
-                            Ok(payload) => payload,
-                            Err(error) => {
-                                warn!(owner_client_id, %error, "failed to annotate control notification");
-                                return;
-                            }
-                        }
-                    }
-                    None => ClientFrame::from_text(raw),
-                };
-                if let Some(text) = payload.text() {
-                    log_diagnostic_ws_frame("gateway->client", Some(owner_client_id), text);
-                    self.journal
-                        .notify_client(Source::Codex, owner_client_id, &Arc::from(text));
-                }
-                let _ = self
-                    .deliver_awaiting_capacity(&tx, payload.into_command())
-                    .await;
-            } else {
-                debug!(%method, ?thread_id, "dropping unowned realtime notification");
-            }
-            return;
         }
 
         debug!("dropping unowned Codex control notification");

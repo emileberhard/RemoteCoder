@@ -104,7 +104,6 @@ pub(crate) struct BeginOutcome {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct VoiceDelegations {
     active: Option<ActiveVoiceTurn>,
-    transcript_cursor: usize,
     last_append_at: f64,
     last_tool_label: Option<String>,
     quiet_reported: bool,
@@ -442,24 +441,14 @@ impl VoiceDelegations {
         })
     }
 
-    /// Slices the entries this session has not yet delivered to the executor.
-    /// `activeTranscript` grows monotonically within a realtime session; a
-    /// shrinking array means an upstream reset, so deliver everything again.
-    pub(crate) fn take_transcript_delta(
-        &mut self,
-        entries: &[TranscriptEntry],
-    ) -> Vec<TranscriptEntry> {
-        // An empty snapshot means the client omitted the transcript, not that
-        // the call restarted; keep the cursor so nothing is re-delivered later.
-        if entries.is_empty() {
-            return Vec::new();
-        }
-        if entries.len() < self.transcript_cursor {
-            self.transcript_cursor = 0;
-        }
-        let delta = entries[self.transcript_cursor..].to_vec();
-        self.transcript_cursor = entries.len();
-        delta
+    pub(crate) fn native_commentary(&self, turn: &str, text: &str) -> Option<VoiceAppend> {
+        let active = self.active.as_ref()?;
+        (active.binding.turn_id() == Some(turn) && active.target.handoff_id().is_some()).then(
+            || VoiceAppend {
+                target: active.target.clone(),
+                text: text.to_owned(),
+            },
+        )
     }
 }
 
@@ -893,35 +882,6 @@ mod tests {
             "new model commentary starts a new quiet interval"
         );
         assert_eq!(state.synthesized_append_count, 2);
-    }
-
-    #[test]
-    fn transcript_delta_is_cursor_sliced_and_reset_safe() {
-        let mut state = VoiceDelegations::new();
-        let first =
-            state.take_transcript_delta(&entries(&[("user", "hi"), ("assistant", "hello")]));
-        assert_eq!(first.len(), 2);
-
-        let second = state.take_transcript_delta(&entries(&[
-            ("user", "hi"),
-            ("assistant", "hello"),
-            ("user", "next"),
-        ]));
-        assert_eq!(second, entries(&[("user", "next")]));
-
-        // A request that omits activeTranscript must not look like a reset.
-        assert!(state.take_transcript_delta(&[]).is_empty());
-        let next = state.take_transcript_delta(&entries(&[
-            ("user", "hi"),
-            ("assistant", "hello"),
-            ("user", "next"),
-            ("user", "new"),
-        ]));
-        assert_eq!(next, entries(&[("user", "new")]));
-
-        // A shrunk transcript means an upstream reset: deliver everything.
-        let reset = state.take_transcript_delta(&entries(&[("user", "fresh")]));
-        assert_eq!(reset, entries(&[("user", "fresh")]));
     }
 
     #[test]

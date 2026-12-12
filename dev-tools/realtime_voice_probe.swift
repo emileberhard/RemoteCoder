@@ -383,7 +383,7 @@ struct RealtimeVoiceProbe {
                 throw RealtimeProbeError.initialSettingsNotApplied(String(describing: thread["reasoningEffort"] ?? "none"))
             }
             if options.silent { try await requireSilentAudioRoutes() }
-            let offer = try await webRTC.createOffer(inputEnabled: mediaMode)
+            let offer = try await webRTC.createOffer(inputEnabled: false)
             log.event("webrtc.offer.created", fields: [
                 "sdpBytes": offer.utf8.count,
                 "sdpHash": shortHash(offer),
@@ -455,7 +455,25 @@ struct RealtimeVoiceProbe {
             }
             try await webRTC.waitUntilConnected(timeout: .seconds(20))
             log.event("webrtc.connected")
+            _ = try await rpc.call("voice/session/connected", params: [
+                "realtimeSessionId": "remotecoder-probe-\(threadID)"
+            ])
             if let fixturePath {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+                while true {
+                    let remaining = ContinuousClock.now.duration(to: deadline)
+                    guard remaining > .zero else { throw RealtimeProbeError.timedOut("waiting for greeting") }
+                    let event = try await rpc.nextNotification(timeout: remaining)
+                    guard let params = event["params"] as? [String: Any],
+                          params["threadId"] as? String == realtimeThreadID else { continue }
+                    if event["method"] as? String == "thread/realtime/transcript/done",
+                       params["role"] as? String == "assistant" { break }
+                    if event["method"] as? String == "thread/realtime/closed" {
+                        throw RealtimeProbeError.missingMedia("call closed before greeting")
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(1500))
+                webRTC.setInputEnabled(true)
                 try await validateMedia(
                     webRTC: webRTC,
                     rpc: &rpc,

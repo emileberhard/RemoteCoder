@@ -649,8 +649,8 @@ detector and the interval accounting.
 Compiles the production `RemoteCoder/Services/RealtimeVoice/RealtimeWebRTCSession.swift`
 (with the Core voice history and wire sources it needs) into a temporary macOS
 executable and runs the real signaling path against the local gateway: initialize,
-an ephemeral provisional thread, the production WebRTC offer and `oai-events` data
-channel, `voice/session/start`, `thread/realtime/sdp`, connected ICE, then stop and
+an ephemeral provisional thread, the audio-only WebRTC offer,
+`voice/session/start`, `thread/realtime/sdp`, connected ICE, `voice/session/connected`, then stop and
 cleanup. `--help` and `README.md` list the modes (`--media`, `--handoff`,
 `--claude`, `--resume-context`); `just voice-probe-both` runs the Codex and Claude
 release gates in sequence.

@@ -8,8 +8,8 @@ from pathlib import Path
 
 from remotecoder_tools.config import GatewayConfig, resolve_gateway_config
 
-from .carrier import CarrierAPI, CarrierSettings, load_credentials, parse_boundary
-from .media import AccountRead, worker_main
+from .carrier import CarrierAPI, CarrierSettings, load_credentials
+from .media import worker_main
 from .rpc import GatewayRPC
 from .trace import collect_trace
 from .worker_artifact import installed_contract, worker_lease
@@ -102,19 +102,9 @@ async def run(args: argparse.Namespace):
         match args.command:
             case "check":
                 identity = await rpc.call("calls/host", {})
-                account = parse_boundary(
-                    AccountRead,
-                    await rpc.call("account/read", {"refreshToken": False}),
-                    "account/read",
-                )
-                subscription = account.account is not None and account.account.type in {
-                    "chatgpt",
-                    "chatgptAuthTokens",
-                }
-                if not subscription:
-                    raise RuntimeError("Gateway has no ChatGPT subscription login")
+                if identity.get("liveConfigured") is not True:
+                    raise RuntimeError("Gateway needs llm-router inference configuration")
                 return identity | {
-                    "subscription": True,
                     "voice": await rpc.call("voice/session/status", {}),
                 }
             case "request":
@@ -160,7 +150,7 @@ def parser() -> argparse.ArgumentParser:
     )
     sub = result.add_subparsers(dest="command", required=True)
     sub.add_parser(
-        "check", help="Non-dial gateway identity, subscription and active-media check"
+        "check", help="Non-dial gateway identity, Live configuration and active-media check"
     )
     request = sub.add_parser(
         "request", help="Persist one call request and return its stable ID"

@@ -2,7 +2,7 @@ import Foundation
 @preconcurrency import WebRTC
 
 /// WebRTC offer/answer transport shared by the iOS call UI and the headless
-/// realtime probe. OpenAI owns signaling after the local offer is created.
+/// realtime probe. The gateway negotiates audio-only WebRTC with GPT Live.
 @MainActor
 final class RealtimeWebRTCSession: NSObject {
     struct MediaStatistics: Equatable, Sendable {
@@ -15,7 +15,6 @@ final class RealtimeWebRTCSession: NSObject {
     enum SessionError: LocalizedError {
         case peerConnectionCreationFailed
         case audioTrackCreationFailed
-        case dataChannelCreationFailed
         case missingOffer
         case connectionFailed
         case connectionTimedOut
@@ -28,8 +27,6 @@ final class RealtimeWebRTCSession: NSObject {
                 "Could not create the realtime audio connection."
             case .audioTrackCreationFailed:
                 "Could not attach the microphone to the realtime call."
-            case .dataChannelCreationFailed:
-                "Could not create the realtime event channel."
             case .missingOffer:
                 "The realtime audio connection returned no SDP offer."
             case .connectionFailed:
@@ -54,7 +51,6 @@ final class RealtimeWebRTCSession: NSObject {
 
     private var peerConnection: RTCPeerConnection?
     private var localAudioTrack: RTCAudioTrack?
-    private var eventsDataChannel: RTCDataChannel?
     private var acceptedAnswerSDP: String?
     private var connectionContinuation: CheckedContinuation<Void, Error>?
     private var connectionTimeoutTask: Task<Void, Never>?
@@ -103,15 +99,6 @@ final class RealtimeWebRTCSession: NSObject {
         }
         track.isEnabled = inputEnabled
         localAudioTrack = track
-
-        guard let channel = peer.dataChannel(
-            forLabel: "oai-events",
-            configuration: RTCDataChannelConfiguration()
-        ) else {
-            close()
-            throw SessionError.dataChannelCreationFailed
-        }
-        eventsDataChannel = channel
 
         let offer = try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<RTCSessionDescription, Error>) in
@@ -255,8 +242,6 @@ final class RealtimeWebRTCSession: NSObject {
 
     func close() {
         finishConnectionWait(.failure(SessionError.closed))
-        eventsDataChannel?.close()
-        eventsDataChannel = nil
         peerConnection?.close()
         peerConnection = nil
         localAudioTrack = nil

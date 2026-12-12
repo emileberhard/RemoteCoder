@@ -164,7 +164,6 @@ export class BrowserVoiceSession {
       track.enabled = !this.state.muted;
       peer.addTrack(track, stream);
     }
-    peer.createDataChannel("oai-events");
     peer.ontrack = (event) => {
       if (generation !== this.generation || this.peer !== peer) return;
       audio.srcObject = event.streams[0] ?? new MediaStream([event.track]);
@@ -276,9 +275,14 @@ export class BrowserVoiceSession {
       }
       if (params.threadId !== this.state.realtimeThreadId) return;
       if (frame.method === "thread/realtime/error") {
-        void this.end(true, requiredString(params.message, "voice error"));
-      } else if (frame.method === "thread/realtime/closed") this.scheduleReconnect(generation);
-      else if (
+        const error = requiredString(params.message, "voice error");
+        if (params.terminal === false) this.publish({ error });
+        else void this.end(true, error);
+      } else if (frame.method === "thread/realtime/closed") {
+        if (params.reason === "transport_closed" && params.providerClosed !== true)
+          this.scheduleReconnect(generation);
+        else void this.end(false);
+      } else if (
         frame.method === "thread/realtime/transcript/delta" ||
         frame.method === "thread/realtime/transcript/done"
       ) {

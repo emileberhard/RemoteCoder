@@ -154,23 +154,9 @@ async fn shutdown_refuses_call_delivery_without_reacquiring_the_request_transiti
         turn_id: None,
     };
     let preflight = async {
-        for method in ["thread/read", "account/read", "config/read"] {
-            let request: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
-            assert_eq!(request["method"], method);
-            let result = match method {
-                "thread/read" => {
-                    json!({"thread": {"modelProvider": "openai", "cwd": "/tmp", "model": "gpt-5.6-luna", "status": {"type": "idle"}}})
-                }
-                "account/read" => json!({"account": {"type": "chatgpt"}}),
-                _ => json!({"config": {}}),
-            };
-            gateway
-                .handle_control_text(
-                    json!({"id": request["id"], "result": result}).to_string(),
-                    CONTROL,
-                )
-                .await;
-        }
+        let request: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
+        assert_eq!(request["method"], "thread/read");
+        gateway.handle_control_text(json!({"id":request["id"],"result":{"thread":{"cwd":"/tmp","model":"gpt-5.6-luna","status":{"type":"idle"}}}}).to_string(),CONTROL).await;
     };
     let request = record("self").request;
     let admission = gateway.request_agent_call(&caller, request);
@@ -386,35 +372,16 @@ async fn both_stop_paths_drain_exact_media_even_if_call_persistence_fails() {
                 log: None,
             }),
         );
-        let mut out_rx = crate::test_support::FakeControl::attach(&gateway, 4)
-            .await
-            .requests;
-        let stop = async {
-            if explicit_end {
-                gateway
-                    .end_agent_call(&original.call_id, "test end")
-                    .await
-                    .map(|_| ())
-            } else {
-                gateway.stop_voice_session(7).await.map(|_| ())
-            }
-        };
-        let answer = async {
-            let raw = tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            let request: Value = serde_json::from_str(&raw).unwrap();
-            assert_eq!(request["method"], "thread/realtime/stop");
-            assert_eq!(request["params"]["threadId"], "realtime-owned");
+        let (_commands, stopped) = crate::gateway::tests::live_commands(&gateway, "realtime-owned");
+        let result = if explicit_end {
             gateway
-                .handle_control_text(
-                    json!({"id": request["id"], "result": {}}).to_string(),
-                    CONTROL,
-                )
-                .await;
+                .end_agent_call(&original.call_id, "test end")
+                .await
+                .map(|_| ())
+        } else {
+            gateway.stop_voice_session(7).await.map(|_| ())
         };
-        let (result, ()) = tokio::join!(stop, answer);
+        assert!(stopped.is_cancelled());
         assert!(result.is_err(), "persistence failure remains explicit");
         assert!(gateway.voice.owner().is_none());
         assert!(gateway.voice.is_draining());

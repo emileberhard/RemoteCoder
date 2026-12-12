@@ -69,20 +69,6 @@ class CallStatus(BaseModel):
     state: str
 
 
-class AccountInfo(BaseModel):
-    type: str
-
-
-class AccountRead(BaseModel):
-    account: AccountInfo | None = None
-
-
-class ControlEvent(BaseModel):
-    type: str | None = None
-    turn: dict[str, Any] | None = None
-    usage: Any = None
-
-
 class StopSignal:
     def __init__(self):
         self.event = asyncio.Event()
@@ -280,7 +266,6 @@ class TelephoneMedia:
         self.peer = RTCPeerConnection(RTCConfiguration(iceServers=[]))
         self.input = TelephoneInput()
         self.peer.addTrack(self.input)
-        self.channel = self.peer.createDataChannel("oai-events")
         self.connected = asyncio.Event()
         self.submitted = asyncio.Event()
         self.sdp = asyncio.get_running_loop().create_future()
@@ -294,7 +279,6 @@ class TelephoneMedia:
         self.usage: dict[str, Any] | None = None
         self.output_enabled = False
         self.rpc.on_notification = self.notification
-        self.channel.on("message", self.channel_message)
         self.peer.on("track", self.remote_track)
         self.peer.on("connectionstatechange", self.peer_state)
 
@@ -309,33 +293,20 @@ class TelephoneMedia:
         elif method in {"voice/session/agentEnded", "voice/session/preempted"}:
             if params.get("realtimeSessionId") == self.call_id:
                 self.stop.set("voice call ended or preempted")
-        elif method in {"thread/realtime/closed", "thread/realtime/error"}:
-            self.stop.set("voice transport closed")
-
-    def channel_message(self, raw: str | bytes):
-        try:
-            event = ControlEvent.model_validate_json(raw)
-        except ValueError:
-            self.stop.set("invalid voice control event")
-            return
-        kind = event.type
-        if (
-            isinstance(kind, str)
-            and len(kind) <= 64
-            and all(char.isalnum() or char in "._" for char in kind)
+        elif method == "thread/realtime/closed" or (
+            method == "thread/realtime/error" and params.get("terminal") is not False
         ):
-            if kind in self.event_types or len(self.event_types) < 32:
-                self.event_types[kind] += 1
-        # These are observed subscription Live V3 events, not legacy Realtime VAD.
-        if kind == "turn.created" and (event.turn or {}).get("role") == "user":
-            if self.playback is not None:
+            self.stop.set("voice transport closed")
+        elif method == "thread/realtime/turn/created":
+            self.event_types["session.turn.created"] += 1
+            if params.get("role") == "user" and self.playback is not None:
                 self.playback.interrupt()
                 self.interruptions += 1
-        elif kind == "session.usage.updated":
-            if isinstance(event.usage, dict) and len(json.dumps(event.usage)) <= 16_000:
-                self.usage = event.usage
-        elif kind == "error":
-            self.stop.set("voice service error")
+        elif method == "thread/realtime/usage":
+            self.event_types["session.usage.updated"] += 1
+            usage = params.get("usage")
+            if isinstance(usage, dict) and len(json.dumps(usage)) <= 16_000:
+                self.usage = usage
 
     async def peer_state(self):
         if self.peer.connectionState == "connected":
@@ -382,6 +353,11 @@ class TelephoneMedia:
         answer = await asyncio.wait_for(self.sdp, 10)
         await self.peer.setRemoteDescription(RTCSessionDescription(answer, "answer"))
         await asyncio.wait_for(self.connected.wait(), 15)
+        await self.rpc.call(
+            "calls/media/event",
+            {"callId": self.call_id, "event": "ready"},
+            deadline_seconds=18,
+        )
 
     async def accept(self, socket: ServerConnection):
         try:
@@ -598,17 +574,6 @@ async def run_worker(config: WorkerInput, reader: asyncio.StreamReader):
                 or details.hostId != config.originGatewayHostId
             ):
                 raise RuntimeError("Call record identity does not match its owner")
-            current_phase = phase("subscription account")
-            account = parse_boundary(
-                AccountRead,
-                await rpc.call("account/read", {"refreshToken": False}),
-                "account/read",
-            )
-            if account.account is None or account.account.type not in {
-                "chatgpt",
-                "chatgptAuthTokens",
-            }:
-                raise RuntimeError("Subscription voice login is required")
             current_phase = phase("carrier inventory and media URL")
             voice_number, websocket_number = await api.numbers(settings, public_url)
             current_phase = phase("exclusive carrier lease")

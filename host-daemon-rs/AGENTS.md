@@ -2260,7 +2260,7 @@ decision.
   turn. A stopped user turn pauses Gemini's FIFO until another user turn starts
   or a client starts an entry with Send Now or its Stop continuation. Recovery
   precedes draining.
-- **Voice Mode.** A Codex realtime shadow handles speech. Gemini executes the
+- **Voice Mode.** The gateway Live session handles speech. Gemini executes the
   spoken input in the same conversation, using the same voice instructions
   whether the user starts in text or voice. The exact Gemini executor can end
   the active voice session with `end_voice_call`.
@@ -2542,7 +2542,7 @@ no additional operation.
   - The gateway injects the `remotecoder` namespace into client-originated
     `thread/start` as it proxies it. Codex persists the declarations and
     restores them on resume; resume accepts no declaration updates.
-  - Gateway-internal starts, such as the voice shadow thread, stay tool-free.
+  - Gateway-internal starts stay tool-free.
   - Codex requests a call with `item/tool/call`, which the gateway answers
     upstream and never broadcasts. No client declared these tools, so no client
     can answer them, and an unanswered call stalls the turn forever.
@@ -2577,15 +2577,12 @@ no additional operation.
 The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
 `docs/system-architecture.md`, *Voice paths*.
 
-- Codex voice sessions let app-server own handoffs. Keep realtime start params
-  aligned with the desktop client except for `realtimeStartInstructions`, which
-  supplies `prompts/voice-call-agent.md` to the Codex executor. Leave
-  `delegationAckFiller` and `handoffOwner` unset on that path.
-- Claude and Gemini voice use a host-default Codex realtime shadow thread with
-  client-owned typed handoffs and `handoffOwner: "client"`. The gateway runs each
-  handoff on the conversation's executor and streams commentary and final output
-  back to the realtime model. Additional spoken instructions steer an active turn.
-  Agent hang-up requires the conversation's exact provider.
+- `gateway/live.rs` creates GPT Live 1.1 WebRTC sessions using the inference
+  router and keeps the key on the server. Phone and carrier own media. Only
+  the gateway attaches with turn events and writes commands. Wait for the
+  matching started snapshot, deduplicate across reattachment, and never retry
+  an uncertain append. Only an explicit delegation may dispatch spoken work.
+  Its ID scopes results. Every executor targets the exact original conversation.
 - Claude delegation mirrors the upstream desktop client
   (`src/voice/handoff.rs`):
   - At most one delegation is active; the newest wins when the user speaks
@@ -2593,7 +2590,7 @@ The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
   - Each Claude turn gets exactly one authoritative completion, at
     `turn/completed`. Mid-turn agent messages are commentary appends and
     completion candidates, never completions. A successful Claude handoff with
-    no assistant text completes with empty text to retire the delegation silently.
+    no assistant text retires the delegation silently.
   - Superseded delegations are silently retired, never completed with invented
     failure text.
 - Every Claude runtime's `--settings` file carries a `SessionStart` hook
@@ -2616,7 +2613,7 @@ The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
   `remote_coder_conversation_links` `additionalContext` entry on every
   `turn/start` and `turn/steer` the gateway sends, forwarded or internal.
   Codex records an entry only when it differs from the previous input's, so an
-  input without it (a voice-only realtime handoff inside Codex) makes the next
+  request without it makes the next
   one record it again. Keep the block a pure function of identity, active
   membership and thread: Codex fingerprints an identified input with its
   `additionalContext`, so a volatile value would reject a retried send as
@@ -2626,18 +2623,18 @@ The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
   - A handoff binds only when the CLI echoes its exact input UUID, so an earlier
     turn's completion cannot consume a queued spoken request.
 - Joining voice observes any running Claude or Gemini turn and speaks its later assistant
-  messages through `thread/realtime/appendSpeech`; it never dispatches a
-  replacement task. Explicit spoken requests use the handoff append/complete
-  protocol, and leaving voice stops only that output route.
+  messages through Live commentary; it never dispatches a
+  replacement task. Live delegations carry the request and scope for a reply.
+  Leaving voice stops only that output route.
 - Voice wording and named-goodbye recognition use optional
   `RC_CODEX_GATEWAY_USER_NAME`; no configured name means neutral wording.
   Outgoing third-party calls require that identity rather than guessing it.
 - `voice/session/connected` from the owning client greets a user-started call
-  once through `appendSpeech` (`voice_mode_greeting`); `VoiceSession.greeted`
+  once through Live commentary (`voice_mode_greeting`); `VoiceSession.greeted`
   makes a repeated report a no-op. Agent calls keep their own
   `calls/connected` greeting.
 - A user-started call passes `prompts/voice-mode.md` through
-  `voice_mode_prompt`, appending only the configured user name, as the realtime `prompt`:
+  `voice_mode_prompt`, appending only the configured user name, as Live `instructions`:
   speaking style, a delegation policy, and an ending policy: the voice answers
   a goodbye or hang-up request with a reply whose last sentence is "Bye!".
   `FarewellWatch::for_user` (`src/voice/farewell.rs`) arms when that sign-off
@@ -2657,10 +2654,7 @@ The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
   phase: idle, starting (with its owner), active (owner and session) or
   draining (session), plus retiring transport identity awaiting closure.
   Every change goes through its transition operations, and
-  an install is refused when the start was cleared meanwhile. Its `ShadowPool`
-  (`src/voice/shadows.rs`) holds one ready shadow thread, one reservation and at
-  most 8 stale threads awaiting deletion; shadows left unused at shutdown or on
-  a failed start are deleted, not abandoned.
+  an install is refused when the start was cleared meanwhile.
 - A delegation buffers at most 8 KiB of streamed text before its next flush and
   reads at most 32 KiB of result aloud; a longer result is completed with a
   notice that points to the chat. A missing-turn failure applies only while the
@@ -2679,7 +2673,7 @@ The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
   - The displaced client receives typed `voice/session/preempted`, and stale
     stop requests are idempotent no-ops.
 - `end_voice_call` and the farewell close end a call terminally.
-  - The gateway broadcasts typed `voice/session/agentEnded` before asking Codex
+  - The gateway broadcasts typed `voice/session/agentEnded` before asking GPT Live
     to stop the transport, so it always precedes `thread/realtime/closed`.
   - It revokes reclaim authority for the `realtimeSessionId` and refuses an
     automatic reconnect (`replaceExistingSession=false`) of that id with the
@@ -2696,8 +2690,7 @@ The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
   An omitted flag preserves legacy behavior. A requested local stop
   retains its transcript-tail grace; a provider closure can end that drain.
   A start awaits its predecessor's actual `Closed` before installing or sending
-  the successor: a stop RPC response acknowledges queue admission only. This
-  also protects Codex replacements that reuse the same thread. Local `requested`
+  the successor: a Live close command needs a session closure receipt. Local `requested`
   or legacy `transport_closed` releases automatic reclaim; provider termination
   invalidates it. Explicit replacement waits for closure but may then start.
   `Error` never satisfies that receipt. Draining records an observed closure so
@@ -2724,7 +2717,7 @@ provider dispatch: selected first-party provider/model, other first-party
 harness (latest Opus or native Sol), then configured external provider. Clients
 must use the returned exact thread and admitted model/effort for first dispatch.
 Existing threads never migrate. Managed Claude is ineligible for restricted
-Codex requests. Voice and internal starts keep their realtime/native contract.
+Codex requests. Voice uses the inference router. Internal starts retain their native contract.
 `docs/provider-health.md` owns readiness evidence, effort adaptation and the
 no-replay boundary. Keep this policy in the gateway rather than client retries.
 

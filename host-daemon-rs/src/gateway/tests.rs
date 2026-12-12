@@ -31,8 +31,8 @@ use crate::turns::MAX_UNTRACKED_TURN_CONTEXTS;
 use crate::turns::PromptContext;
 use crate::voice::handoff::VoiceDelegations;
 use crate::voice::session::{
-    VOICE_CALL_AGENT_ENDED_ERROR, VOICE_MODE_GREETING, VOICE_MODE_PROMPT, VoiceSession,
-    VoiceSessionOrigin, VoiceSessionOwner,
+    VOICE_CALL_AGENT_ENDED_ERROR, VOICE_MODE_GREETING, VoiceSession, VoiceSessionOrigin,
+    VoiceSessionOwner,
 };
 use crate::wire::gateway::RealtimeVoiceStartRequest;
 use futures_util::{SinkExt, StreamExt};
@@ -1443,13 +1443,7 @@ async fn forwarded_notifications_stamp_history_sequences_only_when_stored() {
     assert_eq!(first_value["rcSequence"], 1);
     assert_eq!(first_value["params"], stored_value["params"]);
 
-    for method in [
-        "item/reasoning/summaryTextDelta",
-        "item/agentMessage/delta",
-        "thread/realtime/item/started",
-        "thread/realtime/item/transcript/delta",
-        "thread/realtime/item/completed",
-    ] {
+    for method in ["item/reasoning/summaryTextDelta", "item/agentMessage/delta"] {
         let live = frame(
             method,
             json!({"threadId": "thread-1", "turnId": "turn-1", "delta": "same"}),
@@ -1489,7 +1483,7 @@ async fn forwarded_notifications_stamp_history_sequences_only_when_stored() {
 
     for (method, params, expected_sequence) in [
         (
-            "thread/realtime/itemAdded",
+            "item/started",
             json!({"threadId": "thread-1", "item": {"id": "item-1"}}),
             2,
         ),
@@ -2609,28 +2603,48 @@ pub(super) fn external_voice_session() -> VoiceSession {
 }
 
 #[tokio::test]
-async fn control_connection_delivers_one_realtime_notification_to_its_owner() {
+async fn voice_live_delivers_one_notification_to_its_owner() {
     let gateway = test_gateway();
     let (client_tx, mut client_rx) = mpsc::channel(4);
     gateway.clients.insert(1, test_client(1, client_tx));
     gateway.voice.seed(None, Some(external_voice_session()));
-    let notification = frame(
-        "thread/realtime/sdp",
-        json!({"threadId": "realtime-1", "sdp": "answer"}),
-    );
-
     gateway
-        .handle_control_text(notification.clone(), CONTROL)
+        .live_notification(
+            1,
+            "realtime-1",
+            "transcript/done",
+            json!({"role":"user","text":"Hi"}),
+        )
         .await;
-
     let ClientCommand::Text(delivered) = client_rx.recv().await.expect("notification") else {
         panic!("expected a text notification");
     };
     let delivered_value: Value = serde_json::from_str(&delivered).expect("notification JSON");
-    assert_eq!(delivered_value["rcSequence"], 1);
-    let notification_value: Value = serde_json::from_str(&notification).expect("source JSON");
-    assert_eq!(delivered_value["params"], notification_value["params"]);
+    assert_eq!(
+        delivered_value["params"],
+        json!({"threadId":"realtime-1","role":"user","text":"Hi"})
+    );
     assert!(client_rx.try_recv().is_err());
+}
+
+pub(super) fn live_commands(
+    gateway: &Gateway,
+    id: &str,
+) -> (
+    mpsc::Receiver<live::Append>,
+    tokio_util::sync::CancellationToken,
+) {
+    let (commands, rx) = mpsc::channel(16);
+    let stop = tokio_util::sync::CancellationToken::new();
+    *gateway.live.lock().unwrap() = Some(live::Handle {
+        id: id.to_owned(),
+        connected: Default::default(),
+        stop: stop.clone(),
+        commands,
+        ready: watch::channel(true).1,
+        closed: watch::channel(Some(true)).1,
+    });
+    (rx, stop)
 }
 
 /// Answers every control request with an empty result and records it.
@@ -2732,7 +2746,7 @@ async fn voice_provider_nonterminal_error_keeps_the_call_and_independent_activit
         "providerError": {"code": "provider_code"}
     });
     gateway
-        .handle_control_text(frame("thread/realtime/error", params.clone()), CONTROL)
+        .live_notification(1, "realtime-1", "error", params.clone())
         .await;
     let ClientCommand::Text(delivered) = client_rx.recv().await.expect("original error") else {
         panic!("expected a text notification");
@@ -2743,7 +2757,7 @@ async fn voice_provider_nonterminal_error_keeps_the_call_and_independent_activit
     assert!(gateway.voice.live_realtime_thread("session-1").is_some());
     assert!(gateway.voice.ended_call().is_none());
     gateway
-        .handle_voice_control_notification(&frame(
+        .handle_voice_notification(&message(
             "thread/realtime/transcript/done",
             json!({
                 "threadId": "realtime-1", "role": "user", "text": "An independent question"
@@ -2767,7 +2781,7 @@ async fn voice_terminal_error_defaults_to_terminal_for_legacy_runtime_notificati
             params["terminal"] = terminal;
         }
         gateway
-            .handle_voice_control_notification(&frame("thread/realtime/error", params))
+            .handle_voice_notification(&message("thread/realtime/error", params))
             .await;
         assert!(gateway.voice.session().is_none());
         let transition = gateway.voice.transition().await;
@@ -2803,7 +2817,7 @@ async fn voice_provider_closure_preserves_the_reason_and_fences_automatic_reclai
             params["reason"] = reason;
         }
         gateway
-            .handle_control_text(frame("thread/realtime/closed", params.clone()), CONTROL)
+            .live_notification(1, "realtime-1", "closed", params.clone())
             .await;
         let ClientCommand::Text(delivered) = client_rx.recv().await.expect("original closure")
         else {
@@ -2862,7 +2876,7 @@ async fn voice_provider_reserved_reasons_fence_every_session_phase() {
                 "threadId": "realtime-1", "reason": reason, "providerClosed": true
             });
             gateway
-                .handle_control_text(frame("thread/realtime/closed", params.clone()), CONTROL)
+                .live_notification(1, "realtime-1", "closed", params.clone())
                 .await;
             let ClientCommand::Text(delivered) = client_rx.recv().await.expect("provider closure")
             else {
@@ -2900,7 +2914,7 @@ async fn voice_provider_closure_allows_a_new_explicit_user_start() {
     gateway.clients.insert(1, test_client(1, client_tx));
     gateway.voice.seed(None, Some(external_voice_session()));
     gateway
-        .handle_voice_control_notification(&frame(
+        .handle_voice_notification(&message(
             "thread/realtime/closed",
             json!({
                 "threadId": "realtime-1", "reason": "content"
@@ -2921,14 +2935,14 @@ async fn voice_provider_closure_allows_a_new_explicit_user_start() {
         .start_voice_session(1, request, VoiceSessionOrigin::VoiceMode)
         .await
         .expect("explicit user start may begin a new session");
-    assert_eq!(response.realtime_thread_id, "codex-thread");
+    assert_eq!(response.realtime_thread_id, "rtc_fixture");
     assert!(gateway.voice.ended_call().is_none());
     assert_eq!(
         captured
             .lock()
             .await
             .iter()
-            .filter(|frame| frame["method"] == "thread/realtime/start")
+            .filter(|frame| frame["method"] == "thread/read")
             .count(),
         1
     );
@@ -2945,7 +2959,7 @@ async fn voice_local_stop_during_automatic_reclaim_keeps_the_pending_start() {
             .begin_start(&transition, 1, "session-1", false)
             .unwrap();
         gateway
-            .handle_voice_control_notification(&frame(
+            .handle_voice_notification(&message(
                 "thread/realtime/closed",
                 json!({
                     "threadId": "realtime-1", "reason": reason
@@ -2995,7 +3009,7 @@ async fn voice_same_thread_replacement_uses_closed_as_its_receipt_and_keeps_erro
         );
         if replace {
             gateway
-                .handle_voice_control_notification(&frame(
+                .handle_voice_notification(&message(
                     "thread/realtime/error",
                     json!({
                         "threadId": "codex-thread", "message": "Terminal predecessor error"
@@ -3016,7 +3030,7 @@ async fn voice_same_thread_replacement_uses_closed_as_its_receipt_and_keeps_erro
             params["providerClosed"] = json!(provider_closed);
         }
         gateway
-            .handle_voice_control_notification(&frame("thread/realtime/closed", params))
+            .handle_voice_notification(&message("thread/realtime/closed", params))
             .await;
         assert_eq!(receipt.await.is_ok(), proceeds);
         assert_eq!(gateway.voice.install(&transition, session), proceeds);
@@ -3064,7 +3078,7 @@ async fn voice_cancelled_start_keeps_the_predecessor_until_its_actual_close() {
         .expect("unclosed predecessor retained");
     assert!(!gateway.voice.install(&transition, external_voice_session()));
     gateway
-        .handle_voice_control_notification(&frame(
+        .handle_voice_notification(&message(
             "thread/realtime/closed",
             json!({
                 "threadId": "realtime-1", "reason": "requested"
@@ -3080,7 +3094,7 @@ async fn voice_terminal_error_still_requires_closed_before_the_next_explicit_sta
     let gateway = test_gateway();
     gateway.voice.seed(None, Some(external_voice_session()));
     gateway
-        .handle_voice_control_notification(&frame(
+        .handle_voice_notification(&message(
             "thread/realtime/error",
             json!({
                 "threadId": "realtime-1", "message": "Terminal failure"
@@ -3098,7 +3112,7 @@ async fn voice_terminal_error_still_requires_closed_before_the_next_explicit_sta
         .expect("Error is not a Closed receipt");
     assert!(!gateway.voice.install(&transition, external_voice_session()));
     gateway
-        .handle_voice_control_notification(&frame(
+        .handle_voice_notification(&message(
             "thread/realtime/closed",
             json!({
                 "threadId": "realtime-1", "reason": "error"
@@ -3136,9 +3150,6 @@ async fn voice_start_timeout_preserves_the_pending_transport_and_sends_no_succes
                 .await
         })
     };
-    let stop: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
-    assert_eq!(stop["method"], "thread/realtime/stop");
-    answer_internal_request(&gateway, &stop, json!({})).await;
     let error = start
         .await
         .unwrap()
@@ -3157,7 +3168,7 @@ async fn voice_start_timeout_preserves_the_pending_transport_and_sends_no_succes
         Some(1)
     );
     gateway
-        .handle_voice_control_notification(&frame(
+        .handle_voice_notification(&message(
             "thread/realtime/closed",
             json!({
                 "threadId": "other-thread", "reason": "requested"
@@ -3171,7 +3182,7 @@ async fn voice_start_timeout_preserves_the_pending_transport_and_sends_no_succes
         Some(1)
     );
     gateway
-        .handle_voice_control_notification(&frame(
+        .handle_voice_notification(&message(
             "thread/realtime/closed",
             json!({
                 "threadId": "codex-thread", "reason": "requested"
@@ -3193,7 +3204,7 @@ async fn voice_restart_after_the_drain_observed_closed_does_not_require_a_duplic
     let transition = gateway.voice.transition().await;
     gateway.voice.begin_stop(&transition, 1);
     gateway
-        .handle_voice_control_notification(&frame(
+        .handle_voice_notification(&message(
             "thread/realtime/closed",
             json!({
                 "threadId": "realtime-1", "reason": "requested"
@@ -3221,13 +3232,7 @@ async fn voice_provider_closure_invalidates_an_automatic_start_without_waiting()
         .unwrap();
     tokio::time::timeout(
         Duration::from_secs(1),
-        gateway.handle_control_text(
-            frame(
-                "thread/realtime/closed",
-                json!({"threadId": "realtime-1", "reason": "content"}),
-            ),
-            CONTROL,
-        ),
+        gateway.live_notification(1, "realtime-1", "closed", json!({"reason":"content"})),
     )
     .await
     .expect("control notifications must not wait for a start's transition lock");
@@ -3269,7 +3274,7 @@ async fn voice_provider_stale_closure_does_not_end_a_replacement_call_or_explici
                 .unwrap();
         }
         gateway
-            .handle_voice_control_notification(&frame(
+            .handle_voice_notification(&message(
                 "thread/realtime/closed",
                 json!({
                     "threadId": "realtime-1", "reason": "content"
@@ -3292,7 +3297,7 @@ async fn voice_legacy_transport_loss_can_reconnect_but_provider_closure_override
     let gateway = test_gateway();
     gateway.voice.seed(None, Some(external_voice_session()));
     gateway
-        .handle_voice_control_notification(&frame(
+        .handle_voice_notification(&message(
             "thread/realtime/closed",
             json!({
                 "threadId": "realtime-1", "reason": "transport_closed"
@@ -3308,7 +3313,7 @@ async fn voice_legacy_transport_loss_can_reconnect_but_provider_closure_override
     assert!(gateway.voice.install(&transition, external_voice_session()));
     gateway.voice.begin_stop(&transition, 1);
     gateway
-        .handle_voice_control_notification(&frame(
+        .handle_voice_notification(&message(
             "thread/realtime/closed",
             json!({
                 "threadId": "realtime-1", "reason": "requested"
@@ -3317,7 +3322,7 @@ async fn voice_legacy_transport_loss_can_reconnect_but_provider_closure_override
         .await;
     assert!(gateway.voice.is_draining());
     gateway
-        .handle_voice_control_notification(&frame(
+        .handle_voice_notification(&message(
             "thread/realtime/closed",
             json!({
                 "threadId": "realtime-1", "reason": "content"
@@ -3534,10 +3539,7 @@ async fn codex_agent_hangup_waits_for_speech_then_tombstones_before_stopping() {
         ..external_voice_session()
     };
     gateway.voice.seed(None, Some(session));
-    let out_rx = crate::test_support::FakeControl::attach(&gateway, 4)
-        .await
-        .requests;
-    let captured = spawn_control_responder(&gateway, out_rx);
+    let (_commands, stop) = live_commands(&gateway, "realtime-1");
 
     let response = gateway
         .codex_tool_response(crate::agents::tools::CodexToolCall {
@@ -3554,14 +3556,14 @@ async fn codex_agent_hangup_waits_for_speech_then_tombstones_before_stopping() {
     assert_eq!(response["result"]["success"], true);
     tokio::time::advance(Duration::from_secs(1)).await;
     gateway
-        .handle_voice_control_notification(&frame(
+        .handle_voice_notification(&message(
             "thread/realtime/transcript/delta",
             json!({"threadId": "realtime-1", "role": "assistant", "delta": "Bye."}),
         ))
         .await;
     let last_output = tokio::time::Instant::now();
     assert!(client_rx.try_recv().is_err());
-    assert!(captured.lock().await.is_empty());
+    assert!(!stop.is_cancelled());
 
     let ClientCommand::Text(notification) =
         client_rx.recv().await.expect("agent-ended notification")
@@ -3574,12 +3576,7 @@ async fn codex_agent_hangup_waits_for_speech_then_tombstones_before_stopping() {
     assert_eq!(notification["params"]["realtimeSessionId"], "session-1");
     assert_eq!(notification["params"]["realtimeThreadId"], "realtime-1");
     assert_eq!(gateway.voice.ended_call().as_deref(), Some("session-1"));
-    while captured.lock().await.is_empty() {
-        tokio::task::yield_now().await;
-    }
-    let stop = captured.lock().await;
-    assert_eq!(stop.len(), 1);
-    assert_eq!(stop[0]["method"], "thread/realtime/stop");
+    assert!(stop.is_cancelled());
 }
 
 #[tokio::test(start_paused = true)]
@@ -3588,10 +3585,7 @@ async fn the_voice_goodbye_ends_the_call_once_its_audio_goes_quiet() {
     let (client_tx, mut client_rx) = mpsc::channel(4);
     gateway.clients.insert(7, test_client(7, client_tx));
     gateway.voice.seed(None, Some(external_voice_session()));
-    let out_rx = crate::test_support::FakeControl::attach(&gateway, 4)
-        .await
-        .requests;
-    let captured = spawn_control_responder(&gateway, out_rx);
+    let (_commands, stop) = live_commands(&gateway, "realtime-1");
 
     let start = tokio::time::Instant::now();
     let events = [
@@ -3610,7 +3604,7 @@ async fn the_voice_goodbye_ends_the_call_once_its_audio_goes_quiet() {
         .await;
         let field = if phase == "delta" { "delta" } else { "text" };
         gateway
-            .handle_voice_control_notification(&frame(
+            .handle_voice_notification(&message(
                 &format!("thread/realtime/transcript/{phase}"),
                 json!({"threadId":"realtime-1","role":role,(field):text}),
             ))
@@ -3632,12 +3626,7 @@ async fn the_voice_goodbye_ends_the_call_once_its_audio_goes_quiet() {
     let notification: Value = serde_json::from_str(&notification).expect("agent-ended json");
     assert_eq!(notification["method"], "voice/session/agentEnded");
     assert_eq!(gateway.voice.ended_call().as_deref(), Some("session-1"));
-    while captured.lock().await.is_empty() {
-        tokio::task::yield_now().await;
-    }
-    let stop = captured.lock().await;
-    assert_eq!(stop.len(), 1);
-    assert_eq!(stop[0]["method"], "thread/realtime/stop");
+    assert!(stop.is_cancelled());
 }
 
 #[tokio::test(start_paused = true)]
@@ -3648,8 +3637,7 @@ async fn agent_hangup_without_a_farewell_watch_stops_immediately() {
         ..external_voice_session()
     };
     gateway.voice.seed(None, Some(session));
-    let control = crate::test_support::FakeControl::attach(&gateway, 4).await;
-    let captured = spawn_control_responder(&gateway, control.requests);
+    let (_commands, stop) = live_commands(&gateway, "realtime-1");
 
     let started = tokio::time::Instant::now();
     assert!(
@@ -3663,7 +3651,7 @@ async fn agent_hangup_without_a_farewell_watch_stops_immediately() {
     );
     assert_eq!(started.elapsed(), Duration::ZERO);
     assert_eq!(gateway.voice.ended_call().as_deref(), Some("session-1"));
-    assert_eq!(captured.lock().await[0]["method"], "thread/realtime/stop");
+    assert!(stop.is_cancelled());
 }
 
 #[tokio::test]
@@ -3954,6 +3942,7 @@ async fn user_start_replaces_an_active_call_and_notifies_the_old_transport() {
         .await
         .requests;
 
+    let (_commands, stop) = live_commands(&gateway, "old-realtime-thread");
     let start = {
         let gateway = Arc::clone(&gateway);
         tokio::spawn(async move {
@@ -3980,33 +3969,20 @@ async fn user_start_replaces_an_active_call_and_notifies_the_old_transport() {
     assert_eq!(preempted["method"], "voice/session/preempted");
     assert_eq!(preempted["params"]["realtimeSessionId"], "old-session");
 
-    let stop_request: Value =
-        serde_json::from_str(&upstream_rx.recv().await.expect("old stop request"))
-            .expect("stop json");
-    assert_eq!(stop_request["method"], "thread/realtime/stop");
-    answer_internal_request(&gateway, &stop_request, json!({})).await;
+    stop.cancelled().await;
     gateway
-        .handle_control_text(
-            frame(
-                "thread/realtime/closed",
-                json!({
-                    "threadId": "old-realtime-thread", "reason": "requested"
-                }),
-            ),
-            CONTROL,
+        .live_notification(
+            7,
+            "old-realtime-thread",
+            "closed",
+            json!({"reason":"requested"}),
         )
         .await;
-
-    let start_request: Value =
-        serde_json::from_str(&upstream_rx.recv().await.expect("new start request"))
-            .expect("start json");
-    assert_eq!(start_request["method"], "thread/realtime/start");
-    answer_internal_request(&gateway, &start_request, json!({})).await;
 
     answer_voice_settings_read(&gateway, &mut upstream_rx).await;
 
     let response = start.await.expect("start task").expect("replacement start");
-    assert_eq!(response.realtime_thread_id, "new-codex-thread");
+    assert_eq!(response.realtime_thread_id, "rtc_fixture");
     assert_eq!(response.model, "gpt-5.6-luna");
     assert_eq!(response.effort.as_deref(), Some("high"));
     assert_eq!(
@@ -4019,50 +3995,27 @@ async fn user_start_replaces_an_active_call_and_notifies_the_old_transport() {
 }
 
 #[tokio::test]
-async fn realtime_handoff_request_during_restart_completes_as_a_visible_failure() {
+async fn voice_delegation_during_restart_completes_as_a_visible_failure() {
     let gateway = test_gateway();
     gateway.voice.seed(None, Some(external_voice_session()));
     gateway.draining.send_replace(true);
 
-    let mut out_rx = crate::test_support::FakeControl::attach(&gateway, 16)
-        .await
-        .requests;
-
+    let (mut commands, _) = live_commands(&gateway, "realtime-1");
     gateway
-        .handle_voice_control_notification(&frame(
-            "thread/realtime/itemAdded",
-            json!({"threadId": "realtime-1", "item": {"type": "message", "role": "user"}}),
-        ))
+        .start_voice_handoff(
+            "realtime-1",
+            live::Handoff::Request {
+                scope: "handoff-1".into(),
+                input: "inspect the repository".into(),
+                transcript: vec![],
+            },
+        )
         .await;
-    gateway
-        .handle_voice_control_notification(&frame(
-            "thread/realtime/itemAdded",
-            json!({"threadId": "realtime-1", "item": {
-                "type": "handoff_request",
-                "handoff_id": "handoff-1",
-                "item_id": "item-1",
-                "input_transcript": "inspect the repository",
-                "active_transcript": [{"role": "user", "text": "inspect the repository"}],
-            }}),
-        ))
-        .await;
-
-    let request: Value =
-        serde_json::from_str(&out_rx.try_recv().expect("handoff completion")).expect("json");
-    assert!(
-        out_rx.try_recv().is_err(),
-        "only the handoff item is handled"
-    );
-    assert_eq!(request["method"], "thread/realtime/handoff/complete");
-    assert_eq!(request["params"]["threadId"], "realtime-1");
-    assert_eq!(request["params"]["handoffId"], "handoff-1");
-    assert_eq!(request["params"]["phase"], "final_answer");
-    assert!(
-        request["params"]["text"]
-            .as_str()
-            .is_some_and(|text| text.contains("Gateway is restarting")),
-        "{request}"
-    );
+    let command = commands.try_recv().unwrap();
+    assert_eq!(command.kind, "commentary");
+    assert_eq!(command.delegation.as_deref(), Some("handoff-1"));
+    assert!(command.content.contains("Gateway is restarting"));
+    assert!(commands.try_recv().is_err());
 }
 
 /// Gateway-level regression case: multiple
@@ -4095,10 +4048,7 @@ async fn voice_notifications_route_one_completion_to_the_newest_delegation() {
     session.delegations.bind_input("handoff-newest", "turn-17");
     gateway.voice.seed(None, Some(session));
 
-    let out_rx = crate::test_support::FakeControl::attach(&gateway, 16)
-        .await
-        .requests;
-    let captured = spawn_control_responder(&gateway, out_rx);
+    let (mut commands, _) = live_commands(&gateway, "realtime-1");
 
     let notify = message;
     gateway
@@ -4129,32 +4079,16 @@ async fn voice_notifications_route_one_completion_to_the_newest_delegation() {
         ))
         .await;
 
-    let captured = captured.lock().await;
-    let appends: Vec<&Value> = captured
-        .iter()
-        .filter(|request| request["method"] == "thread/realtime/handoff/append")
-        .collect();
-    let completes: Vec<&Value> = captured
-        .iter()
-        .filter(|request| request["method"] == "thread/realtime/handoff/complete")
-        .collect();
-    assert!(!appends.is_empty(), "commentary must stream");
-    for append in &appends {
-        assert_eq!(append["params"]["handoffId"], "handoff-newest");
-        assert_eq!(append["params"]["phase"], "commentary");
+    let mut updates = Vec::new();
+    while let Ok(update) = commands.try_recv() {
+        assert_eq!(update.delegation.as_deref(), Some("handoff-newest"));
+        updates.push(update);
     }
-    assert_eq!(completes.len(), 1, "exactly one completion per turn");
-    assert_eq!(completes[0]["params"]["handoffId"], "handoff-newest");
-    assert_eq!(
-        completes[0]["params"]["text"],
-        "The example account is signed out."
-    );
-    assert!(
-        !captured.iter().any(|request| request["params"]["text"]
-            .as_str()
-            .is_some_and(|text| text.contains("task ended"))),
-        "no fabricated failure text may reach the voice model"
-    );
+    let result = updates.pop().unwrap();
+    assert_eq!(result.kind, "commentary");
+    assert_eq!(result.content, "The example account is signed out.");
+    assert!(!updates.is_empty());
+    assert!(updates.iter().all(|update| update.kind == "thinking"));
     assert!(
         gateway
             .voice
@@ -4175,10 +4109,7 @@ async fn a_successful_claude_voice_turn_without_text_completes_the_handoff_silen
         .begin("quiet-handoff", "quiet-input", 1.0);
     session.delegations.bind_input("quiet-input", "quiet-turn");
     gateway.voice.seed(None, Some(session));
-    let out_rx = crate::test_support::FakeControl::attach(&gateway, 4)
-        .await
-        .requests;
-    let captured = spawn_control_responder(&gateway, out_rx);
+    let (mut commands, _) = live_commands(&gateway, "realtime-1");
     let completed = message(
         "turn/completed",
         json!({"threadId":"claude-session-1","turn":{"id":"quiet-turn","status":"completed"}}),
@@ -4186,11 +4117,7 @@ async fn a_successful_claude_voice_turn_without_text_completes_the_handoff_silen
     gateway.forward_voice_agent_notification(&completed).await;
     gateway.forward_voice_agent_notification(&completed).await;
 
-    let requests = captured.lock().await;
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0]["method"], "thread/realtime/handoff/complete");
-    assert_eq!(requests[0]["params"]["handoffId"], "quiet-handoff");
-    assert_eq!(requests[0]["params"]["text"], "");
+    assert!(commands.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -4199,10 +4126,7 @@ async fn voice_rejoin_delivers_running_text_work_without_dispatching_a_task() {
     let mut session = external_voice_session();
     session.delegations.observe_turn("text-turn", 1.0);
     gateway.voice.seed(None, Some(session));
-    let out_rx = crate::test_support::FakeControl::attach(&gateway, 16)
-        .await
-        .requests;
-    let captured = spawn_control_responder(&gateway, out_rx);
+    let (mut commands, _) = live_commands(&gateway, "realtime-1");
 
     let update = |turn_id: &str, text: &str| {
         message(
@@ -4243,33 +4167,24 @@ async fn voice_rejoin_delivers_running_text_work_without_dispatching_a_task() {
         .forward_voice_agent_notification(&update("next-text-turn", "After voice ended"))
         .await;
 
-    let requests = captured.lock().await;
-    assert_eq!(
-        requests.len(),
-        3,
-        "one speech request per current message; no dispatch or duplicate final"
-    );
-    assert!(
-        requests
-            .iter()
-            .all(|request| request["method"] == "thread/realtime/appendSpeech")
-    );
-    assert_eq!(requests[0]["params"]["text"], "Both clips are transcribed.");
-    assert_eq!(
-        requests[1]["params"]["text"],
-        "The website changes are finished."
-    );
-    assert_eq!(requests[2]["params"]["text"], "Checking the mobile header.");
+    for text in [
+        "Both clips are transcribed.",
+        "The website changes are finished.",
+        "Checking the mobile header.",
+    ] {
+        let update = commands.try_recv().unwrap();
+        assert_eq!(update.kind, "commentary");
+        assert!(update.delegation.is_none());
+        assert_eq!(update.content, text);
+    }
+    assert!(commands.try_recv().is_err());
 }
 
 #[tokio::test]
 async fn voice_mode_greets_once_when_its_own_audio_connects() {
     let gateway = test_gateway();
     gateway.voice.seed(None, Some(external_voice_session()));
-    let out_rx = crate::test_support::FakeControl::attach(&gateway, 16)
-        .await
-        .requests;
-    let captured = spawn_control_responder(&gateway, out_rx);
+    let (mut commands, _) = live_commands(&gateway, "realtime-1");
 
     assert!(gateway.greet_voice_session(2, "session-1").await.is_err());
     assert!(
@@ -4278,20 +4193,16 @@ async fn voice_mode_greets_once_when_its_own_audio_connects() {
             .await
             .is_err()
     );
-    gateway
-        .greet_voice_session(1, "session-1")
-        .await
-        .expect("greeting");
-    gateway
-        .greet_voice_session(1, "session-1")
-        .await
-        .expect("repeated report");
-
-    let requests = captured.lock().await;
-    assert_eq!(requests.len(), 1, "one greeting per voice session");
-    assert_eq!(requests[0]["method"], "thread/realtime/appendSpeech");
-    assert_eq!(requests[0]["params"]["threadId"], "realtime-1");
-    assert_eq!(requests[0]["params"]["text"], VOICE_MODE_GREETING);
+    let acknowledge = async {
+        let command = commands.recv().await.unwrap();
+        assert_eq!(command.kind, "commentary");
+        assert_eq!(command.content, VOICE_MODE_GREETING);
+        command.receipt.unwrap().send(()).unwrap();
+    };
+    let (greeting, ()) = tokio::join!(gateway.greet_voice_session(1, "session-1"), acknowledge);
+    greeting.unwrap();
+    gateway.greet_voice_session(1, "session-1").await.unwrap();
+    assert!(commands.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -4304,10 +4215,7 @@ async fn voice_stop_drains_instead_of_dropping_the_session() {
         }),
         Some(external_voice_session()),
     );
-    let out_rx = crate::test_support::FakeControl::attach(&gateway, 16)
-        .await
-        .requests;
-    let captured = spawn_control_responder(&gateway, out_rx);
+    let (_commands, stop) = live_commands(&gateway, "realtime-1");
 
     tokio::time::pause();
     gateway
@@ -4320,14 +4228,7 @@ async fn voice_stop_drains_instead_of_dropping_the_session() {
         "session drains instead of dropping so the tail flush can dispatch"
     );
     assert!(gateway.voice.is_draining());
-    assert!(
-        captured
-            .lock()
-            .await
-            .iter()
-            .any(|request| request["method"] == "thread/realtime/stop")
-    );
-
+    assert!(stop.is_cancelled());
     // After the grace window the finalize task removes the session.
     for _ in 0..200 {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -4336,346 +4237,6 @@ async fn voice_stop_drains_instead_of_dropping_the_session() {
         }
     }
     assert!(gateway.voice.session().is_none());
-}
-
-#[tokio::test]
-async fn claude_voice_start_uses_a_shadow_thread_and_client_owned_v3_handoffs() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let codex = Arc::new(CodexAppServer::new(
-        PathBuf::from("/bin/true"),
-        HashMap::new(),
-    ));
-    let claude = ClaudeSettings {
-        enabled: true,
-        ..claude_test.settings.clone()
-    };
-    let gateway =
-        crate::test_support::TestGateway::with_settings(codex, claude, Arc::new(claude_test));
-    let (client_tx, _client_rx) = mpsc::channel(4);
-    gateway.clients.insert(1, test_client(1, client_tx));
-    let mut out_rx = crate::test_support::FakeControl::attach(&gateway, 4)
-        .await
-        .requests;
-
-    let start = {
-        let gateway = Arc::clone(&gateway);
-        tokio::spawn(async move {
-            let request: RealtimeVoiceStartRequest = serde_json::from_value(json!({
-                "conversationThreadId": "claude_74625c52-f095-4eee-a771-abc123",
-                "realtimeSessionId": "session-claude",
-                "replaceExistingSession": true,
-                "cwd": "/tmp/project",
-                "model": "claude-sonnet-5",
-                "effort": "high",
-                "sdp": "v=0\r\no=remote-coder\r\n",
-                "voice": "ash",
-                "initialItems": [
-                    {"role": "user", "text": "Previous question"},
-                    {"role": "assistant", "text": "Previous answer"}
-                ]
-            }))
-            .expect("voice start request");
-            gateway
-                .start_voice_session(1, request, VoiceSessionOrigin::VoiceMode)
-                .await
-        })
-    };
-
-    let shadow_request: Value =
-        serde_json::from_str(&out_rx.recv().await.expect("shadow thread request"))
-            .expect("shadow request json");
-    assert_eq!(shadow_request["method"], "thread/start");
-    assert_eq!(shadow_request["params"]["ephemeral"], true);
-    assert_eq!(shadow_request["params"]["cwd"], "/tmp/project");
-    assert!(shadow_request["params"].get("dynamicTools").is_none());
-    assert_eq!(
-        shadow_request["params"]["config"]["features.shell_snapshot"],
-        false
-    );
-    assert_eq!(shadow_request["params"]["config"]["mcp_servers"], json!({}));
-    assert_eq!(shadow_request["params"]["config"]["hooks"], json!({}));
-    answer_internal_request(
-        &gateway,
-        &shadow_request,
-        json!({"thread": {"id": "shadow-realtime-thread"}}),
-    )
-    .await;
-
-    let voice_request: Value =
-        serde_json::from_str(&out_rx.recv().await.expect("account voice write"))
-            .expect("voice request json");
-    assert_eq!(voice_request["method"], "account/voiceSettings/write");
-    assert_eq!(voice_request["params"], json!({"voice": "ash"}));
-    answer_internal_request(&gateway, &voice_request, json!({})).await;
-
-    let realtime_request: Value =
-        serde_json::from_str(&out_rx.recv().await.expect("realtime start request"))
-            .expect("realtime request json");
-    assert_eq!(realtime_request["method"], "thread/realtime/start");
-    let params = &realtime_request["params"];
-    assert_eq!(params["threadId"], "shadow-realtime-thread");
-    assert_eq!(params["realtimeSessionId"], "session-claude");
-    assert_eq!(params["handoffOwner"], "client");
-    assert_eq!(params["version"], "v3");
-    assert_eq!(params["outputModality"], "audio");
-    assert_eq!(params["includeStartupContext"], false);
-    assert!(params.get("delegationAckFiller").is_none());
-    assert_eq!(params["transport"]["type"], "webrtc");
-    assert_eq!(params["transport"]["sdp"], "v=0\r\no=remote-coder\r\n");
-    assert!(params.get("voice").is_none());
-    assert_eq!(params["prompt"], VOICE_MODE_PROMPT);
-    assert_eq!(params["initialItems"].as_array().map(Vec::len), Some(2));
-    assert!(params.get("codexResponseHandoffMode").is_none());
-    answer_internal_request(&gateway, &realtime_request, json!({})).await;
-
-    let response = start.await.expect("start task").expect("voice start");
-    assert_eq!(response.realtime_thread_id, "shadow-realtime-thread");
-    let session = gateway.voice.session().expect("active voice session");
-    assert!(session.executor.is_external());
-    assert_eq!(
-        session.conversation_thread_id,
-        "claude_74625c52-f095-4eee-a771-abc123"
-    );
-    assert_eq!(session.realtime_thread_id, "shadow-realtime-thread");
-}
-
-#[tokio::test]
-async fn claude_voice_start_consumes_a_prewarmed_shadow_without_starting_a_thread() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let codex = Arc::new(CodexAppServer::new(
-        PathBuf::from("/bin/true"),
-        HashMap::new(),
-    ));
-    let claude = ClaudeSettings {
-        enabled: true,
-        ..claude_test.settings.clone()
-    };
-    let gateway =
-        crate::test_support::TestGateway::with_settings(codex, claude, Arc::new(claude_test));
-    let (client_tx, _client_rx) = mpsc::channel(4);
-    gateway.clients.insert(1, test_client(1, client_tx));
-    let reservation = gateway
-        .voice
-        .shadows
-        .reserve("/tmp/project")
-        .expect("shadow reservation");
-    assert!(
-        gateway
-            .voice
-            .shadows
-            .offer(reservation, "prewarmed-shadow-thread".to_string())
-            .is_empty()
-    );
-    let mut out_rx = crate::test_support::FakeControl::attach(&gateway, 4)
-        .await
-        .requests;
-
-    let start = {
-        let gateway = Arc::clone(&gateway);
-        tokio::spawn(async move {
-            let request: RealtimeVoiceStartRequest = serde_json::from_value(json!({
-                "conversationThreadId": "claude_74625c52-f095-4eee-a771-abc123",
-                "realtimeSessionId": "session-claude",
-                "replaceExistingSession": true,
-                "cwd": "/tmp/project",
-                "model": "claude-sonnet-5",
-                "sdp": "v=0\r\n"
-            }))
-            .expect("voice start request");
-            gateway
-                .start_voice_session(1, request, VoiceSessionOrigin::VoiceMode)
-                .await
-        })
-    };
-
-    let realtime_request: Value =
-        serde_json::from_str(&out_rx.recv().await.expect("realtime start request"))
-            .expect("realtime request json");
-    assert_eq!(realtime_request["method"], "thread/realtime/start");
-    assert_eq!(
-        realtime_request["params"]["threadId"],
-        "prewarmed-shadow-thread"
-    );
-    answer_internal_request(&gateway, &realtime_request, json!({})).await;
-
-    let response = start.await.expect("start task").expect("voice start");
-    assert_eq!(response.realtime_thread_id, "prewarmed-shadow-thread");
-    assert!(gateway.voice.shadows.take("/tmp/project").is_none());
-}
-
-#[tokio::test]
-async fn disconnected_client_cannot_leave_an_orphaned_voice_start() {
-    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
-    let codex = Arc::new(CodexAppServer::new(
-        PathBuf::from("/bin/true"),
-        HashMap::new(),
-    ));
-    let claude = ClaudeSettings {
-        enabled: true,
-        ..claude_test.settings.clone()
-    };
-    let gateway =
-        crate::test_support::TestGateway::with_settings(codex, claude, Arc::new(claude_test));
-    let (client_tx, _client_rx) = mpsc::channel(4);
-    gateway.clients.insert(1, test_client(1, client_tx));
-    let mut out_rx = crate::test_support::FakeControl::attach(&gateway, 4)
-        .await
-        .requests;
-
-    let mut start = {
-        let gateway = Arc::clone(&gateway);
-        tokio::spawn(async move {
-            let request: RealtimeVoiceStartRequest = serde_json::from_value(json!({
-                "conversationThreadId": "claude_74625c52-f095-4eee-a771-abc123",
-                "realtimeSessionId": "session-claude",
-                "replaceExistingSession": true,
-                "cwd": "/tmp/project",
-                "model": "claude-sonnet-5",
-                "sdp": "v=0\r\n"
-            }))
-            .expect("voice start request");
-            gateway
-                .start_voice_session(1, request, VoiceSessionOrigin::VoiceMode)
-                .await
-        })
-    };
-
-    let shadow_request: Value =
-        serde_json::from_str(&out_rx.recv().await.expect("shadow thread request"))
-            .expect("shadow request json");
-    gateway.clients.remove(&1);
-    gateway.voice.clear(1, None);
-    answer_internal_request(
-        &gateway,
-        &shadow_request,
-        json!({"thread": {"id": "orphan-shadow-thread"}}),
-    )
-    .await;
-
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), &mut start)
-            .await
-            .is_err(),
-        "voice start must await shadow cleanup"
-    );
-    let delete_request: Value =
-        serde_json::from_str(&out_rx.recv().await.expect("shadow delete request"))
-            .expect("shadow delete request json");
-    assert_eq!(delete_request["method"], "thread/delete");
-    assert_eq!(delete_request["params"]["threadId"], "orphan-shadow-thread");
-    answer_internal_request(&gateway, &delete_request, json!({})).await;
-
-    let error = start
-        .await
-        .expect("start task")
-        .expect_err("disconnected client must abort startup");
-    assert!(error.to_string().contains("client disconnected"));
-    assert!(gateway.voice.session().is_none());
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), out_rx.recv())
-            .await
-            .is_err(),
-        "realtime start must not be sent after the client disconnects"
-    );
-}
-
-#[tokio::test]
-async fn codex_voice_start_matches_the_desktop_provisional_thread_request() {
-    let claude_test =
-        Arc::new(crate::providers::claude::settings::ClaudeSettings::isolated_for_test());
-    for initial_items in [
-        json!([]),
-        json!([
-            {"role": "user", "text": "Previous question"},
-            {"role": "assistant", "text": "Previous answer"}
-        ]),
-    ] {
-        let codex = Arc::new(CodexAppServer::new(
-            PathBuf::from("/bin/true"),
-            HashMap::new(),
-        ));
-        let gateway = crate::test_support::TestGateway::with_settings(
-            codex,
-            claude_test.settings.clone(),
-            Arc::clone(&claude_test),
-        );
-        let (client_tx, _client_rx) = mpsc::channel(4);
-        gateway.clients.insert(1, test_client(1, client_tx));
-        let mut out_rx = crate::test_support::FakeControl::attach(&gateway, 2)
-            .await
-            .requests;
-
-        let start = {
-            let gateway = Arc::clone(&gateway);
-            let initial_items = initial_items.clone();
-            tokio::spawn(async move {
-                let request: RealtimeVoiceStartRequest = serde_json::from_value(json!({
-                    "conversationThreadId": "codex-provisional-thread",
-                    "realtimeSessionId": "session-codex",
-                    "replaceExistingSession": true,
-                    "cwd": "/tmp/project",
-                    "model": "gpt-5.6-sol",
-                    "effort": "medium",
-                    "sdp": "v=0\r\no=remote-coder\r\n",
-                    "voice": "cove",
-                    "initialItems": initial_items
-                }))
-                .expect("voice start request");
-                gateway
-                    .start_voice_session(1, request, VoiceSessionOrigin::VoiceMode)
-                    .await
-            })
-        };
-
-        let voice_request: Value =
-            serde_json::from_str(&out_rx.recv().await.expect("account voice write"))
-                .expect("voice request json");
-        assert_eq!(voice_request["method"], "account/voiceSettings/write");
-        assert_eq!(voice_request["params"], json!({"voice": "cove"}));
-        answer_internal_request(&gateway, &voice_request, json!({})).await;
-
-        let realtime_request: Value =
-            serde_json::from_str(&out_rx.recv().await.expect("realtime start request"))
-                .expect("realtime request json");
-        assert_eq!(realtime_request["method"], "thread/realtime/start");
-        let params = &realtime_request["params"];
-        assert_eq!(params["threadId"], "codex-provisional-thread");
-        assert!(params.get("voice").is_none());
-        assert_eq!(params["realtimeSessionId"], "session-codex");
-        assert!(params.get("handoffOwner").is_none());
-        assert!(params.get("delegationAckFiller").is_none());
-        assert_eq!(params["version"], "v3");
-        assert_eq!(params["includeStartupContext"], false);
-        assert_eq!(params["codexResponseHandoffMode"], "bemTags");
-        assert_eq!(
-            params["realtimeStartInstructions"],
-            include_str!("../../prompts/voice-call-agent.md"),
-        );
-        let item_count = initial_items.as_array().map_or(0, Vec::len);
-        assert_eq!(
-            params
-                .get("initialItems")
-                .map(|items| items.as_array().map(Vec::len)),
-            (item_count > 0).then_some(Some(item_count))
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), out_rx.recv())
-                .await
-                .is_err(),
-            "the settings read must wait for the realtime start acknowledgement"
-        );
-        answer_internal_request(&gateway, &realtime_request, json!({})).await;
-
-        answer_voice_settings_read(&gateway, &mut out_rx).await;
-
-        let response = start.await.expect("start task").expect("voice start");
-        assert_eq!(response.realtime_thread_id, "codex-provisional-thread");
-        assert_eq!(response.model, "gpt-5.6-luna");
-        assert_eq!(response.effort.as_deref(), Some("high"));
-        let session = gateway.voice.session().expect("installed voice session");
-        assert_eq!(session.model, "gpt-5.6-luna");
-        assert_eq!(session.effort.as_deref(), Some("high"));
-    }
 }
 
 fn spawn_codex_voice_start(
@@ -4700,7 +4261,7 @@ fn spawn_codex_voice_start(
 }
 
 #[tokio::test]
-async fn failed_codex_voice_settings_read_stops_the_started_transport() {
+async fn failed_codex_voice_settings_read_prevents_media_creation() {
     let claude_test =
         Arc::new(crate::providers::claude::settings::ClaudeSettings::isolated_for_test());
     for read_reply in [
@@ -4723,12 +4284,6 @@ async fn failed_codex_voice_settings_read_stops_the_started_transport() {
             .requests;
         let start = spawn_codex_voice_start(&gateway);
 
-        let realtime_request: Value =
-            serde_json::from_str(&out_rx.recv().await.expect("realtime start request"))
-                .expect("realtime request json");
-        assert_eq!(realtime_request["method"], "thread/realtime/start");
-        answer_internal_request(&gateway, &realtime_request, json!({})).await;
-
         let read_request: Value =
             serde_json::from_str(&out_rx.recv().await.expect("settings read"))
                 .expect("read request json");
@@ -4738,13 +4293,6 @@ async fn failed_codex_voice_settings_read_stops_the_started_transport() {
         gateway
             .handle_control_text(reply.to_string(), CONTROL)
             .await;
-
-        let stop_request: Value =
-            serde_json::from_str(&out_rx.recv().await.expect("transport stop"))
-                .expect("stop request json");
-        assert_eq!(stop_request["method"], "thread/realtime/stop");
-        assert_eq!(stop_request["params"]["threadId"], "codex-voice-thread");
-        answer_internal_request(&gateway, &stop_request, json!({})).await;
 
         start
             .await
@@ -4775,10 +4323,6 @@ async fn client_disconnect_during_codex_voice_settings_read_stops_the_transport(
         .requests;
     let start = spawn_codex_voice_start(&gateway);
 
-    let realtime_request: Value =
-        serde_json::from_str(&out_rx.recv().await.expect("realtime start request"))
-            .expect("realtime request json");
-    answer_internal_request(&gateway, &realtime_request, json!({})).await;
     let read_request: Value = serde_json::from_str(&out_rx.recv().await.expect("settings read"))
         .expect("read request json");
     assert_eq!(read_request["method"], "thread/read");
@@ -4789,12 +4333,6 @@ async fn client_disconnect_during_codex_voice_settings_read_stops_the_transport(
         json!({"thread": {"id": "codex-voice-thread", "model": "gpt-5.6-luna", "reasoningEffort": "high"}}),
     )
     .await;
-
-    let stop_request: Value = serde_json::from_str(&out_rx.recv().await.expect("transport stop"))
-        .expect("stop request json");
-    assert_eq!(stop_request["method"], "thread/realtime/stop");
-    assert_eq!(stop_request["params"]["threadId"], "codex-voice-thread");
-    answer_internal_request(&gateway, &stop_request, json!({})).await;
 
     let error = start
         .await
@@ -5587,11 +5125,6 @@ async fn a_codex_tool_call_is_answered_on_control_and_never_broadcast() {
         "Voice call will end after the current speech."
     );
     assert!(client_rx.try_recv().is_err());
-
-    let stop: Value =
-        serde_json::from_str(&out_rx.recv().await.expect("stop request")).expect("stop json");
-    assert_eq!(stop["method"], "thread/realtime/stop");
-    answer_internal_request(&gateway, &stop, json!({})).await;
 
     // Ending the call notifies clients it was on purpose; that is the
     // only thing they hear — the tool call itself is never broadcast.
@@ -7003,18 +6536,7 @@ async fn content_routing_ingest_runs_side_effects_once_and_reconnect_recovers_ca
     session.delegations.begin("handoff", "input", 0.0);
     session.delegations.bind_input("input", "turn-a");
     gateway.voice.seed(None, Some(session));
-    let mut control = crate::test_support::FakeControl::attach(&gateway, 16).await;
-    let captured = Arc::new(Mutex::new(Vec::new()));
-    let weak = Arc::downgrade(&gateway);
-    let calls = Arc::clone(&captured);
-    let responder = tokio::spawn(async move {
-        while let Some(raw) = control.requests.recv().await {
-            let request: Value = serde_json::from_str(&raw).unwrap();
-            calls.lock().await.push(request.clone());
-            let Some(gateway) = weak.upgrade() else { break };
-            answer_internal_request(&gateway, &request, json!({})).await;
-        }
-    });
+    let (mut commands, _) = live_commands(&gateway, "realtime-1");
     let floor = gateway.notification_floor().await;
     for event in [
         message(
@@ -7091,21 +6613,12 @@ async fn content_routing_ingest_runs_side_effects_once_and_reconnect_recovers_ca
     assert!(activity_rx.has_changed().unwrap());
     assert!(activity_rx.borrow_and_update().running.is_empty());
     assert!(!activity_rx.has_changed().unwrap());
-    let calls = captured.lock().await;
-    let appends = calls
-        .iter()
-        .filter(|call| call["method"] == "thread/realtime/handoff/append")
-        .collect::<Vec<_>>();
-    assert_eq!(appends.len(), 1);
-    assert_eq!(appends[0]["params"]["text"], "Recovered answer");
-    let completions = calls
-        .iter()
-        .filter(|call| call["method"] == "thread/realtime/handoff/complete")
-        .collect::<Vec<_>>();
-    assert_eq!(completions.len(), 1);
-    assert_eq!(completions[0]["params"]["text"], "Recovered answer");
-    drop(calls);
-    responder.abort();
+    for kind in ["thinking", "commentary"] {
+        let update = commands.try_recv().unwrap();
+        assert_eq!(update.kind, kind);
+        assert_eq!(update.content, "Recovered answer");
+    }
+    assert!(commands.try_recv().is_err());
 
     let project = gateway
         .claude_settings
@@ -7187,4 +6700,64 @@ async fn content_routing_ingest_runs_side_effects_once_and_reconnect_recovers_ca
             );
         }
     }
+}
+
+#[tokio::test]
+async fn voice_codex_steers_the_exact_running_turn_and_speaks_its_result_once() {
+    let gateway = test_gateway();
+    let mut session = external_voice_session();
+    session.executor = crate::voice::session::VoiceExecutor::Native;
+    session.conversation_thread_id = "codex-origin".into();
+    session.delegations.observe_turn("exact", 0.0);
+    gateway.voice.seed(None, Some(session));
+    let (mut commands, _) = live_commands(&gateway, "realtime-1");
+    let mut control = crate::test_support::FakeControl::attach(&gateway, 4).await;
+    let submit = gateway.start_voice_handoff(
+        "realtime-1",
+        live::Handoff::Request {
+            scope: "job".into(),
+            input: "Check that again".into(),
+            transcript: vec![],
+        },
+    );
+    let steer = async {
+        let request: Value = serde_json::from_str(&control.requests.recv().await.unwrap()).unwrap();
+        assert_eq!(request["method"], "turn/steer");
+        assert_eq!(request["params"]["threadId"], "codex-origin");
+        assert_eq!(request["params"]["expectedTurnId"], "exact");
+        assert!(
+            request["params"]["input"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Check that again")
+        );
+        answer_internal_request(&gateway, &request, json!({"turnId":"exact"})).await;
+    };
+    tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(submit, steer);
+    })
+    .await
+    .unwrap();
+    for notification in [
+        frame(
+            "item/completed",
+            json!({"threadId":"codex-origin","turnId":"exact","item":{"id":"a","type":"agentMessage","phase":"final_answer","text":"Checked"}}),
+        ),
+        frame(
+            "turn/completed",
+            json!({"threadId":"codex-origin","turn":{"id":"exact","status":"completed"}}),
+        ),
+    ] {
+        gateway
+            .record_agent_notification(&notification, CONTROL)
+            .await;
+        gateway
+            .record_agent_notification(&notification, PHONE)
+            .await;
+    }
+    let output = commands.try_recv().unwrap();
+    assert_eq!(output.kind, "commentary");
+    assert_eq!(output.content, "Checked");
+    assert_eq!(output.delegation.as_deref(), Some("job"));
+    assert!(commands.try_recv().is_err());
 }

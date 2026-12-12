@@ -215,39 +215,6 @@ pub(crate) struct HostInfoResponse {
     pub internal_battery: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
-struct UpstreamRealtimeVoiceListResponse {
-    voices: VersionedRealtimeVoiceCatalog,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct VersionedRealtimeVoiceCatalog {
-    default_v1: Option<String>,
-    v1: Vec<String>,
-}
-
-pub(crate) fn normalize_realtime_voices(response: Value) -> Result<RealtimeVoiceListResponse> {
-    let response: UpstreamRealtimeVoiceListResponse = serde_json::from_value(response)
-        .map_err(|error| anyhow!("Codex returned an invalid realtime voice catalog: {error}"))?;
-    let default = response.voices.default_v1;
-    let available = response.voices.v1;
-
-    let mut voices = Vec::with_capacity(available.len());
-    if let Some(default) = default.as_deref() {
-        voices.push(default.to_string());
-    }
-    for voice in available {
-        if Some(voice.as_str()) != default.as_deref() {
-            voices.push(voice);
-        }
-    }
-    if voices.is_empty() {
-        return Err(anyhow!("Codex returned no V1 realtime voices"));
-    }
-    Ok(RealtimeVoiceListResponse { voices })
-}
-
 fn required_trimmed(value: String, field: &str) -> Result<String> {
     let value = value.trim().to_string();
     if value.is_empty() {
@@ -351,20 +318,6 @@ mod tests {
             Some(Some("vertex".into()))
         );
         assert!(parse(json!({"threadId":"t","route":42})).is_err());
-    }
-
-    #[test]
-    fn versioned_voice_catalog_uses_the_v1_default_first() {
-        let response = normalize_realtime_voices(json!({
-            "voices": {
-                "defaultV1": "cove",
-                "defaultV2": "marin",
-                "v1": ["juniper", "cove", "sol"],
-                "v2": ["alloy", "marin"]
-            }
-        }))
-        .expect("voice catalog");
-        assert_eq!(response.voices, ["cove", "juniper", "sol"]);
     }
 
     #[test]

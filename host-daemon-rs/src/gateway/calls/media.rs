@@ -26,11 +26,6 @@ impl Gateway {
             record.request.to != "self",
             self.user_name.as_deref(),
         )?;
-        if record.provider == "codex" {
-            let context = record.backend_context(self.user_name.as_deref())?;
-            self.call_control("thread/inject_items", json!({"threadId": record.conversation_thread_id,
-                "items": [{"type": "message", "role": "developer", "content": [{"type": "input_text", "text": context}]}]})).await?;
-        }
         let request = RealtimeVoiceStartRequest {
             conversation_thread_id: record.conversation_thread_id.clone(),
             realtime_session_id: record.call_id.clone(),
@@ -75,8 +70,7 @@ impl Gateway {
             .live_realtime_thread(&record.call_id)
             .context("call voice session is no longer active")?;
         let principal = call_principal(self.user_name.as_deref(), record.request.to != "self")?;
-        self.call_control("thread/realtime/appendSpeech", json!({"threadId": thread_id,
-            "text": format!("The recipient's audio is ready. Begin the call now: identify yourself as {principal}'s assistant, greet briefly, and follow the call brief.")})).await?;
+        self.connect_live(&thread_id, format!("The recipient's audio is ready. Begin the call now: identify yourself as {principal}'s assistant, greet briefly, and follow the call brief.")).await?;
         Ok(())
     }
 
@@ -103,6 +97,21 @@ impl Gateway {
             "media reason too long"
         );
         let call_id = event.call_id.clone();
+        if event.event == "ready" {
+            let record = self.calls.get(&call_id).await?;
+            ensure!(
+                record.request.to != "self"
+                    && record.state == CallState::Connecting
+                    && record.media_client_id == Some(client_id),
+                "not this call's connecting media owner"
+            );
+            let id = self
+                .voice
+                .live_realtime_thread(&call_id)
+                .context("call has no media")?;
+            self.attach_live(&id).await?;
+            return Ok(record.status());
+        }
         let (record, newly_connected) = self
             .calls
             .change_with(&call_id, move |record| {

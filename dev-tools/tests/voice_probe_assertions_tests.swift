@@ -13,7 +13,7 @@ struct VoiceProbeAssertionTests {
             } catch { return false }
             return false
         }
-        let handoff: [String: Any] = ["item": ["type": "handoff_request"]]
+        let handoff: [String: Any] = ["delegationId": "delegation"]
         func command(status: String, exitCode: Int?) -> [String: Any] {
             var item: [String: Any] = ["type": "commandExecution", "status": status]
             if let exitCode { item["exitCode"] = exitCode }
@@ -27,7 +27,7 @@ struct VoiceProbeAssertionTests {
         }
         func delegation() throws -> DelegationTally {
             var tally = DelegationTally()
-            _ = try tally.record(method: "thread/realtime/itemAdded", params: handoff)
+            _ = try tally.record(method: "thread/realtime/delegated", params: handoff)
             _ = try tally.record(method: "turn/started", params: [:])
             return tally
         }
@@ -82,7 +82,7 @@ struct VoiceProbeAssertionTests {
             _ = try tally.record(method: "turn/started", params: [:])
             expect(throwsMissingMedia({ try tally.verifyDelegation(heardAssistantAfterAgentCompletion: true) }, containing: "2 delegated agent turns"), "two turns fail")
             var duplicate = try delegation()
-            _ = try duplicate.record(method: "thread/realtime/itemAdded", params: handoff)
+            _ = try duplicate.record(method: "thread/realtime/delegated", params: handoff)
             expect(throwsMissingMedia({ try duplicate.verifyDelegation(heardAssistantAfterAgentCompletion: true) }, containing: "2 handoff notifications"), "two handoffs fail")
         } catch {
             failures.append("counts: \(error.localizedDescription)")

@@ -3,15 +3,16 @@
 One originating gateway owns each call and its existing Codex or Claude agent.
 `self` rings RemoteCoder through PushKit/LiveCommunicationKit. An E.164 number
 uses the configured carrier host's 46elks carrier worker. Both use the existing subscription-backed
-GPT Live V3 WebRTC path (`gpt-live-1.1-codex`), with normal two-way handoffs and
+GPT Live WebRTC path (`gpt-live-1.1`), with normal two-way handoffs and
 automatic agent progress/results. No extra backend agent or API-key fallback.
 
 ## Owners
 
 - `host-daemon-rs/src/gateway/calls.rs`: durable IDs, brief, agent/host/device
   binding, admission, deadlines, native push, and a per-call SSH worker lease.
-- Existing gateway voice code: subscription signaling, Codex native handoffs,
-  Claude warm-runtime/shadow-thread handoffs, steering and transcript tail.
+- Gateway voice code owns Live creation, attachment, steering, transcript
+  history and exact-origin handoffs. The carrier reports connected WebRTC
+  before dialing, then reports answer separately to trigger the greeting.
 - `RemoteCoder/Platform/iOS/RealtimeVoice/` and `RemoteCoder/Services/RealtimeVoice/`:
   app-lifetime incoming-call handling (`IncomingCallCoordinator`) and native
   WebRTC media. Microphone permission is required before enrollment.
@@ -43,10 +44,8 @@ or loads its worker from the checkout.
 ## Install
 
 Use the normal gateway, broker and iPhone installers in their owning repos.
-Install both gateway versions before the iPhone app. Calls require a ChatGPT
-subscription login in the existing managed runtime; `OPENAI_API_KEY` is not used
-by this worker. Configured alternative realtime endpoints/backend prompts fail
-preflight rather than silently changing the route.
+Install both gateway versions before the iPhone app. Calls require the gateway's llm-router inference configuration.
+The worker never receives the router key.
 
 Configure an HTTPS/WSS media origin and ingress to the carrier worker's loopback
 listener before carrier setup. Do not expose the gateway control listener as the

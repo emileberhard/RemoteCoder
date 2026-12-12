@@ -49,7 +49,7 @@ Generated HTML visuals may access external HTTPS resources. See
 | --- | --- |
 | Claude through llm-router, account switching, automatic titles and speech relay | Your own router deployment, host key and explicit gateway configuration |
 | Dictation | Configured speech relay and provider accounts; microphone permission for capture |
-| Realtime Voice Mode | Compatible Codex realtime access, provider login and microphone permission; native system-call integration is iOS-only |
+| Realtime Voice Mode | Configured llm-router inference key with GPT Live access and microphone permission; native system-call integration is iOS-only |
 | Notifications, incoming calls, Live Activities and location wake-ups | An APNs broker authorized for your own bundle IDs, signing capabilities and device registration |
 | Maps and navigation | Your own restricted Google Maps/Navigation credentials, enabled APIs and location permission |
 | Shared dictation library | Your own CloudKit container and signing configuration; a dictation profile in the user's iCloud account |

@@ -169,11 +169,10 @@ async fn voice_utterance_and_handoff_use_the_voice_session_owner_for_both_provid
         };
         gateway.voice.seed(None, Some(session));
         gateway
-            .handle_voice_control_notification(
+            .handle_voice_notification(
                 &json!({"method":"thread/realtime/transcript/done","params":{
                     "threadId":"realtime","role":"user","text":"Take a photo"
-                }})
-                .to_string(),
+                }}),
             )
             .await;
         let work = invoke(&gateway, "thread", "turn");
@@ -184,9 +183,7 @@ async fn voice_utterance_and_handoff_use_the_voice_session_owner_for_both_provid
             .unwrap();
         assert!(!work.await.unwrap().is_error);
         gateway.device_tools.record_driver(0, "thread");
-        gateway.handle_voice_control_notification(&json!({"method":"thread/realtime/itemAdded","params":{
-            "threadId":"realtime","item":{"type":"handoff_request","handoff_id":"h","input_transcript":""}
-        }}).to_string()).await;
+        gateway.handle_voice_notification(&json!({"method":"thread/realtime/delegated","params":{"threadId":"realtime","delegationId":"h"}})).await;
         let work = invoke(&gateway, "thread", "turn2");
         let message = notification(&mut receiver).await;
         gateway

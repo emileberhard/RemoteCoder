@@ -54,7 +54,6 @@ function voiceHarness(capture: () => Promise<MediaStream>, request: FeatureTrans
     onconnectionstatechange: null,
     connectionState: "new",
     addTrack: () => undefined,
-    createDataChannel: () => ({}),
     createOffer: async () => ({ type: "offer", sdp: "v=0\r\no=browser-offer\r\n" }),
     setLocalDescription: async () => undefined,
     setRemoteDescription: async (description: RTCSessionDescriptionInit) => {
@@ -193,7 +192,16 @@ describe("browser speech service ownership", () => {
       params: { threadId: "realtime-1", role: "assistant", text: "Ready to continue" },
     });
     expect(harness.service.state.transcript.map((entry) => entry.text)).toEqual(["Ready to continue"]);
-    await harness.service.stop();
+    harness.emit({
+      method: "thread/realtime/error",
+      params: { threadId: "realtime-1", message: "Speech unconfirmed", terminal: false },
+    });
+    expect(harness.closed()).toBe(false);
+    harness.emit({
+      method: "thread/realtime/closed",
+      params: { threadId: "realtime-1", providerClosed: true, reason: "transport_closed" },
+    });
+    await settle();
     expect(harness.closed()).toBe(true);
     expect(media.stops()).toBe(1);
   });

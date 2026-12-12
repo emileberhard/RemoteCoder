@@ -71,10 +71,8 @@ struct DelegationTally {
 
     mutating func record(method: String, params: [String: Any]?) throws -> Observation? {
         switch method {
-        case "thread/realtime/itemAdded":
-            guard let item = params?["item"] as? [String: Any],
-                  item["type"] as? String == "handoff_request"
-            else { return nil }
+        case "thread/realtime/delegated":
+            guard params?["delegationId"] is String else { return nil }
             handoffCount += 1
             return .handoffRequested
         case "turn/started":

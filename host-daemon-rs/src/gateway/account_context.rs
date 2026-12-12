@@ -58,10 +58,6 @@ impl Gateway {
             .and_then(std::path::Path::parent)
     }
 
-    pub(super) async fn check_voice_account(&self) -> Result<()> {
-        self.check_account_identity().await
-    }
-
     pub(crate) async fn native_account(&self) -> Result<Value> {
         self.call_control("account/read", json!({"refreshToken": false}))
             .await

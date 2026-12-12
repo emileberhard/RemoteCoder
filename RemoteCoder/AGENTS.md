@@ -1858,8 +1858,7 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
   dictation, Voice Mode never pins the built-in microphone, so AirPods and
   Bluetooth follow system call behavior.
 - The app sends only SDP and control metadata through the gateway. Audio flows
-  directly between WebRTC and OpenAI's realtime service; transcripts and
-  handoffs arrive as app-server notifications. The call's `@concurrent`
+  directly between WebRTC and GPT Live. Transcripts and handoffs arrive from the gateway. The call's `@concurrent`
   pump drops every other method and decodes realtime payloads off the main
   actor, which receives only decoded voice events, in order.
 - Realtime audio is a replaceable transport over the canonical agent thread.
@@ -1871,11 +1870,10 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
   transcript entries persisted in the host's `realtime-voice-history.json`
   (`RealtimeVoiceHistoryStore`). Its writes coalesce for up to 5 s and flush at
   call teardown, backgrounding and host retirement; an undecodable file is set
-  aside, never overwritten. Reconstruction then applies the desktop client's V3
-  bound: the newest 128 role-bearing items within 8,192 estimated UTF-8 tokens. Keep transcript notifications attached until
-  `voice/session/stop` is accepted; app-server separately routes any remaining
-  transcript tail through its agent handoff. This applies to direct Codex
-  threads and to Claude's shadow thread.
+  aside, never overwritten. Reconstruction sends up to 128 recent role-bearing items within
+  8,192 estimated tokens. The gateway budgets history alongside Live instructions
+  and owns transcript-tail delivery. Keep transcript notifications attached
+  until `voice/session/stop` is accepted.
 - Entering Voice Mode in an existing chat resumes that same agent session. A
   fresh chat creates one provisional agent thread, and a failed fresh attempt
   removes only that provisional row. Do not reintroduce an allow-list of

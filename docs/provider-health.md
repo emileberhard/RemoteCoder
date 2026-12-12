@@ -76,7 +76,7 @@ Opus), and Claude requests use the newest native Sol from `model/list`.
 Only when both first-party paths are unavailable does admission choose the
 first configured external provider. Native model names map to matching external
 models; otherwise its first model is the default. Explicit external
-selections retain their provider. Voice keeps its signed-in realtime path.
+selections retain their provider. Voice uses GPT Live through the host inference router.
 
 `Gateway::admit_new_conversation` owns this decision before provider dispatch.
 It uses the provider-health owner's control/authentication evidence; unknown
@@ -116,7 +116,7 @@ Codex control recovery still waits up to two minutes for subscription sign-in
 before settling interrupted native work and allowing new native/fallback
 admission. A fresh Claude admission does not need Codex control. Existing
 subscription conversations never move into external providers. Gateway-internal
-starts, including voice shadow threads, never use text fallback admission.
+starts never use text fallback admission.
 
 ## Known gaps
 
