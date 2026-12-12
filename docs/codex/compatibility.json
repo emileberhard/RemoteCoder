@@ -1,14 +1,14 @@
 {
   "schemaVersion": 2,
   "component": "remote-coder-codex-gateway",
-  "chatgptBuild": "26.1029.61003",
+  "chatgptBuild": "26.1209.22210",
   "chatgptChromeExtension": {
     "id": "hehggadaopoacecdllhhajmbjkdcmajg",
-    "version": "1.26.1102.11740",
-    "crxSHA256": "d8575514d5359df727ef57ca6a0f9818c2426751e4ef150b0804c17f04340566"
+    "version": "1.26.1207.11233",
+    "crxSHA256": "7a378d9f5ef885ffba5c489f0af9f93f598291abd028d1caca934ee660e38e29"
   },
-  "codexCliVersion": "0.166.0-alpha.6",
-  "codexUpstreamBaseCommit": "4f093f2748667f3b0e6a07e3d4055121cbd3ce64",
+  "codexCliVersion": "0.177.1",
+  "codexUpstreamBaseCommit": "68bee04c62461278e97c4b88a9b04770aaa8539b",
   "codexAppServerTransport": "websocket-over-unix",
   "codexAppServerSocket": "~/.codex/app-server-control/app-server-control.sock",
   "status": "runtime-identity-only",
@@ -45,24 +45,24 @@
     "status": "operator-acceptance-not-published",
     "liveAcceptanceStatus": "not-published"
   },
-  "protocolSourceCommit": "bd4d9fe25e60984c28c4def90dfdfed73d7db869",
+  "protocolSourceCommit": "b13256f3812b6259faadfc225aa05271e933e6d9",
   "runtimeTargets": {
     "aarch64-apple-darwin": {
-      "sourceCommit": "bd4d9fe25e60984c28c4def90dfdfed73d7db869",
-      "runtimePackageSHA256": "ef5a7f18e3bf143d703636b1f5d4977ca250eac43cfb7548299bf956cbf32eab",
+      "sourceCommit": "b13256f3812b6259faadfc225aa05271e933e6d9",
+      "runtimePackageSHA256": "0abd088bd8bec341b31eb32572935c7f371d6805772b4d41bb419ca87c0c243b",
       "runtimeHashes": {
-        "bin/codex": "adbb49898ad18322d58dbb79178215349088a9f28555ddb603a877406aad1403",
-        "bin/codex-code-mode-host": "b95982efdd31972fdcc7a3df372b88ac79b82fd8b8b468fafc7fe24577463ab6",
-        "bin/codex-exec-server": "cbe97d1e2559188f39a81335dd0f22fc8d19b658f19f70ad9e4a73a4535c3e92"
+        "bin/codex": "e584707ae42943b17d3580b906f40d42b50ba0dda3e0b128f8c4e2772591b377",
+        "bin/codex-code-mode-host": "4194e5fe913a6300f7bc13f809a36b811c0f602808b22d8e5fef9593d85dd1c3",
+        "bin/codex-exec-server": "9660d17a63c76f82dfb2ae86b55b43e89874917c1ba7973ee131dd21a6a5e3d5"
       }
     },
     "x86_64-unknown-linux-musl": {
-      "sourceCommit": "bd4d9fe25e60984c28c4def90dfdfed73d7db869",
-      "runtimePackageSHA256": "38e46b5c23525b6b3b4acb24265c36ac8b6561cdafaf9bef31ac82e7ee450895",
+      "sourceCommit": "b13256f3812b6259faadfc225aa05271e933e6d9",
+      "runtimePackageSHA256": "5c92993cb636d4787dedc696af15c9d1986d1e5b8c747fec189a75083a59ad01",
       "runtimeHashes": {
-        "bin/codex": "fd3171dd30ce987f8daa32f1cc555bd2ca63ff6715a96753babe0fb9b11485a0",
-        "bin/codex-code-mode-host": "b700040171e4df5a56120de884898e9c84181f01c95667fe854ddfefd13e0824",
-        "bin/codex-exec-server": "7d94844abd6bdb0ab15b444a5ffb32940a7fe74d8d9b7905a66063b90097ee1e"
+        "bin/codex": "f3c329384fe447c5ff31b38f28b619125270f0bd8314b8e0941362b2e59ec77c",
+        "bin/codex-code-mode-host": "059e6e4593531c17b9e0d4c596727bbc88fcf912f23177fcb58d16841e9f373a",
+        "bin/codex-exec-server": "72356a5f7d00a6671806ab7f2334b1633dc987260909628f54fe8a914e360ee3"
       }
     }
   }
