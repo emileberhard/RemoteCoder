@@ -1,5 +1,9 @@
 struct TranscriptFollowState {
-    private(set) var isFollowingLatest = true
+    enum Rest { case latest, nearby, reading }
+
+    private var rest = Rest.latest
+    var isFollowingLatest: Bool { rest == .latest }
+    var waitsForGrowth: Bool { rest == .nearby && !isUserScrolling }
     private(set) var isUserScrolling = false
 
     mutating func beginUserScroll() {
@@ -8,27 +12,27 @@ struct TranscriptFollowState {
 
     mutating func userScrollMoved(atBottom: Bool) {
         guard isUserScrolling, !atBottom else { return }
-        isFollowingLatest = false
+        rest = .reading
     }
 
-    mutating func endUserScroll(atBottom: Bool, of items: [ChatStreamItem]) -> Bool {
+    mutating func endUserScroll(at destination: Rest, of items: [ChatStreamItem]) -> Bool {
         guard isUserScrolling else { return false }
         isUserScrolling = false
-        isFollowingLatest = atBottom && !items.endsAtNewerHistoryEdge
+        rest = items.endsAtNewerHistoryEdge ? .reading : destination
         return isFollowingLatest
     }
 
     mutating func readHistory() {
-        isFollowingLatest = false
+        rest = .reading
     }
 
     mutating func revealRow() {
         isUserScrolling = false
-        isFollowingLatest = false
+        rest = .reading
     }
 
     mutating func followLatest() {
         isUserScrolling = false
-        isFollowingLatest = true
+        rest = .latest
     }
 }

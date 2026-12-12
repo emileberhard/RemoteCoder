@@ -898,8 +898,12 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         try await requireDispatchAdmission(userMessage.id, in: session)
         feedback(.commit)
         if currentConversationID == conversationID, selectedConversation === session {
+            #if os(iOS)
+            requestTranscriptRow(TranscriptAnchor.bottom, anchor: .bottom, motion: .animated)
+            #else
             historyEdges.showLatest()
             requestTranscriptRow(ChatStreamItem.message(userMessage).id, anchor: .top, motion: .animated)
+            #endif
         }
     }
 

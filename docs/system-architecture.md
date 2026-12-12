@@ -1578,31 +1578,29 @@ mutable tail avoids rebuilding its TextKit selection layout on geometry-animatio
 frames, and completion enables selection within the existing row. Earlier blocks, settled
 rows and message actions retain selection and copying through their existing owners.
 
-The transcript owns scroll intent and follow policy. Saving a user message
-publishes one stable row request with a top anchor, animated over 0.5 seconds
-unless Reduce Motion is on. The eager iOS `TranscriptLayout` and native Mac
-placement use the same `TranscriptLayout.tailPadding` calculation to add only
-the missing latest-turn height before the bottom sentinel. A send
-does not reparent existing bubbles or reset local state. Reserved tail space is
-not message content. On iOS only the current visit's top-targeted user
-message reserves space. Later rows consume that space even if another device
-sends the next prompt. An ordinary switch removes the reservation even after
-a short answer. Row commands wait for their mounted target and a positive
+On iOS a send requests the same animated bottom action as the down arrow,
+even when the user has scrolled into history. The transcript reserves no
+extra space under the sent turn. The Mac keeps its top-anchored send and
+uses `TranscriptLayout.tailPadding` to reserve the missing latest-turn height.
+
+When an iOS drag ends at the tail, the transcript follows immediately. If
+the down arrow is visible it stays in reading mode. Between these points,
+the viewport stays put until measured content grows with the same first
+mounted row. This excludes prepended history, status control height changes
+and updates that occupy no new space. User interaction takes priority.
+A window with a newer edge never re-arms following on scroll alone.
+
+Row commands wait for their mounted target and a positive
 viewport. An iOS jump to an offscreen row pauses prefix inserts and page demand
 until the visibility callback sees the row. This prevents a measurement from
 before the jump superseding its destination. User scrolling, another command
 or removal of the row releases the wait.
 Find uses centered, immediate positioning; an anchorless timeline request
 minimally exposes its header. Newer explicit commands supersede older ones.
-Only user-owned movement leaves follow, and only a user scroll ending at the
-loaded latest history or an explicit latest action re-arms it. A programmatic
-animation ending at the bottom does not re-arm follow.
-
 On iOS the surface remains a SwiftUI `ScrollView`, one `scrollTargetLayout`,
 and `TranscriptPositionBinding`. The initial position targets the bottom
 sentinel. Following uses the bottom size-change anchor. Reading uses the top
-size-change anchor. Short content aligns at the bottom except when positioning
-a send at the top. The measured height of the status controls lives above the visit
+size-change anchor. Short content aligns at the bottom. The measured height of the status controls lives above the visit
 so a switch can reserve it immediately when controls are present. Position writebacks
 remain unobserved. One 1% target-visibility callback drives visible media, first
 content and history demand, rejecting unchanged membership before scanning rows.

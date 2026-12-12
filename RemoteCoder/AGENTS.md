@@ -814,7 +814,10 @@ entrypoint linked above.
     cross-host return. Follow belongs to the mounted visit. Keep reading
     anchors within that visit and honor explicit row requests. A touch without
     scrolling and layout changes must leave the user's intent alone.
-    Mac retains its session bookmark.
+    On iOS, sending invokes the down arrow’s animated latest action. A user
+    resting short of the arrow threshold waits for actual tail growth.
+    Keep the reader still once the arrow appears. Mac retains its session
+    bookmark and top-anchored send.
   - iOS keeps its eager, bounded `TranscriptLayout`, never `LazyVStack`:
     SwiftUI lazy estimates previously stranded tall transcripts in blank space.
     Mac passes the bounded loaded source to native logical geometry and hosts

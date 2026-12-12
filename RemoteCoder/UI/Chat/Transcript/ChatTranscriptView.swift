@@ -266,7 +266,8 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         #endif
         #endif
         let readyRowRequest = scrollToRow.flatMap { request in
-            visibleHeight > 0 && request.token != appliedRowRequest && rows.contains { $0.id == request.rowID }
+            visibleHeight > 0 && request.token != appliedRowRequest
+                && (request.rowID == TranscriptAnchor.bottom || rows.contains { $0.id == request.rowID })
                 ? request.token : nil
         }
         return transcriptSurface(rows)
@@ -366,12 +367,9 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                 nativeRow(inputs.row)
             }
         #else
-        let sentTurn = scrollToRow.flatMap { request in
-            request.anchor == .top ? rows.firstIndex { $0.id == request.rowID && $0.startsTurn } : nil
-        }
+        let firstRowID = rows.first?.id
         ScrollView {
-            transcriptRows(rows, reservedBottom: reservedBottom,
-                           layout: TranscriptLayout(minimumTurnHeight: visibleHeight - reservedBottom, latestTurnIndex: sentTurn))
+            transcriptRows(rows, reservedBottom: reservedBottom)
                 .modifier(TranscriptDecorationAnimations(follow: follow, latestRowID: rows.last?.id, expandedTimelineIDs: expandedTimelineIDs))
                 .transcriptPerfFeature("scrollTargets") { $0.scrollTargetLayout() }
                 .background(alignment: .top) {
@@ -394,7 +392,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .modifier(TranscriptSizeChangeAnchor(follow: follow))
-        .defaultScrollAnchor(sentTurn == nil ? .bottom : .top, for: .alignment)
+        .defaultScrollAnchor(.bottom, for: .alignment)
         .scrollEdgeEffectStyle(.soft, for: .all)
         .transcriptPerfFeature("geometryProjections") { view in
             view
@@ -420,9 +418,15 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                     visibility.updateViewport(state.viewport)
                     visibility.setReadingEdge(bottom: state.readingBottom, height: state.readingHeight)
                 }
-                .onScrollGeometryChange(for: Bool.self, of: { $0.distanceToBottom <= 1 }) { _, atBottom in
-                    scrollPhase.isAtBottom = atBottom
-                    follow.userScrollMoved(atBottom: atBottom)
+                .onScrollGeometryChange(for: TranscriptTail.self, of: {
+                    TranscriptTail(firstRowID: firstRowID, height: $0.contentSize.height - reservedBottom,
+                                   atBottom: $0.distanceToBottom <= 1)
+                }) { previous, tail in
+                    scrollPhase.isAtBottom = tail.atBottom
+                    follow.userScrollMoved(atBottom: tail.atBottom)
+                    if follow.waitsForGrowth, scrollPhase.value == .idle, tail.grew(from: previous) {
+                        scrollToBottom()
+                    }
                 }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -536,7 +540,12 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             follow.beginUserScroll()
         #endif
         case .idle:
-            if follow.endUserScroll(atBottom: atBottom, of: items) {
+            #if os(iOS)
+            let away: TranscriptFollowState.Rest = visibility.isFarFromLatest ? .reading : .nearby
+            #else
+            let away = TranscriptFollowState.Rest.reading
+            #endif
+            if follow.endUserScroll(at: atBottom ? .latest : away, of: items) {
                 #if os(macOS)
                 native.latest(animated: false)
                 #else
@@ -561,9 +570,9 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         visibility.captureReadingPosition()
     }
 
-    private func transcriptRows(_ rows: [TranscriptRow], reservedBottom: CGFloat, layout: TranscriptLayout) -> some View {
+    private func transcriptRows(_ rows: [TranscriptRow], reservedBottom: CGFloat) -> some View {
         let latestRowID = rows.last?.id
-        return layout {
+        return TranscriptLayout {
             ForEach(rows) { row in
                 TranscriptRowContent(inputs: rowInputs(row), presentations: rowPresentations) { mountedRow(row) }
                     .equatable()
@@ -573,6 +582,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                     .transition(.opacity)
                     .environment(\.transcriptRowVisibility, TranscriptRowVisibility(rowID: row.id, visibility: visibility))
             }
+            // The final clear row is the stable jump-to-bottom target.
             Color.clear
                 .frame(height: 20 + reservedBottom)
                 .id(TranscriptAnchor.bottom)
@@ -791,7 +801,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     }
 
     private func revealRequestedRow() async {
-        guard let request = scrollToRow else { return }
+        guard let request = scrollToRow, request.rowID != TranscriptAnchor.bottom else { return }
         var rows = rowProjection.rows(for: items)
         guard let index = rows.firstIndex(where: { $0.id == request.rowID }),
               index < mountedStart(of: rows) else { return }
@@ -851,6 +861,11 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
 
     private func applyRowRequest() {
         guard let request = scrollToRow else { return }
+        if request.rowID == TranscriptAnchor.bottom {
+            appliedRowRequest = request.token
+            scrollToBottom()
+            return
+        }
         historyRead = nil
         follow.revealRow()
         #if os(macOS)
@@ -973,8 +988,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             }
             let toggle = { [read = $historyRead, follow, onToggleTimeline] in
                 read.wrappedValue = nil
-                follow.revealRow()
-                positionRow()
+                if !follow.isFollowingLatest && !follow.waitsForGrowth { positionRow() }
                 onToggleTimeline(timeline.id)
             }
             #endif
@@ -1100,6 +1114,16 @@ private struct TranscriptLatestEdge: View {
 }
 
 
+struct TranscriptTail: Equatable {
+    let firstRowID: String?
+    let height: CGFloat
+    let atBottom: Bool
+
+    func grew(from previous: Self) -> Bool {
+        firstRowID == previous.firstRowID && height > previous.height
+    }
+}
+
 private struct TranscriptViewportState: Equatable {
     let viewport: CGRect
     let readingBottom: CGFloat
@@ -1145,6 +1169,7 @@ final class TranscriptFollow {
     }
 
     var isUserScrolling: Bool { state.isUserScrolling }
+    var waitsForGrowth: Bool { state.waitsForGrowth }
 
     func beginUserScroll() { state.beginUserScroll() }
     func cancelUserScroll() {
@@ -1155,8 +1180,8 @@ final class TranscriptFollow {
     func revealRow() { apply { $0.revealRow() } }
     func followLatest() { apply { $0.followLatest() } }
 
-    func endUserScroll(atBottom: Bool, of items: [ChatStreamItem]) -> Bool {
-        apply { $0.endUserScroll(atBottom: atBottom, of: items) }
+    func endUserScroll(at destination: TranscriptFollowState.Rest, of items: [ChatStreamItem]) -> Bool {
+        apply { $0.endUserScroll(at: destination, of: items) }
     }
 
     private func apply<Result>(_ operation: (inout TranscriptFollowState) -> Result) -> Result {

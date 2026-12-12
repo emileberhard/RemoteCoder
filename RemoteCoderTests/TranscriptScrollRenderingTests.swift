@@ -146,7 +146,7 @@ struct TranscriptScrollRenderingTests {
         defer { hosted.close() }
 
         let user = ChatMessage(role: .user, text: "Continue working on the design")
-        let before = ChatMessage(role: .codex, text: "I’ve checked how the conversation history is built. The next step is to update the transcript layout.")
+        let before = ChatMessage(role: .codex, text: String(repeating: "A long reply keeps the reader above the context divider.\n\n", count: 25))
         await fixture.show([user, before])
         var marker = CompactionMarker(id: "compaction-rendering", compaction:
             ConversationCompaction(turnID: "turn", itemID: "compact", phase: .running))
@@ -200,96 +200,36 @@ struct TranscriptScrollRenderingTests {
         if let data = image.pngData() { Attachment.record(data, named: name) }
     }
 
-    @Test func aTopAnchoredSendRemainsStationaryThroughGrowthAndCompletion() async throws {
+    @Test func sendingFromHistoryFollowsTheEndOfALongMessageAndItsReply() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let hosted = HostedWindow(scene: scene)
         let fixture = TranscriptScrollFixture()
-        let theme = AppThemeStore()
-        let previousTheme = theme.selectedThemeID
-        theme.selectedThemeID = .caribbeanSunset
-        defer { theme.selectedThemeID = previousTheme }
-        let controller = UIHostingController(rootView: TranscriptScrollFixtureView(fixture: fixture)
-            .environment(theme).environment(\.colorScheme, .light))
+        let controller = UIHostingController(rootView: TranscriptScrollFixtureView(fixture: fixture).environment(AppThemeStore()))
         hosted.show(controller)
         defer { hosted.close() }
 
-        let oldUser = ChatMessage(role: .user, text: "Earlier question")
-        let oldReply = ChatMessage(role: .codex, text: String(repeating: "Earlier content fills the viewport.\n\n", count: 40))
-        await fixture.show([oldUser, oldReply])
+        let earlier = ChatMessage(role: .user, text: "Earlier question")
+        let answer = ChatMessage(role: .codex, text: String(repeating: "Earlier answer.\n\n", count: 50))
+        await fixture.show([earlier, answer])
         let scroll = try await waitForScroll(in: controller.view)
+        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(earlier).id, token: 1, anchor: .top, motion: .instant)
         try await settle(scroll)
-        let initialOffset = scroll.contentOffset.y
-
-        let user = ChatMessage(role: .user, text: "Please stream the next answer")
-        var reply = ChatMessage(role: .codex, text: "First words", isStreaming: true)
-        fixture.isActive = true
-        await fixture.show([oldUser, oldReply, user, reply])
-        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(user).id, token: 1, anchor: .top, motion: .animated)
-        try await settle(scroll)
-        let anchoredOffset = scroll.contentOffset.y
-        #expect(anchoredOffset > initialOffset + 100)
-        // Measure the actual displayed bubble. A separate ImageRenderer can
-        // use different font/layout traits than this live hosting window.
-        let top = try userBubbleTop(in: controller.view)
-        #expect(abs(top - bubbleRestingTop(in: scroll)) < 3,
-                "The new user bubble must reach the visible top, not merely move upward")
-        let initialHeight = scroll.contentSize.height
-
-        for index in 1...6 {
-            reply.text += "\n\n## Section \(index)\n" + String(repeating: "New words grow below the stationary reader. ", count: 14)
-            await fixture.show([oldUser, oldReply, user, reply])
-            try await settle(scroll)
-            #expect(abs(scroll.contentOffset.y - anchoredOffset) < 2,
-                    "Streaming must not move the top-anchored reading position")
+        var gap: CGFloat {
+            scroll.contentSize.height - scroll.contentOffset.y - scroll.bounds.height + scroll.adjustedContentInset.bottom
         }
-        #expect(scroll.contentSize.height > initialHeight + scroll.bounds.height)
-        reply.isStreaming = false
-        await fixture.show([oldUser, oldReply, user, reply])
-        fixture.isActive = false
-        try await settle(scroll)
-        #expect(abs(scroll.contentOffset.y - anchoredOffset) < 2,
-                "Finishing the reply must not jump to its bottom")
-        let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
-            controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
-        }
-        Attachment.record(try #require(image.pngData()), named: "streaming-top-anchor-complete.png")
+        try #require(gap > scroll.bounds.height)
 
-        fixture.composerHeight = 260
+        let user = ChatMessage(role: .user, text: String(repeating: "A long outgoing message.\n", count: 80))
+        await fixture.show([earlier, answer, user])
+        fixture.request = TranscriptRowRequest(rowID: TranscriptAnchor.bottom, token: 2, anchor: .bottom, motion: .animated)
         try await settle(scroll)
-        #expect(abs(try userBubbleTop(in: controller.view) - bubbleRestingTop(in: scroll)) < 3)
-        fixture.composerHeight = 100
+        #expect(abs(gap) < 2)
+        let reply = ChatMessage(role: .codex, text: String(repeating: "New response.\n\n", count: 30))
+        await fixture.show([earlier, answer, user, reply])
         try await settle(scroll)
-        #expect(abs(scroll.contentOffset.y - anchoredOffset) < 2)
-
-        let nextUser = ChatMessage(role: .user, text: "Please write another short reply")
-        var nextReply = ChatMessage(role: .codex, text: "Short reply", isStreaming: true)
-        fixture.isActive = true
-        await fixture.show([oldUser, oldReply, user, reply, nextUser, nextReply])
-        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(nextUser).id, token: 2, anchor: .top, motion: .animated)
-        try await settle(scroll)
-        let nextTop = try userBubbleTop(in: controller.view)
-        #expect(abs(nextTop - bubbleRestingTop(in: scroll)) < 3)
-        let nextImage = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
-            controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true)
-        }
-        Attachment.record(try #require(nextImage.pngData()), named: "streaming-next-send.png")
-        let nextOffset = scroll.contentOffset.y
-        nextReply.isStreaming = false
-        fixture.isActive = false
-        await fixture.show([oldUser, oldReply, user, reply, nextUser, nextReply])
-        try await settle(scroll)
-        #expect(abs(scroll.contentOffset.y - nextOffset) < 2)
-
-        fixture.showsBottomBar = true
-        try await settle(scroll)
-        #expect(abs(try userBubbleTop(in: controller.view) - nextTop) < 3,
-                "A bar appearing above the composer must not move the top-anchored reader")
-
-        let remote = ChatMessage(role: .user, text: "One more question from elsewhere")
-        await fixture.show([oldUser, oldReply, user, reply, nextUser, nextReply, remote])
-        try await settle(scroll)
-        #expect(abs(scroll.contentOffset.y - nextOffset) < 2)
-        #expect(abs(try userBubbleTop(in: controller.view) - nextTop) < 3)
+        #expect(abs(gap) < 2)
+        fixture.readingPosition.capture(scope: fixture.readingScope)
+        #expect(fixture.readingPosition.isFollowingLatest)
     }
 
     @Test(arguments: [false, true])
@@ -478,8 +418,6 @@ private final class TranscriptScrollFixture {
     let store: RenderedMessageStore
     var items: [ChatStreamItem] = []
     var request: TranscriptRowRequest?
-    var isActive = false
-    var composerHeight: CGFloat = 100
     var showsBottomBar = false
 
     init(store: RenderedMessageStore = RenderedMessageStore()) { self.store = store }
@@ -503,7 +441,7 @@ private struct TranscriptScrollFixtureView: View {
             onFirstContent: {},
             bottomBar: fixture.showsBottomBar ? Color.clear.frame(height: 44) : nil)
             .safeAreaInset(edge: .top) { Text("Transcript rendering test").padding() }
-            .safeAreaInset(edge: .bottom) { Text("Composer").frame(height: fixture.composerHeight) }
+            .safeAreaInset(edge: .bottom) { Text("Composer").frame(height: 100) }
     }
 }
 

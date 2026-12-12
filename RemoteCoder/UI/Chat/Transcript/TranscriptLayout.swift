@@ -1,10 +1,7 @@
 import SwiftUI
 
-/// Keeps every row in one scroll-target layout. The latest turn reserves enough
-/// space to reach the top without nested targets or reparenting older bubbles.
+/// Keeps every row in one scroll-target layout without nested targets or reparenting older bubbles.
 struct TranscriptLayout: Layout {
-    let minimumTurnHeight: CGFloat
-    let latestTurnIndex: Int?
     static let spacing: CGFloat = 12
 
     typealias Cache = [CGFloat?: [CGSize]]
@@ -20,11 +17,8 @@ struct TranscriptLayout: Layout {
         let span = PerfBuild.span("layout.size"); defer { span.end() }
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
         let sizes = Self.sizes(width: width, of: subviews, cache: &cache)
-        let tail = Self.tailPadding(heights: sizes.map(\.height),
-            latestTurnIndex: latestTurnIndex,
-            minimumTurnHeight: minimumTurnHeight)
         return CGSize(width: width ?? sizes.map(\.width).max() ?? 0,
-            height: sizes.reduce(0) { $0 + $1.height } + Self.spacing * CGFloat(max(0, sizes.count - 1)) + tail)
+            height: sizes.reduce(0) { $0 + $1.height } + Self.spacing * CGFloat(max(0, sizes.count - 1)))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
@@ -33,13 +27,8 @@ struct TranscriptLayout: Layout {
         PerfBuild.gauge("transcriptSubviews", subviews.count)
         #endif
         let sizes = Self.sizes(width: bounds.width, of: subviews, cache: &cache)
-        let tail = Self.tailPadding(heights: sizes.map(\.height),
-            latestTurnIndex: latestTurnIndex,
-            minimumTurnHeight: minimumTurnHeight)
         var y = bounds.minY
         for index in subviews.indices {
-            // The final clear row is the stable jump-to-bottom target.
-            if index == subviews.count - 1 { y += tail }
             subviews[index].place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading,
                 proposal: ProposedViewSize(width: bounds.width, height: nil))
             y += sizes[index].height + Self.spacing
