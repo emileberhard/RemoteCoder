@@ -176,6 +176,7 @@ struct HistoryOpenSignpost {
 
 struct MotionSignpost {
     private let name: StaticString
+    private let metricName: StaticString
     private let log: OSLog
     private let pointOfInterest: OSSignpostIntervalState
     private let animation: OSSignpostID
@@ -194,16 +195,17 @@ struct MotionSignpost {
     }
 
     private init(name: StaticString, log: OSLog, metric: StaticString? = nil) {
-        self.name = metric ?? name
+        self.name = name
+        metricName = metric ?? name
         self.log = log
         let signposter = AppPerformanceDiagnostics.pointsOfInterest
         pointOfInterest = signposter.beginInterval(name, id: signposter.makeSignpostID())
         animation = OSSignpostID(log: log)
-        mxSignpostAnimationIntervalBegin(log: log, name: self.name, signpostID: animation)
+        mxSignpostAnimationIntervalBegin(log: log, name: metricName, signpostID: animation)
     }
 
     func end() {
-        mxSignpost(.end, log: log, name: name, signpostID: animation)
+        mxSignpost(.end, log: log, name: metricName, signpostID: animation)
         AppPerformanceDiagnostics.pointsOfInterest.endInterval(name, pointOfInterest)
     }
 }
