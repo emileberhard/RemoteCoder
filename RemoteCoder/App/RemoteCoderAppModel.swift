@@ -125,6 +125,9 @@ final class RemoteCoderAppModel {
         }
         if workspace.gatewayPolicy.registersDevice {
             notificationAuthorizationTask = Task { [workspace] in
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("-skip-notification-authorization") { return }
+                #endif
                 _ = await workspace.notifications.authorization.ensureAuthorizedIfNeeded()
             }
         }

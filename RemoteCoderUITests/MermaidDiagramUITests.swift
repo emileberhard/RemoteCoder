@@ -81,9 +81,7 @@ final class MermaidDiagramUITests: XCTestCase {
 
     @MainActor private func launch() -> XCUIApplication {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments += ["-mermaid-preview-fixture", "-taskCompletionNotificationsEnabled", "NO"]
-        app.launch()
+        let app = launchRemoteCoder("-mermaid-preview-fixture")
         XCTAssertTrue(app.navigationBars["Mermaid Preview"].waitForExistence(timeout: 30))
         return app
     }

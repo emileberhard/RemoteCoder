@@ -5,9 +5,7 @@ final class HTMLVisualAppearanceUITests: XCTestCase {
     @MainActor
     func testVisualsFollowSwitchToDarkAppearance() throws {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments += ["-html-visual-fixture", "-html-visual-fixture-compact", "-taskCompletionNotificationsEnabled", "NO"]
-        app.launch()
+        let app = launchRemoteCoder("-html-visual-fixture", "-html-visual-fixture-compact")
         XCTAssertTrue(app.navigationBars["HTML visuals"].waitForExistence(timeout: 30))
         waitForTheme(.light, visual: 1, app, "in light mode")
 

@@ -10,8 +10,7 @@ final class QuestionLifecycleUITests: XCTestCase {
 
     @MainActor
     func testAnswerAndDismissRemainResolvedAfterRelaunch() throws {
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchRemoteCoder()
         try requireLab(app)
 
         let answeredRow = openConversation("RCQ_ASK_UI_ANSWER", app: app)

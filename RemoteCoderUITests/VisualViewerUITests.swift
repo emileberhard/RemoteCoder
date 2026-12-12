@@ -4,9 +4,7 @@ final class VisualViewerUITests: XCTestCase {
     @MainActor
     func testClosesWithTheButtonAndADragOnlyFromThePageTop() {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments += ["-visual-object-preview", "visualRows", "-taskCompletionNotificationsEnabled", "NO"]
-        app.launch()
+        let app = launchRemoteCoder("-visual-object-preview", "visualRows")
 
         let earlier = app.buttons["Trip plan · earlier version"]
         XCTAssertTrue(earlier.waitForExistence(timeout: 20))

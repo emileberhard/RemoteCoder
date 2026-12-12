@@ -16,6 +16,8 @@ holds the detailed history, recovery, voice and persistence contracts.
   and `just verify` also run `scripts/lint-glass`,
   `scripts/lint-haptics` and `scripts/lint-platform-imports`, which enforce the
   shared glass and haptic entry points and the platform-import boundary below.
+- UI tests launch through `launchRemoteCoder` in `UITestSupport`. It and the hosted
+  test scheme skip the startup notification permission request in Debug.
 - `just ios-ui-test` explicitly drives the multi-host drawer. It opens the drawer from
   `open-conversations`, proves rows from more than one gateway are listed
   (`conversation-row-<host uuid>|<thread id>`), and selects one row per host,

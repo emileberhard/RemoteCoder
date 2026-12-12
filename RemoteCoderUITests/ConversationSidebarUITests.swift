@@ -19,8 +19,7 @@ final class ConversationSidebarUITests: XCTestCase {
 
     @MainActor
     func testTheDrawerListsAndSelectsConversationsOnEveryConfiguredHost() throws {
-        let app = XCUIApplication()
-        app.launch()
+        let app = launchRemoteCoder()
 
         let hostLabel = Self.activeHost(in: app)
         try XCTSkipUnless(

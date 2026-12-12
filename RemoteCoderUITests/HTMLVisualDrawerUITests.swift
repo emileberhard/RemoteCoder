@@ -4,9 +4,7 @@ final class HTMLVisualDrawerUITests: XCTestCase {
     @MainActor
     func testSwipeStartingOnVisualOpensDrawer() throws {
         continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments += ["-html-visual-fixture", "-taskCompletionNotificationsEnabled", "NO"]
-        app.launch()
+        let app = launchRemoteCoder("-html-visual-fixture")
         let text = app.webViews.staticTexts["Selectable text inside visual 1."]
         XCTAssertTrue(text.waitForExistence(timeout: 30))
         let content = app.buttons["close-conversations"]
