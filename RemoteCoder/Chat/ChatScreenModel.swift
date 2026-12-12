@@ -60,10 +60,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private(set) var streamItems: [ChatStreamItem] {
         get {
             access(keyPath: \.streamItems)
-            #if os(iOS)
-            if currentStreamItems.endsAtNewerHistoryEdge,
-               (loadingTranscriptID != nil && searchResumeID == nil) || historyEdges.isSeekingLatest { return [] }
-            #endif
             return currentStreamItems
         }
         set {
@@ -74,6 +70,16 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             }
         }
     }
+
+    var presentedTranscriptItems: [ChatStreamItem] {
+        let items = streamItems
+        #if os(iOS)
+        if items.endsAtNewerHistoryEdge,
+           (loadingTranscriptID != nil && searchResumeID == nil) || historyEdges.isSeekingLatest { return [] }
+        #endif
+        return items
+    }
+
     private(set) var canPrefetchOlderHistory = false
     /// The earliest unanswered model question in the visible conversation.
     private(set) var pendingQuestion: QuestionPrompt?

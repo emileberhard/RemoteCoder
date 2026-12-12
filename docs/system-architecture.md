@@ -1430,7 +1430,9 @@ live scroll owner when it gains a session. The view owns follow mode and its
 mounted range across loading placeholders. Cached rows and expansion flags
 can be reused, but the first frame never targets a previous reading point.
 During an ordinary open or a jump to latest, the screen keeps a historical
-window available but hides its rows while fetching the tail. A failed read
+window available but hides its rows only from the transcript while fetching
+the tail. Find, questions and history paging retain the canonical rows. A
+failed seek awaiting retry does not hide a subsequent forward page. A failed read
 exposes the window with its newer edge for retry. Located search results
 admit their targeted window.
 
@@ -1588,9 +1590,9 @@ uses `TranscriptLayout.tailPadding` to reserve the missing latest-turn height.
 
 When an iOS drag ends at the tail, the transcript follows immediately. If
 the down arrow is visible it stays in reading mode. Between these points,
-the viewport stays put until measured content grows with the same first
-mounted row. This excludes prepended history, status control height changes
-and updates that occupy no new space. User interaction takes priority.
+the viewport stays put until the last row grows or a new row extends the
+tail. The existing last-row measurement ignores an unchanged row shifting
+because something above it expanded. User interaction takes priority.
 A window with a newer edge never re-arms following on scroll alone.
 
 Row commands wait for their mounted target and a positive

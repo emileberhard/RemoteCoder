@@ -138,16 +138,18 @@ struct ChatHistoryReadTests {
         let older = await session.snapshot()
         try #require(older.items.endsAtNewerHistoryEdge)
         chat.showTranscript(identity: "return", threadID: threadID)
-        #expect(chat.streamItems.isEmpty)
+        #expect(chat.presentedTranscriptItems.isEmpty)
         _ = chat.beginResumeLoad(threadID: threadID)
         await chat.adopt(session)
-        #expect(chat.streamItems.isEmpty)
+        #expect(chat.presentedTranscriptItems.isEmpty)
+        #expect(chat.endsAtNewerHistoryEdge)
+        #expect(chat.streamItems.count == older.items.count)
         chat.finishResumeLoad()
         chat.historyEdges.retainFailedOpening()
-        #expect(chat.streamItems.endsAtNewerHistoryEdge)
+        #expect(chat.presentedTranscriptItems.endsAtNewerHistoryEdge)
         #expect(chat.historyEdgeStatus[.newer] == .failed)
         _ = chat.beginResumeLoad(threadID: threadID)
-        #expect(chat.streamItems.isEmpty)
+        #expect(chat.presentedTranscriptItems.isEmpty)
         let read = await session.beginHistoryRead()
         let history = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(
             directory: fixture.temporaryStorage.storage.root.appending(path: "return-pages")))
@@ -155,7 +157,7 @@ struct ChatHistoryReadTests {
         await chat.applyConversationSnapshot(tail, read: read, from: session, source: "gateway")
         chat.finishResumeLoad()
         #expect(chat.messages.last?.text == "Message 2099")
-        #expect(!chat.streamItems.endsAtNewerHistoryEdge)
+        #expect(!chat.presentedTranscriptItems.endsAtNewerHistoryEdge)
     }
 
     @Test(.timeLimit(.minutes(2))) func aFailedJumpToTheLatestReadsTheGatewayTailAgainAfterBackgrounding() async throws {
@@ -165,9 +167,15 @@ struct ChatHistoryReadTests {
         try await pageFarBack(chat)
         await gateway.failPages(true)
         chat.historyEdges.showLatest()
+        #expect(chat.historyEdges.isSeekingLatest)
+        #expect(chat.presentedTranscriptItems.isEmpty)
+        #expect(chat.endsAtNewerHistoryEdge)
         await chat.historyEdges.drain()
         try #require(chat.alert?.message != nil)
         #expect(!chat.streamItems.endsAtNewerHistoryEdge)
+        let reload = try #require(chat.historyEdges.reloadTail())
+        #expect(!chat.historyEdges.isSeekingLatest)
+        await reload.value
         await chat.target.handleScenePhaseBackground()
         await gateway.failPages(false)
         let before = await gateway.tailReads

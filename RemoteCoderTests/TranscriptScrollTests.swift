@@ -26,11 +26,12 @@ struct TranscriptScrollTests {
         #expect(!TranscriptRow.exceedsFollowingBudget(rows[revealedStart..<visible]))
     }
 
-    @Test func onlyGrowthBelowAnUnchangedStartClosesASmallGap() {
-        let previous = TranscriptTail(firstRowID: "start", height: 900, atBottom: false)
-        #expect(TranscriptTail(firstRowID: "start", height: 980, atBottom: false).grew(from: previous))
-        #expect(!TranscriptTail(firstRowID: "older", height: 980, atBottom: false).grew(from: previous))
-        #expect(!TranscriptTail(firstRowID: "start", height: 900, atBottom: true).grew(from: previous))
+    @Test func aNewOrTallerLastRowClosesASmallGapButShiftingTheSameRowDoesNot() {
+        let previous = TranscriptTail(rowID: "last", end: 900, height: 100)
+        #expect(TranscriptTail(rowID: "next", end: 980, height: 68).grew(from: previous))
+        #expect(TranscriptTail(rowID: "last", end: 980, height: 180).grew(from: previous))
+        #expect(!TranscriptTail(rowID: "last", end: 980, height: 100).grew(from: previous))
+        #expect(!TranscriptTail(rowID: "replacement", end: 900, height: 100).grew(from: previous))
     }
 
     @Test func aShortLatestTurnGetsOnlyTheMissingViewportHeight() {

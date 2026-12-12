@@ -367,7 +367,6 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                 nativeRow(inputs.row)
             }
         #else
-        let firstRowID = rows.first?.id
         ScrollView {
             transcriptRows(rows, reservedBottom: reservedBottom)
                 .modifier(TranscriptDecorationAnimations(follow: follow, latestRowID: rows.last?.id, expandedTimelineIDs: expandedTimelineIDs))
@@ -418,18 +417,10 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                     visibility.updateViewport(state.viewport)
                     visibility.setReadingEdge(bottom: state.readingBottom, height: state.readingHeight)
                 }
-                .onScrollGeometryChange(for: TranscriptTail.self, of: {
-                    TranscriptTail(firstRowID: firstRowID, height: $0.contentSize.height - reservedBottom,
-                                   atBottom: $0.distanceToBottom <= 1)
-                }) { previous, tail in
-                    scrollPhase.isAtBottom = tail.atBottom
-                    follow.userScrollMoved(atBottom: tail.atBottom)
-                    if follow.waitsForGrowth, scrollPhase.value == .idle, tail.grew(from: previous) {
-                        scrollToBottom()
-                    } else if follow.isFollowingLatest, !tail.atBottom,
-                              previous.atBottom || tail.grew(from: previous) {
-                        alignLatest()
-                    }
+                .onScrollGeometryChange(for: Bool.self, of: { $0.distanceToBottom <= 1 }) { wasAtBottom, atBottom in
+                    scrollPhase.isAtBottom = atBottom
+                    follow.userScrollMoved(atBottom: atBottom)
+                    if follow.isFollowingLatest, wasAtBottom, !atBottom { alignLatest() }
                 }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -584,7 +575,9 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                 TranscriptRowContent(inputs: rowInputs(row), presentations: rowPresentations) { mountedRow(row) }
                     .equatable()
                     .background {
-                        if row.id == latestRowID { TranscriptLatestEdge(visibility: visibility) }
+                        if row.id == latestRowID {
+                            TranscriptLatestEdge(rowID: row.id, visibility: visibility, onGrowth: tailGrew)
+                        }
                     }
                     .transition(.opacity)
                     .environment(\.transcriptRowVisibility, TranscriptRowVisibility(rowID: row.id, visibility: visibility))
@@ -909,6 +902,14 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     }
 
     #if os(iOS)
+    private func tailGrew() {
+        if follow.waitsForGrowth, scrollPhase.value == .idle {
+            scrollToBottom()
+        } else if follow.isFollowingLatest, !scrollPhase.isAtBottom {
+            alignLatest()
+        }
+    }
+
     private func alignLatest() {
         scrollPhase.checkBottomOnIdle = scrollPhase.value != .idle
         guard scrollPhase.value == .idle, follow.isFollowingLatest, !follow.isUserScrolling,
@@ -1120,26 +1121,30 @@ private struct ScrollToBottomButton: View {
 
 #if os(iOS)
 private struct TranscriptLatestEdge: View {
+    let rowID: String
     let visibility: TranscriptVisibility
+    let onGrowth: () -> Void
 
     var body: some View {
         Color.clear
             .transcriptPerfFeature("latestEdge") { view in
-                view.onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(TranscriptAnchor.content)).maxY }) { _, end in
-                    visibility.setLatestEnd(end)
+                view.onGeometryChange(for: TranscriptTail.self, of: { [rowID] geometry in
+                    let frame = geometry.frame(in: .named(TranscriptAnchor.content))
+                    return TranscriptTail(rowID: rowID, end: frame.maxY, height: frame.height)
+                }) { _, tail in
+                    if visibility.updateTail(tail) { onGrowth() }
                 }
             }
     }
 }
 
-
 struct TranscriptTail: Equatable {
-    let firstRowID: String?
+    let rowID: String
+    let end: CGFloat
     let height: CGFloat
-    let atBottom: Bool
 
     func grew(from previous: Self) -> Bool {
-        firstRowID == previous.firstRowID && height > previous.height
+        end > previous.end && (rowID != previous.rowID || height > previous.height)
     }
 }
 
@@ -1349,14 +1354,14 @@ private struct TranscriptReadingFrame: ViewModifier {
 final class TranscriptVisibility {
     @ObservationIgnored private let readingCapture = TranscriptReadingCapture()
     @ObservationIgnored private var rowStates: [String: TranscriptRowVisibilityState] = [:]
-    @ObservationIgnored private var latestEnd: CGFloat?
-    @ObservationIgnored private var readingEdge: (bottom: CGFloat, height: CGFloat)?
     @ObservationIgnored fileprivate private(set) var visibleRowIDs: Set<String> = []
     fileprivate private(set) var isFarFromLatest = false
     @ObservationIgnored private var scrollPhase = ScrollPhase.idle
     @ObservationIgnored private var motion: MotionSignpost?
-    private var isScrolling: Bool { scrollPhase != .idle }
     #if os(iOS)
+    @ObservationIgnored private var latestTail: TranscriptTail?
+    @ObservationIgnored private var readingEdge: (bottom: CGFloat, height: CGFloat)?
+
     fileprivate func attachReadingPosition(_ position: TranscriptReadingPosition, scope: UUID, follow: TranscriptFollow) {
         readingCapture.attach(position, scope: scope) {
             follow.isFollowingLatest ? .latest : .reading
@@ -1429,13 +1434,12 @@ final class TranscriptVisibility {
         motion = nil
     }
 
-    fileprivate func setLatestEnd(_ end: CGFloat) {
-        latestEnd = end
-        #if os(macOS)
-        if !isScrolling { updateFarFromLatest() }
-        #else
+    #if os(iOS)
+    fileprivate func updateTail(_ tail: TranscriptTail) -> Bool {
+        let previous = latestTail
+        latestTail = tail
         updateFarFromLatest()
-        #endif
+        return previous.map { tail.grew(from: $0) } ?? false
     }
 
     fileprivate func setReadingEdge(bottom: CGFloat, height: CGFloat) {
@@ -1444,17 +1448,19 @@ final class TranscriptVisibility {
     }
 
     private func updateFarFromLatest() {
-        guard let latestEnd, let readingEdge else { return }
+        guard let latestEnd = latestTail?.end, let readingEdge else { return }
         let isFar = TranscriptLayout.isFarFromLatest(latestEnd: latestEnd, visibleBottom: readingEdge.bottom, viewportHeight: readingEdge.height)
         setFarFromLatest(isFar)
     }
 
     fileprivate func isFarFromLatest(in geometry: ScrollGeometry) -> Bool? {
-        guard let latestEnd else { return nil }
+        guard let latestEnd = latestTail?.end else { return nil }
         let bottom = geometry.visibleRect.maxY - geometry.contentInsets.bottom
         let height = geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom
         return TranscriptLayout.isFarFromLatest(latestEnd: latestEnd, visibleBottom: bottom, viewportHeight: height)
     }
+
+    #endif
 
     fileprivate func setFarFromLatest(_ isFar: Bool) {
         if isFar != isFarFromLatest { isFarFromLatest = isFar }

@@ -63,7 +63,7 @@ final class HistoryEdgeReader {
     }
 
     var isIdle: Bool { reads.isEmpty }
-    var isSeekingLatest: Bool { status[.newer] == .loading && tailRecovery.pending == .latest }
+    var isSeekingLatest: Bool { status[.newer] == .loading && reads[.newer]?.request == .latest }
     var allowsPrefetch: Bool { networkPolicy.allowsPrefetch }
 
     @discardableResult
