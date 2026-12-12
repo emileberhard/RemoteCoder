@@ -659,6 +659,10 @@ async def case(binary, models, name):
                     )
                 if name in ["wrong_account", "refresh_then_relogin"]:
                     status = await consumer.rpc("getAuthStatus", {"includeToken": True})
+                    if name == "wrong_account":
+                        row["retainedInitialToken"] = (
+                            status["result"]["authToken"] == initial
+                        )
                     row["authStatusAfter"] = safe(status)
                     row["finalTokenLabel"] = token_label(
                         status.get("result", {}).get("authToken", "")
@@ -790,11 +794,25 @@ def validate_case(row):
                 "Explicit login did not recover timeout",
             )
         else:
-            require(
-                row["accountAfter"]["result"]["account"] is None,
-                "Wrong account left authenticated state",
-            )
-            require(row["finalTokenLabel"] == "absent", "Wrong account retained bearer")
+            require(row["refreshRequests"]["owner"] >= 1, "Missing wrong-account refresh")
+            # Upstream #59491 keeps the policy-compliant cached identity on a
+            # transient failure. Older releases clear the account and bearer.
+            after = row["accountAfter"]["result"]
+            if after["account"] is None:
+                require(row["finalTokenLabel"] == "absent", "Wrong account retained bearer")
+            else:
+                require(
+                    row["finalTokenLabel"] == "initial"
+                    and row["retainedInitialToken"] is True,
+                    "Wrong account retained bearer",
+                )
+                require(
+                    after["account"]["type"] == "chatgpt"
+                    and after["account"]["email"] == "initial@example.invalid"
+                    and after["userId"] == "phase0-user"
+                    and after["workspaceRouting"]["chatgptAccountId"] == ACCOUNT,
+                    "Wrong account replaced the initial identity",
+                )
     elif name == "expired_reads":
         require(
             row["refreshRequests"]["owner"] == 0,

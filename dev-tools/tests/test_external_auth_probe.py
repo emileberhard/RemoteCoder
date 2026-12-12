@@ -21,6 +21,25 @@ FIXTURE = json.loads(
 PATCHED = {row["case"]: row for row in FIXTURE["cases"]}
 
 
+def test_rejected_refresh_can_only_preserve_the_exact_original_identity():
+    row = copy.deepcopy(PATCHED["wrong_account"])
+    row["accountAfter"]["result"] = {
+        "account": {"type": "chatgpt", "email": "initial@example.invalid"},
+        "userId": "phase0-user",
+        "workspaceRouting": {"chatgptAccountId": "phase0-account"},
+    }
+    row["finalTokenLabel"] = "initial"
+    row["retainedInitialToken"] = True
+    validate_case(row)
+    row["retainedInitialToken"] = False
+    with pytest.raises(RuntimeError, match="retained bearer"):
+        validate_case(row)
+    row["retainedInitialToken"] = True
+    row["accountAfter"]["result"]["workspaceRouting"]["chatgptAccountId"] = "wrong"
+    with pytest.raises(RuntimeError, match="initial identity"):
+        validate_case(row)
+
+
 def test_gate_rejects_refresh_broadcast_to_consumer():
     with pytest.raises(RuntimeError, match="refresh reached consumer"):
         validate_case(FIXTURE["baseline"])
