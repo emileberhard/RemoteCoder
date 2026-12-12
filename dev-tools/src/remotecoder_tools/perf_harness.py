@@ -303,7 +303,9 @@ def target(args) -> Simulator | Device:
     if unknown := set(filter(None, (args.disable or "").split(","))) - SWITCHES:
         raise SystemExit(f"unknown --disable switch {sorted(unknown)}; known: {sorted(SWITCHES)}")
     launch_arguments = ["-rcPerfDisable", args.disable] if args.disable else []
-    if getattr(args, "command", None) in ("scenario", "footprint", "drawer"):
+    if getattr(args, "command", None) == "touch-video" and not args.device:
+        raise SystemExit("touch-video requires --device with an enrolled test UDID")
+    if getattr(args, "command", None) in ("scenario", "footprint", "drawer", "touch-video"):
         launch_arguments += ["-rcPerfOffline"]
     return (Device(args.device, launch_arguments, getattr(args, "signing", "distribution"), args.compilation)
             if args.device else Simulator(launch_arguments))
@@ -684,6 +686,65 @@ def finish_trace(recorder: subprocess.Popen, path: str, window: dict | None = No
                          "--trace-seconds")
 
 
+def warm_drawer(device: Simulator | Device, fixture_path: Path, threads: list[str]) -> str:
+    stage_scenario(device, fixture_path, json.loads(fixture_path.read_text()))
+    completed(device, {"cmd": "scenario-load"}, 600)
+    host = completed(device, {"cmd": "status"}, 30)["status"]["hosts"][0]["id"]
+    for thread in reversed(threads):
+        completed(device, {"cmd": "open", "host": host, "thread": thread}, 60)
+    return host
+
+
+@leased
+def touch_video(args, device: Device) -> None:
+    from .perf_replay import private_destination
+
+    if args.seconds > 60:
+        raise SystemExit("touch-video captures at most 60 seconds")
+    folder = private_destination(args.out)
+    fixture = private_destination(args.fixture)
+    identity = json.loads((device.derived / "perf-build-identity.json").read_text())
+    verify_scenario_artifact(device, identity)
+    fixture_digest = hashlib.sha256(fixture.read_bytes()).hexdigest()
+    folder.mkdir(mode=0o700, parents=True)
+    device.terminate()
+    device.install()
+    device.launch()
+    with contextlib.ExitStack() as cleanup:
+        cleanup.callback(device.terminate)
+        completed(device, {"cmd": "status"}, 30)
+        cleanup.callback(send, device, {"cmd": "scenario-stop"}, 120)
+        warm_drawer(device, fixture, args.threads)
+        if hashlib.sha256(fixture.read_bytes()).hexdigest() != fixture_digest:
+            raise SystemExit("fixture changed during setup")
+        verify_scenario_artifact(device, identity)
+        cleanup.callback(completed, device, {"cmd": "touch-clear"}, 15)
+        if not args.control:
+            print("Allow current-app screen recording on the test device", flush=True)
+        completed(device, {"cmd": "touch-begin", "record": not args.control}, 55)
+        print("Ready for touch input", flush=True)
+        if args.driver:
+            subprocess.run([args.driver, device.udid], check=True, timeout=args.seconds)
+        else:
+            time.sleep(args.seconds)
+        completed(device, {"cmd": "touch-end"}, 15)
+        payload = device.read("touch-video.json")
+        if not payload:
+            raise SystemExit("touch timing file missing")
+        report = json.loads(payload)
+        if report["recorded"] == args.control:
+            raise SystemExit("device recording mode did not match request")
+        report["artifact"] = identity
+        report["fixtureSHA256"] = fixture_digest
+        with private_open(folder / "timing.json", "w") as handle:
+            json.dump(report, handle)
+        if report["recorded"]:
+            device.devicectl("copy", "from", "--domain-type", "appDataContainer", "--domain-identifier", BUNDLE,
+                             "--source", f"{PERF_DIR}/touch-video.mp4", "--destination", str(folder / "screen.mp4"))
+            (folder / "screen.mp4").chmod(0o600)
+        print(json.dumps({"directory": str(folder), "frames": len(report["frames"]), "events": len(report["events"])}))
+
+
 @leased
 def drawer(args, device: Simulator | Device) -> None:
     from .perf_replay import private_destination
@@ -696,11 +757,7 @@ def drawer(args, device: Simulator | Device) -> None:
     verify_scenario_artifact(device, identity)
     try:
         fresh_launch(device)
-        stage_scenario(device, fixture_path, json.loads(fixture_path.read_text()))
-        completed(device, {"cmd": "scenario-load"}, 600)
-        host = completed(device, {"cmd": "status"}, 30)["status"]["hosts"][0]["id"]
-        for thread in (second, first):
-            completed(device, {"cmd": "open", "host": host, "thread": thread}, 60)
+        host = warm_drawer(device, fixture_path, args.threads)
         for travel in (0.8, -0.8):
             completed(device, {"cmd": "drawer-drag", "travel": travel, "seconds": 0.25, "velocity": travel * 2.5}, 30)
         verify_scenario_artifact(device, identity)
@@ -748,7 +805,7 @@ def fresh_launch(device: Simulator | Device) -> dict:
     device.launch()
     deadline = time.monotonic() + 30
     while True:
-        ready = send(device, {"cmd": "status"}, 1)
+        ready = send(device, {"cmd": "status"}, 5 if isinstance(device, Device) else 1)
         if ready is not None:
             return ready["status"]
         if time.monotonic() > deadline:
@@ -1286,6 +1343,14 @@ def main() -> None:
     trace_parser.add_argument("--out", required=True)
     trace_parser.add_argument("--scenario", help="shell command run while recording")
     trace_parser.set_defaults(func=trace)
+    video = commands.add_parser("touch-video", help="record actual touches and synchronized app frames on an offline test iPhone")
+    video.add_argument("--fixture", required=True)
+    video.add_argument("--threads", nargs=2, required=True, metavar=("FIRST", "SECOND"), help="warm both chats, start on FIRST")
+    video.add_argument("--out", required=True, help="new directory under ~/perf-traces/remotecoder")
+    video.add_argument("--seconds", type=positive(int), default=30, help="manual input window or driver timeout, up to 60 seconds")
+    video.add_argument("--driver", help="optional executable receiving the exact test UDID, run once input is ready")
+    video.add_argument("--control", action="store_true", help="log the same touch and content events with video recording off")
+    video.set_defaults(func=touch_video)
     drawer_parser = commands.add_parser(
         "drawer", help="offline fixture, then trace one in-process drawer journey: a swipe open and close, then "
                        "--switches rounds of a swipe open and a row switch, alternating between the two threads")

@@ -9,9 +9,10 @@ contracts and probe semantics.
 | `rc-gateway` | Query, drive and probe the gateway over JSON-RPC | any host |
 | `live-navigation` | Start and follow agent-facing live-location sessions | any host |
 | `agent-call` | Operator surface for agent-initiated calls (`../agent-calls/`) | originating host; configured carrier worker |
-| `perf-sim` | Repeatable performance windows on a simulator or iPad | configured test host |
+| `perf-sim` | Performance replays and [synchronized touch recording](../docs/performance-replay.md#touch-video) | configured test host |
 | `mac-bench` | Mac transcript scroll pacing, phase spans and window capture | configured GUI host |
 | `streaming-motion-report` | Measure streaming jitter from a screen recording | any host |
+| `touch-video-report` | Measure first recorded change after touch in a chosen crop | any host with ffmpeg and uv |
 | `scroll-cadence-report` | Measure scroll frame cadence and judder from a screen recording | any host with ffmpeg and uv |
 | `realtime-voice-probe` | End-to-end realtime voice check | GUI host, BlackHole and a microphone-authorized process |
 

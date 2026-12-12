@@ -400,6 +400,61 @@ incremental process footprint, not an exclusive journey allocation or upper boun
 It does not run app sessions or include Network buffers. Keep this diagnostic
 control separate from the canonical measured journey.
 
+## Touch video
+
+Use this for the first visible response to physical or HID touches. The
+[callback driver](#drawer-and-conversation-switch-callback-driver) skips touch delivery.
+Use an enrolled test iPhone at compact width. Keep the fixture and results
+under `~/perf-traces/remotecoder` outside Git. The movie can contain message text.
+
+```sh
+dev-tools/perf-sim --device "$UDID" --compilation singlefile build --signing development
+dev-tools/perf-sim --device "$UDID" --compilation singlefile touch-video \
+  --fixture "$FIXTURE" --threads "$FIRST" "$SECOND" --out "$RUN" --seconds 25
+dev-tools/touch-video-report "$RUN" --crop 15 155 825 1535
+```
+
+The example crop is for an 856 × 1852 recording. Choose a stable area in
+video pixels. Exclude clocks, unrelated animation and any touch indicators.
+The command installs the optimized harness over the test app without
+uninstalling it, uses offline replay, opens SECOND and FIRST, then requests
+permission to capture this app with ScreenCaptureKit. Allow the picker within
+45 seconds. Once ready, swipe and select manually or pass `--driver PATH`
+to invoke an executable with the test UDID as its sole argument. It must
+finish within the input window. Verify each target visually, vary hold time
+and let the drawer settle for stationary baselines. Check the first opening
+separately for a fading history placeholder under the row. Avoid XCTest snapshots
+and concurrent profiling. Restore the regular app on the same test device
+after the experiment.
+
+Repeat with `--control` and a new output directory to measure touch delivery
+and selection-to-content callbacks without the recorder. Keep the hardware,
+build, energy state, fixture, input transport and gestures matched. The
+control cannot measure its own pixels. Run `dev-tools/touch-video-report "$CONTROL"`
+without a crop. Both reports include `switches` with the same callback metrics.
+Match each switch to its touch by `down`. A shared mirroring stream or a change
+in capture cost can bias both runs. Check thermal and Low Power Mode fields.
+
+- `timing.json` holds the build and fixture identities, touch positions in
+  points, touch timestamps and delivery times, selection and first-content
+  markers, and pairs of video and display timestamps in seconds. Screen capture
+  and touch observation are confined to the harness. Audio and camera are off.
+- The report checks every decoded movie timestamp against the corresponding
+  screen sample, allowing for movie timebase rounding. It uses the iPhone's
+  [window server display time](https://developer.apple.com/documentation/screencapturekit/scstreamframeinfo/displaytime)
+  and [touch uptime](https://developer.apple.com/documentation/uikit/uitouch/timestamp).
+  No USB arrival time or video start-time estimate enters the calculation.
+- The first change is a candidate. The default counts a change of at least
+  13 gray levels across 0.1% of the crop versus the last sample before touch.
+  Inspect the frames around it in `screen.mp4` and try a second crop or threshold.
+  Zero-based frame numbers identify samples. Negative lift-relative delays
+  indicate a change while held. Null means no qualifying change before the
+  next touch or capture end. Use one finger at a time.
+- The recorder can skip unchanged frames and miss short feedback. Report the
+  previous sample and the first changed sample. Elapsed refresh periods are
+  not a count of lost frames. This is system capture, not a sensor measurement
+  of physical contact or emitted light.
+
 ## Drawer and conversation-switch callback driver
 
 The iOS `RC_PERF_HARNESS` build extends the existing command-file and Darwin

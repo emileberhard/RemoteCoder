@@ -30,6 +30,7 @@ final class PerfHarness {
     private var fixtureControlConsumed = false
     private weak var drawer: PerformanceReplayDrawerView?
     private var journeyTask: Task<Void, Never>?
+    private var touchCapture: PerformanceReplayTouchCapture?
     private var switchInterval: OSSignpostIntervalState?
     private var switchAddress: ConversationAddress?
     private var appearedAddress: ConversationAddress?
@@ -87,6 +88,47 @@ final class PerfHarness {
         lastCommandID = id
         logger.notice("perf command id=\(id) cmd=\(name)")
         switch name {
+        case "touch-begin":
+            guard offlineRun != nil, touchCapture == nil, let window = drawer?.window, let record = command["record"] as? Bool else {
+                writeResult(["cmd": name, "id": id, "error": "requires an idle offline drawer and recording mode"])
+                return
+            }
+            let capture = PerformanceReplayTouchCapture(window: window, record: record)
+            touchCapture = capture
+            Task {
+                do {
+                    try await capture.begin(window: window)
+                    writeResult(["cmd": name, "id": id])
+                } catch {
+                    await capture.cancel()
+                    touchCapture = nil
+                    writeResult(["cmd": name, "id": id, "error": String(describing: error)])
+                }
+            }
+        case "touch-end":
+            guard let capture = touchCapture else {
+                writeResult(["cmd": name, "id": id, "error": "no touch capture"])
+                return
+            }
+            Task {
+                defer { touchCapture = nil }
+                do {
+                    try await capture.finish()
+                    writeResult(["cmd": name, "id": id])
+                } catch {
+                    await capture.cancel()
+                    writeResult(["cmd": name, "id": id, "error": String(describing: error)])
+                }
+            }
+        case "touch-clear":
+            Task {
+                await touchCapture?.cancel()
+                touchCapture = nil
+                do {
+                    try PerformanceReplayTouchCapture.clear()
+                    writeResult(["cmd": name, "id": id])
+                } catch { writeResult(["cmd": name, "id": id, "error": String(describing: error)]) }
+            }
         case "begin":
             begin(label: command["label"] as? String ?? "unnamed", commandID: id)
             writeResult(["cmd": "begin", "id": id])
@@ -248,6 +290,7 @@ final class PerfHarness {
     }
 
     func willSelectRow(_ address: ConversationAddress) {
+        touchCapture?.mark("select")
         if let switchInterval { Self.signposter.endInterval("ConversationSwitch", switchInterval, "superseded") }
         switchAddress = address
         appearedAddress = nil
@@ -267,6 +310,7 @@ final class PerfHarness {
         self.switchInterval = nil
         switchAddress = nil
         appearedAddress = address
+        touchCapture?.mark("content")
     }
 
     private func runJourney(_ name: String, id: String,

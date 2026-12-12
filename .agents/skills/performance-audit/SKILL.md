@@ -1,6 +1,6 @@
 ---
 name: performance-audit
-description: Audit RemoteCoder performance per build from uploaded field telemetry, MetricKit and device traces, and keep a per-build record over time. Use for how a release performs, CPU, hang, memory, disk or battery regressions, or a perf audit.
+description: Audit RemoteCoder responsiveness, touch-to-screen latency and hitches using field telemetry, synchronized iPhone video, MetricKit and device traces. Keep a per-build record over time. Use for how a release performs, CPU, hang, memory, disk or battery regressions, or a perf audit.
 ---
 
 # Performance audit
@@ -76,6 +76,10 @@ active minutes, and again before it ages out if it stays in use.
   proves nothing.
 - `mainThread.blockedPercent` is busy time the main thread spent waiting, not
   computing: look for locks, I/O or scheduling, not hot code.
+
+## Visible response
+
+For a gesture, start with what the user sees. [Touch video](../../../docs/performance-replay.md#touch-video) pairs real input and displayed frames on a physical test phone. Use the same input with recording off as a control. Inspect the idle screen first for fixture errors and independent animation. Report touch-down, lift, first meaningful feedback and the expected result separately. A callback can precede visible content. Check whether a change moves the slow interactions or hitches before ranking a local CPU saving.
 
 ## Lab traces
 

@@ -1,0 +1,181 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["numpy==2.5.4"]
+# ///
+"""Measure the first recorded visual change after each touch in a perf-sim touch-video run."""
+
+import argparse
+import bisect
+import json
+import math
+import subprocess
+from fractions import Fraction
+from itertools import pairwise
+from pathlib import Path
+
+import numpy as np
+
+
+def align(frames, encoded, tick):
+    if not frames or len(frames) != len(encoded):
+        raise ValueError(f"{len(frames)} screen samples but {len(encoded)} video frames")
+    if not 0 < tick <= 0.002:
+        raise ValueError("movie timebase cannot verify millisecond sync")
+    pts, displayed = zip(*frames, strict=True)
+    for timeline in (encoded, pts, displayed):
+        if not all(map(math.isfinite, timeline)) or any(b <= a for a, b in pairwise(timeline)):
+            raise ValueError("invalid or nonmonotonic frame times")
+    if any(abs(a - b) > 0.001 for a, b in frames):
+        raise ValueError("frame timestamps and device display times disagree")
+    skew = max(abs((a - pts[0]) - (b - encoded[0])) for a, b in zip(pts, encoded, strict=True))
+    if skew > tick / 2 + 0.000002:
+        raise ValueError(f"movie timeline drifted by {skew * 1000:.3f} ms")
+    return displayed, skew
+
+
+def contacts(events):
+    current = None
+    for event in events:
+        kind = event["kind"]
+        if kind == "down":
+            if current is not None:
+                raise ValueError("overlapping or incomplete touch sequence")
+            current = event
+        elif kind in ("up", "cancel"):
+            if current is None or kind == "cancel":
+                raise ValueError("interrupted or unmatched touch")
+            yield current, event
+            current = None
+    if current is not None:
+        raise ValueError("missing touch release")
+
+
+def read_frames(path, crop, count):
+    x, y, w, h = crop
+    command = ["ffmpeg", "-v", "error", "-threads", "2", "-i", str(path), "-map", "0:v:0",
+               "-vf", f"crop={w}:{h}:{x}:{y}:exact=1,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        for index in range(count):
+            frame = process.stdout.read(w * h)
+            if len(frame) != w * h:
+                raise ValueError(f"missing decoded frame {index}")
+            yield np.frombuffer(frame, dtype=np.uint8)
+        if process.stdout.read(1) or process.wait():
+            raise ValueError("decoded frame count or decoder status mismatch")
+
+
+def touch_intervals(events):
+    pairs = list(contacts(events))
+    if not pairs:
+        raise ValueError("capture contains no touches")
+    samples = []
+    for i, (down, up) in enumerate(pairs):
+        start = down["timestamp"]
+        end = up["timestamp"]
+        if start > down["at"] or end > up["at"]:
+            raise ValueError("device touch timestamp exceeds delivery time")
+        if not start <= end or i and start < samples[-1]["up"]:
+            raise ValueError("touch timestamps out of order")
+        samples.append({"down": start, "up": end, "x": down["x"], "y": down["y"],
+                        "deliveryMs": round((down["at"] - start) * 1000, 2),
+                        "holdMs": round((end - start) * 1000, 2)})
+    return samples
+
+
+def switches(events):
+    down = up = pending = None
+    for event in events:
+        kind = event["kind"]
+        if kind == "down":
+            down, up = event["timestamp"], None
+        elif kind == "up":
+            up = event["timestamp"]
+        elif kind == "select" and down is not None and up is not None:
+            if pending:
+                yield pending
+            pending = {"down": down, "liftToSelectMs": round((event["at"] - up) * 1000, 2),
+                       "select": event["at"], "selectToContentMs": None, "downToContentMs": None}
+            down = up = None
+        elif kind == "content" and pending:
+            pending["selectToContentMs"] = round((event["at"] - pending["select"]) * 1000, 2)
+            pending["downToContentMs"] = round((event["at"] - pending["down"]) * 1000, 2)
+            yield pending
+            pending = None
+    if pending:
+        yield pending
+
+
+def measure(samples, times, images, level, fraction):
+    for i, sample in enumerate(samples):
+        start = sample["down"]
+        if not times[0] < start <= sample["up"] <= times[-1]:
+            raise ValueError("touch outside the recorded interval")
+        base = bisect.bisect_left(times, start) - 1
+        sample.update(until=samples[i + 1]["down"] if i + 1 < len(samples) else math.inf,
+                      baselineFrame=base, baselineFromDownMs=round((times[base] - start) * 1000, 2),
+                      firstChange=None)
+    active = None
+    starts = {s["baselineFrame"]: s for s in samples}
+    if len(starts) != len(samples):
+        raise ValueError("two touches share a baseline frame")
+    baseline = None
+    for i, (at, image) in enumerate(zip(times, images, strict=True)):
+        if active and baseline is not None and at < active["until"]:
+            changed = np.mean(np.abs(image.astype(np.int16) - baseline) >= level)
+            if changed >= fraction:
+                start = active["down"]
+                active["firstChange"] = {
+                    "frame": i, "fromDownMs": round((at - start) * 1000, 2),
+                    "fromLiftMs": round((at - active["up"]) * 1000, 2),
+                    "priorFrameFromDownMs": round((times[i - 1] - start) * 1000, 2),
+                    "changedFraction": round(float(changed), 6),
+                }
+                active = None
+        if i in starts:
+            active = starts[i]
+            baseline = image.astype(np.int16)
+    for sample in samples:
+        del sample["until"]
+    return samples
+
+
+def report(args):
+    timing = json.loads((args.run / "timing.json").read_text())
+    samples = touch_intervals(timing["events"])
+    result = {"recorded": timing["recorded"], "switches": list(switches(timing["events"])), "touches": samples}
+    if not timing["recorded"]:
+        return result
+    if args.crop is None:
+        raise ValueError("recordings require --crop X Y W H in video pixels")
+    path = args.run / "screen.mp4"
+    info = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+        "stream=width,height,time_base:frame=pts", "-of", "json", str(path),
+    ]))
+    stream, = info["streams"]
+    tick = float(Fraction(stream["time_base"]))
+    times, skew = align(timing["frames"], [row["pts"] * tick for row in info["frames"]], tick)
+    x, y, w, h = args.crop
+    if min(x, y) < 0 or min(w, h) <= 0 or x + w > stream["width"] or y + h > stream["height"]:
+        raise ValueError("crop exceeds video bounds")
+    images = read_frames(path, args.crop, len(times))
+    measure(samples, times, images, args.luma, args.fraction)
+    return {**result, "frames": len(times), "maxSyncErrorMs": round(skew * 1000, 4),
+            "crop": args.crop, "luma": args.luma, "fraction": args.fraction}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run", type=Path)
+    parser.add_argument("--crop", type=int, nargs=4, metavar=("X", "Y", "W", "H"),
+                        help="video pixels, excluding clocks and independent motion")
+    parser.add_argument("--luma", type=int, default=13, help="minimum absolute change per pixel (1–255)")
+    parser.add_argument("--fraction", type=float, default=0.001, help="minimum fraction of changed pixels")
+    args = parser.parse_args()
+    if not 1 <= args.luma <= 255 or not 0 < args.fraction <= 1:
+        parser.error("luma must be 1–255 and fraction must be in (0, 1]")
+    try:
+        print(json.dumps(report(args), indent=2, allow_nan=False))
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"touch-video-report: {error}\n")
