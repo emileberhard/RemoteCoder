@@ -3,6 +3,16 @@ import Testing
 @testable import RemoteCoderCore
 
 struct ConversationHeaderRetentionTests {
+    @Test func aWindowThatFitsUsesTheLatestCopyAndIgnoresPriorityForDisplayOrder() throws {
+        let older = try ThreadFixture.basic("b", updatedAt: 1)
+        let revised = try ThreadFixture.basic("b", updatedAt: 2)
+        let tied = try ThreadFixture.basic("a", updatedAt: 2)
+        let pinned = try ThreadFixture.basic("c", updatedAt: 1)
+        let kept = ConversationHeaderRetention.retain([older, pinned, revised, tied], prioritizing: ["b"], pinned: ["c"], promoting: [])
+        #expect(kept.threads == [tied, revised, pinned])
+        #expect(!kept.discarded)
+    }
+
     @Test func countBoundKeepsProtectedPinnedAndBrowsedHeadersBeforeTheNewest() throws {
         let headers = try (0..<1_100).map { try ThreadFixture.basic("thread-\($0)", updatedAt: Int64($0)) }
         let kept = ConversationHeaderRetention.retain(headers, prioritizing: [headers[0].id], pinned: [headers[1].id], promoting: [headers[2].id])
