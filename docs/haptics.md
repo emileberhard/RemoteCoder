@@ -88,8 +88,11 @@ acknowledgement. The conversation drawer plays one system selection tick on a
 horizontal drag release only when the chosen destination differs from its initial
 side and the drawer is strictly between its endpoints. Cancelled drags, returns to the initial side, endpoint releases,
 touch-down, movement, settle, drawer-button and dismissal taps, and programmatic
-open/close are silent. Accepted conversation or draft selection retains its
-selection feedback without another closing tick.
+open/close are silent. In the overlay drawer, a direct press on a conversation
+row plays one prepared button impact and highlights the row. The panel moves
+slightly unless Reduce Motion is on. The button still selects on release
+without a second tick. A scroll or native menu lift cancels the preview.
+Persistent sidebars and draft selection retain their selection feedback.
 The drag prepares one view-attached selection generator at its start. Release
 submits the tick synchronously through the prepared interaction owner; it never
 publishes a SwiftUI pulse or starts the custom-accent engine.
@@ -302,7 +305,7 @@ offer native context-menu previews and explicit Open/Choose/Answer actions. Mess
 circle or rounded row rather than a rectangular screenshot. Ordinary taps retain
 their previous behavior. This is modern touch-and-hold interaction, **not pressure
 sensing or a restoration of 3D Touch hardware**. Native menus own their lift
-feedback; no extra recognizer or blanket preview-arrival vibration is installed.
+feedback. The drawer contact recognizer observes presses without owning the menu.
 
 Working-folder headers instead use the custom hold/slide/release palette in
 [`directory-quick-switch.md`](directory-quick-switch.md). The original UIKit touch

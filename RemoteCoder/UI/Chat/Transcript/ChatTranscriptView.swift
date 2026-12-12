@@ -614,6 +614,10 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         return [.content(.historyEdge(HistoryEdge(kind: .older, cursor: nil)))] + rows[start...]
     }
 
+    private var needsEarlierRows: Bool {
+        isRunwayShort || (batchFloorRowID != nil && !follow.isFollowingLatest)
+    }
+
     private func revealEarlierRows() async {
         let delay: Duration
         switch reveal {
@@ -627,7 +631,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         case .revealing, .complete:
             delay = .milliseconds(16)
         }
-        guard isRunwayShort || batchFloorRowID != nil, scrollPhase.canReveal else { return }
+        guard needsEarlierRows, scrollPhase.canReveal else { return }
         do { try await Task.sleep(for: delay) } catch { return }
         var htmlWaited = false
         while !Task.isCancelled {
@@ -641,7 +645,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             }
             let batch = rows[floor..<end].compactMap(\.message)
             if renderedMessages.hasRendered(batch) {
-                guard isRunwayShort || batchFloorRowID != nil, scrollPhase.canReveal else { return }
+                guard needsEarlierRows, scrollPhase.canReveal else { return }
                 let start = max(TranscriptRow.sliceStart(before: end, in: rows), floor)
                 if let html = htmlVisualSource, !htmlWaited {
                     let slice = renderedMessages.htmlVisualReferences(in: rows[start..<end].reversed())
@@ -652,6 +656,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                         continue
                     }
                 }
+                guard !Task.isCancelled else { return }
                 batchFloorRowID = start > floor ? rows[floor].id : nil
                 if follow.isFollowingLatest {
                     revealRows(from: start, of: rows, restoring: nil)
@@ -1193,6 +1198,7 @@ private struct TranscriptSizeChangeAnchor: ViewModifier {
 
 #if os(iOS)
 private struct TranscriptRevealTask: ViewModifier {
+    @Environment(DrawerPresentation.self) private var drawer: DrawerPresentation?
     let reveal: TranscriptReveal
     let isRunwayShort: Bool
     let hasEarlierRows: Bool
@@ -1201,10 +1207,11 @@ private struct TranscriptRevealTask: ViewModifier {
     let action: @MainActor () async -> Void
 
     func body(content: Content) -> some View {
-        return content.task(id: TranscriptRevealStep(reveal: reveal, isRunwayShort: isRunwayShort,
-                                              isPaused: !phase.canReveal, hasEarlierRows: hasEarlierRows,
-                                              isLoadingOlder: isLoadingOlder)) {
-            await action()
+        let paused = reveal != .opening && (!phase.canReveal || drawer?.isSettledClosed == false)
+        let step = TranscriptRevealStep(reveal: reveal, isRunwayShort: isRunwayShort, isPaused: paused,
+                                        hasEarlierRows: hasEarlierRows, isLoadingOlder: isLoadingOlder)
+        return content.task(id: step) {
+            if !paused { await action() }
         }
     }
 }

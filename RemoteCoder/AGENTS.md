@@ -1641,7 +1641,9 @@ entrypoint linked above.
     drawer rests open. Then `ChatScreen` covers the chat (its
     `SurfaceVisibility`, composer and file-presentation blocks) and marks the
     window's drawer open for refresh, warming and the transcript-cover
-    policy. Closing uncovers it at once. Keep gesture-begin work to motion
+    policy. Closing uncovers it at once. Only the transcript's idle reveal task
+    observes the overlay's settled-closed flag to pause older rows during motion
+    and coverage. Its initial tail always mounts. Keep gesture-begin work to motion
     and haptics: anything added there delays the first moved frame.
   - Both panels move in whole device pixels (`pixelAligned`). A sub-pixel
     offset re-rounds UIKit-backed descendants by a pixel per frame, which

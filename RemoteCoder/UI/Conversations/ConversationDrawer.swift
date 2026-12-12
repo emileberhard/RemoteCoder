@@ -43,6 +43,7 @@ struct ConversationDrawer<Content: View, Sidebar: View>: View {
                     .accessibilityAction(.escape) { presentation.isOpen = false }
 
                 content
+                    .environment(presentation)
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .accessibilityHidden(presentation.isOpen)
                     .overlay { dismissalSurface(coverage: progress) }

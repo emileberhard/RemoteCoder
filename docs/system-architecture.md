@@ -1375,6 +1375,10 @@ On iOS, earlier rows mount in idle batches of 25 turns
 (`HistoryEdgeReader.turnBatch`), capped at 80 rows or 160,000 bytes plus a per-row cost.
 The runway becomes short when the prefix above the first visible row has fewer
 than 12 turns, 80,000 bytes and 40 rows, or when it spans fewer than two viewports.
+The initial tail appears immediately. While the overlay drawer moves or stays open,
+the transcript pauses earlier-row work. A persistent sidebar never pauses it.
+When following the latest message, a partial batch stops as soon as the runway
+is sufficient. A reader browsing older messages can finish the batch.
 The first batch waits 350 ms;
 slices contain at most 16 rows, two turns or 8,000 bytes, a frame apart. Any user scroll
 or animation pauses mounting. A pending older page waits until the loaded

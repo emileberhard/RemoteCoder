@@ -387,6 +387,33 @@ struct TranscriptScrollRenderingTests {
         #expect(fixture.readingPosition.anchor?.rowID == ChatStreamItem.message(messages[0]).id)
     }
 
+    @Test func aClosingDrawerDefersOnlyTheEarlierRowsUntilItRests() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hosted = HostedWindow(scene: scene)
+        let fixture = TranscriptScrollFixture()
+        await fixture.show((0..<30).flatMap { index in [
+            ChatMessage(role: .user, text: "Question \(index)"),
+            ChatMessage(role: .codex, text: "Answer \(index)"),
+        ] })
+        let drawer = DrawerPresentation(isOpen: true)
+        drawer.isOpen = false
+        let controller = UIHostingController(rootView: TranscriptScrollFixtureView(fixture: fixture)
+            .environment(AppThemeStore()).environment(drawer))
+        hosted.show(controller)
+        defer { hosted.close() }
+
+        let scroll = try await waitForScroll(in: controller.view)
+        try await Task.sleep(for: .milliseconds(600))
+        try await settle(scroll)
+        #expect(scroll.contentSize.height > 0)
+        #expect(scroll.contentSize.height < scroll.bounds.height * 1.3)
+
+        drawer.rest(open: false)
+        try await Task.sleep(for: .milliseconds(600))
+        try await settle(scroll)
+        #expect(scroll.contentSize.height > scroll.bounds.height * 1.5)
+    }
+
     @Test func earlierRowsWaitForTheirRenderBeforeMountingAboveTheReader() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let hosted = HostedWindow(scene: scene)
