@@ -44,7 +44,8 @@ pub(crate) fn voice_mode_prompt(user_name: Option<&str>) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VoiceSessionOrigin {
     VoiceMode,
-    AgentCall,
+    SelfCall,
+    Telephone,
 }
 
 /// Legacy start-rejection text for automatic reconnect of a terminally ended
@@ -150,13 +151,16 @@ pub(crate) struct EndedCall {
 }
 
 pub(crate) struct Hangup {
-    pub(crate) realtime_session_id: String,
+    pub(crate) owner: VoiceSessionOwner,
     pub(crate) realtime_thread_id: String,
 }
 
 fn session_hangup(session: &VoiceSession) -> Hangup {
     Hangup {
-        realtime_session_id: session.realtime_session_id.clone(),
+        owner: VoiceSessionOwner {
+            client_id: session.owner_client_id,
+            realtime_session_id: session.realtime_session_id.clone(),
+        },
         realtime_thread_id: session.realtime_thread_id.clone(),
     }
 }
@@ -667,7 +671,9 @@ impl VoiceCoordinator {
             );
         }
         let hangup = session_hangup(session);
-        state.reclaim_authority.revoke(&hangup.realtime_session_id);
+        state
+            .reclaim_authority
+            .revoke(&hangup.owner.realtime_session_id);
         state.phase.drain("agent tool");
         Some(AgentHangup::Immediate(hangup))
     }
@@ -688,7 +694,9 @@ impl VoiceCoordinator {
             return None;
         }
         let hangup = session_hangup(session);
-        state.reclaim_authority.revoke(&hangup.realtime_session_id);
+        state
+            .reclaim_authority
+            .revoke(&hangup.owner.realtime_session_id);
         state.phase.drain(reason);
         Some((hangup, reason))
     }

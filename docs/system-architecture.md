@@ -2734,16 +2734,23 @@ hold system audio only for its own length.
 the call never greets again. Agent calls greet through `calls/connected`
 instead. A failed greeting request is logged and never fails the call.
 
-User-started Voice Mode gives GPT Live its speaking and delegation policy in
-`host-daemon-rs/prompts/voice-mode.md`. GPT Live acknowledges requests and says
-goodbye. Both executors get the same spoken-work brief in
-`host-daemon-rs/prompts/voice-call-agent.md` and relay findings and results. A
-successful Claude delegation without assistant text retires silently.
-The gateway watches the streamed assistant reply for a sign-off in response to
-a user line. Continuing the reply can invalidate the sign-off, and user speech
-cancels the automatic close. It closes after 1.5 s without voice output, capped
-at 10 s after arming, without waiting for transcript finalization.
-`end_voice_call` uses that same bounded quiet period before ending the media.
+In-app calls share `host-daemon-rs/prompts/voice-mode.md` for conversation,
+interruption, delegation and goodbyes. Incoming calls add the opening brief.
+The same conversation receives follow-ups. A handoff carries the exact incoming
+call ID for `end_call`. User-started calls use `end_voice_call`. Ending the
+connection leaves accepted work running. Telephone calls keep a separate
+scoped prompt and carrier lifecycle.
+
+The gateway can end a call even when GPT Live handles a goodbye locally.
+Each finished in-app user line goes alone to Jev through the configured
+router's OpenRouter Decisions endpoint. A score of at least 0.90 arms a close
+independent of the wording of the voice reply. Below 0.50 it vetoes a
+streamed sign-off. Otherwise, including service failure, the local reply
+check still works. The call log records the score or failure and latency.
+New user speech cancels the previous check and any automatic close.
+The gateway allows 1.5 s of quiet after the reply, with a 10 s cap from
+arming. Transcript timing approximates playback. The client treats a terminal
+state as immediate, so publish it only once the wait has finished.
 A turn completing in the live call's conversation skips its user alert, even
 if the call ends by the time that alert reaches the delivery queue.
 

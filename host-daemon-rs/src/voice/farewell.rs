@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use tokio::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
 pub(crate) const FAREWELL_QUIET: Duration = Duration::from_millis(1500);
 pub(crate) const FAREWELL_MAX_WAIT: Duration = Duration::from_secs(10);
@@ -61,16 +62,26 @@ fn words(text: &str) -> String {
         .join(" ")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Cause {
+    SignOff,
+    Intent,
+    Agent,
+}
+
 #[derive(Debug, Clone)]
 struct PendingClose {
     started: Arc<Instant>,
-    agent_requested: bool,
+    cause: Cause,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FarewellWatch {
     user_name: Option<String>,
     reply: Option<String>,
+    reply_finished: bool,
+    check: Option<CancellationToken>,
+    score: Option<f64>,
     last_output: Option<Instant>,
     pending: Option<PendingClose>,
 }
@@ -84,12 +95,48 @@ impl FarewellWatch {
     }
 
     pub(crate) fn user_speech(&mut self) {
+        if let Some(check) = self.check.take() {
+            check.cancel();
+        }
+        self.score = None;
         self.reply = Some(String::new());
-        self.cancel_sign_off();
+        self.reply_finished = false;
+        self.cancel_through(Cause::Intent);
     }
 
-    pub(crate) fn user_line(&mut self) {
-        self.reply.get_or_insert_with(String::new);
+    pub(crate) fn user_line(&mut self) -> CancellationToken {
+        if self.check.is_some() {
+            self.user_speech();
+        }
+        if !self.reply_finished {
+            self.reply.get_or_insert_with(String::new);
+        }
+        let check = CancellationToken::new();
+        self.check = Some(check.clone());
+        check
+    }
+
+    pub(crate) fn decision(
+        &mut self,
+        check: &CancellationToken,
+        score: f64,
+        now: Instant,
+    ) -> Option<Arc<Instant>> {
+        if check.is_cancelled() {
+            return None;
+        }
+        self.score = Some(score);
+        if score >= 0.9 {
+            return self.arm(now, Cause::Intent);
+        }
+        if !self.allow_sign_off() {
+            self.cancel_through(Cause::SignOff);
+        }
+        None
+    }
+
+    fn allow_sign_off(&self) -> bool {
+        self.score.is_none_or(|score| score >= 0.5)
     }
 
     pub(crate) fn voice_output(&mut self, now: Instant) {
@@ -99,51 +146,55 @@ impl FarewellWatch {
     pub(crate) fn voice_delta(&mut self, delta: &str, now: Instant) -> Option<Arc<Instant>> {
         self.voice_output(now);
         let Some(reply) = self.reply.as_mut() else {
-            self.cancel_sign_off();
+            self.cancel_through(Cause::SignOff);
             return None;
         };
         if reply.len().saturating_add(delta.len()) > MAX_REPLY_BYTES {
             self.reply = None;
-            self.cancel_sign_off();
+            self.cancel_through(Cause::SignOff);
             return None;
         }
         reply.push_str(delta);
-        if sign_off_for_user(reply, self.user_name.as_deref()) {
-            self.arm(now, false)
+        if sign_off_for_user(reply, self.user_name.as_deref()) && self.allow_sign_off() {
+            self.arm(now, Cause::SignOff)
         } else {
-            self.cancel_sign_off();
+            self.cancel_through(Cause::SignOff);
             None
         }
     }
 
     pub(crate) fn voice_done(&mut self, text: &str) {
-        if self.reply.take().is_some() && !sign_off_for_user(text, self.user_name.as_deref()) {
-            self.cancel_sign_off();
+        self.voice_output(Instant::now());
+        if self.reply.take().is_some() {
+            self.reply_finished = true;
+            if !sign_off_for_user(text, self.user_name.as_deref()) {
+                self.cancel_through(Cause::SignOff);
+            }
         }
     }
 
     pub(crate) fn agent_requested_close(&mut self, now: Instant) -> Option<Arc<Instant>> {
-        self.arm(now, true)
+        self.arm(now, Cause::Agent)
     }
 
-    fn arm(&mut self, now: Instant, agent_requested: bool) -> Option<Arc<Instant>> {
+    fn arm(&mut self, now: Instant, cause: Cause) -> Option<Arc<Instant>> {
         if let Some(pending) = self.pending.as_mut() {
-            pending.agent_requested |= agent_requested;
+            pending.cause = pending.cause.max(cause);
             return None;
         }
         let started = Arc::new(now);
         self.pending = Some(PendingClose {
             started: Arc::clone(&started),
-            agent_requested,
+            cause,
         });
         Some(started)
     }
 
-    fn cancel_sign_off(&mut self) {
+    fn cancel_through(&mut self, cause: Cause) {
         if self
             .pending
             .as_ref()
-            .is_some_and(|pending| !pending.agent_requested)
+            .is_some_and(|pending| pending.cause <= cause)
         {
             self.pending = None;
         }
@@ -156,10 +207,13 @@ impl FarewellWatch {
         }
         let start = **started;
         let quiet = self.last_output.unwrap_or(start).max(start) + FAREWELL_QUIET;
-        let reason = if pending.agent_requested {
-            "agent tool"
-        } else {
-            "farewell"
+        let reason = match pending.cause {
+            Cause::Agent => "agent tool",
+            Cause::SignOff => "farewell",
+            Cause::Intent if !self.reply_finished => {
+                return Some((start + FAREWELL_MAX_WAIT, "caller intent"));
+            }
+            Cause::Intent => "caller intent",
         };
         Some((quiet.min(start + FAREWELL_MAX_WAIT), reason))
     }
@@ -244,8 +298,8 @@ mod tests {
         );
 
         let later = start + Duration::from_secs(3);
-        watch.voice_output(later);
         watch.voice_done("Alright, talk later.");
+        watch.voice_output(later);
         assert_eq!(
             watch.close_at(&ticket),
             Some((later + FAREWELL_QUIET, "farewell"))
@@ -314,5 +368,48 @@ mod tests {
         assert!(watch.voice_delta("On it.", start).is_none());
         watch.voice_done("On it.");
         assert!(watch.voice_delta("Done. Bye!", start).is_none());
+    }
+
+    #[test]
+    fn caller_intent_waits_for_the_reply_and_yields_to_new_speech() {
+        let start = Instant::now();
+        let mut watch = FarewellWatch::default();
+        watch.user_speech();
+        let first = watch.user_line();
+        let ticket = watch.decision(&first, 0.99, start).unwrap();
+        assert_eq!(
+            watch.close_at(&ticket).unwrap().0,
+            start + FAREWELL_MAX_WAIT
+        );
+        watch.voice_delta("Take care", start);
+        watch.voice_done("Take care");
+        assert!(watch.close_at(&ticket).unwrap().0 < start + FAREWELL_MAX_WAIT);
+        watch.user_speech();
+        assert!(watch.close_at(&ticket).is_none());
+        assert!(watch.decision(&first, 1.0, start).is_none());
+        let next = watch.user_line();
+        watch.decision(&next, 0.10, start);
+        assert!(watch.voice_delta("Bye!", start).is_none());
+    }
+
+    #[test]
+    fn late_caller_final_counts_the_finished_reply_and_a_tool_survives_interruption() {
+        let mut watch = FarewellWatch::default();
+        watch.user_speech();
+        watch.voice_delta("Take care!", Instant::now());
+        watch.voice_done("Take care!");
+        let check = watch.user_line();
+        let now = Instant::now();
+        let ticket = watch.decision(&check, 0.95, now).unwrap();
+        assert_eq!(
+            watch.close_at(&ticket),
+            Some((now + FAREWELL_QUIET, "caller intent"))
+        );
+        assert!(watch.agent_requested_close(now).is_none());
+        watch.user_speech();
+        assert_eq!(
+            watch.close_at(&ticket),
+            Some((now + FAREWELL_QUIET, "agent tool"))
+        );
     }
 }

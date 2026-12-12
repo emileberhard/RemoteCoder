@@ -1,8 +1,9 @@
-use super::judge::{DECISIONS, decision_request};
+use super::judge::decision_request;
 use super::titles::valid_title;
 use super::*;
 use crate::conversation_marks::{Change, Purpose};
 use crate::notifications::history::NotificationOrigin;
+use crate::providers::router::DECISIONS;
 use crate::test_support::{FakeControl, TestGateway};
 use axum::{Json, Router, routing::post};
 use std::fs::OpenOptions;

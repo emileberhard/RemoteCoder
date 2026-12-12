@@ -42,7 +42,15 @@ impl Gateway {
         }
         .validate()?;
         match self
-            .start_voice_session(client_id, request, VoiceSessionOrigin::AgentCall)
+            .start_voice_session(
+                client_id,
+                request,
+                if record.request.to == "self" {
+                    VoiceSessionOrigin::SelfCall
+                } else {
+                    VoiceSessionOrigin::Telephone
+                },
+            )
             .await
         {
             Ok(response) => {
@@ -69,8 +77,15 @@ impl Gateway {
             .voice
             .live_realtime_thread(&record.call_id)
             .context("call voice session is no longer active")?;
-        let principal = call_principal(self.user_name.as_deref(), record.request.to != "self")?;
-        self.connect_live(&thread_id, format!("The recipient's audio is ready. Begin the call now: identify yourself as {principal}'s assistant, greet briefly, and follow the call brief.")).await?;
+        let greeting = if record.request.to == "self" {
+            "The recipient's audio is ready. Start naturally with the opening or purpose from your brief.".to_owned()
+        } else {
+            let principal = call_principal(self.user_name.as_deref(), true)?;
+            format!(
+                "The recipient's audio is ready. Begin the call now: identify yourself as {principal}'s assistant, greet briefly, and follow the call brief."
+            )
+        };
+        self.connect_live(&thread_id, greeting).await?;
         Ok(())
     }
 

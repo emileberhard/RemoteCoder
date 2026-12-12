@@ -4,6 +4,8 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub(crate) const DECISIONS: &str = "/vendors/openrouter/alpha/decisions";
+pub(crate) const JEV: &str = "typesafe/jev-1.13";
 pub(crate) const ROUTER_BUDGET: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Debug)]
@@ -197,6 +199,15 @@ impl Router {
         )
         .await
     }
+    pub(crate) async fn decide(&self, body: Value) -> Result<Value> {
+        self.response(
+            self.client
+                .post(self.config()?.url.join(DECISIONS)?)
+                .json(&body),
+        )
+        .await
+    }
+
     pub(crate) async fn redeem_reset(&self, body: Value) -> Result<Value> {
         self.response(
             self.client

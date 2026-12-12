@@ -6,6 +6,13 @@ uses the configured carrier host's 46elks carrier worker. Both use the existing 
 GPT Live WebRTC path (`gpt-live-1.1`), with normal two-way handoffs and
 automatic agent progress/results. No extra backend agent or API-key fallback.
 
+When RemoteCoder calls its own user, the brief supplies the opening and
+the usual Voice Mode policy handles the conversation. The gateway can end
+the call after a goodbye without waiting for a handoff. An explicit `end_call`
+on a connected in-app call waits for the same quiet period. The phone's
+End control still disconnects immediately. External telephone calls keep
+the brief-only conversation and carrier confirmation path.
+
 ## Owners
 
 - `host-daemon-rs/src/gateway/calls.rs`: durable IDs, brief, agent/host/device

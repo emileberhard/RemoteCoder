@@ -254,17 +254,25 @@ impl Gateway {
                 .get("text")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            self.voice.with_live_realtime_thread(thread_id, |active| {
-                active.log_event(
-                    "transcript",
-                    serde_json::json!({ "role": role, "text": text }),
-                );
-                match (role, active.farewell.as_mut()) {
-                    ("user", Some(farewell)) => farewell.user_line(),
-                    ("assistant", Some(farewell)) => farewell.voice_done(text),
-                    _ => {}
-                }
-            });
+            let check = self
+                .voice
+                .with_live_realtime_thread(thread_id, |active| {
+                    active.log_event(
+                        "transcript",
+                        serde_json::json!({ "role": role, "text": text }),
+                    );
+                    let farewell = active.farewell.as_mut()?;
+                    match role {
+                        "user" if !text.trim().is_empty() => return Some(farewell.user_line()),
+                        "assistant" => farewell.voice_done(text),
+                        _ => {}
+                    }
+                    None
+                })
+                .flatten();
+            if let Some(check) = check {
+                self.check_voice_intent(thread_id.to_owned(), text.to_owned(), check);
+            }
             return;
         }
 

@@ -223,7 +223,7 @@ impl Gateway {
         let mut identity = self.trace_identity(thread, Some(turn), "turnCompleted");
         for (key, value) in [
             ("policyVersion", json!(4)),
-            ("judgeModel", json!("typesafe/jev-1.13")),
+            ("judgeModel", json!(crate::providers::router::JEV)),
             ("threshold", json!(THRESHOLD)),
             ("doneThreshold", json!(done::THRESHOLD)),
             ("contextByteLimit", json!(MAX_CONTEXT_BYTES)),

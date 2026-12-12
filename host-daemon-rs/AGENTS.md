@@ -2633,18 +2633,16 @@ The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
   once through Live commentary (`voice_mode_greeting`); `VoiceSession.greeted`
   makes a repeated report a no-op. Agent calls keep their own
   `calls/connected` greeting.
-- A user-started call passes `prompts/voice-mode.md` through
-  `voice_mode_prompt`, appending only the configured user name, as Live `instructions`:
-  speaking style, a delegation policy, and an ending policy: the voice answers
-  a goodbye or hang-up request with a reply whose last sentence is "Bye!".
-  `FarewellWatch::for_user` (`src/voice/farewell.rs`) arms when that sign-off
-  appears in the streamed reply to a user line. A continuation can invalidate
-  the candidate and new user speech cancels an automatic close. The gateway
-  waits for 1.5 s without output, capped at 10 s from arming, then closes through
-  `agentEnded`. Transcript finalization does not extend that wait. The
-  `end_voice_call` tool uses the same quiet period to finish current speech.
-  Agent-initiated calls have their own voice prompt and hang-up tool. GPT Live
-  owns acknowledgements and goodbyes, and the executor reports news and results.
+- Both in-app directions use `prompts/voice-mode.md` and the same farewell
+  watch. Incoming calls add their brief and wait for media readiness. Telephone
+  calls keep their own instructions, authorization and carrier close path.
+  Only explicit delegations dispatch work. Each finished in-app user line
+  independently checks hang-up intent through the router. Send only that line.
+  New user speech invalidates earlier checks and automatic closes. Preserve
+  local sign-offs on service failure. Never wait for decisions or teardown
+  inside the Live event loop. Both end tools keep their exact identity rules.
+  When the quiet period ends, drain under the voice transition, update the
+  exact incoming call record and issue `agentEnded` before stopping media.
 - After 45–60 s without assistant text, the watchdog reports once that the task
   is still active, labelling any tool evidence as the last reported activity.
   It waits for real assistant output before another quiet-period notice.

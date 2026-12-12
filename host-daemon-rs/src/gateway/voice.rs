@@ -152,10 +152,9 @@ impl Gateway {
                 &realtime_session_id,
                 replace_existing_session,
             )?,
-            VoiceSessionOrigin::AgentCall => {
-                self.voice
-                    .begin_agent_call_start(&transition, client_id, &realtime_session_id)?
-            }
+            VoiceSessionOrigin::SelfCall | VoiceSessionOrigin::Telephone => self
+                .voice
+                .begin_agent_call_start(&transition, client_id, &realtime_session_id)?,
         };
         if let Some(previous) = admission.preempted {
             info!(
@@ -217,7 +216,7 @@ impl Gateway {
         }
         let instructions = match origin {
             VoiceSessionOrigin::VoiceMode => voice_mode_prompt(self.user_name.as_deref()),
-            VoiceSessionOrigin::AgentCall => {
+            VoiceSessionOrigin::SelfCall | VoiceSessionOrigin::Telephone => {
                 initial_items.pop().context("missing call brief")?.text
             }
         };
@@ -249,7 +248,7 @@ impl Gateway {
             delegations,
             tail_flush_dispatched: false,
             greeted: origin == VoiceSessionOrigin::VoiceMode && !replace_existing_session,
-            farewell: (origin == VoiceSessionOrigin::VoiceMode)
+            farewell: (origin != VoiceSessionOrigin::Telephone)
                 .then(|| FarewellWatch::for_user(self.user_name.as_deref())),
             started_at_unix_seconds: unix_seconds(),
             log: VoiceLog::open(&realtime_thread_id),
@@ -402,6 +401,69 @@ impl Gateway {
         }
     }
 
+    pub(super) fn check_voice_intent(
+        self: &Arc<Self>,
+        thread: String,
+        text: String,
+        check: tokio_util::sync::CancellationToken,
+    ) {
+        let Some(router) = self.inference_router.get().cloned() else {
+            return;
+        };
+        let gateway = Arc::clone(self);
+        self.voice_tasks.spawn("voice intent", async move {
+            let start = tokio::time::Instant::now();
+            let query = async {
+                let question: Value =
+                    serde_json::from_str(include_str!("../../prompts/voice-hang-up.json"))?;
+                let answer = router
+                    .decide(json!({
+                        "model":crate::providers::router::JEV,
+                        "state":{"latest":text},
+                        "questions":{"next":question}
+                    }))
+                    .await?;
+                answer
+                    .pointer("/answers/next/probabilities/hang_up")
+                    .and_then(Value::as_f64)
+                    .filter(|score| (0.0..=1.0).contains(score))
+                    .context("invalid voice intent probability")
+            };
+            let Some(result) = check
+                .run_until_cancelled(tokio::time::timeout(Duration::from_secs(3), query))
+                .await
+            else {
+                return Ok(());
+            };
+            let result = result.context("voice intent timeout").and_then(|v| v);
+            let started = gateway
+                .voice
+                .with_live_realtime_thread(&thread, |session| {
+                    if check.is_cancelled() {
+                        return None;
+                    }
+                    session.log_event(
+                        "farewell/decision",
+                        json!({
+                            "probability":result.as_ref().ok(),
+                            "error":result.as_ref().err().map(ToString::to_string),
+                            "elapsedMs":start.elapsed().as_millis()
+                        }),
+                    );
+                    session.farewell.as_mut()?.decision(
+                        &check,
+                        *result.as_ref().ok()?,
+                        tokio::time::Instant::now(),
+                    )
+                })
+                .flatten();
+            if let Some(started) = started {
+                gateway.spawn_farewell_close(thread, started);
+            }
+            result.map(|_| ())
+        });
+    }
+
     pub(super) fn spawn_farewell_close(
         self: &Arc<Self>,
         realtime_thread_id: String,
@@ -416,7 +478,11 @@ impl Gateway {
                 })
                 .flatten()
             {
-                tokio::time::sleep_until(close_at).await;
+                tokio::time::sleep_until(
+                    close_at
+                        .min(tokio::time::Instant::now() + crate::voice::farewell::FAREWELL_QUIET),
+                )
+                .await;
                 let transition = gateway.voice.transition().await;
                 if let Some((hangup, reason)) =
                     gateway
@@ -432,6 +498,19 @@ impl Gateway {
     }
 
     async fn finish_hangup(self: &Arc<Self>, hangup: Hangup, reason: &'static str) {
+        if let Some(record) = self.active_call_for_owner(&hangup.owner).await {
+            let ended = crate::voice::session::EndedCall {
+                owner: hangup.owner,
+                realtime_thread_id: Some(hangup.realtime_thread_id),
+            };
+            if let Err(error) = self
+                .finish_agent_call(&record.call_id, reason, Some(ended))
+                .await
+            {
+                warn!(%error, reason, "failed to finish in-app agent call");
+            }
+            return;
+        }
         // Tombstone the call and tell every client it ended on purpose,
         // before GPT Live closes the realtime transport: the app must treat the
         // coming close as final instead of auto-reconnecting the call the
@@ -441,7 +520,7 @@ impl Gateway {
             let payload = serde_json::json!({
                 "method": "voice/session/agentEnded",
                 "params": {
-                    "realtimeSessionId": hangup.realtime_session_id,
+                    "realtimeSessionId": hangup.owner.realtime_session_id,
                     "realtimeThreadId": hangup.realtime_thread_id,
                 }
             });

@@ -76,15 +76,20 @@ fn call_identity_is_neutral_for_self_and_required_for_third_parties() {
             .to_string()
             .contains("RC_CODEX_GATEWAY_USER_NAME")
     );
-    for telephone in [false, true] {
-        assert!(
-            call.request
-                .brief
-                .voice_instructions("call", telephone, Some("Maya Chen"))
-                .unwrap()
-                .contains("Identify yourself as Maya Chen's assistant")
-        );
-    }
+    let personal = call
+        .request
+        .brief
+        .voice_instructions("call", false, Some("Maya Chen"))
+        .unwrap();
+    assert!(personal.starts_with(&voice_mode_prompt(Some("Maya Chen"))));
+    assert!(personal.contains("Synthetic test"));
+    let telephone = call
+        .request
+        .brief
+        .voice_instructions("call", true, Some("Maya Chen"))
+        .unwrap();
+    assert!(telephone.contains("Identify yourself as Maya Chen's assistant"));
+    assert!(!telephone.contains(crate::voice::session::VOICE_MODE_PROMPT));
     assert!(
         call.backend_context(Some("Maya Chen"))
             .unwrap()
@@ -109,6 +114,121 @@ async fn telephone_calls_without_a_user_name_fail_before_preflight_or_delivery()
     assert!(gateway.calls.state.lock().await.records.is_empty());
     let mut requests = control.requests;
     assert!(requests.try_recv().is_err());
+}
+
+fn connected_self(gateway: &Gateway, call: &mut CallRecord) -> tokio_util::sync::CancellationToken {
+    call.state = CallState::Connected;
+    call.media_client_id = Some(1);
+    let voice = VoiceSession {
+        realtime_session_id: call.call_id.clone(),
+        conversation_thread_id: call.conversation_thread_id.clone(),
+        executor: crate::voice::session::VoiceExecutor::Native,
+        ..crate::gateway::tests::external_voice_session()
+    };
+    let (_, stop) = crate::gateway::tests::live_commands(gateway, &voice.realtime_thread_id);
+    gateway.voice.seed(None, Some(voice));
+    stop
+}
+
+#[tokio::test(start_paused = true)]
+async fn voice_self_call_goodbye_closes_after_speech_without_a_handoff() {
+    let gateway = gateway();
+    let mut call = record("self");
+    let stop = connected_self(&gateway, &mut call);
+    crate::test_support::seed_call(&gateway, call.clone()).await;
+    for (role, text) in [("user", " Thanks, bye"), ("assistant", " bye.")] {
+        for (phase, key) in [("delta", "delta"), ("done", "text")] {
+            gateway
+                .handle_voice_notification(&json!({
+                    "method":format!("thread/realtime/transcript/{phase}"),
+                    "params":{"threadId":"realtime-1","role":role,(key):text}
+                }))
+                .await;
+        }
+    }
+    assert_eq!(
+        gateway.calls.get(&call.call_id).await.unwrap().state,
+        CallState::Connected
+    );
+    let start = tokio::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(5), stop.cancelled())
+        .await
+        .unwrap();
+    assert!(start.elapsed() >= crate::voice::farewell::FAREWELL_QUIET);
+    let ended = gateway.calls.get(&call.call_id).await.unwrap();
+    assert_eq!(ended.state, CallState::Ended);
+    assert_eq!(ended.reason.as_deref(), Some("farewell"));
+    assert!(ended.ended_at.is_some());
+    assert_eq!(gateway.voice.ended_call(), Some(call.call_id));
+}
+
+#[tokio::test(start_paused = true)]
+async fn voice_self_call_tool_waits_for_quiet_and_the_exact_call_record() {
+    for (confirmed, expected) in [(true, "ended"), (false, "unresolved")] {
+        let gateway = gateway();
+        let mut call = record("self");
+        let stop = connected_self(&gateway, &mut call);
+        crate::test_support::seed_call(&gateway, call.clone()).await;
+        gateway.live.lock().unwrap().as_mut().unwrap().closed =
+            tokio::sync::watch::channel(Some(confirmed)).1;
+        let caller = Caller {
+            thread_id: Some(call.conversation_thread_id.clone()),
+            turn_id: None,
+            provider: Provider::Codex,
+        };
+        assert!(!gateway.end_voice_call_for_agent(&caller).await);
+        let start = tokio::time::Instant::now();
+        let result = gateway
+            .end_call_for_agent(&caller, &call.call_id)
+            .await
+            .unwrap();
+        assert!(start.elapsed() >= crate::voice::farewell::FAREWELL_QUIET);
+        assert_eq!(result["state"], expected);
+        assert_eq!(result["callId"], call.call_id);
+        tokio::time::timeout(Duration::from_secs(5), stop.cancelled())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn voice_caller_intent_closes_a_self_call_after_an_unrecognized_reply() {
+    use crate::providers::router::{DECISIONS, Router, RouterConfig};
+    use std::os::unix::fs::PermissionsExt;
+    let fake = axum::Router::new().route(
+        DECISIONS,
+        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            assert_eq!(body["state"], json!({"latest":"Vi hörs"}));
+            assert_eq!(body["questions"]["next"]["type"], "choice");
+            axum::Json(json!({"answers":{"next":{"probabilities":{"hang_up":0.99}}}}))
+        }),
+    );
+    let (address, server) = crate::test_support::serve(fake).await;
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("key");
+    std::fs::write(&key, "fixture-only-router-key").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let gateway = gateway();
+    gateway.set_inference_router(Arc::new(
+        Router::new(Some(RouterConfig::local_for_test(address, key))).unwrap(),
+    ));
+    let mut call = record("self");
+    let stop = connected_self(&gateway, &mut call);
+    crate::test_support::seed_call(&gateway, call.clone()).await;
+    for (role, text) in [("user", "Vi hörs"), ("assistant", "Ha det fint.")] {
+        gateway
+            .handle_voice_notification(&json!({
+                "method":"thread/realtime/transcript/done",
+                "params":{"threadId":"realtime-1","role":role,"text":text}
+            }))
+            .await;
+    }
+    tokio::time::timeout(Duration::from_secs(5), stop.cancelled())
+        .await
+        .unwrap();
+    let ended = gateway.calls.get(&call.call_id).await.unwrap();
+    assert_eq!(ended.reason.as_deref(), Some("caller intent"));
+    server.abort();
 }
 
 #[tokio::test]
