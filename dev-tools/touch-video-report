@@ -54,7 +54,7 @@ def contacts(events):
 def read_frames(path, crop, count):
     x, y, w, h = crop
     command = ["ffmpeg", "-v", "error", "-threads", "2", "-i", str(path), "-map", "0:v:0",
-               "-vf", f"crop={w}:{h}:{x}:{y}:exact=1,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-"]
+               "-vf", f"crop={w}:{h}:{x}:{y}:exact=1,format=gray", "-fps_mode", "passthrough", "-enc_time_base", "demux", "-f", "rawvideo", "-"]
     with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
         for index in range(count):
             frame = process.stdout.read(w * h)
