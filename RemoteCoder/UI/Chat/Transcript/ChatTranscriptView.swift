@@ -147,7 +147,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     @Environment(\.htmlVisualSource) private var htmlVisualSource
     @State private var isNearTop = false
     @State private var isRunwayShort = false
-    @State private var appliedRowRequest: Int?
+    @State private var appliedRowRequest: UUID?
     #if os(iOS)
     @State private var position = TranscriptPosition()
     #endif
@@ -444,6 +444,9 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             visibility.setScrollPhase(.idle)
         }
         .onScrollPhaseChange { _, phase, context in
+            if phase == .idle, follow.isUserScrolling, let isFar = visibility.isFarFromLatest(in: context.geometry) {
+                visibility.setFarFromLatest(isFar)
+            }
             phaseChanged(phase, atBottom: context.geometry.distanceToBottom <= 1)
         }
         #endif
@@ -1072,7 +1075,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
 /// Identifies one scroll request; equal requests are ignored, so every request gets a new token.
 struct TranscriptRowRequest: Equatable {
     let rowID: String
-    let token: Int
+    let token = UUID()
     let anchor: UnitPoint
     let motion: Motion
     var highlighted = false

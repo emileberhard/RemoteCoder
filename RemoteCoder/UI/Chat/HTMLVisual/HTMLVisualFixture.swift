@@ -158,7 +158,6 @@ private final class HTMLVisualFixtureModel {
         AppLogger(category: "HTMLVisual").notice("html visual fixture ready rows=\(deferred.count) uptime=\(ProcessInfo.processInfo.systemUptime)")
     }
     @ObservationIgnored private var revision: UInt64 = 0
-    @ObservationIgnored private var requestToken = 0
 
     isolated deinit {
         renderedMessages.retire()
@@ -229,8 +228,7 @@ private final class HTMLVisualFixtureModel {
 
     func show(_ index: Int, anchor: UnitPoint = .top, motion: TranscriptRowRequest.Motion = .instant) {
         guard items.indices.contains(index) else { return }
-        requestToken += 1
-        request = TranscriptRowRequest(rowID: items[index].id, token: requestToken, anchor: anchor, motion: motion)
+        request = TranscriptRowRequest(rowID: items[index].id, anchor: anchor, motion: motion)
     }
 
     func drive() async {

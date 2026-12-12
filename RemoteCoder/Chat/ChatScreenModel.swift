@@ -217,8 +217,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     func requestTranscriptRow(_ rowID: String, anchor: UnitPoint, motion: TranscriptRowRequest.Motion, highlighted: Bool = false) {
-        pendingTranscriptRequest = TranscriptRowRequest(rowID: rowID,
-            token: (pendingTranscriptRequest?.token ?? 0) + 1, anchor: anchor, motion: motion, highlighted: highlighted)
+        pendingTranscriptRequest = TranscriptRowRequest(rowID: rowID, anchor: anchor, motion: motion, highlighted: highlighted)
     }
 
     /// Internal so busy-state tests can place the conversation the user has open.

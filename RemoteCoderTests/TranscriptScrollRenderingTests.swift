@@ -28,7 +28,7 @@ struct TranscriptScrollRenderingTests {
         defer { hosted.close(); fixture.store.retire() }
         let scroll = try await waitForScroll(in: controller.view)
         let reader = ChatStreamItem.message(messages[9]).id
-        fixture.request = TranscriptRowRequest(rowID: reader, token: 1, anchor: .top, motion: .instant)
+        fixture.request = TranscriptRowRequest(rowID: reader, anchor: .top, motion: .instant)
         try await settle(scroll)
         fixture.readingPosition.capture(scope: fixture.readingScope)
         let before = try #require(fixture.readingPosition.anchor)
@@ -152,7 +152,7 @@ struct TranscriptScrollRenderingTests {
             ConversationCompaction(turnID: "turn", itemID: "compact", phase: .running))
         fixture.items.append(.compaction(marker))
         let scroll = try await waitForScroll(in: controller.view)
-        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(user).id, token: 1, anchor: .top, motion: .animated)
+        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(user).id, anchor: .top, motion: .animated)
         try await settle(scroll)
         let offset = scroll.contentOffset.y
         let height = scroll.contentSize.height
@@ -212,7 +212,7 @@ struct TranscriptScrollRenderingTests {
         let answer = ChatMessage(role: .codex, text: String(repeating: "Earlier answer.\n\n", count: 50))
         await fixture.show([earlier, answer])
         let scroll = try await waitForScroll(in: controller.view)
-        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(earlier).id, token: 1, anchor: .top, motion: .instant)
+        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(earlier).id, anchor: .top, motion: .instant)
         try await settle(scroll)
         var gap: CGFloat {
             scroll.contentSize.height - scroll.contentOffset.y - scroll.bounds.height + scroll.adjustedContentInset.bottom
@@ -221,7 +221,7 @@ struct TranscriptScrollRenderingTests {
 
         let user = ChatMessage(role: .user, text: String(repeating: "A long outgoing message.\n", count: 80))
         await fixture.show([earlier, answer, user])
-        fixture.request = TranscriptRowRequest(rowID: TranscriptAnchor.bottom, token: 2, anchor: .bottom, motion: .animated)
+        fixture.request = TranscriptRowRequest(rowID: TranscriptAnchor.bottom, anchor: .bottom, motion: .animated)
         try await settle(scroll)
         #expect(abs(gap) < 2)
         let reply = ChatMessage(role: .codex, text: String(repeating: "New response.\n\n", count: 30))
@@ -252,13 +252,13 @@ struct TranscriptScrollRenderingTests {
         ] }
         await fixture.show(messages)
         let scroll = try await waitForScroll(in: controller.view)
-        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(messages[0]).id, token: 1, anchor: .top, motion: .instant)
+        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(messages[0]).id, anchor: .top, motion: .instant)
         try await Task.sleep(for: .milliseconds(600))
         try await settle(scroll)
         let fullHeight = scroll.contentSize.height
 
         let recentID = ChatStreamItem.message(messages[144]).id
-        fixture.request = TranscriptRowRequest(rowID: recentID, token: 2, anchor: .top, motion: .animated)
+        fixture.request = TranscriptRowRequest(rowID: recentID, anchor: .top, motion: .animated)
         try await Task.sleep(for: .milliseconds(800))
         try await settle(scroll)
         fixture.readingPosition.capture(scope: fixture.readingScope)
@@ -270,7 +270,7 @@ struct TranscriptScrollRenderingTests {
             #expect(abs(try userBubbleTop(in: controller.view) - bubbleRestingTop(in: scroll)) < 3)
         }
 
-        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(messages[0]).id, token: 3, anchor: .top, motion: .animated)
+        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(messages[0]).id, anchor: .top, motion: .animated)
         try await Task.sleep(for: .milliseconds(800))
         try await settle(scroll)
         fixture.readingPosition.capture(scope: fixture.readingScope)
@@ -458,7 +458,7 @@ extension TranscriptScrollRenderingTests {
         hosted.show(host)
         defer { hosted.close() }
         let scroll = try await waitForScroll(in: host.view)
-        fixture.request = TranscriptRowRequest(rowID: "activity-gw-thread-turn-cmd-18", token: 1, anchor: UnitPoint(x: 0, y: anchorY), motion: .instant)
+        fixture.request = TranscriptRowRequest(rowID: "activity-gw-thread-turn-cmd-18", anchor: UnitPoint(x: 0, y: anchorY), motion: .instant)
         try await Task.sleep(for: .milliseconds(1_200))
         try await settle(scroll)
         let before = (scroll.contentSize.height, scroll.contentOffset.y)
@@ -744,7 +744,7 @@ extension TranscriptScrollRenderingTests {
         fixture.items = items
         let scroll = try await waitForScroll(in: controller.view)
         try await settle(scroll)
-        fixture.request = TranscriptRowRequest(rowID: items[opening].id, token: 1, anchor: .bottom, motion: .instant)
+        fixture.request = TranscriptRowRequest(rowID: items[opening].id, anchor: .bottom, motion: .instant)
         try await Task.sleep(for: .milliseconds(700))
         try await settle(scroll)
         let viewport = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
@@ -775,7 +775,7 @@ extension TranscriptScrollRenderingTests {
         defer { hosted.close() }
         let scroll = try await waitForScroll(in: host.view)
         try await Task.sleep(for: .milliseconds(600))
-        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(fixture.window[0]).id, token: 1, anchor: .top, motion: .instant)
+        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(fixture.window[0]).id, anchor: .top, motion: .instant)
         try await Task.sleep(for: .milliseconds(1_200))
         try await settle(scroll)
         let viewport = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
@@ -811,7 +811,7 @@ extension TranscriptScrollRenderingTests {
         defer { hosted.close() }
         let scroll = try await waitForScroll(in: host.view)
         try await Task.sleep(for: .milliseconds(600))
-        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(fixture.replies[8]).id, token: 1, anchor: .top, motion: .instant)
+        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(fixture.replies[8]).id, anchor: .top, motion: .instant)
         try await Task.sleep(for: .milliseconds(700))
         try await settle(scroll)
         let viewport = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
@@ -839,7 +839,7 @@ extension TranscriptScrollRenderingTests {
         defer { hosted.close() }
         let scroll = try await waitForScroll(in: host.view)
         try await Task.sleep(for: .milliseconds(600))
-        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(fixture.replies[10]).id, token: 1, anchor: .top, motion: .instant)
+        fixture.request = TranscriptRowRequest(rowID: ChatStreamItem.message(fixture.replies[10]).id, anchor: .top, motion: .instant)
         try await Task.sleep(for: .milliseconds(700))
         try await settle(scroll)
         fixture.historyEdgeStatus = [:]

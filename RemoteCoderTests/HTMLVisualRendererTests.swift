@@ -1311,7 +1311,7 @@ struct HTMLVisualRendererTests {
                 _ = try await original.evaluateJavaScript("window.instantRequestToken='retained';")
                 let offset = scroll.contentOffset
                 withAnimation(.smooth(duration: 0.2)) {
-                    transcript.request = TranscriptRowRequest(rowID: items[0].id, token: 2, anchor: .top, motion: .instant)
+                    transcript.request = TranscriptRowRequest(rowID: items[0].id, anchor: .top, motion: .instant)
                 }
                 _ = try await original.callAsyncJavaScript("await new Promise(resolve=>setTimeout(resolve,350)); return true;", in: nil, contentWorld: .page)
                 #expect(webViews(in: controller.view).first === original)
@@ -1805,7 +1805,7 @@ private final class CompactVisualTranscriptFixture {
 
     init(snapshot: ConversationSnapshot) {
         self.snapshot = snapshot
-        request = TranscriptRowRequest(rowID: snapshot.items[0].id, token: 1, anchor: .top, motion: .instant)
+        request = TranscriptRowRequest(rowID: snapshot.items[0].id, anchor: .top, motion: .instant)
         rowPresentations.prepareSource(snapshot, readingPosition: readingPosition)
     }
 }
