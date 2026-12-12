@@ -10,6 +10,7 @@ import bisect
 import json
 import math
 import subprocess
+from collections import Counter
 from fractions import Fraction
 from itertools import pairwise
 from pathlib import Path
@@ -43,7 +44,7 @@ def contacts(events):
                 raise ValueError("overlapping or incomplete touch sequence")
             current = event
         elif kind in ("up", "cancel"):
-            if current is None or kind == "cancel":
+            if current is None:
                 raise ValueError("interrupted or unmatched touch")
             yield current, event
             current = None
@@ -70,33 +71,39 @@ def touch_intervals(events):
     if not pairs:
         raise ValueError("capture contains no touches")
     samples = []
-    for i, (down, up) in enumerate(pairs):
+    previous_end = None
+    for down, up in pairs:
         start = down["timestamp"]
-        end = up["timestamp"]
+        cancelled = up["kind"] == "cancel"
+        end = up["at"] if cancelled else up["timestamp"]
         if start > down["at"] or end > up["at"]:
             raise ValueError("device touch timestamp exceeds delivery time")
-        if not start <= end or i and start < samples[-1]["up"]:
+        if start > end or previous_end is not None and start < previous_end:
             raise ValueError("touch timestamps out of order")
-        samples.append({"down": start, "up": end, "x": down["x"], "y": down["y"],
-                        "deliveryMs": round((down["at"] - start) * 1000, 2),
-                        "holdMs": round((end - start) * 1000, 2)})
+        previous_end = start if cancelled else end
+        samples.append({"down": start, "up": None if cancelled else end, "cancelDeliveredAt": end if cancelled else None,
+                        "x": down["x"], "y": down["y"], "deliveryMs": round((down["at"] - start) * 1000, 2),
+                        "holdMs": None if cancelled else round((end - start) * 1000, 2)})
     return samples
 
 
 def switches(events):
-    down = up = pending = None
+    releases = {start["timestamp"]: end["timestamp"] if end["kind"] == "up" else None
+                for start, end in contacts(events)}
+    down = pending = None
     for event in events:
         kind = event["kind"]
         if kind == "down":
-            down, up = event["timestamp"], None
-        elif kind == "up":
-            up = event["timestamp"]
-        elif kind == "select" and down is not None and up is not None:
+            down = event["timestamp"]
+        elif kind == "select":
+            if down is None:
+                raise ValueError("selection without a matching touch")
+            up = releases[down]
             if pending:
                 yield pending
-            pending = {"down": down, "liftToSelectMs": round((event["at"] - up) * 1000, 2),
+            pending = {"down": down, "liftToSelectMs": None if up is None else round((event["at"] - up) * 1000, 2),
                        "select": event["at"], "selectToContentMs": None, "downToContentMs": None}
-            down = up = None
+            down = None
         elif kind == "content" and pending:
             pending["selectToContentMs"] = round((event["at"] - pending["select"]) * 1000, 2)
             pending["downToContentMs"] = round((event["at"] - pending["down"]) * 1000, 2)
@@ -109,16 +116,20 @@ def switches(events):
 def measure(samples, times, images, level, fraction):
     for i, sample in enumerate(samples):
         start = sample["down"]
-        if not times[0] < start <= sample["up"] <= times[-1]:
+        if not times[0] < start <= times[-1]:
             raise ValueError("touch outside the recorded interval")
         base = bisect.bisect_left(times, start) - 1
         sample.update(until=samples[i + 1]["down"] if i + 1 < len(samples) else math.inf,
                       baselineFrame=base, baselineFromDownMs=round((times[base] - start) * 1000, 2),
-                      firstChange=None)
+                      recordedThroughLift=None if sample["up"] is None else sample["up"] <= times[-1], firstChange=None)
     active = None
-    starts = {s["baselineFrame"]: s for s in samples}
-    if len(starts) != len(samples):
-        raise ValueError("two touches share a baseline frame")
+    counts = Counter(s["baselineFrame"] for s in samples)
+    starts = {}
+    for sample in samples:
+        frame = sample["baselineFrame"]
+        sample["sharedBaseline"] = counts[frame] > 1
+        if not sample["sharedBaseline"]:
+            starts[frame] = sample
     baseline = None
     for i, (at, image) in enumerate(zip(times, images, strict=True)):
         if active and baseline is not None and at < active["until"]:
@@ -127,7 +138,7 @@ def measure(samples, times, images, level, fraction):
                 start = active["down"]
                 active["firstChange"] = {
                     "frame": i, "fromDownMs": round((at - start) * 1000, 2),
-                    "fromLiftMs": round((at - active["up"]) * 1000, 2),
+                    "fromLiftMs": None if active["up"] is None else round((at - active["up"]) * 1000, 2),
                     "priorFrameFromDownMs": round((times[i - 1] - start) * 1000, 2),
                     "changedFraction": round(float(changed), 6),
                 }

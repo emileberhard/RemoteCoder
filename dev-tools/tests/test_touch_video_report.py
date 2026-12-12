@@ -38,6 +38,37 @@ class TouchVideoTests(unittest.TestCase):
         self.assertEqual(second["liftToSelectMs"], 10)
         self.assertIsNone(second["downToContentMs"])
 
+    def test_shared_baseline_leaves_both_unknown_and_keeps_a_later_press_before_capture_ends(self):
+        samples = [{"down": 1.01, "up": 1.02}, {"down": 1.04, "up": 1.05}, {"down": 1.25, "up": 1.40}]
+        images = [np.full(30, x, dtype=np.uint8) for x in (0, 100, 100, 200)]
+        first, second, last = report["measure"](samples, [1.0, 1.1, 1.2, 1.3], images, 13, .001)
+        for ambiguous in (first, second):
+            self.assertTrue(ambiguous["sharedBaseline"])
+            self.assertIsNone(ambiguous["firstChange"])
+        self.assertFalse(last["recordedThroughLift"])
+        self.assertEqual(last["firstChange"]["fromDownMs"], 50)
+
+    def test_cancelled_hold_keeps_previous_tap_without_inventing_a_release(self):
+        events = [{"kind": "down", "timestamp": 1.0, "at": 1.01, "x": 1, "y": 2},
+                  {"kind": "up", "timestamp": 1.05, "at": 1.06},
+                  {"kind": "down", "timestamp": 1.2, "at": 1.21, "x": 1, "y": 2},
+                  {"kind": "cancel", "at": 1.72}]
+        images = [np.full(30, x, dtype=np.uint8) for x in (0, 100, 200)]
+        tap, hold = report["measure"](report["touch_intervals"](events), [.9, 1.1, 1.3], images, 13, .001)
+        self.assertEqual(tap["firstChange"]["fromLiftMs"], 50)
+        self.assertEqual(hold["cancelDeliveredAt"], 1.72)
+        self.assertIsNone(hold["up"])
+        self.assertIsNone(hold["firstChange"]["fromLiftMs"])
+
+    def test_selection_before_lift_keeps_its_signed_latency(self):
+        events = [{"kind": "down", "timestamp": 1.0}, {"kind": "select", "at": 1.01},
+                  {"kind": "content", "at": 1.02}, {"kind": "up", "timestamp": 1.05}]
+        switch, = report["switches"](events)
+        self.assertEqual(switch["liftToSelectMs"], -40)
+        self.assertEqual(switch["downToContentMs"], 20)
+        with self.assertRaisesRegex(ValueError, "selection without"):
+            list(report["switches"]([events[1]]))
+
     def test_dropped_or_retimed_frames_cannot_produce_a_latency(self):
         frames = [[t, t] for t in (42, 42.05, 42.1)]
         for movie in ([0, .1], [0, .033, .1]):

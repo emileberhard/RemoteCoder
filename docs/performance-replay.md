@@ -449,7 +449,11 @@ in capture cost can bias both runs. Check thermal and Low Power Mode fields.
   Inspect the frames around it in `screen.mp4` and try a second crop or threshold.
   Zero-based frame numbers identify samples. Negative lift-relative delays
   indicate a change while held. Null means no qualifying change before the
-  next touch or capture end. Use one finger at a time.
+  next touch or capture end. When multiple touches share a baseline, the report
+  sets `sharedBaseline` and leaves their first changes unknown. A capture ending
+  before lift sets `recordedThroughLift` to false. A cancelled gesture keeps
+  `cancelDeliveredAt` and leaves lift-based measurements null. A negative `liftToSelectMs`
+  places selection before release. Use one finger at a time.
 - The recorder can skip unchanged frames and miss short feedback. Report the
   previous sample and the first changed sample. Elapsed refresh periods are
   not a count of lost frames. This is system capture, not a sensor measurement
