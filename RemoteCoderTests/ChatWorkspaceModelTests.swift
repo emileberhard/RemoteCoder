@@ -710,10 +710,12 @@ struct ChatWorkspaceModelTests {
         await mini.target.conversationList.record(completed)
         let window = fixture.workspace.keyWindow
 
-        let prepared = fixture.workspace.sidebarSnapshot(arrangedBy: .live(at: Date(timeIntervalSince1970: 1_000)), in: window)
-        let opening = fixture.workspace.captureDrawerOpening(at: Date(timeIntervalSince1970: 1_005), in: window)
+        let closedAt = Date(timeIntervalSince1970: 1_000)
+        let prepared = fixture.workspace.arrangeSidebar(by: .live(at: closedAt), at: closedAt, in: window).snapshot
+        let opening = fixture.workspace.arrangeSidebar(by: nil, at: closedAt.addingTimeInterval(5), in: window)
 
-        #expect(fixture.workspace.arrangeSidebar(by: opening, in: window).snapshot == prepared)
+        #expect(opening.snapshot == prepared)
+        #expect(opening.admittedLayout.capturedAt == 1_005)
     }
 
     @Test func aThreadNameUpdateRetitlesOnlyItsOwnHostsRowAndAPinStillWins() async throws {
@@ -751,14 +753,17 @@ struct ChatWorkspaceModelTests {
         await mini.target.conversationList.recordTurnCompletion(threadID: "shared", completedAt: now - 3_600)
         await book.target.conversationList.record(try fixture.thread("shared", updatedAt: now - 36_000))
         await book.target.conversationList.recordTurnCompletion(threadID: "shared", completedAt: now - 36_000)
-        let first = fixture.workspace.captureDrawerOpening(at: opened, in: fixture.workspace.keyWindow)
+        let first = fixture.workspace.arrangeSidebar(by: nil, at: opened, in: fixture.workspace.keyWindow).admittedLayout
         #expect(first.ranks(on: mini.executionTarget)["shared"]?.recency == now - 3_600)
         #expect(first.ranks(on: book.executionTarget)["shared"]?.recency == now - 36_000)
 
         await mini.target.conversationList.record(try fixture.thread("shared", updatedAt: now - 60))
         await book.target.conversationList.record(try fixture.thread("shared", updatedAt: now - 30))
         await book.target.conversationList.recordTurnCompletion(threadID: "shared", completedAt: now - 30)
-        let second = fixture.workspace.captureDrawerOpening(at: opened.addingTimeInterval(120), in: fixture.workspace.keyWindow)
+        let next = opened.addingTimeInterval(120)
+        let held = fixture.workspace.arrangeSidebar(by: first, at: next, in: fixture.workspace.keyWindow)
+        #expect(held.admittedLayout == first)
+        let second = fixture.workspace.arrangeSidebar(by: nil, at: next, in: fixture.workspace.keyWindow).admittedLayout
         #expect(first.ranks(on: book.executionTarget)["shared"]?.recency == now - 36_000)
         #expect(second.ranks(on: mini.executionTarget)["shared"]?.recency == now - 3_600)
         #expect(second.ranks(on: book.executionTarget)["shared"]?.recency == now - 30)

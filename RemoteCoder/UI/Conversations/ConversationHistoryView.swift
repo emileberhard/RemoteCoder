@@ -64,20 +64,15 @@ struct ConversationHistoryView: View {
             .modifier(WindowActivations(count: $windowActivations))
             .task(id: Arrangement(isVisible: isVisible, windowActivations: windowActivations)) {
                 guard isVisible else { capturedWindowActivation = nil; return }
-                let capturedLayout: ConversationDrawerLayout
-                if let layout, capturedWindowActivation == windowActivations {
-                    capturedLayout = layout
-                } else {
-                    capturedLayout = workspace.captureDrawerOpening(at: .now, in: window)
-                    layout = capturedLayout
-                    capturedWindowActivation = windowActivations
-                }
+                let activation = windowActivations
                 pending = nil
                 isInteracting = false
                 for await arranged in Observations({ @MainActor [workspace, window] in
-                    workspace.arrangeSidebar(by: layout ?? capturedLayout, in: window)
+                    let current = capturedWindowActivation == activation ? layout : nil
+                    return workspace.arrangeSidebar(by: current, at: .now, in: window)
                 }) {
                     guard !Task.isCancelled else { return }
+                    if capturedWindowActivation != activation { capturedWindowActivation = activation }
                     if arranged.admittedLayout != layout { layout = arranged.admittedLayout }
                     receive(arranged.snapshot)
                 }

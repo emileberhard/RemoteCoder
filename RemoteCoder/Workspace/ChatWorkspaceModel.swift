@@ -1112,14 +1112,14 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     }
 
     func sidebarSnapshot(arrangedBy layout: ConversationDrawerLayout, in window: ChatWindowModel) -> ConversationSidebarSnapshot {
-        arrangeSidebar(by: layout, in: window).snapshot
+        arrangeSidebar(by: layout, at: .now, in: window).snapshot
     }
 
-    func arrangeSidebar(by layout: ConversationDrawerLayout, in window: ChatWindowModel)
+    func arrangeSidebar(by layout: ConversationDrawerLayout?, at now: Date, in window: ChatWindowModel)
         -> (snapshot: ConversationSidebarSnapshot, admittedLayout: ConversationDrawerLayout) {
-        let now = Date.now
         let inputs = sidebarInputs(in: window)
-        let admitted = ConversationSidebarProjection.admittingLayout(hosts: inputs, layout: layout)
+        let admitted = layout.map { ConversationSidebarProjection.admittingLayout(hosts: inputs, layout: $0) }
+            ?? ConversationSidebarProjection.layout(hosts: inputs, at: now)
         let drafts = unsentDraftRows(in: window, now: now)
         let shownDraftCount = window.revealsAllDrafts ? drafts.count : min(drafts.count, UnsentDraftRow.collapsedLimit)
         let snapshot = ConversationSidebarSnapshot(
@@ -1229,10 +1229,6 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         ConversationSearchSession { [weak targets] in
             targets?.models.filter { !$0.isRetired }.map(\.conversationSearchHost) ?? []
         }
-    }
-
-    func captureDrawerOpening(at date: Date, in window: ChatWindowModel) -> ConversationDrawerLayout {
-        ConversationSidebarProjection.layout(hosts: sidebarInputs(in: window), at: date)
     }
 
     func loadOlderHistory() async {
