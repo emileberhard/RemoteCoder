@@ -426,6 +426,9 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                     follow.userScrollMoved(atBottom: tail.atBottom)
                     if follow.waitsForGrowth, scrollPhase.value == .idle, tail.grew(from: previous) {
                         scrollToBottom()
+                    } else if follow.isFollowingLatest, !tail.atBottom,
+                              previous.atBottom || tail.grew(from: previous) {
+                        alignLatest()
                     }
                 }
         }
@@ -553,6 +556,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                 #endif
             }
             #if os(iOS)
+            if scrollPhase.checkBottomOnIdle { alignLatest() }
             if var read = historyRead, read.target == nil, !follow.isFollowingLatest {
                 read.target = readingTarget()
                 historyRead = read
@@ -894,11 +898,23 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         native.latest(animated: !reduceMotion)
         #else
         scrollPhase.pendingTarget = nil
+        scrollPhase.checkBottomOnIdle = true
         withAnimation(reduceMotion ? nil : .smooth) {
             position.scrollTo(id: TranscriptAnchor.bottom, anchor: .bottom)
         }
         #endif
     }
+
+    #if os(iOS)
+    private func alignLatest() {
+        scrollPhase.checkBottomOnIdle = scrollPhase.value != .idle
+        guard scrollPhase.value == .idle, follow.isFollowingLatest, !follow.isUserScrolling,
+              !scrollPhase.isAtBottom, !items.endsAtNewerHistoryEdge else { return }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) {
+            position.scrollTo(id: TranscriptAnchor.bottom, anchor: .bottom)
+        }
+    }
+    #endif
 
     private func rowInputs(_ row: TranscriptRow) -> TranscriptRowInputs {
         switch row.kind {
@@ -1143,10 +1159,14 @@ private final class TranscriptScrollPhase {
     private(set) var value = ScrollPhase.idle
     var pendingTarget: String?
     @ObservationIgnored var isAtBottom = true
+    @ObservationIgnored var checkBottomOnIdle = false
 
     func changed(to phase: ScrollPhase) {
         guard phase != value else { return }
-        if phase == .interacting { pendingTarget = nil }
+        if phase == .interacting {
+            pendingTarget = nil
+            checkBottomOnIdle = false
+        }
         value = phase
     }
 

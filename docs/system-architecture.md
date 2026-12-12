@@ -1579,7 +1579,10 @@ frames, and completion enables selection within the existing row. Earlier blocks
 rows and message actions retain selection and copying through their existing owners.
 
 On iOS a send requests the same animated bottom action as the down arrow,
-even when the user has scrolled into history. The transcript reserves no
+even when the user has scrolled into history. At scroll rest, it checks the
+measured gap once and smoothly closes any remainder. A drag cancels that
+check. While following, the same correction handles layout growth that
+leaves the bottom behind. The transcript reserves no
 extra space under the sent turn. The Mac keeps its top-anchored send and
 uses `TranscriptLayout.tailPadding` to reserve the missing latest-turn height.
 
