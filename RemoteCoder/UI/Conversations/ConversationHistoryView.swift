@@ -29,7 +29,7 @@ struct ConversationHistoryView: View {
     @State private var capturedWindowActivation: Int?
     @State private var visibility = SurfaceVisibilityState(isVisible: false)
 
-    let onSelect: (ConversationAddress) -> ChatWorkspaceModel.ConversationSwitchOutcome
+    let onSelect: (ConversationAddress, HapticEvent?) -> ChatWorkspaceModel.ConversationSwitchOutcome
     let onSelectSearch: (ConversationSearchRow) -> ChatWorkspaceModel.ConversationSwitchOutcome
     let onAskSearch: () -> Void
     let onOpenDraft: (UnsentDraftAddress) -> Void
@@ -177,7 +177,7 @@ struct ConversationHistoryView: View {
 
     private var actions: ConversationHistoryActions {
         ConversationHistoryActions(
-            open: onSelect, openSearch: onSelectSearch, askSearch: onAskSearch,
+            select: onSelect, openSearch: onSelectSearch, askSearch: onAskSearch,
             pin: pin,
             rename: { renamingChat = ChatRenameRequest(address: $0.address, title: $0.title) },
             regenerateName: { address in

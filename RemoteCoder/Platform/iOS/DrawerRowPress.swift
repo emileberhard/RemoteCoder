@@ -30,7 +30,7 @@ struct DrawerRowPress: UIGestureRecognizerRepresentable {
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
             guard row == nil, touches.count == 1, let touch = touches.first, let press,
-                  let motion = press.motion, motion.restingOpen == true,
+                  let motion = press.motion, motion.acceptsRowPress,
                   let anchor = press.menu.row(at: touch) else {
                 state = .failed
                 return

@@ -89,10 +89,12 @@ horizontal drag release only when the chosen destination differs from its initia
 side and the drawer is strictly between its endpoints. Cancelled drags, returns to the initial side, endpoint releases,
 touch-down, movement, settle, drawer-button and dismissal taps, and programmatic
 open/close are silent. In the overlay drawer, a direct press on a conversation
-row plays one prepared button impact and highlights the row. The panel moves
-slightly unless Reduce Motion is on. The button still selects on release
-without a second tick. A scroll or native menu lift cancels the preview.
-Persistent sidebars and draft selection retain their selection feedback.
+row plays a button impact and highlights the row, even if the opening spring
+is still running. Once open, the panel also moves slightly within the row
+margin unless Reduce Motion is on. Selection on release adds no second tick.
+A scroll or native menu lift cancels the preview. A scroll starting on a row
+therefore gets the initial impact. VoiceOver, menu actions, persistent sidebars
+and draft selection retain their selection feedback.
 The drag prepares one view-attached selection generator at its start. Release
 submits the tick synchronously through the prepared interaction owner; it never
 publishes a SwiftUI pulse or starts the custom-accent engine.

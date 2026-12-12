@@ -809,7 +809,7 @@ private struct ChatScreen: View {
             isVisible: isWindowVisible && isHistorySettledOpen && !isVoiceModePresented,
             layout: $drawerLayout,
             notice: $drawerNotice,
-            onSelect: { selectConversation($0, feedback: usesPersistentSidebar ? .selection : nil) },
+            onSelect: { selectConversation($0, feedback: $1) },
             onSelectSearch: { row in
                 selectConversation(row.openingAddress, opening: row.itemKey.map { ConversationSearchOpening(itemKey: $0, findTerm: row.findTerm) })
             },

@@ -1033,7 +1033,8 @@ The iOS drawer keeps `DrawerMovement` and its `DrawerSpring` sub-interval in
 Points of Interest for traces. MetricKit category `Drawer` splits that interval
 by how it started. `DrawerOpenSwipe` begins from closed, `DrawerCloseSwipe`
 from open, and `DrawerTransition` covers other starts, including taps and
-grabs during a spring. Swipe intervals include the settling animation, even
+grabs during a spring. Row press feedback and its reversal are excluded.
+Swipe intervals include the settling animation, even
 when the drawer springs back. Older builds combine them as `DrawerMovement`.
 The telemetry surface changes after opening settles, so it cannot identify
 the direction of a swipe.

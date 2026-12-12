@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor
 struct ConversationHistoryActions {
-    let open: (ConversationAddress) -> ChatWorkspaceModel.ConversationSwitchOutcome
+    let select: (ConversationAddress, HapticEvent?) -> ChatWorkspaceModel.ConversationSwitchOutcome
     let openSearch: (ConversationSearchRow) -> ChatWorkspaceModel.ConversationSwitchOutcome
     let askSearch: () -> Void
     let pin: (ConversationSidebarRow) -> Void
@@ -23,6 +23,10 @@ struct ConversationHistoryActions {
     let startNew: (UUID) -> Void
     let showSettings: () -> Void
     let focusComposer: () -> Void
+
+    func open(_ address: ConversationAddress) -> ChatWorkspaceModel.ConversationSwitchOutcome {
+        select(address, .selection)
+    }
 
     func rowMenuItems(for row: ConversationSidebarRow) -> [ContextMenuItem] {
         var items: [ContextMenuItem] = []

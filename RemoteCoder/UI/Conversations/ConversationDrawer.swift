@@ -13,6 +13,7 @@ struct ConversationDrawer<Content: View, Sidebar: View>: View {
     @State private var dragInitiallyOpen = false
     @State private var hapticOwner = UUID()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.displayScale) private var displayScale
@@ -36,7 +37,7 @@ struct ConversationDrawer<Content: View, Sidebar: View>: View {
 
             ZStack(alignment: .leading) {
                 sidebar
-                    .environment(motion)
+                    .environment(voiceOver ? nil : motion)
                     .frame(width: width, height: geometry.size.height)
                     .offset(x: pixelAligned(-(reduceMotion ? width : 24) * (motion.restingOpen == true ? 0 : 1 - progress)))
                     .accessibilityHidden(!presentation.isOpen)
@@ -171,7 +172,7 @@ final class DrawerMotion {
     private static let spring = Spring(duration: 0.2, bounce: 0)
     private static let closeSpring = Spring(duration: 0.145, bounce: 0)
     private static let pressSpring = Spring(duration: 0.095, bounce: 0)
-    private static let pressedProgress: CGFloat = 0.94
+    private static let pressedProgress: CGFloat = 0.965
     private static let releaseProjectionSeconds: CGFloat = 0.3
 
     #if RC_PERF_HARNESS
@@ -187,6 +188,10 @@ final class DrawerMotion {
 
     static func restsOpen(progress: CGFloat, velocity: CGFloat) -> Bool {
         progress + velocity * releaseProjectionSeconds > 0.5
+    }
+
+    var acceptsRowPress: Bool {
+        restingOpen == true || (dragOrigin == nil && target == 1)
     }
 
     func pressRow() {
@@ -271,10 +276,12 @@ final class DrawerMotion {
             if restingOpen == nil { restingOpen = target == 1 }
             return
         }
-        if movementSignpost == nil { movementSignpost = .drawerMovement(fromRestingOpen: nil) }
+        if restingOpen == nil, springInterval == nil {
+            if movementSignpost == nil { movementSignpost = .drawerMovement(fromRestingOpen: nil) }
+            let signposter = AppPerformanceDiagnostics.pointsOfInterest
+            springInterval = signposter.beginInterval("DrawerSpring", id: signposter.makeSignpostID())
+        }
         guard displayLink == nil else { return }
-        let signposter = AppPerformanceDiagnostics.pointsOfInterest
-        springInterval = signposter.beginInterval("DrawerSpring", id: signposter.makeSignpostID())
         let link = CADisplayLink(target: DrawerFrameTarget(motion: self), selector: #selector(DrawerFrameTarget.step(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
@@ -282,6 +289,8 @@ final class DrawerMotion {
     }
 
     private func endMovement(at destination: CGFloat?) {
+        if let springInterval { AppPerformanceDiagnostics.pointsOfInterest.endInterval("DrawerSpring", springInterval) }
+        springInterval = nil
         movementSignpost?.end()
         movementSignpost = nil
         swipe?.finish(at: destination)
@@ -289,9 +298,7 @@ final class DrawerMotion {
     }
 
     private func stopSettling(at destination: CGFloat? = nil) {
-        if let springInterval { AppPerformanceDiagnostics.pointsOfInterest.endInterval("DrawerSpring", springInterval) }
         endMovement(at: destination)
-        springInterval = nil
         displayLink?.invalidate()
         displayLink = nil
         frameTimestamp = nil

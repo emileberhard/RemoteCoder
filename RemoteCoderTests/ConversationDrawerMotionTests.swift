@@ -30,6 +30,35 @@ struct ConversationDrawerMotionTests {
         #expect(phase.fields("drag") == "drag=discontinuous")
     }
 
+    @Test func earlyPressCanAcknowledgeWithoutInterruptingTheOpeningSpring() {
+        let motion = DrawerMotion(isOpen: false)
+        #expect(!motion.acceptsRowPress)
+        motion.beginTracking()
+        motion.track(by: 0.8)
+        #expect(!motion.acceptsRowPress)
+        #expect(motion.release(velocity: 0) == true)
+        #expect(motion.acceptsRowPress)
+        motion.pressRow()
+        motion.releaseRow()
+        #expect(motion.progress == 0.8)
+        #expect(motion.restingOpen == nil)
+        motion.move(open: false, animated: true)
+        #expect(!motion.acceptsRowPress)
+        motion.move(open: false, animated: false)
+    }
+
+    @Test func cancellingAPressCannotReopenAClosingDrawer() {
+        let motion = DrawerMotion(isOpen: true)
+        motion.pressRow()
+        #expect(motion.progress < 1)
+        #expect(motion.restingOpen == true)
+        motion.move(open: false, animated: true)
+        motion.releaseRow()
+        #expect(!motion.acceptsRowPress)
+        motion.move(open: false, animated: false)
+        #expect(motion.restingOpen == false)
+    }
+
     @Test func grabbingDuringASettleContinuesFromTheCurrentPosition() {
         let motion = DrawerMotion(isOpen: false)
         motion.move(open: true, animated: true)
