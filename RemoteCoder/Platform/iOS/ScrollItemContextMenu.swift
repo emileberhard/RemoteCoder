@@ -43,10 +43,15 @@ final class ScrollItemContextMenu<ID: Hashable>: NSObject, UIContextMenuInteract
         anchors.remove(anchor)
     }
 
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
-                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard let scrollView = interaction.view as? UIScrollView, let window = scrollView.window,
-              let anchor = anchors.allObjects.first(where: { $0.convert($0.bounds, to: scrollView).contains(location) })
+    func row(at touch: UITouch) -> ScrollItemMenuAnchor<ID>.AnchorView? {
+        guard let scrollView = interaction.view as? UIScrollView,
+              !scrollView.isDragging, !scrollView.isDecelerating, shown == nil else { return nil }
+        return visibleItem(at: touch.location(in: scrollView), in: scrollView)?.anchor
+    }
+
+    private func visibleItem(at location: CGPoint, in scrollView: UIScrollView)
+        -> (anchor: ScrollItemMenuAnchor<ID>.AnchorView, rect: CGRect)? {
+        guard let anchor = anchors.allObjects.first(where: { $0.convert($0.bounds, to: scrollView).contains(location) })
         else { return nil }
         let pressed = anchor.convert(location, from: scrollView)
         let onScreen = anchor.bounds.intersection(scrollView.convert(scrollView.bounds, to: anchor))
@@ -58,7 +63,13 @@ final class ScrollItemContextMenu<ID: Hashable>: NSObject, UIContextMenuInteract
             if covered.midY < pressed.y { top = max(top, covered.maxY) } else { bottom = min(bottom, covered.minY) }
         }
         let visibleRect = CGRect(x: onScreen.minX, y: top, width: onScreen.width, height: max(0, bottom - top))
-        guard visibleRect.contains(pressed),
+        return visibleRect.contains(pressed) ? (anchor, visibleRect) : nil
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let scrollView = interaction.view as? UIScrollView, let window = scrollView.window,
+              let (anchor, visibleRect) = visibleItem(at: location, in: scrollView),
               let snapshot = window.resizableSnapshotView(from: anchor.convert(visibleRect, to: window),
                                                           afterScreenUpdates: false, withCapInsets: .zero)
         else { return nil }

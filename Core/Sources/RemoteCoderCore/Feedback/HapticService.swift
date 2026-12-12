@@ -45,6 +45,10 @@ final class HapticService {
         time - lastStreamingPulse >= StreamingRevealSchedule.stagger - 1.0 / 240
     }
 
+    func prepareButtonPress() {
+        if canPlay { native?.prepare(HapticEvent.buttonPress.recipe) }
+    }
+
     func prepareStreaming() {
         guard canPlay else { return }
         let player = streamingPlayer ?? makeStreamingPlayer()

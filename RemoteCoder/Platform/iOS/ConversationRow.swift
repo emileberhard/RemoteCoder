@@ -8,6 +8,7 @@ struct ConversationRow: View, Equatable {
     let selection: Bool?
     let toggleSelection: () -> Void
     @Environment(AppThemeStore.self) private var themeStore
+    @Environment(DrawerMotion.self) private var drawerMotion: DrawerMotion?
     @ScaledMetric(relativeTo: .caption2) private var markSize: CGFloat = 13
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.row == rhs.row && lhs.selection == rhs.selection }
@@ -90,7 +91,7 @@ struct ConversationRow: View, Equatable {
             .padding(.vertical, 8)
             .glassTapTarget(cornerRadius: DrawerListMetrics.cardCornerRadius)
         }
-        .buttonStyle(ResponsiveButtonStyle(feedback: selection == nil && row.isSelected ? .buttonPress : nil,
+        .buttonStyle(ResponsiveButtonStyle(feedback: drawerMotion == nil && selection == nil && row.isSelected ? .buttonPress : nil,
                                           pressedScale: 0.985, pressedOpacity: 0.94))
         .accessibilityAddTraits(isHighlighted ? .isSelected : [])
         .accessibilityActions {

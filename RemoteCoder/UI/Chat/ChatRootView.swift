@@ -809,7 +809,7 @@ private struct ChatScreen: View {
             isVisible: isWindowVisible && isHistorySettledOpen && !isVoiceModePresented,
             layout: $drawerLayout,
             notice: $drawerNotice,
-            onSelect: { selectConversation($0) },
+            onSelect: { selectConversation($0, feedback: usesPersistentSidebar ? .selection : nil) },
             onSelectSearch: { row in
                 selectConversation(row.openingAddress, opening: row.itemKey.map { ConversationSearchOpening(itemKey: $0, findTerm: row.findTerm) })
             },
@@ -843,7 +843,8 @@ private struct ChatScreen: View {
     }
 
     @discardableResult
-    private func selectConversation(_ address: ConversationAddress, opening: ConversationSearchOpening? = nil) -> ChatWorkspaceModel.ConversationSwitchOutcome {
+    private func selectConversation(_ address: ConversationAddress, opening: ConversationSearchOpening? = nil,
+                                    feedback: HapticEvent? = .selection) -> ChatWorkspaceModel.ConversationSwitchOutcome {
         #if RC_PERF_HARNESS
         #if os(iOS)
         PerfHarness.shared.willSelectRow(address)
@@ -866,9 +867,7 @@ private struct ChatScreen: View {
         dismissComposerFocus()
         #endif
         closeHistoryDrawer()
-        if outcome == .changed {
-            HapticService.shared.play(.selection)
-        }
+        if outcome == .changed, let feedback { HapticService.shared.play(feedback) }
         return outcome
     }
 

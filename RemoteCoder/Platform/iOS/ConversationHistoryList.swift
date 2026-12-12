@@ -16,6 +16,7 @@ struct ConversationHistoryList: View, Equatable {
     @State private var swipedEdges: Set<String> = []
     @State private var selection: Set<ConversationAddress>?
     @Environment(AppThemeStore.self) private var themeStore
+    @Environment(DrawerMotion.self) private var drawerMotion: DrawerMotion?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .subheadline) private var headerIconWidth: CGFloat = 18
 
@@ -154,6 +155,8 @@ struct ConversationHistoryList: View, Equatable {
         .scrollIndicators(.hidden)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .swipeActionsContainer()
+        .gesture(DrawerRowPress(menu: rowMenu, motion: selection == nil && swipedEdges.isEmpty ? drawerMotion : nil,
+                                reduceMotion: reduceMotion))
         .onScrollPhaseChange { _, phase in
             isScrolling = phase != .idle
             reportInteraction()

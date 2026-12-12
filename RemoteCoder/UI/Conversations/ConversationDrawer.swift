@@ -36,8 +36,9 @@ struct ConversationDrawer<Content: View, Sidebar: View>: View {
 
             ZStack(alignment: .leading) {
                 sidebar
+                    .environment(motion)
                     .frame(width: width, height: geometry.size.height)
-                    .offset(x: pixelAligned(-(reduceMotion ? width : 24) * (1 - progress)))
+                    .offset(x: pixelAligned(-(reduceMotion ? width : 24) * (motion.restingOpen == true ? 0 : 1 - progress)))
                     .accessibilityHidden(!presentation.isOpen)
                     .accessibilityAction(.escape) { presentation.isOpen = false }
 
@@ -60,7 +61,7 @@ struct ConversationDrawer<Content: View, Sidebar: View>: View {
                     .offset(x: pixelAligned(width * progress))
             }
             .gesture(DrawerPanGesture(
-                canMove: { translation in translation * direction > 0 ? motion.progress < 1 : motion.progress > 0 },
+                canMove: { translation in translation * direction > 0 ? motion.restingOpen != true && motion.progress < 1 : motion.progress > 0 },
                 onBegan: beginDragging,
                 onChanged: { translation in motion.track(by: translation * direction / max(width, 1)) },
                 onEnded: { velocity in endDragging(velocity: velocity * direction / max(width, 1)) },
@@ -81,7 +82,10 @@ struct ConversationDrawer<Content: View, Sidebar: View>: View {
             motion.move(open: open, animated: !reduceMotion)
         }
         .onChange(of: motion.restingOpen, initial: true) { _, resting in
-            if let resting { presentation.rest(open: resting) }
+            if let resting {
+                presentation.rest(open: resting)
+                if resting { HapticService.shared.prepareButtonPress() }
+            }
         }
         .onDisappear {
             HapticService.shared.cancelInteraction(owner: hapticOwner)
@@ -163,6 +167,9 @@ final class DrawerMotion {
     @ObservationIgnored private var springInterval: OSSignpostIntervalState?
 
     private static let spring = Spring(duration: 0.2, bounce: 0)
+    private static let closeSpring = Spring(duration: 0.145, bounce: 0)
+    private static let pressSpring = Spring(duration: 0.095, bounce: 0)
+    private static let pressedProgress: CGFloat = 0.94
     private static let releaseProjectionSeconds: CGFloat = 0.3
 
     #if RC_PERF_HARNESS
@@ -178,6 +185,17 @@ final class DrawerMotion {
 
     static func restsOpen(progress: CGFloat, velocity: CGFloat) -> Bool {
         progress + velocity * releaseProjectionSeconds > 0.5
+    }
+
+    func pressRow() {
+        guard restingOpen == true else { return }
+        progress = min(progress, 0.985)
+        animate(to: Self.pressedProgress, velocity: 0)
+    }
+
+    func releaseRow() {
+        guard restingOpen == true, target == Self.pressedProgress else { return }
+        animate(to: 1, velocity: 0)
     }
 
     func beginTracking() {
@@ -217,13 +235,14 @@ final class DrawerMotion {
         frameTimestamp = link.targetTimestamp
         var value = progress
         var nextVelocity = velocity
-        Self.spring.update(value: &value, velocity: &nextVelocity, target: target, deltaTime: elapsed)
+        let spring = restingOpen == true ? Self.pressSpring : (target == 0 ? Self.closeSpring : Self.spring)
+        spring.update(value: &value, velocity: &nextVelocity, target: target, deltaTime: elapsed)
         let reachedTarget = (value - target) * (progress - target) <= 0
         let atRest = abs(value - target) < 0.001 && abs(nextVelocity) < 0.05
         if reachedTarget || atRest {
             stopSettling()
             progress = target
-            restingOpen = target == 1
+            if restingOpen == nil { restingOpen = target == 1 }
         } else {
             progress = value
             velocity = nextVelocity
@@ -231,14 +250,18 @@ final class DrawerMotion {
     }
 
     private func settle(open: Bool, velocity: CGFloat) {
-        target = open ? 1 : 0
+        restingOpen = nil
+        animate(to: open ? 1 : 0, velocity: velocity)
+    }
+
+    private func animate(to destination: CGFloat, velocity: CGFloat) {
+        target = destination
         self.velocity = velocity
         guard progress != target else {
             stopSettling()
-            restingOpen = open
+            if restingOpen == nil { restingOpen = target == 1 }
             return
         }
-        restingOpen = nil
         guard displayLink == nil else { return }
         if movementSignpost == nil { movementSignpost = .drawerMovement() }
         let signposter = AppPerformanceDiagnostics.pointsOfInterest
