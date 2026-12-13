@@ -894,8 +894,7 @@ impl Gateway {
                 // Native ephemeral threads, and threads before their first user
                 // message, appear in loaded/list but have no paginated history.
                 // Only explicit live idle state proves that they contribute no
-                // active turn; active/unknown stays unresolved. The gateway's own
-                // side-question forks never carry user work.
+                // active turn; active/unknown stays unresolved.
                 let native = serde_json::from_str::<Value>(&error.to_string()).ok();
                 let message = native
                     .as_ref()

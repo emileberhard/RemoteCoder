@@ -322,7 +322,10 @@ kind-specific fields.
   native revalidation, `renameRequest`, `renameResponse` and `renameReadback`
   explain what was proposed, applied and observed. `finished` records `kept`, `reviewed` (done only),
   `renamed`, `skipped`, `failed` or `abandoned` with a reason and a `consumers`
-  object holding each consumer's outcome and reason. Busy slots,
+  object holding each consumer's outcome and reason. If another turn starts
+  during review, Codex can reject the sample before revalidation. That records
+  a title consumer failure with `maintenanceFailed` and leaves the name alone.
+  Busy slots,
   excluded threads, an unreadable router key, stale state and incomplete turns
   therefore cannot be mistaken for model keep decisions. A rename acknowledgement
   is distinguished from readback: a missing or failed readback is unknown, and a

@@ -1,7 +1,7 @@
 use super::Gateway;
 use crate::providers::ConversationProvider;
 use crate::runtime::rpc::RpcClient;
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -99,24 +99,18 @@ impl Gateway {
                 Duration::from_secs(35),
             )
             .await?;
-        ensure!(
-            sample["sourceTurnId"] == expected,
-            "Codex sampled a different turn"
-        );
         let text = sample["text"]
             .as_str()
             .context("Codex returned no text for the title")?;
-        let usage = ["inputTokens", "cachedInputTokens", "outputTokens"]
-            .into_iter()
-            .filter_map(|key| {
-                sample[key]
-                    .as_u64()
-                    .map(|count| (key.to_owned(), Value::from(count)))
-            })
-            .collect::<serde_json::Map<_, _>>();
+        let mut usage = Value::Null;
+        for key in ["inputTokens", "cachedInputTokens", "outputTokens"] {
+            if let Some(count) = sample[key].as_u64() {
+                usage[key] = count.into();
+            }
+        }
         Ok(SideAnswer {
             text: text.to_owned(),
-            usage: Value::Object(usage),
+            usage,
         })
     }
 }

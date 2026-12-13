@@ -964,8 +964,8 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
                             }
                             _ => {}
                         }
-                        json!({"sourceTurnId":"latest","text":(change != "tool").then_some(answer),
-                            "inputTokens":1000,"cachedInputTokens":900,"outputTokens":8,"responseId":"response"})
+                        json!({"text":(change != "tool").then_some(answer),
+                            "inputTokens":1000,"cachedInputTokens":900,"outputTokens":8})
                     }
                     "thread/name/set" => {
                         assert_eq!(
@@ -1702,7 +1702,8 @@ async fn spawn_title_control(
                 "thread/sample" => {
                     let answer = answers.next().expect("an unexpected title question");
                     assert_eq!(request["params"]["allowInProgressTurn"], true);
-                    json!({"sourceTurnId":turns[0]["id"],"text":answer})
+                    assert_eq!(request["params"]["expectedTurnId"], turns[0]["id"]);
+                    json!({"text":answer})
                 }
                 "thread/name/set" => json!({}),
                 other => panic!("unexpected {other}"),
