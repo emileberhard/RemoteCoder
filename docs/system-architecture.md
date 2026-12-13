@@ -740,7 +740,7 @@ task continues in the source and is not to be continued unless the user asks, th
 shells and scheduled wakes belong to the source. The shared title is one line,
 bounded to 120 characters including an ellipsis when truncated. Only a
 client-originated
-`thread/fork` gets it; internal side-question forks do not. Codex's native request
+`thread/fork` gets it; internal title samples do not. Codex's native request
 and response retain their connection, identity and bytes. After successful fork
 admission and response, the gateway holds that response while its control
 connection appends one developer message through `thread/inject_items`. One
@@ -2975,8 +2975,9 @@ applicable question means no request.
 
 The chronological dialogue reduces tools to short labels, preserves its bookends
 and marks omitted middle context. One Jev request carries whichever questions
-apply and retains the context-limit retry. Titles use the conversation's model
-and warm prompt cache through the existing side-question path. Native snapshot
+apply and retains the context-limit retry. Codex titles use `thread/sample` with the expected turn ID. Codex inherits
+the conversation's model and effort baseline, captures one reply privately
+and discards the sample. The gateway owns validation and the rename. Native snapshot
 checks of that thread discard stale title results; activity elsewhere on the
 account does not. Done verdicts do not reread
 history or acquire conversation admission; newer activity makes the stored

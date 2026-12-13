@@ -244,7 +244,7 @@ pub(super) enum SuspendOutcome {
     UnsupportedTask,
 }
 
-pub(super) struct RpcClient {
+pub(crate) struct RpcClient {
     pub(super) websocket: CodexWebSocket,
     pub(super) next_id: u64,
 }
@@ -280,7 +280,7 @@ impl std::fmt::Display for ThreadNotFound {
 impl std::error::Error for ThreadNotFound {}
 
 impl RpcClient {
-    pub(super) async fn connect(app_server: &CodexAppServer) -> Result<Self> {
+    pub(crate) async fn connect(app_server: &CodexAppServer) -> Result<Self> {
         Self::initialize(app_server.connect_ws().await?).await
     }
 
@@ -311,7 +311,7 @@ impl RpcClient {
         Ok(client)
     }
 
-    pub(super) async fn request<P, R>(&mut self, method: &str, params: P) -> Result<R>
+    pub(crate) async fn request<P, R>(&mut self, method: &str, params: P) -> Result<R>
     where
         P: Serialize,
         R: DeserializeOwned,

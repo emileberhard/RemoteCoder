@@ -218,14 +218,14 @@ its own model and effort, so the answer reuses the thread's warm prompt cache:
   passes the same billing guard as a runtime, and its process group is owned and
   killed like a runtime's. Nothing is written to the session or a new one. It
   re-reads the transcript without the warm runtime's prompt cache.
-- Codex: an ephemeral `thread/fork` with the parent's model, a read-only sandbox
-  and no approvals, then one `turn/start` at the parent's effort. The fork keeps
-  the parent's prompt cache key. Its events go only to the waiting side
-  question and never reach clients, history, pushes or the activity inventory.
-  A tool item, a server request or 60 seconds without an answer interrupts it;
-  the gateway then unsubscribes and Codex unloads the fork. The fork keeps the
-  parent's tools, because removing them would change the cached prefix, so an
-  MCP tool the parent auto-approves can run once before the interrupt.
+- Codex uses the experimental `thread/sample` RPC against the latest turn of
+  a persistent root conversation. Codex inherits the model, tools and reasoning
+  effort baseline and intercepts the answer before tools execute. A tool call
+  or missing text fails the title request. Early and requested titles can use
+  a running turn. A completion review requires the same finished turn.
+  An unloaded conversation is resumed without turns on a short-lived connection
+  for the sample. Cache reuse after loading from disk is not guaranteed.
+  Codex limits sampling to 30 seconds and owns the private copy and its cleanup.
 
 The same request carries a `done` question when a completion timestamp is known.
 It asks whether the latest request is fulfilled with no required step on either

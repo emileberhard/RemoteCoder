@@ -414,7 +414,12 @@ impl Gateway {
             .title_exclusion())
     }
 
-    async fn review_turns(&self, thread: &str, direction: &str, limit: u32) -> Result<Value> {
+    pub(super) async fn review_turns(
+        &self,
+        thread: &str,
+        direction: &str,
+        limit: u32,
+    ) -> Result<Value> {
         let params = json!({"threadId":thread,"sortDirection":direction,"limit":limit,"itemsView":"summary"});
         match ConversationProvider::for_thread(thread) {
             ConversationProvider::Codex => {

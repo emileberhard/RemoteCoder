@@ -317,8 +317,8 @@ kind-specific fields.
   records the title or done consumer, failure reason and error without stopping
   the other consumer. `sideQuestion`
   and `sideAnswer` hold the title question, the thread's answer, its elapsed
-  time and, for Codex, the fork turn's token usage with cached input (Claude
-  reports none, so it stays null); `candidate`,
+  time and, for Codex, the sample’s reported input, cached input and
+  output token counts (Claude usage stays null); `candidate`,
   native revalidation, `renameRequest`, `renameResponse` and `renameReadback`
   explain what was proposed, applied and observed. `finished` records `kept`, `reviewed` (done only),
   `renamed`, `skipped`, `failed` or `abandoned` with a reason and a `consumers`

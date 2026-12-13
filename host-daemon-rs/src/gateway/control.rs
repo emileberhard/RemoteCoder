@@ -439,9 +439,6 @@ impl Gateway {
         log_diagnostic_ws_frame("codex->gateway", None, &raw);
         let parsed = serde_json::from_str::<Value>(&raw).ok();
         if let Some(message) = parsed.as_ref() {
-            if self.side_question_forks.route(message) {
-                return;
-            }
             if self.handle_external_refresh(message).await {
                 return;
             }
@@ -913,21 +910,17 @@ impl Gateway {
                 if !ephemeral && !unmaterialized {
                     return Err(error);
                 }
-                if self.side_question_forks.owns_thread(&thread_id) {
-                    Some(None)
-                } else {
-                    let read = self
-                        .call_control(
-                            "thread/read",
-                            json!({"threadId": &thread_id, "includeTurns": false}),
-                        )
-                        .await?;
-                    ensure!(
-                        unmaterialized || read["thread"]["ephemeral"] == true,
-                        "Ephemeral thread activity cannot be resolved"
-                    );
-                    (read["thread"]["status"]["type"] == "idle").then_some(None)
-                }
+                let read = self
+                    .call_control(
+                        "thread/read",
+                        json!({"threadId": &thread_id, "includeTurns": false}),
+                    )
+                    .await?;
+                ensure!(
+                    unmaterialized || read["thread"]["ephemeral"] == true,
+                    "Ephemeral thread activity cannot be resolved"
+                );
+                (read["thread"]["status"]["type"] == "idle").then_some(None)
             }
         };
         let mut core = self.core.lock().await;

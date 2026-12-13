@@ -1,5 +1,6 @@
 use super::titles::early_title_question;
 use super::{Gateway, Outcome, Trace, effective_title};
+use crate::gateway::side_question::TitleTurn;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -73,7 +74,13 @@ impl Gateway {
             .candidate(thread)
             .map_err(|error| anyhow::anyhow!("rename admission failed: {error:?}"))?;
         let title = self
-            .ask_title(thread, &early_title_question(), previous, trace)
+            .ask_title(
+                thread,
+                TitleTurn::Early(turn),
+                &early_title_question(),
+                previous,
+                trace,
+            )
             .await?;
         trace.event(
             "candidate",

@@ -908,12 +908,10 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
         let control_state = Arc::clone(&native);
         let control_task = tokio::spawn(async move {
             let mut attempts = 0;
-            let mut fork_id = "fork".to_owned();
             while let Some(raw) = control.requests.recv().await {
                 let request: Value = serde_json::from_str(&raw).unwrap();
                 calls_tx.send(request.clone()).await.unwrap();
                 let mut state = control_state.lock().await;
-                let mut fork_events = Vec::new();
                 let result = match request["method"].as_str().unwrap() {
                     "thread/read" => json!({"thread":state["thread"]}),
                     "thread/turns/list" => json!({"data":[state["latest"]]}),
@@ -930,13 +928,7 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
                         );
                         json!({"data":items,"nextCursor":null})
                     }
-                    "thread/fork" => {
-                        fork_id = if attempts == 0 { "fork" } else { "fork-2" }.to_owned();
-                        fork_events = vec![json!({"method":"thread/started","params":{"thread":
-                            {"id":fork_id,"ephemeral":true,"forkedFromId":"11111111-2222-4333-8444-555555555555"}}})];
-                        json!({"thread":{"id":fork_id,"ephemeral":true}})
-                    }
-                    "turn/start" => {
+                    "thread/sample" => {
                         attempts += 1;
                         let answer = if change.starts_with("repair")
                             && (attempts == 1 || change == "repairEcho")
@@ -972,31 +964,8 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
                             }
                             _ => {}
                         }
-                        fork_events = vec![
-                            json!({"method":"thread/status/changed","params":{"threadId":fork_id,"status":{"type":"active"}}}),
-                        ];
-                        if change == "tool" {
-                            fork_events.push(json!({"method":"item/started","params":{"threadId":fork_id,"item":{"type":"commandExecution"}}}));
-                        }
-                        fork_events.extend([
-                            json!({"method":"item/started","params":{"threadId":fork_id,"item":{"type":"agentMessage"}}}),
-                            json!({"method":"item/agentMessage/delta","params":{"threadId":fork_id,"delta":"Automatic"}}),
-                            json!({"method":"item/completed","params":{"threadId":fork_id,
-                                "item":{"type":"agentMessage","text":answer}}}),
-                            json!({"method":"thread/tokenUsage/updated","params":{"threadId":fork_id,"turnId":"fork-turn",
-                                "tokenUsage":{"last":{"inputTokens":1000,"cachedInputTokens":900}}}}),
-                            json!({"method":"turn/completed","params":{"threadId":fork_id,
-                                "turn":{"id":"fork-turn","status":"completed"}}}),
-                        ]);
-                        json!({"turn":{"id":"fork-turn"}})
-                    }
-                    "turn/interrupt" => json!({}),
-                    "thread/unsubscribe" => {
-                        fork_events = vec![
-                            json!({"method":"thread/status/changed","params":{"threadId":fork_id,"status":{"type":"notLoaded"}}}),
-                            json!({"method":"thread/closed","params":{"threadId":fork_id}}),
-                        ];
-                        json!({})
+                        json!({"sourceTurnId":"latest","text":(change != "tool").then_some(answer),
+                            "inputTokens":1000,"cachedInputTokens":900,"outputTokens":8,"responseId":"response"})
                     }
                     "thread/name/set" => {
                         assert_eq!(
@@ -1020,14 +989,6 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
                         NotificationOrigin::Control { opened_after: 0 },
                     )
                     .await;
-                for event in fork_events {
-                    control_gateway
-                        .handle_control_text(
-                            event.to_string(),
-                            NotificationOrigin::Control { opened_after: 0 },
-                        )
-                        .await;
-                }
             }
         });
         let marks_directory = directory.path().to_path_buf();
@@ -1054,7 +1015,6 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
         );
         let (address, server) = crate::test_support::serve(router).await;
         let api = judge_api(address, "router-key");
-        let floor = gateway.notification_floor().await;
         let outcome = gateway
             .review_turn(
                 &api,
@@ -1066,41 +1026,25 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
                     .unwrap(),
             )
             .await;
-        assert_eq!(
-            gateway.notification_floor().await,
-            floor,
-            "side-question fork events reached notification history"
-        );
         let mut requests = Vec::new();
         while let Ok(request) = calls.try_recv() {
             requests.push(request);
         }
-        let call = |method: &str| {
-            requests
-                .iter()
-                .find(|request| request["method"] == method)
-                .unwrap_or_else(|| panic!("no {method}"))["params"]
-                .clone()
-        };
-        assert_eq!(
-            call("thread/fork"),
-            json!({"threadId":"11111111-2222-4333-8444-555555555555","ephemeral":true,"excludeTurns":true,
-                "model":"gpt-6.1-sol","sandbox":"read-only","approvalPolicy":"never"})
-        );
-        let question = call("turn/start");
-        assert_eq!(question["threadId"], "fork");
-        assert_eq!(question["effort"], "xhigh");
-        assert!(question.get("outputSchema").is_none());
         let questions = requests
             .iter()
-            .filter(|request| request["method"] == "turn/start")
+            .filter(|request| request["method"] == "thread/sample")
             .collect::<Vec<_>>();
         assert_eq!(
             questions.len(),
             if change.starts_with("repair") { 2 } else { 1 }
         );
         for question in &questions {
-            let text = question["params"]["input"][0]["text"].as_str().unwrap();
+            let params = &question["params"];
+            assert_eq!(params["threadId"], "11111111-2222-4333-8444-555555555555");
+            assert_eq!(params["expectedTurnId"], "latest");
+            assert_eq!(params["allowInProgressTurn"], false);
+            assert!(params.get("model").is_none() && params.get("effort").is_none());
+            let text = params["prompt"].as_str().unwrap();
             assert!(text.contains(&format!("“{rejected_title}”")));
             assert!(text.contains(latest_goal));
             assert!(!text.contains("Learn iOS 27 motion design"));
@@ -1108,19 +1052,14 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
         }
         if change.starts_with("repair") {
             assert!(
-                questions[1]["params"]["input"][0]["text"]
+                questions[1]["params"]["prompt"]
                     .as_str()
                     .unwrap()
                     .contains("Your first answer repeated the rejected title")
             );
         }
-        assert_eq!(call("thread/unsubscribe"), json!({"threadId":"fork"}));
         if change == "tool" {
             assert_eq!(outcome.unwrap().status, "failed");
-            assert_eq!(
-                call("turn/interrupt"),
-                json!({"threadId":"fork","turnId":"fork-turn"})
-            );
             assert!(renames.try_recv().is_err());
             control_task.abort();
             server.abort();
@@ -1176,7 +1115,7 @@ async fn codex_rename_applies_only_when_title_turn_activity_and_pin_are_unchange
         }
         assert_eq!(
             answer["usage"],
-            json!({"inputTokens":1000,"cachedInputTokens":900})
+            json!({"inputTokens":1000,"cachedInputTokens":900,"outputTokens":8})
         );
         assert!(
             records
@@ -1715,14 +1654,14 @@ async fn early_title_names_only_an_untitled_running_first_turn() {
             }
             "manual" => {
                 assert!(
-                    !methods.iter().any(|method| method == "thread/fork"),
+                    !methods.iter().any(|method| method == "thread/sample"),
                     "{methods:?}"
                 );
                 assert_eq!(finished.unwrap()["reason"], "manualName", "{records:#?}");
             }
             _ => {
                 assert!(
-                    !methods.iter().any(|method| method == "thread/fork"),
+                    !methods.iter().any(|method| method == "thread/sample"),
                     "{case}: {methods:?}"
                 );
                 assert!(records.is_empty(), "{case}: {records:#?}");
@@ -1757,28 +1696,13 @@ async fn spawn_title_control(
         while let Some(raw) = control.requests.recv().await {
             let request: Value = serde_json::from_str(&raw).unwrap();
             calls_tx.send(request.clone()).unwrap();
-            let mut events = Vec::new();
             let result = match request["method"].as_str().unwrap() {
                 "thread/read" => json!({"thread":header}),
                 "thread/turns/list" => json!({"data":turns}),
-                "thread/fork" => {
-                    events = vec![json!({"method":"thread/started","params":{"thread":
-                        {"id":"fork","ephemeral":true,"forkedFromId":"11111111-2222-4333-8444-555555555555"}}})];
-                    json!({"thread":{"id":"fork","ephemeral":true}})
-                }
-                "turn/start" => {
+                "thread/sample" => {
                     let answer = answers.next().expect("an unexpected title question");
-                    events = vec![
-                        json!({"method":"item/completed","params":{"threadId":"fork",
-                            "item":{"type":"agentMessage","text":answer}}}),
-                        json!({"method":"turn/completed","params":{"threadId":"fork",
-                            "turn":{"id":"fork-turn","status":"completed"}}}),
-                    ];
-                    json!({"turn":{"id":"fork-turn"}})
-                }
-                "thread/unsubscribe" => {
-                    events = vec![json!({"method":"thread/closed","params":{"threadId":"fork"}})];
-                    json!({})
+                    assert_eq!(request["params"]["allowInProgressTurn"], true);
+                    json!({"sourceTurnId":turns[0]["id"],"text":answer})
                 }
                 "thread/name/set" => json!({}),
                 other => panic!("unexpected {other}"),
@@ -1789,14 +1713,6 @@ async fn spawn_title_control(
                     NotificationOrigin::Control { opened_after: 0 },
                 )
                 .await;
-            for event in events {
-                control_gateway
-                    .handle_control_text(
-                        event.to_string(),
-                        NotificationOrigin::Control { opened_after: 0 },
-                    )
-                    .await;
-            }
         }
     });
     (task, calls)
@@ -1815,8 +1731,13 @@ async fn regenerating_a_name_fails_when_the_writer_keeps_repeating_it() {
         );
         let header = json!({"id":"11111111-2222-4333-8444-555555555555","name":"Old title","preview":"fix the names",
             "status":{"type":"idle"},"ephemeral":false,"model":"gpt-6.1-sol","reasoningEffort":"low"});
-        let (control_task, mut calls) =
-            spawn_title_control(&gateway, header, json!([]), answers.clone()).await;
+        let (control_task, mut calls) = spawn_title_control(
+            &gateway,
+            header,
+            json!([turn("newest", "fix the names")]),
+            answers.clone(),
+        )
+        .await;
         let result = gateway
             .regenerate_title_rpc(&json!({"threadId":"11111111-2222-4333-8444-555555555555"}))
             .await;
@@ -1825,7 +1746,7 @@ async fn regenerating_a_name_fails_when_the_writer_keeps_repeating_it() {
         let mut renamed = None;
         while let Ok(request) = calls.try_recv() {
             match request["method"].as_str().unwrap() {
-                "turn/start" => questions.push(request["params"]["input"][0]["text"].clone()),
+                "thread/sample" => questions.push(request["params"]["prompt"].clone()),
                 "thread/name/set" => renamed = Some(request["params"]["name"].clone()),
                 _ => {}
             }

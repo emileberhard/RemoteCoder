@@ -1809,9 +1809,10 @@ Claude. The `RC_CLAUDE_*` settings are in
   answer is an error. Without a warm runtime,
   `ClaudeSupervisor::detached_side_question` runs one `--fork-session
   --no-session-persistence --tools ""` print-mode process that leaves no
-  session behind. A Codex side question is an
-  ephemeral fork whose notifications `side_question::Forks` routes only to its
-  waiter, ahead of every other control and client consumer.
+  session behind. Codex owns title generation through `thread/sample`, including
+  effort inheritance, tool interception and private copy cleanup. Keep model
+  and effort overrides out of the request. Cold resume uses a dedicated socket
+  so it cannot unsubscribe a shared control consumer.
 - **A launch never falls through to a fresh session.**
   - `--session-id` is used only for a session uuid this gateway minted in
     `thread/start`, which first writes a 0600 creation record beside the

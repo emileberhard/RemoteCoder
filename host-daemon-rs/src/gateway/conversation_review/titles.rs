@@ -1,5 +1,6 @@
 use super::{Gateway, Outcome, Snapshot, Trace, bounded};
 use crate::gateway::renames::Candidate;
+use crate::gateway::side_question::TitleTurn;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -33,7 +34,13 @@ impl Gateway {
             .context("title goal unavailable")?;
         let question = title_question(&snapshot.title, latest_user_goal);
         let mut title = self
-            .ask_title(thread, &question, &snapshot.title, trace)
+            .ask_title(
+                thread,
+                TitleTurn::Completed(turn),
+                &question,
+                &snapshot.title,
+                trace,
+            )
             .await?;
         trace.event(
             "candidate",
@@ -46,7 +53,13 @@ impl Gateway {
             );
             let question = title_repair_question(&snapshot.title, latest_user_goal);
             let repaired = self
-                .ask_title(thread, &question, &snapshot.title, trace)
+                .ask_title(
+                    thread,
+                    TitleTurn::Completed(turn),
+                    &question,
+                    &snapshot.title,
+                    trace,
+                )
                 .await?;
             trace.event(
                 "candidate",
@@ -92,6 +105,7 @@ impl Gateway {
         let mut title = self
             .ask_title(
                 thread,
+                TitleTurn::Latest,
                 &requested_title_question(&previous),
                 &previous,
                 trace,
@@ -109,6 +123,7 @@ impl Gateway {
             title = self
                 .ask_title(
                     thread,
+                    TitleTurn::Latest,
                     &requested_title_repair_question(&previous),
                     &previous,
                     trace,
@@ -193,13 +208,14 @@ impl Gateway {
     pub(super) async fn ask_title(
         &self,
         thread: &str,
+        turn: TitleTurn<'_>,
         question: &str,
         rejected_title: &str,
         trace: &Trace,
     ) -> Result<String> {
         trace.event("sideQuestion", json!({"question":question}));
         let started = Instant::now();
-        let answer = self.side_question(thread, question).await?;
+        let answer = self.side_question(thread, turn, question).await?;
         trace.event(
             "sideAnswer",
             json!({"answer":answer.text,"usage":answer.usage,

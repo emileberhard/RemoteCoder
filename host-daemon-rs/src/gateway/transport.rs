@@ -1445,13 +1445,6 @@ impl Gateway {
 
                     if parsed
                         .as_ref()
-                        .is_some_and(|message| self.side_question_forks.owns(message))
-                    {
-                        continue;
-                    }
-
-                    if parsed
-                        .as_ref()
                         .and_then(|message| message.get("method"))
                         .is_some()
                     {
