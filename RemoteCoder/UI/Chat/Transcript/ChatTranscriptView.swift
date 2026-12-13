@@ -1810,16 +1810,17 @@ private struct ViewedMediaRow: View {
 
     var body: some View {
         let url = URL(fileURLWithPath: media.path)
-        VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 10) {
+            ChatImageView(url: url, alt: "Viewed \(media.caption)", presentation: .thumbnail)
             Label(media.caption, systemImage: "eye")
                 .scaledFont(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .accessibilityHidden(true)
-            ChatImageView(url: url, alt: "Viewed \(media.caption)")
         }
-        .padding(.vertical, ChatBubble.messageVerticalInset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
     }
 }
 

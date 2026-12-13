@@ -86,7 +86,7 @@ final class TranscriptLogicalRow {
             switch inputs.row.kind {
             case .activity, .content(.activity): height = 56 * scale
             case .content(.question): height = 260 * scale
-            case .content(.viewedMedia): height = 240 * scale
+            case .content(.viewedMedia): height = ChatImageView.thumbnailSize + 8
             case .content(.visual(let visual)):
                 height = Self.visualHeight(visual, width: width, scale: scale, theme: htmlVisualTheme, source: htmlVisualSource)
             default: height = 40 * scale

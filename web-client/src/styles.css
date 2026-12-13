@@ -1214,7 +1214,10 @@ button.primary:hover:not(:disabled) {
   border-radius: 12px;
 }
 .viewed-media {
-  margin: 12px 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0;
   min-width: 0;
 }
 .viewed-media figcaption {
@@ -1223,7 +1226,18 @@ button.primary:hover:not(:disabled) {
   gap: 6px;
   color: var(--muted);
   font-size: 12px;
-  margin-bottom: 6px;
+  order: 1;
+  min-width: 0;
+}
+.viewed-media .viewed-media-preview .message-image {
+  display: block;
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 12px;
+}
+.viewed-media .viewed-media-status {
+  min-height: 56px;
 }
 .viewed-media figcaption span {
   overflow: hidden;

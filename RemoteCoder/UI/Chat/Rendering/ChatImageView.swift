@@ -36,6 +36,11 @@ struct ChatImageView: View {
 
     let url: URL
     let alt: String
+    enum Presentation {
+        case message, thumbnail
+    }
+    var presentation = Presentation.message
+    static let thumbnailSize: CGFloat = 56
     @Environment(\.chatImageSource) private var source
     @Environment(\.openURL) private var openURL
     @Environment(\.surfaceVisibility) private var surfaceVisibility
@@ -101,6 +106,7 @@ struct ChatImageView: View {
     private func picture(_ preview: HostImagePreview, source: ChatImageSource) -> some View {
         let naturalWidth = preview.pixelSize.width / 2
         let aspect = preview.pixelSize.width / max(1, preview.pixelSize.height)
+        let thumbnail = presentation == .thumbnail
         return GeometryReader { geometry in
             Button {
                 let frame = geometry.frame(in: .global)
@@ -109,22 +115,29 @@ struct ChatImageView: View {
                 Image(decoded: preview.image)
                     .resizable()
                     .interpolation(.high)
-                    .aspectRatio(aspect, contentMode: .fit)
+                    .aspectRatio(aspect, contentMode: thumbnail ? .fill : .fit)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
                     .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
                     .overlay {
                         RoundedRectangle(cornerRadius: Self.cornerRadius)
                             .strokeBorder(.primary.opacity(0.12), lineWidth: 0.5)
                     }
             }
+            .contentShape(.rect)
             .appButtonFeedback()
             .accessibilityLabel(alt)
         }
-        .aspectRatio(aspect, contentMode: .fit)
-        .frame(maxWidth: min(naturalWidth, Self.maximumHeight * aspect))
+        .aspectRatio(thumbnail ? 1 : aspect, contentMode: .fit)
+        .frame(maxWidth: thumbnail ? Self.thumbnailSize : min(naturalWidth, Self.maximumHeight * aspect))
     }
 
     @ViewBuilder private func placeholder(pixelSize: CGSize?, active: Bool) -> some View {
-        if let pixelSize {
+        if presentation == .thumbnail {
+            RoundedRectangle(cornerRadius: Self.cornerRadius)
+                .fill(.quaternary)
+                .frame(width: Self.thumbnailSize, height: Self.thumbnailSize)
+                .overlay { if active { ProgressView() } }
+        } else if let pixelSize {
             let aspect = pixelSize.width / max(1, pixelSize.height)
             RoundedRectangle(cornerRadius: Self.cornerRadius)
                 .fill(.quaternary)
