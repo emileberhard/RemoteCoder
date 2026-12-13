@@ -1,6 +1,6 @@
 import { ChevronDown, File, Flag, Folder, MessageCircleQuestion, Users } from "lucide-react";
 import { memo, useRef } from "react";
-import type { Address, QuestionRecord, VisualPublication } from "../../../protocol/boundary";
+import type { Address, QuestionRecord } from "../../../protocol/boundary";
 import type { Row } from "../../../workspace/conversation-session";
 import { userMessageCopyText, userMessageText } from "../../../workspace/user-message-text";
 import { useContextMenu } from "../../design-system/context-menu";
@@ -16,6 +16,7 @@ import { MarkdownBlock } from "../transcript/markdown-block";
 import { PublishedVisual } from "../transcript/published-visual";
 import { timelineEvent } from "../transcript/timeline-event";
 import { TimelineEventRow } from "../transcript/timeline-event-row";
+import type { PlacedVisual } from "../transcript/timeline-segments";
 import { VisualCaption } from "../visual/visual-viewer";
 import { CopyButton } from "./copy-button";
 import { Diff } from "./diff";
@@ -34,6 +35,7 @@ export const MessageRow = memo(function MessageRow({
   question,
   questionReady,
   visual,
+  placements,
   compaction,
   edit,
   forkItem = false,
@@ -50,7 +52,8 @@ export const MessageRow = memo(function MessageRow({
   cwd: string;
   question?: QuestionRecord;
   questionReady: boolean;
-  visual?: VisualPublication & { earlier: boolean };
+  visual?: PlacedVisual;
+  placements?: Map<number, PlacedVisual>;
 }) {
   const workspace = useWorkspace();
   const run = useRun();
@@ -72,20 +75,24 @@ export const MessageRow = memo(function MessageRow({
       : workspace.forkFrom(address, row.entry.turnId, item.id);
   const countChangesFromHere = () =>
     workspace.selectChangesView(address, { kind: "since", turnId: row.entry.turnId, boundary: "end" });
-  if (visual)
-    return visual.earlier ? (
-      <div className="agent-row">
-        <VisualCaption
-          address={address}
-          title={visual.title}
-          digest={visual.digest}
-          selection={visual.digest}
-          earlier
-        />
-      </div>
-    ) : (
-      <PublishedVisual visual={visual} address={address} />
-    );
+  const displayVisual = (visual: PlacedVisual) => (
+    <div key={visual.marker}>
+      {visual.earlier ? (
+        <div className="agent-row">
+          <VisualCaption
+            address={address}
+            title={visual.title}
+            digest={visual.digest}
+            selection={visual.digest}
+            earlier
+          />
+        </div>
+      ) : (
+        <PublishedVisual visual={visual} address={address} />
+      )}
+    </div>
+  );
+  if (visual) return displayVisual(visual);
   if (item.type === "userMessage") {
     const copyText = item.content
       .flatMap((input) => (input.type === "text" ? [userMessageCopyText(userMessageText(input.text))] : []))
@@ -164,6 +171,15 @@ export const MessageRow = memo(function MessageRow({
           </button>
         </article>
       );
+    const text = placements
+      ? item.text
+          .split("\n")
+          .map((line) => {
+            for (const visual of placements.values()) if (line.trim() === visual.marker) return visual.title;
+            return line;
+          })
+          .join("\n")
+      : item.text;
     const complete = item.type === "agentMessage" && row.entry.isComplete === true;
     return (
       <>
@@ -174,24 +190,30 @@ export const MessageRow = memo(function MessageRow({
           {item.type === "plan" && <div className="agent-label">Plan</div>}
           <div className="markdown" ref={rendered}>
             {row.markdown?.blocks.length ? (
-              row.markdown.blocks.map((html, index) => (
-                <MarkdownBlock
-                  key={`part:${index}`}
-                  html={html}
-                  complete={row.entry.isComplete === true}
-                  hostId={hostId}
-                  cwd={cwd}
-                />
-              ))
-            ) : (
+              row.markdown.blocks.map((html, index) => {
+                if (typeof html !== "string") {
+                  const visual = placements?.get(index);
+                  return visual ? displayVisual(visual) : null;
+                }
+                return (
+                  <MarkdownBlock
+                    key={`part:${index}`}
+                    html={html}
+                    complete={row.entry.isComplete === true}
+                    hostId={hostId}
+                    cwd={cwd}
+                  />
+                );
+              })
+            ) : item.text.includes("](rc-visual:") ? null : (
               <p className="raw-message">{item.text}</p>
             )}
             {row.markdown?.error && <p className="error">{row.markdown.error}</p>}
           </div>
           {item.type === "agentMessage" && row.entry.isComplete === true && (
             <div className="message-actions">
-              <CopyButton text={item.text} label="Copy message" />
-              <SpeakButton id={`${hostId}:${item.id}`} text={item.text} />
+              <CopyButton text={text} label="Copy message" />
+              <SpeakButton id={`${hostId}:${item.id}`} text={text} />
               {(reply || forkItem) && (
                 <ForkReply address={address} turnId={row.entry.turnId} itemId={reply ? undefined : item.id} />
               )}
@@ -213,7 +235,7 @@ export const MessageRow = memo(function MessageRow({
           surface={menu.surface}
           open={menu.subject === true}
           actions={{
-            text: item.text,
+            text,
             ...(row.markdown?.blocks.length ? { rendered } : {}),
             ...(complete && (reply || forkItem) ? { forkFromHere } : {}),
             ...(complete && countChanges ? { countChanges: countChangesFromHere } : {}),

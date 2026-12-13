@@ -6,11 +6,11 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
     private let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     private var embed: String { "![Chart](rc-visual:\(digest))" }
 
-    private func publication(_ type: String, id: String = "publication", title: String = "Chart", referenceDigest: String? = nil) throws -> CodexAppServerV2.ThreadItem {
+    private func publication(_ type: String, id: String = "publication", title: String = "Chart", referenceDigest: String? = nil, marker: String? = nil) throws -> CodexAppServerV2.ThreadItem {
         let json = """
         {"type":"\(type)","id":"\(id)","server":"remotecoder","namespace":"remotecoder",
          "tool":"publish_visual","status":"completed","arguments":{},"success":true,
-         "rcVisual":{"digest":"\(referenceDigest ?? digest)","title":"\(title)"}}
+         "rcVisual":{"digest":"\(referenceDigest ?? digest)","title":"\(title)","marker":\(marker.map { "\"\($0)\"" } ?? "null")}}
         """
         return try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: Data(json.utf8))
     }
@@ -44,6 +44,32 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
                                              coversOldestHistory: true)
         #expect(catalog.visuals.map(\.title) == ["Chart"])
         #expect(catalog.visual(titled: "Chart")?.latest == version)
+    }
+
+    @Test(arguments: ["mcpToolCall", "dynamicToolCall"])
+    func markerPlacesOnlyThePublishedVersionInTheAssistantReply(type: String) throws {
+        let item = try publication(type, marker: embed)
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        state.apply(try event("item/completed", item: item, ordinal: 1))
+        let draft = ConversationProjection.project(state)
+        #expect(draft.visuals.visual(titled: "Chart") != nil)
+        #expect(!draft.items.contains { if case .visual = $0 { true } else { false } })
+        let before = "Before\n```markdown\n\(embed)\n```"
+        let reply = CodexAppServerV2.ThreadItem.agentMessage(id: "answer", text: "\(before)\n\(embed)\nAfter")
+        state.apply(try event("item/completed", item: reply, ordinal: 2))
+        let placed = ConversationProjection.project(state)
+        #expect(placed.messages.map(\.text) == [before, "After"])
+        #expect(placed.items.suffix(3).map(\.id) == [
+            "message-\(try #require(placed.messages.first).id)", "published-visual-publication",
+            "message-\(try #require(placed.messages.last).id)"])
+        var restored = ConversationState(conversationID: state.conversationID, threadID: "thread")
+        restored.restore(try JSONDecoder().decode(ConversationState.Checkpoint.self, from: JSONEncoder().encode(state.checkpoint)))
+        #expect(ConversationProjection.project(restored).items.map(\.id) == placed.items.map(\.id))
+        var historyState = ConversationState(conversationID: UUID(), threadID: "thread")
+        historyState.merge(history(items: [item, .agentMessage(id: "answer", text: embed)]))
+        let only = ConversationProjection.project(historyState)
+        #expect(only.messages.isEmpty)
+        #expect(only.items.filter { $0.id == "published-visual-publication" }.count == 1)
     }
 
     @Test func oldEmbedHasNoPlacementAuthority() throws {

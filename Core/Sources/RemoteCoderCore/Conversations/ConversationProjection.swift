@@ -304,6 +304,7 @@ enum ConversationProjection {
         if showsTurn, turn.hasDiscardedLiveItems {
             rows.append(Memo.Row(item: .historyEdge(HistoryEdge(kind: .reload(turnID: turnID), cursor: nil))))
         }
+        var pendingVisuals: [String: VisualRow] = [:]
         var events: [JobTimelineEvent] = []
         var firstEvent: ConversationState.Item?
         var queuedSteers: [ChatMessage] = []
@@ -380,8 +381,8 @@ enum ConversationProjection {
                 }
                 flush(before: boundaryDate, terminal: false)
                 endsWithRunningCompaction = false
-                messages.append(message)
                 if let questions = record.value.asyncQuestions {
+                    messages.append(message)
                     // A question is content the user acts on, not a reply bubble.
                     let prompt = QuestionPrompt(itemID: record.value.id, turnID: turnID, date: record.date,
                         questions: questions.map(QuestionPrompt.Question.init))
@@ -390,7 +391,11 @@ enum ConversationProjection {
                     precedingBoundary = (ChatStreamItem.questionRowID(itemID: prompt.itemID), message.date)
                     continue
                 }
-                append(.message(message), from: record)
+                for part in message.placingVisuals(from: &pendingVisuals) {
+                    if case .message(let fragment) = part { messages.append(fragment) }
+                    if case .visual = part { visualIndices.append(rows.count) }
+                    append(part, from: record)
+                }
                 if message.role == .codex { hasReply = true }
                 precedingBoundary = (message.id.uuidString, boundaryDate)
                 if forks, message.role == .codex, let canonicalTurnID = message.canonicalTurnID,
@@ -428,15 +433,19 @@ enum ConversationProjection {
                 events.append(event)
                 endsWithRunningCompaction = false
                 if let publication = record.value.publishedVisual {
-                    hasReply = true
                     if latestPublication[Data(publication.title.utf8)] == id {
-                        flush(before: record.date, terminal: false)
                         let version = VisualVersion(reference: publication.reference, itemID: id)
                         let visual = VisualRow(title: publication.title, turnID: ConversationState.isLocalTurnID(turnID) ? nil : turnID,
                                                version: version, placement: .latest)
-                        visualIndices.append(rows.count)
-                        append(.visual(visual), from: record)
-                        precedingBoundary = (visual.rowID, record.date ?? .distantPast)
+                        if let marker = publication.marker {
+                            pendingVisuals[marker] = visual
+                        } else {
+                            hasReply = true
+                            flush(before: record.date, terminal: false)
+                            visualIndices.append(rows.count)
+                            append(.visual(visual), from: record)
+                            precedingBoundary = (visual.rowID, record.date ?? .distantPast)
+                        }
                     }
                 }
                 if let (tool, media) = record.value.toolMedia {

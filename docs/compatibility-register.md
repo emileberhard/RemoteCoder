@@ -204,7 +204,7 @@ Native package approval checks only the named current schema pair.
 - `remotecoder_visual_reply_v1` reads as ordinary message text in native and
   web history. Remove once retained history and active Codex declarations no
   longer contain or advertise the marker.
-- Standalone Markdown `rc-visual:` embeds are stripped. Remove once retained
-  history no longer includes legacy embeds.
+- Publications without `rcVisual.marker` keep their original tool position.
+  Drop automatic placement only after history contains no such publications.
 - `window.remotecoder.sent` returns constant null. Remove once retained pages
   and active Codex tool declarations no longer refer to it.

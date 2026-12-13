@@ -1,9 +1,10 @@
-export type MarkdownBlocks = Readonly<{ revision: number; blocks: readonly string[]; error?: string }>;
+export type MarkdownPart = string | { marker: string };
+export type MarkdownBlocks = Readonly<{ revision: number; blocks: readonly MarkdownPart[]; error?: string }>;
 export class MarkdownRendering {
   private readonly worker = new Worker(new URL("/markdown.worker.js", location.href), { type: "module" });
   private readonly entries = new Map<
     string,
-    { revision: number; generation: number; settled: string[]; result: MarkdownBlocks }
+    { revision: number; generation: number; settled: MarkdownPart[]; result: MarkdownBlocks }
   >();
   private generation = 0;
   constructor(private readonly changed: (id: string, result: MarkdownBlocks) => void) {

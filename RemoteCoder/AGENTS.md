@@ -914,8 +914,10 @@ entrypoint linked above.
   - `dev-tools/AGENTS.md` documents the streaming-motion measurement.
 - **HTML visuals.** [HTML visuals](../docs/html-visuals.md) owns the contract.
   Canonical `rcVisual` tool items are projected by `VisualCatalog` from loaded
-  publication history. The newest publication of a title has a live row and
-  earlier turns have an earlier-version row. Old embeds are stripped.
+  publication history. Only the exact standalone assistant marker after a
+  publication in the same turn places its row. Never render a visual from raw
+  Markdown alone. Publications without marker metadata retain their historical
+  tool position. Tool result images use tappable thumbnails.
   The workspace
   `HTMLVisualRenderer` owns what windows share: page admission, the raster
   budget and the snapshot, height and raster caches. Each `ChatScreenModel`

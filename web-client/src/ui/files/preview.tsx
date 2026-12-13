@@ -170,9 +170,12 @@ function FileContent({
           </div>
         ) : (
           <div ref={markdown} className="file-markdown">
-            {rendered.blocks.map((html, index) => (
-              <MarkdownBlock key={String(index)} html={html} complete hostId={hostId} cwd={directory} />
-            ))}
+            {rendered.blocks.map(
+              (html, index) =>
+                typeof html === "string" && (
+                  <MarkdownBlock key={String(index)} html={html} complete hostId={hostId} cwd={directory} />
+                ),
+            )}
           </div>
         )
       ) : text !== undefined && !renders ? (

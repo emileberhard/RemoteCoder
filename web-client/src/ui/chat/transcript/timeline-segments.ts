@@ -8,8 +8,9 @@ const narrativeTypes = new Set([
   "contextCompaction",
   "imageGeneration",
 ]);
+export type PlacedVisual = VisualPublication & { earlier: boolean };
 export type Segment =
-  | { kind: "row"; row: Row; reply: boolean; visual?: VisualPublication & { earlier: boolean } }
+  | { kind: "row"; row: Row; reply: boolean; visual?: PlacedVisual; placements?: Map<number, PlacedVisual> }
   | { kind: "media"; row: Row; media: ToolMedia[] }
   | { kind: "timeline"; rows: Row[]; live: boolean };
 export function isTimelineEvent(row: Row) {
@@ -31,6 +32,7 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
     latestPublications.set(row.entry.turnId, latest);
     latestOverall.set(visual.title, row);
   }
+  const pending = new Map<string, Map<string, PlacedVisual>>();
   const steers: Row[] = [];
   const flushSteers = () => {
     for (const row of steers.splice(0)) segments.push({ kind: "row", row, reply: false });
@@ -54,17 +56,31 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
       continue;
     }
     const last = segments.at(-1);
-    if (!isTimelineEvent(row)) segments.push({ kind: "row", row, reply: false });
-    else if (last?.kind === "timeline") last.rows.push(row);
+    if (!isTimelineEvent(row)) {
+      const segment: Segment = { kind: "row", row, reply: false };
+      const markers = pending.get(row.entry.turnId);
+      if (item.type === "agentMessage" && markers?.size) {
+        row.markdown?.blocks.forEach((block, index) => {
+          if (typeof block === "string") return;
+          const visual = markers.get(block.marker);
+          if (!visual) return;
+          segment.placements ??= new Map();
+          segment.placements.set(index, visual);
+          markers.delete(block.marker);
+        });
+      }
+      segments.push(segment);
+    } else if (last?.kind === "timeline") last.rows.push(row);
     else segments.push({ kind: "timeline", rows: [row], live: false });
     const visual = publishedVisual(row.entry.item);
-    if (visual && latestPublications.get(row.entry.turnId)?.get(visual.title) === row)
-      segments.push({
-        kind: "row",
-        row,
-        reply: false,
-        visual: { ...visual, earlier: latestOverall.get(visual.title) !== row },
-      });
+    if (visual && latestPublications.get(row.entry.turnId)?.get(visual.title) === row) {
+      const placed = { ...visual, earlier: latestOverall.get(visual.title) !== row };
+      if (visual.marker) {
+        const markers = pending.get(row.entry.turnId) ?? new Map<string, PlacedVisual>();
+        markers.set(visual.marker, placed);
+        pending.set(row.entry.turnId, markers);
+      } else segments.push({ kind: "row", row, reply: false, visual: placed });
+    }
     if ((item.type === "mcpToolCall" || item.type === "dynamicToolCall") && item.rcMedia?.length)
       segments.push({
         kind: "media",

@@ -34,7 +34,7 @@ type Visual = {
 type Watch = { root: Element | null; near: IntersectionObserver; onscreen: IntersectionObserver };
 
 const liveLimit = 8;
-const tallShare = 0.85;
+const transcriptHeights = 3;
 const tallMemory = 256;
 
 export class BrowserVisualFrames {
@@ -222,7 +222,8 @@ export class BrowserVisualFrames {
 
   private measure(visual: Visual): void {
     const available = visual.root?.clientHeight ?? 0;
-    if (!available || visual.height <= available * tallShare || this.tallVisuals.has(visual.url)) return;
+    if (!available || visual.height <= available * transcriptHeights || this.tallVisuals.has(visual.url))
+      return;
     this.tallVisuals.add(visual.url);
     for (const url of this.tallVisuals) {
       if (this.tallVisuals.size <= tallMemory) break;

@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { providerTraits } from "../../../protocol/agent-provider";
-import { addressKey, type VisualPublication } from "../../../protocol/boundary";
+import { addressKey } from "../../../protocol/boundary";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
 import { FilePreview } from "../../files/preview";
 import { useRun, useWorkspace } from "../../workspace-context";
@@ -29,7 +29,7 @@ import { FindBar } from "./find-bar";
 import { editBases } from "./fork-points";
 import { codeBlockAction, hostLink } from "./markdown-block";
 import { Timeline } from "./timeline";
-import { type Segment, timelineSegments } from "./timeline-segments";
+import { type PlacedVisual, type Segment, timelineSegments } from "./timeline-segments";
 import { transcriptMatches } from "./transcript-find";
 import { type TurnOutcome, turnOutcomes } from "./turn-outcomes";
 import { ViewedMedia } from "./viewed-media";
@@ -320,7 +320,12 @@ export function Transcript({
   const changeView = marks?.threads[conversation.address.threadId]?.changesView;
   const traits = providerTraits(conversation.header.provider);
   const edits = editBases(conversation);
-  const renderRow = (row: Row, reply = false, visual?: VisualPublication & { earlier: boolean }) => {
+  const renderRow = (
+    row: Row,
+    reply = false,
+    visual?: PlacedVisual,
+    placements?: Map<number, PlacedVisual>,
+  ) => {
     const turnEnd =
       reply &&
       traits.forksAtTurnBoundaries &&
@@ -359,6 +364,7 @@ export function Transcript({
             )
           }
           visual={visual}
+          placements={placements}
           edit={edits.get(row.entry.item.id)}
           forkItem={
             !turnEnd &&
@@ -536,7 +542,7 @@ export function Transcript({
                     ))}
                   </div>
                 ) : (
-                  renderRow(segment.row, segment.reply, segment.visual)
+                  renderRow(segment.row, segment.reply, segment.visual, segment.placements)
                 ),
                 ...(outcome && turnId
                   ? [<TurnOutcomeRow key={`outcome-${turnId}`} outcome={outcome} />]

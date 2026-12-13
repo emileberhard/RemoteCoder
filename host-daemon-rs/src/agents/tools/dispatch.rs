@@ -239,9 +239,6 @@ impl ToolCall {
         caller: &Caller,
     ) -> ToolOutcome {
         let mut audit = published.audit;
-        let mut content = vec![ToolContent::Text {
-            text: published.embed,
-        }];
         let mut lines = Vec::new();
         let mut state_file = None;
         if let (Some(store), Some(thread)) = (&gateway.visual_state, &caller.thread_id) {
@@ -295,9 +292,6 @@ impl ToolCall {
                 path.display()
             ));
         }
-        content.push(ToolContent::Text {
-            text: lines.join("\n"),
-        });
         let state = match (state_file, &caller.thread_id) {
             (Some(path), _) => Ok(Some(path)),
             (None, Some(thread)) => gateway
@@ -307,25 +301,33 @@ impl ToolCall {
                 .map_err(|_| ()),
             (None, None) => Err(()),
         };
-        match crate::storage::visual_preview::render(&published.hash, &published.bytes, state).await
+        let image = match crate::storage::visual_preview::render(
+            &published.hash,
+            &published.bytes,
+            state,
+        )
+        .await
         {
             Ok(preview) => {
                 audit["preview"] = preview.audit;
-                content.push(ToolContent::Text {
-                    text: preview.summary,
-                });
-                content.push(ToolContent::Image {
+                lines.push(preview.summary);
+                Some(ToolContent::Image {
                     mime_type: "image/jpeg".into(),
                     base64: preview.jpeg_base64,
-                });
+                })
             }
             Err(error) => {
                 audit["preview"] = error.audit();
-                content.push(ToolContent::Text {
-                    text: format!("Preview unavailable: {error}."),
-                });
+                lines.push(format!("Preview unavailable: {error}. Fit unknown. Place the marker on its own line with a brief takeaway if needed."));
+                None
             }
-        }
+        };
+        lines.push(crate::storage::visuals::REPLY_MARKER.to_owned());
+        lines.push(published.embed);
+        let mut content = vec![ToolContent::Text {
+            text: lines.join("\n"),
+        }];
+        content.extend(image);
         ToolOutcome {
             content,
             is_error: false,

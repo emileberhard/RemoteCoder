@@ -2471,10 +2471,12 @@ no additional operation.
   the journal, and rejected arguments are recorded as `[arguments rejected]`.
 - `publish_visual` has one owner, `storage::visuals::PublishVisual`; its
   contract is [HTML visuals](../docs/html-visuals.md). Outbound `wire::tool_media`
-  derives `rcVisual: {digest, title}` from successful canonical publication
+  derives `rcVisual: {digest, title, marker}` from successful canonical publication
   results for both provider item shapes; it never injects assistant messages or
   writes a second publication store. Keep projection idempotent and limited to
   the exact tool, successful terminal status and canonical returned embed.
+  Only results with the reply marker heading carry `marker`. Keep placement
+  instructions in the result for threads with older tool declarations.
   `storage::visual_state` owns the per-thread title record, publication count,
   saved value and revision. `visual/state/write` broadcasts the revision pointer
   once after commit. Fork and delete lifecycles copy and remove these records.

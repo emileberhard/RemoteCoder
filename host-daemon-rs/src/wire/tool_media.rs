@@ -162,10 +162,9 @@ fn attach_visual(object: &mut Map<String, Value>) -> bool {
     else {
         return false;
     };
-    let Some(digest) = content.and_then(|content| visual_digest(content, title)) else {
+    let Some(visual) = content.and_then(|content| publication(content, title)) else {
         return false;
     };
-    let visual = json!({"digest": digest, "title": title});
     if object.get("rcVisual") == Some(&visual) {
         return false;
     }
@@ -173,35 +172,33 @@ fn attach_visual(object: &mut Map<String, Value>) -> bool {
     true
 }
 
-fn visual_digest(content: &Value, title: &str) -> Option<String> {
+fn publication(content: &Value, title: &str) -> Option<Value> {
     for entry in content.as_array()? {
         let Some(text) = entry.get("text").and_then(Value::as_str) else {
             continue;
         };
-        for line in text.lines() {
-            let Some((_, suffix)) = line.rsplit_once("](rc-visual:") else {
-                continue;
-            };
-            let Some(digest) = suffix.strip_suffix(')') else {
-                continue;
-            };
-            if digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
+            let placed = line == crate::storage::visuals::REPLY_MARKER;
+            let line = if placed { lines.next()? } else { line };
+            if let Some((_, digest)) = crate::storage::visuals::embed_parts(line)
                 && line == crate::storage::visuals::embed(title, digest)
             {
-                return Some(digest.to_owned());
+                let mut visual = json!({"digest": digest, "title": title});
+                if placed {
+                    visual["marker"] = json!(line);
+                }
+                return Some(visual);
             }
         }
         if text.trim_start().starts_with('{')
             && text.contains("\"content\"")
             && let Ok(inner) = serde_json::from_str::<Value>(text)
-            && let Some(digest) = inner
+            && let Some(visual) = inner
                 .get("content")
-                .and_then(|content| visual_digest(content, title))
+                .and_then(|content| publication(content, title))
         {
-            return Some(digest);
+            return Some(visual);
         }
     }
     None
@@ -415,6 +412,10 @@ mod tests {
                 json!({"digest":digest,"title":"A[b]\\c"})
             );
         }
+        let item = &mut frame["result"]["data"][2]["item"];
+        item["contentItems"][0]["text"] = json!(format!("Reply marker:\n{embed}\nCopy this line."));
+        assert!(compact_tool_media(item, None).await.unwrap());
+        assert_eq!(item["rcVisual"]["marker"], embed);
         let first = frame.clone();
         assert!(!compact_tool_media(&mut frame, None).await.unwrap());
         assert_eq!(frame, first);

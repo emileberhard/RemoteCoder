@@ -380,3 +380,46 @@ test("same-title revisions replace drafts within their turn and preserve publish
     expect(workspace.selectedConversation?.error).toBeUndefined();
   }
 });
+
+test("the assistant places the visual once between paragraphs, outside literal examples", async () => {
+  const { IncrementalMarkdown } = await import("../src/markdown");
+  const { timelineSegments } = await import("../src/ui/chat/transcript/timeline-segments");
+  const digest = "a".repeat(64);
+  const marker = `![Chart](rc-visual:${digest})`;
+  const { workspace, harness } = await setup();
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  harness.emit("item/completed", {
+    threadId: "shared",
+    turnId: "t",
+    item: {
+      type: "dynamicToolCall",
+      id: "published",
+      namespace: "remotecoder",
+      tool: "publish_visual",
+      status: "completed",
+      success: true,
+      arguments: {},
+      rcVisual: { digest, title: "Chart", marker },
+    },
+  });
+  const segments = () => timelineSegments(workspace.selectedConversation?.rows ?? [], false);
+  expect(segments().some((s) => s.kind === "row" && s.visual)).toBe(false);
+  const text = `Before\n\n\`\`\`\n${marker}\n\`\`\`\n\n${marker}\n\nAfter\n\n${marker}`;
+  workspace.setRenderer({
+    update(id, source, revision) {
+      const parser = new IncrementalMarkdown();
+      parser.append(source);
+      workspace.markdownReady(id, { revision, blocks: parser.finish() });
+    },
+    append() {},
+    remove() {},
+    dispose() {},
+  });
+  harness.emit("item/completed", {
+    threadId: "shared",
+    turnId: "t",
+    item: { type: "agentMessage", id: "answer", text },
+  });
+  const placed = segments().flatMap((s) => (s.kind === "row" ? [...(s.placements?.entries() ?? [])] : []));
+  expect(placed).toEqual([[2, { digest, title: "Chart", marker, earlier: false }]]);
+});

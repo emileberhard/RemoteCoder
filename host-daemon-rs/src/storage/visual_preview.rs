@@ -52,6 +52,7 @@ struct Report {
     image: String,
     width: u32,
     heights: [u32; 2],
+    inline_limit: u32,
     captured_height: u32,
     content_width: u32,
     visible: bool,
@@ -209,6 +210,15 @@ fn summary(report: &Report) -> String {
         ));
     }
     lines.push("Check it and republish if anything looks wrong.".into());
+    let advice = if tallest <= report.inline_limit {
+        "Inline. The user sees the page itself where you put the marker. In text chat your entire final answer for this visual is exactly the single ! line below. No introduction, summary, usage tips or file link. Put any needed explanation inside the page."
+    } else {
+        "Opens separately. Give one useful takeaway and put the ! line below on its own line where the reader can open the details."
+    };
+    lines.push(format!(
+        "Phone estimate ({}pt cutoff, actual fit depends on the window): {advice}",
+        report.inline_limit
+    ));
     lines.join("\n")
 }
 
@@ -221,6 +231,7 @@ mod tests {
             image: String::new(),
             width: 360,
             heights: [4000, 4000],
+            inline_limit: 1800,
             captured_height: 3136,
             content_width: 500,
             visible: false,
@@ -254,7 +265,8 @@ mod tests {
              Problems:\n\
              - error at line 13:15: ReferenceError: Can't find variable: chart\n\
              - resource: img https://example.com/a.png\n\
-             Check it and republish if anything looks wrong."
+             Check it and republish if anything looks wrong.\n\
+             Phone estimate (1800pt cutoff, actual fit depends on the window): Opens separately. Give one useful takeaway and put the ! line below on its own line where the reader can open the details."
         );
     }
 }

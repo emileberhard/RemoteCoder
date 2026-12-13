@@ -3,10 +3,15 @@
 A visual is a title within one conversation, identified across hosts by the
 host, thread ID and exact title bytes. Publishing the same title updates the
 visual. Each publication keeps an immutable HTML version by SHA-256. The
-conversation history owns version order. Within a turn only the last
-publication of a title has a transcript row. Across turns the newest loaded
+conversation history owns version order. Publishing adds to the Visuals list.
+The agent places a page or its open row by copying the returned
+`![Title](rc-visual:<digest>)` marker on its own line in the reply. Only the
+first exact match outside code fences after the last publication of a title
+in the same turn places a row. A marker can be the entire answer. Unplaced
+pages remain in the list. Older results without marker metadata keep their
+automatic position, since those agents never had to return a marker. Across turns the newest loaded
 publication renders inline and earlier ones fold to one line. A newest
-publication renders inline only when its height fits within 85 % of the
+publication renders inline only when its height fits within three times the
 transcript's unobstructed height, the largest seen at the current column width
 so the keyboard and a growing composer never change it. A taller one shows a
 one-line card that opens the viewer and loads no page or raster inline. Each
@@ -31,11 +36,12 @@ including HEIC. The embedded page is limited to 2 MiB. Versions share a
 256 MiB / 4,096-file bound with the existing retention policy. A version
 removed by retention stays listed in history and opens as unavailable. The tool
 returns a stored read-only copy, a light and dark preview and its errors when
-the helper is available. Clients show that preview as the tool's media, like
-any image a tool returns to the model. A known caller also receives the publication count or
+the helper is available. The preview reports estimated inline fit for a 360pt-wide phone with 600pt of
+available chat height. The client decides actual fit. Tool images, including
+previews, open full size from square thumbnails. A known caller also receives the publication count or
 a list of up to eight other titles and the state path. An unavailable record
 allows the publish to succeed without that metadata. The canonical tool item
-continues to carry `rcVisual: {digest, title}`.
+carries `rcVisual: {digest, title, marker}`.
 
 The publish preview loads the real saved value and refuses saves, sends and
 commands. It reports attempted command calls. Native off-screen preparation
@@ -90,7 +96,7 @@ standalone HTML with the app's base style and current theme.
 
 The web client folds publications, opens a viewer dialog from the caption,
 earlier-version rows, context chips and the Visuals list, and folds a card
-taller than 85% of the transcript into an open row. The viewer has a version
+taller than three times the transcript height into an open row. The viewer has a version
 menu, Point, Ask to fix and Export HTML; pins appear as chips above the
 composer instead of a floating composer. Its sandboxed visual iframe gets the
 same page API through a `MessageChannel` port that the prelude receives once

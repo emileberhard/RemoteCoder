@@ -18,7 +18,7 @@ export type Host = {
   credentialStatus: "notChecked" | "ready" | "unavailable";
 };
 export type UnknownItem = { type: "unknown"; id: string; wireType: string; payload: Record<string, unknown> };
-export type VisualPublication = { digest: string; title: string };
+export type VisualPublication = { digest: string; title: string; marker?: string };
 export type ToolMedia = { path: string; mimeType: string; name?: string };
 export type Item = (ThreadItem & { rcVisual?: VisualPublication; rcMedia?: ToolMedia[] }) | UnknownItem;
 export type Entry = Omit<ThreadItemEntry, "item"> & { item: Item };
@@ -153,6 +153,7 @@ export function item(value: unknown): Item {
       const visual = object(record.rcVisual);
       if (!/^[0-9a-f]{64}$/.test(string(visual.digest))) throw new Error("Invalid visual digest");
       string(visual.title);
+      if (visual.marker !== undefined) string(visual.marker);
     }
   }
   if (record.rcMedia != null)

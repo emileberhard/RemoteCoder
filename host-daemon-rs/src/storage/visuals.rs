@@ -162,6 +162,21 @@ pub(crate) fn valid_title(title: &str) -> bool {
         && !title.chars().any(char::is_control)
 }
 
+pub(crate) const REPLY_MARKER: &str = "Reply marker:";
+
+pub(crate) fn embed_parts(line: &str) -> Option<(&str, &str)> {
+    let (title, digest) = line
+        .trim()
+        .strip_prefix("![")?
+        .strip_suffix(')')?
+        .rsplit_once("](rc-visual:")?;
+    (digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
+    .then_some((title, digest))
+}
+
 pub(crate) fn embed(title: &str, hash: &str) -> String {
     let title = title
         .replace('\\', "\\\\")

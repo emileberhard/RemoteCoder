@@ -70,6 +70,7 @@ private struct Report: Encodable {
     let image: String
     let width: Int
     let heights: [Int]
+    let inlineLimit: Int
     let capturedHeight: Int
     let contentWidth: Int
     let visible: Bool
@@ -119,6 +120,7 @@ private struct PreviewRun {
         var seen = Set<Problem>()
         let report = Report(image: try Self.jpeg(Self.compose(renders)).base64EncodedString(), width: Int(Self.width),
             heights: renders.map { Int($0.height.rounded(.up)) },
+            inlineLimit: Int(600 * HTMLVisualInlineHeight.transcriptHeights),
             capturedHeight: Int(renders.map(\.captured).max() ?? 0),
             contentWidth: Int(renders.map(\.contentWidth).max() ?? 0), visible: renders.allSatisfy(\.visible),
             loaded: renders.allSatisfy(\.loaded),

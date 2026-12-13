@@ -113,13 +113,17 @@ export class IncrementalMarkdown {
     this.tail = this.tail.slice(consumed);
     const added = newlySettled
       .filter((token) => token.type !== "space")
-      .map((token) => renderMarkdown(token.raw));
+      .map((token) =>
+        token.type === "htmlVisual" ? { marker: token.raw.trim() } : renderMarkdown(token.raw),
+      );
     const offset = this.settled;
     this.settled += added.length;
     const trailing = tokens
       .slice(boundary)
       .filter((token) => token.type !== "space")
-      .map((token) => renderMarkdown(token.raw));
+      .map((token) =>
+        token.type === "htmlVisual" ? { marker: token.raw.trim() } : renderMarkdown(token.raw),
+      );
     return { offset, added, tail: trailing };
   }
   finish() {
@@ -127,6 +131,7 @@ export class IncrementalMarkdown {
     return tokens
       .filter((token) => token.type !== "space")
       .map((token) => {
+        if (token.type === "htmlVisual") return { marker: token.raw.trim() };
         const block = [token] as TokensList;
         block.links = tokens.links;
         return parser.parser(block);

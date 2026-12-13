@@ -309,7 +309,7 @@ private actor VisualTailGateway: CodexHistoryGateway {
                let reference = HTMLVisualReference(url: url) {
                 item = .mcpToolCall(id: "visual", server: "remotecoder", tool: "publish_visual", status: .completed,
                     arguments: .object(["title": .string("Chart")]), result: nil, error: nil,
-                    durationMs: 4, media: [], visual: .init(reference: reference, title: "Chart"))
+                    durationMs: 4, media: [], visual: .init(reference: reference, title: "Chart", marker: nil))
             } else {
                 item = .agentMessage(id: "answer", text: "No visual in this answer.")
             }

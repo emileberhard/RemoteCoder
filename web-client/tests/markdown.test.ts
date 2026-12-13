@@ -13,7 +13,7 @@ for (const example of examples)
   test(`chunk boundaries preserve Markdown: ${example.slice(0, 30)}`, () => {
     for (const size of [1, 3, 17]) {
       const parser = new IncrementalMarkdown();
-      let settled: string[] = [];
+      let settled: ReturnType<IncrementalMarkdown["finish"]> = [];
       for (let offset = 0; offset < example.length; offset += size) {
         parser.append(example.slice(offset, offset + size));
         const update = parser.flush();

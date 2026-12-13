@@ -1153,11 +1153,10 @@ The shared agent-tool registry exposes `publish_visual` to Codex through
 `dynamicTools` on new threads and to Claude through MCP discovery. The host
 publisher validates an HTML source of at most 2 MiB without host-file references and stores
 an immutable read-only document under its SHA-256 digest. Outbound projection
-adds `rcVisual: {digest, title}` to a successful canonical tool item for both
-providers. `ConversationProjection` displays it as a `publishedVisual` row;
-publication needs no model-authored embed. A completed assistant item with a
-valid standalone embed in the same loaded turn claims placement instead.
-The embed remains available for later reuse through `MarkdownRendering`.
+adds `rcVisual: {digest, title, marker}` to successful canonical publications.
+Clients keep versions in the catalog and place the visual at the matching
+standalone marker in the assistant reply. Older publications without a marker
+keep their tool position. Tool media remains available as tappable thumbnails.
 
 `ChatWorkspaceModel.htmlVisuals` owns the renderer and shared document cache.
 `HostServices.htmlVisualDocuments` is a per-physical-host actor using

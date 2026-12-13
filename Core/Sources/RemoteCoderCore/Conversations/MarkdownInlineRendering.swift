@@ -80,3 +80,46 @@ extension HTMLVisualReference {
         return references
     }
 }
+
+
+extension ChatMessage {
+    func placingVisuals(from pending: inout [String: VisualRow]) -> [ChatStreamItem] {
+        guard role == .codex, !pending.isEmpty, text.contains("![") else { return [.message(self)] }
+        var result: [ChatStreamItem] = []
+        var fence: MarkdownFence?
+        var start = text.startIndex
+        var firstText = true
+        func appendText(until end: String.Index, streaming: Bool) {
+            let body = text[start..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !body.isEmpty else { return }
+            let fragmentID = firstText ? id : Self.deterministicID(for: "\(id)-part-\(result.count)")
+            result.append(.message(ChatMessage(id: fragmentID, role: role, text: body, date: date,
+                canonicalTurnID: canonicalTurnID, canonicalItemID: canonicalItemID, isStreaming: streaming)))
+            firstText = false
+        }
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            if let open = fence {
+                if open.closes(line) { fence = nil }
+                continue
+            }
+            if let opening = MarkdownFence(line) {
+                fence = opening
+                continue
+            }
+            let marker = line.drop(while: { $0 == " " })
+            guard marker.hasPrefix("!["), line.distance(from: line.startIndex, to: marker.startIndex) <= 3 else { continue }
+            let key = marker.trimmingCharacters(in: .whitespaces)
+            if let visual = pending.removeValue(forKey: key) {
+                appendText(until: line.startIndex, streaming: false)
+                result.append(.visual(visual))
+                start = line.endIndex
+            } else if isStreaming, line.endIndex == text.endIndex, pending.keys.contains(where: { $0.hasPrefix(key) }) {
+                appendText(until: line.startIndex, streaming: true)
+                return result
+            }
+        }
+        guard !result.isEmpty else { return [.message(self)] }
+        appendText(until: text.endIndex, streaming: isStreaming)
+        return result
+    }
+}

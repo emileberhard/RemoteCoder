@@ -431,7 +431,12 @@ pub(super) fn client_user_message_id(params: &serde_json::Map<String, Value>) ->
 }
 
 pub(super) fn word_preview(text: &str, words: usize) -> String {
-    let trimmed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = text
+        .lines()
+        .map(|line| crate::storage::visuals::embed_parts(line).map_or(line, |(title, _)| title))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ");
     if trimmed.is_empty() {
         return String::new();
     }
@@ -701,6 +706,15 @@ fn agent_source(thread_id: &str) -> &'static str {
     } else {
         "codex"
     }
+}
+
+#[test]
+fn visual_completion_preview_shows_the_title() {
+    let marker = crate::storage::visuals::embed("Trip plan", &"a".repeat(64));
+    assert_eq!(
+        word_preview(&format!("Updated\n{marker}"), 20),
+        "Updated Trip plan"
+    );
 }
 
 #[cfg(test)]

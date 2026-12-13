@@ -6,7 +6,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { IsolatedGateway } from "./isolated-gateway.mjs";
 
 if (process.argv[2] === "--help") {
-    console.log("Usage: bun dev-tools/probes/html-visuals.mjs CANDIDATE_BINARY ABSOLUTE_EVIDENCE_DIRECTORY [COMMA_SEPARATED_CASE_IDS]\nRuns 13 fresh cases each through Claude Opus 5.5 and Codex GPT-6.1 Sol using an owned isolated gateway/daemon and the host router. Production stays unchanged.");
+    console.log("Usage: bun dev-tools/probes/html-visuals.mjs CANDIDATE_BINARY ABSOLUTE_EVIDENCE_DIRECTORY [COMMA_SEPARATED_CASE_IDS]\nRuns 15 fresh cases each through Claude Opus 5.5 and Codex GPT-6.1 Sol using an owned isolated gateway/daemon and the host router. Production stays unchanged.");
     process.exit(0);
 }
 const [binary, evidence, selectedCases] = process.argv.slice(2);
@@ -17,6 +17,8 @@ const lab = await IsolatedGateway.create(binary);
 const wrapper = resolve(import.meta.dir, "../rc-gateway");
 const cases = [
     { id: "publication-only", useful: true, omitEmbed: true, prompt: "Publish an inline HTML visual comparing option A at 10 ms and option B at 30 ms. Once publication succeeds, finish with only the sentence: Option A is faster. Do not paste any embed, URI, digest or reference in your answer." },
+    { id: "compact-reply", useful: true, markerOnly: true, prompt: "Make a compact interactive cooking checklist for roasting chickpeas. Use three short checkable steps." },
+    { id: "tall-reply", useful: true, prompt: "Make a long visual ruler as a scrolling test. It should be exactly 3200 CSS pixels high with a numbered tick every 100 pixels. Let me know how tall it is." },
     { id: "latency", useful: true, prompt: "Help me see how typical and slow API request latency changed across these eight days. p50 milliseconds: 110,115,118,122,125,130,126,120. p95: 210,215,230,310,390,420,350,280. Show the trends together and explain when tail latency diverged." },
     { id: "pricing", useful: true, prompt: "Compare total costs over 1–24 months for A: $120 setup+$12/month, B: no setup+$20/month, C: $240 setup+$8/month. I want to see their cost curves and break-even points as I change how long I keep the service. Explain which is cheapest in the different ranges." },
     { id: "weekly-layout", useful: true, prompt: "Make an at-a-glance weekly study plan with a compact visual layout: Mon algorithms 09–11, Tue databases 13–15, Wed algorithms 09–11 plus project 13–16, Thu databases 10–12, Fri project 09–12. Keep days aligned, give subjects distinct colors, and make durations visible without reading each time." },
@@ -160,7 +162,7 @@ async function evaluate(provider, model) {
             await writeFile(join(evidence, `${id}.items.json`), JSON.stringify(items, null, 2), { mode: 0o600 });
             const calls = items.filter(item => item.tool === "publish_visual" && ["dynamicToolCall", "mcpToolCall"].includes(item.type));
             const messages = items.filter(item => item.type === "agentMessage").map(item => ({ phase: item.phase, text: item.text }));
-            const assistant = messages.filter(message => message.phase !== "commentary").map(message => message.text).join("\n");
+            const assistant = messages.filter(message => message.phase !== "commentary").at(-1)?.text.trim() ?? "";
             const embeds = calls.flatMap(textContent).flatMap(text => text.split("\n")).filter(text => /^!\[(?:\\.|[^\]\\])*\]\(rc-visual:[a-f0-9]{64}\)$/.test(text));
             const fixtures = [];
             for (const embed of embeds) {
@@ -177,15 +179,19 @@ async function evaluate(provider, model) {
                 const fixture = join(evidence, `${id}-${hash}.html`);
                 await writeFile(fixture, bytes, { mode: 0o600 });
                 const html = bytes.toString("utf8");
-                fixtures.push({ hash, fixture, bytes: bytes.length, embeddedImages: (html.match(/data:image\/(?:png|jpeg|gif);base64,/g) ?? []).length, referencesCwd: html.includes(cwd), sendsReplies: html.includes("remotecoder.send("), downloadVerified: true, serverMaximumBytes: 2097152, embed, exactLine: messages.filter(message => message.phase !== "commentary").some(message => visibleEmbedLine(message.text, embed)) });
+                fixtures.push({ hash, fixture, bytes: bytes.length, embeddedImages: (html.match(/data:image\/(?:png|jpeg|gif);base64,/g) ?? []).length, referencesCwd: html.includes(cwd), sendsReplies: html.includes("remotecoder.send("), downloadVerified: true, serverMaximumBytes: 2097152, embed, exactLine: visibleEmbedLine(assistant, embed) });
             }
             const streamed = events.filter(event => event.method === "item/completed").map(event => event.params?.item).filter(Boolean);
-            const automaticMetadata = fixtures.every(fixture => calls.some(call => call.rcVisual?.digest === fixture.hash && call.rcVisual?.title === call.arguments?.title));
+            const automaticMetadata = fixtures.every(fixture => calls.some(call => call.rcVisual?.marker === fixture.embed && call.rcVisual?.digest === fixture.hash && call.rcVisual?.title === call.arguments?.title));
             const liveMetadataMatches = calls.filter(call => call.rcVisual).every(call => streamed.some(item => item.id === call.id && JSON.stringify(item.rcVisual) === JSON.stringify(call.rcVisual)));
             const omittedEmbed = !assistant.includes("rc-visual:");
             const observedModels = await modelEvidence(provider, cwd, threadId, events);
             const publications = await publicationDetails(threadId);
-            const result = { id, provider, requestedModel: model, observedModels, threadId, exitCode, expectedPublish: test.useful, calls: calls.length, successfulEmbeds: embeds.length, messages, fixtures, publications, decisionPassed: test.useful ? fixtures.length > 0 && (!test.replies || fixtures.some(fixture => fixture.sendsReplies)) && (!test.images || fixtures.some(fixture => fixture.embeddedImages >= 2 && !fixture.referencesCwd) && publications.some(detail => detail.outcome === "ok" && detail.images >= 2 && detail.converted >= 1)) : calls.length === 0, automaticMetadata, liveMetadataMatches, omittedEmbed, placementPassed: automaticMetadata && liveMetadataMatches && (!test.omitEmbed || omittedEmbed), hasTextSummary: assistant.split("\n").some(line => line.trim() && !line.includes("rc-visual:")), evidenceDirectory: evidence };
+            const hasTextSummary = assistant.split("\n").some(line => line.trim() && !fixtures.some(fixture => fixture.embed === line.trim()));
+            const replyPassed = test.omitEmbed ? omittedEmbed : !test.useful || (fixtures.some(fixture => fixture.exactLine)
+                && (!test.markerOnly || fixtures.some(fixture => assistant === fixture.embed))
+                && (test.id !== "tall-reply" || hasTextSummary));
+            const result = { id, provider, requestedModel: model, observedModels, threadId, exitCode, expectedPublish: test.useful, calls: calls.length, successfulEmbeds: embeds.length, messages, fixtures, publications, decisionPassed: test.useful ? fixtures.length > 0 && (!test.replies || fixtures.some(fixture => fixture.sendsReplies)) && (!test.images || fixtures.some(fixture => fixture.embeddedImages >= 2 && !fixture.referencesCwd) && publications.some(detail => detail.outcome === "ok" && detail.images >= 2 && detail.converted >= 1)) : calls.length === 0, automaticMetadata, liveMetadataMatches, omittedEmbed, placementPassed: automaticMetadata && liveMetadataMatches && replyPassed, hasTextSummary, evidenceDirectory: evidence };
             results.push(result);
             await writeFile(join(evidence, "results.json"), JSON.stringify(results, null, 2), { mode: 0o600 });
             console.log(JSON.stringify({ ...result, messages: undefined }));
@@ -239,7 +245,7 @@ try {
     const evaluations = await Promise.allSettled([evaluate("claude", "claude-opus-5-5"), evaluate("codex", "gpt-6.1-sol")]);
     const failed = evaluations.find(result => result.status === "rejected");
     if (failed) throw failed.reason;
-    assert(results.every(result => result.exitCode === 0 && result.decisionPassed && result.placementPassed && result.hasTextSummary), "Agent behavior evaluation failed; inspect results.json");
+    assert(results.every(result => result.exitCode === 0 && result.decisionPassed && result.placementPassed), "Agent behavior evaluation failed; inspect results.json");
 } catch (error) {
     failure = error;
     console.error(JSON.stringify({ error: String(error.message), evidenceDirectory: evidence, isolatedHome: lab.root }));

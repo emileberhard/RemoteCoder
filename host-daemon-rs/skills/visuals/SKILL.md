@@ -5,8 +5,14 @@ description: How to animate, save state in, wire up and update inline HTML visua
 
 # Visuals in RemoteCoder
 
-A visual is one HTML page shown inline in the conversation. It is an object named by its
-title. Publish the same title again to update it: the user sees one visual that changed,
+Publishing saves an HTML page in the Visuals list. Place it in the conversation by copying
+the exact reply marker returned by publish_visual on its own line, outside code fences.
+Do this for every visual you want to show, including updates. A marker can go between
+paragraphs. When an inline visual is the answer, normally the marker is the entire reply.
+For a page that opens separately, give the key takeaway and put the marker next to it.
+For a listener in voice mode, give a spoken answer too.
+
+The title identifies the visual. Publish the same title again to update it: the user sees one visual that changed,
 and the older version stays reachable. The tool description holds the basics (when to use
 a visual, widths, theme variables); this file holds the rest.
 
@@ -20,7 +26,7 @@ list, publish again with that exact title. Within one turn the user sees only yo
 publish of a title. Add a new title only for a different subject.
 When the user has the visual open, an update keeps their scroll position and waits while
 they type in a field.
-Say in one sentence what changed; do not repeat the content in text.
+For a continuing dashboard, a short note about what changed can help.
 
 ## Work from a file
 Write the page to an HTML file under /tmp, not in the user's repository, and publish it
@@ -29,8 +35,9 @@ file and publish again; do not write the whole page out again. If you no longer 
 file, copy the stored version named in the publish result and edit the copy.
 
 ## Size and text
-Inline height follows content. Reserve sizes for network media. Past about 6,000pt the
-inline view stops and the rest shows in the viewer. Size text in em or var(--rc-font-size)
+Inline height follows content. Reserve sizes for network media. Pages up to three unobstructed chat
+heights appear inline. Taller pages appear as a title that opens the viewer. The preview
+estimates fit at phone width. The actual window, font and page state can change it. Size text in em or var(--rc-font-size)
 and use --rc-font-family. The viewer shows the same page full size, so one layout must
 work at both sizes. The viewer loads a fresh copy of the page: only what you save() carries
 over from the inline copy.
