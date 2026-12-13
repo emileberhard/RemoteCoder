@@ -3738,6 +3738,43 @@ async fn answer_internal_request(gateway: &Arc<Gateway>, request: &Value, result
         .await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn codex_fork_inherits_the_parent_model_without_external_providers() {
+    let gateway = test_gateway();
+    let mut control = crate::test_support::FakeControl::attach(&gateway, 1).await;
+    let mut fork = json!({"threadId":"source","lastTurnId":"turn","lastItemId":"msg"});
+    let read = async {
+        let raw = tokio::time::timeout(std::time::Duration::from_secs(1), control.requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let request: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(request["method"], "thread/read");
+        assert_eq!(request["params"]["threadId"], "source");
+        answer_internal_request(
+            &gateway,
+            &request,
+            json!({"thread":{"modelProvider":"openai","model":"parent-model"}}),
+        )
+        .await;
+    };
+    let (rewritten, ()) = tokio::join!(gateway.admit_native("thread/fork", &mut fork), read);
+    assert!(rewritten.unwrap());
+    assert_eq!(fork["model"], "parent-model");
+    drop(control);
+    for mut request in [
+        json!({"threadId":"source","model":"chosen-model"}),
+        json!({"threadId":"source","experimentalPredictionMode":true,"ephemeral":true}),
+    ] {
+        assert!(
+            !gateway
+                .admit_native("thread/fork", &mut request)
+                .await
+                .unwrap()
+        );
+    }
+}
+
 async fn answer_thread_load(
     gateway: &Arc<Gateway>,
     receiver: &mut mpsc::Receiver<String>,

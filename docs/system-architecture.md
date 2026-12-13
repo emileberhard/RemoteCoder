@@ -740,8 +740,10 @@ task continues in the source and is not to be continued unless the user asks, th
 shells and scheduled wakes belong to the source. The shared title is one line,
 bounded to 120 characters including an ellipsis when truncated. Only a
 client-originated
-`thread/fork` gets it; internal title samples do not. Codex's native request
-and response retain their connection, identity and bytes. After successful fork
+`thread/fork` gets it; internal title samples do not. For ordinary Codex forks
+by thread ID without a model override, the gateway forwards the source's current
+model from a metadata-only read when available. The request keeps its connection
+and identity, and the response keeps its original bytes. After successful fork
 admission and response, the gateway holds that response while its control
 connection appends one developer message through `thread/inject_items`. One
 three-second deadline covers source read and injection. No turn

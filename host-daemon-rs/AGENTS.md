@@ -166,8 +166,10 @@ blocks startup or provider journal retirement.
   notification-history sequence without touching `params`. Client fork responses
   are also held until the control connection's best-effort fork-note injection
   finishes, without changing the original response bytes (see *Steer and fork
-  context notes* in `docs/system-architecture.md`). A Codex `thread/fork` with
-  `lastItemId` is forwarded unchanged to the pinned runtime, which forks through
+  context notes* in `docs/system-architecture.md`). For ordinary Codex forks by
+  thread ID, native admission supplies the source's current model when known
+  and no model was requested, even without external providers. Prediction forks
+  inherit inside Codex. The pinned runtime receives `lastItemId` unchanged and forks through
   that completed assistant message, also of a running turn, or refuses it as an
   invalid request; `host/info.codexItemFork` advertises it, so it ships only with a
   runtime pin that implements `lastItemId` (an older runtime ignores the field).

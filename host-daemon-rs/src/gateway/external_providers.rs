@@ -16,21 +16,35 @@ impl Gateway {
         method: &str,
         params: &mut Value,
     ) -> std::result::Result<bool, RpcError> {
-        let Some(external) = self.external_providers.as_deref() else {
+        let inherit_model = method == "thread/fork"
+            && params["experimentalPredictionMode"] != true
+            && params["path"].as_str().is_none_or(str::is_empty)
+            && params["model"].is_null()
+            && params["config"]["model"].is_null();
+        if self.external_providers.is_none() && !inherit_model {
             return Ok(false);
-        };
+        }
         let source = match ExternalProviders::thread_to_inspect(method, params) {
             Some(thread) => Some(self.thread_model_selection(&thread).await?),
             None => None,
         };
-        external
+        let model = source.as_ref().and_then(|(_, model)| model.as_deref());
+        let inherited = inherit_model && model.is_some();
+        if inherited {
+            params["model"] = json!(model);
+        }
+        let Some(external) = self.external_providers.as_deref() else {
+            return Ok(inherited);
+        };
+        let rewritten = external
             .admit(
                 method,
                 params,
                 source.as_ref().map(|(provider, _)| provider.as_str()),
-                source.as_ref().and_then(|(_, model)| model.as_deref()),
+                model,
             )
-            .await
+            .await?;
+        Ok(inherited || rewritten)
     }
 
     pub(super) async fn start_on_fallback(
