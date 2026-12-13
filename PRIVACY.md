@@ -47,7 +47,9 @@ to the selected speech provider. Supported configurations include OpenAI, Google
 ElevenLabs, AssemblyAI and Azure Speech. Provider keys stay on the host/router.
 
 Only Mine learns a voice template silently from dictations on this device and
-from recent shared-library originals already stored locally.
+from recent shared-library originals already stored locally. Up to 24 qualifying
+recordings contribute voice samples, which can include other people. Only Mine
+uses the voice that clearly predominates.
 The template is separate from the shared dictation profile: it never leaves the
 device, enters diagnostics, syncs to iCloud or enters device backups. Each app
 and device keeps its own template. Everyone stops using and learning it.

@@ -53,8 +53,8 @@ struct DictationVoiceTests {
         #expect(try await waitUntil {
             guard let data = try? Data(contentsOf: profileURL),
                   let profile = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let candidates = profile["candidates"] as? [Any] else { return false }
-            return !candidates.isEmpty
+                  let samples = profile["samples"] as? [Any] else { return false }
+            return !samples.isEmpty
         })
     }
 

@@ -1945,6 +1945,8 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
   profile under Everyone, except to apply an actual synced forget date: its
   creation time bounds the first history replay. Availability is scoped to the
   selected gateway; without a selected gateway the settings show profile state.
+  SpeechKit owns the rolling voice majority. Use its profile readiness for both
+  filtering and status.
   History replay runs at utility priority, pauses for energy conservation and
   retries on foreground. The workspace owns effective Voices and replay admission.
 - Only Mine feeds the shared `VoiceCheck` with 16 kHz PCM16 from the capture

@@ -50,7 +50,9 @@ filtered result. Historical cleanup versions retain their original provenance. E
 result kinds. Only Mine defaults to on for MAI-Transcribe-2.5; other models require
 an explicit choice before a second Azure request. The workspace owns one local
 voice template independently of this library, with live learning and one replay
-of recent local library originals. Composer drafts retain everyone’s text for Restore Everyone until the
+of recent local library originals. SpeechKit derives the voice from a clear
+majority among the last 24 qualifying samples, with at least five supporting
+it. A tie preserves everyone’s words. Composer drafts retain everyone’s text for Restore Everyone until the
 filtered text is sent or replaced. Saved recovery recordings deliver everyone's
 text because no live watcher ran for them; retrying does not send an extra Azure
 request.
