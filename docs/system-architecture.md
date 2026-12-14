@@ -1021,6 +1021,13 @@ An insertion at either edge stays outside the range. Editing its interior
 invalidates the entire passage even if the words are restored. Paste chips
 count as one UTF-16 editor position. Copy and recall carry only visible words.
 
+A complete, eligible recording with no recognized words stays in the
+draft as `[Audio recording — no transcript]`. This display label never
+counts as speech for automatic sending. A known text-only destination or
+failed upload leaves the recording in the draft for manual resolution.
+After admission, the existing fallback rules still apply if a queued clip
+expires or the model changes.
+
 Native drafts reference host-scoped staged files under a shared 100 MiB
 budget. The draft save includes the range and receipt before recovery cleanup.
 On Send the selected model's `dictationInput` hint (`direct`, `file`, `text`)

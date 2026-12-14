@@ -234,14 +234,15 @@ struct DictationRecordingTests {
         #expect(try await model.drafts.hasSavedReceipt(for: recording.id))
     }
 
-    @Test func offlineDictationIsTranscribedFromItsSavedAudioThenDiscarded() async throws {
+    @Test(arguments: ["spoken offline", ""])
+    func offlineDictationIsTranscribedFromItsSavedAudioThenDiscarded(text: String) async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }
         let recordings = try TemporaryDictationRecordings()
         defer { recordings.cleanUp() }
         let model = try #require(fixture.workspace.selectedScreen)
         #expect(await model.prepareDraft())
-        let transcriber = ScriptedTranscriber(realtime: UnreachableRealtimeSession(), batchText: "spoken offline")
+        let transcriber = ScriptedTranscriber(realtime: UnreachableRealtimeSession(), batchText: text)
         model.target.voice = VoiceInputController(access: .fixture, owner: model.executionTarget, transcriber: transcriber,
                                            recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
 
@@ -252,7 +253,7 @@ struct DictationRecordingTests {
         await model.micTapStopAsync()
 
         #expect(model.target.voiceError == nil)
-        #expect(model.input == "spoken offline")
+        #expect(model.input == (text.isEmpty ? "[Audio recording — no transcript]" : text))
         #expect(!model.target.voice.isRecording)
         #expect(!model.target.voice.isTranscribing)
         let recordingID = try #require(transcriber.batchRecordingIDs.first)
