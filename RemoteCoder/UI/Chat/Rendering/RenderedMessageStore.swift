@@ -115,7 +115,7 @@ final class RenderedMessageStore {
         retired || messages.allSatisfy { isRendered($0) }
     }
 
-    private func isRendered(_ message: ChatMessage) -> Bool {
+    func isRendered(_ message: ChatMessage) -> Bool {
         entries[message.id]?.rendered != nil
     }
 

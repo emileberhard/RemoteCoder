@@ -1229,7 +1229,10 @@ struct HTMLVisualRendererTests {
             do {
                 let narrowKey = HTMLVisualLayoutKey(digest: fixture.reference.digest, width: 320, theme: theme)
                 let wideKey = HTMLVisualLayoutKey(digest: fixture.reference.digest, width: 640, theme: theme)
-                try await wait { webViews(in: controller.view).count == 1 && fixture.renderer.snapshot(for: narrowKey).image != nil }
+                try await wait {
+                    guard let page = webViews(in: controller.view).first else { return false }
+                    return effectiveOpacity(of: page) > 0.99 && fixture.renderer.snapshot(for: narrowKey).image != nil
+                }
                 let original = try #require(webViews(in: controller.view).first)
                 _ = try await original.evaluateJavaScript("window.resizeToken='retained';")
                 motion.visibility.setScrollPhase(.decelerating)
@@ -1386,7 +1389,7 @@ struct HTMLVisualRendererTests {
             #expect(fixture.renderer.height(for: key) == inlineHeight)
             #expect(inline.height == inlineHeight)
             let overflow = "return document.documentElement.style.getPropertyValue('overflow');"
-            #expect(try await expandedPage.callJavaScript(overflow, contentWorld: .page) as? String == "auto")
+            #expect(try await expandedPage.callJavaScript(overflow, contentWorld: .page) as? String == "clip auto")
             #expect(try await inlinePage.callJavaScript(overflow, contentWorld: .page) as? String == "clip")
         }
     }

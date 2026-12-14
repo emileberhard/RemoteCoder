@@ -89,11 +89,11 @@ horizontal drag release only when the chosen destination differs from its initia
 side and the drawer is strictly between its endpoints. Cancelled drags, returns to the initial side, endpoint releases,
 touch-down, movement, settle, drawer-button and dismissal taps, and programmatic
 open/close are silent. In the overlay drawer, a direct press on a conversation
-row plays a button impact and highlights the row, even if the opening spring
-is still running. Once open, the panel also moves slightly within the row
-margin unless Reduce Motion is on. Selection on release adds no second tick.
-A scroll or menu lift cancels the press feedback. A scroll starting on a row
-therefore gets the initial impact. VoiceOver, menu actions, persistent sidebars
+row highlights it immediately, even during the opening spring. Once open,
+the panel also moves slightly within the row margin unless Reduce Motion is on.
+An accepted tap plays one button impact on release, including a tap on the
+current chat. Scrolling, cancelling or holding for the menu produces no row
+impact. VoiceOver, menu actions, persistent sidebars
 and draft selection retain their selection feedback.
 The drag prepares one view-attached selection generator at its start. Release
 submits the tick synchronously through the prepared interaction owner; it never
@@ -309,12 +309,11 @@ their previous behavior. This is modern touch-and-hold interaction, **not pressu
 sensing or a restoration of 3D Touch hardware**. Native menus own their lift
 feedback.
 
-On iOS, holding a conversation row for 280 ms opens its fixed preview and
-actions. The scroll view's long press keeps the initial touch. The menu plays
-`lift`, then one `selection` per newly highlighted action. Release uses the
-final position without another tick. Actions retain their own feedback.
-A stationary release keeps the menu open for taps. Sliding off cancels.
-Secondary clicks still use the native menu.
+On iOS, holding a conversation row for 280 ms opens a native button menu at
+the press point. Like the attachment menu it plays `.iconPress` and calls
+`performPrimaryAction()` while the finger is down. UIKit owns the highlight
+and feedback as the finger slides. Releasing without sliding keeps the menu
+open for taps. Secondary clicks retain the context preview.
 
 Working-folder headers instead use the custom hold/slide/release palette in
 [`directory-quick-switch.md`](directory-quick-switch.md). The original UIKit touch

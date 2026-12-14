@@ -1372,7 +1372,11 @@ at most 150 ms for those renders, with the same urgent queue reordering and
 cancellable deadline as the streaming tail. The session's authoritative
 snapshot and settings restore then replace the seed; an empty snapshot does not.
 Memory pressure keeps only the visible conversation's entry. iOS initially mounts
-a content-budgeted tail that never extends past its latest turn. Its boundary is
+a content-budgeted tail. A short latest exchange can reach back across user
+messages and steers within eight rows and the same 4,000-byte budget including
+row costs. This extension stops at missing renders, history edges, media,
+expanded activity or a second inline visual. The cached presentation includes
+the visual catalog so its rows can open before the next snapshot. Its boundary is
 fixed at the first render, so a send during the delay appends to it. The mounted
 window runs from one stable row ID to the end. Mac admits native hosts around
 the viewport while retaining bounded logical geometry for the loaded source.

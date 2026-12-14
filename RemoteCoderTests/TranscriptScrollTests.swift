@@ -56,17 +56,36 @@ struct TranscriptScrollTests {
         .content(.historyEdge(HistoryEdge(kind: .older, cursor: "earlier")))
     }
 
-    @Test func anOpeningTranscriptMountsNoMoreThanItsLatestTurn() {
-        let rows = [message(.user, 10), message(.codex, 10), message(.user, 10), message(.codex, 10)]
-        #expect(TranscriptRow.openingStart(of: rows) == 2)
-        #expect(TranscriptRow.openingStart(of: []) == 0)
+    private func opening(_ rows: [TranscriptRow]) -> Int {
+        TranscriptRow.openingStart(of: rows, isRendered: { _ in true })
+    }
+
+    @Test func aShortOpeningIncludesReadyContextAcrossPromptsAndSteers() {
+        let rows = turns(2) + [message(.user, 10)]
+        #expect(opening(rows) == 0)
+        #expect(opening([gap] + rows) == 1)
+        #expect(opening([message(.codex, 4_000)] + rows) == 1)
+        #expect(opening(turns(30)) == 52)
+        #expect(opening([]) == 0)
+        #expect(TranscriptRow.openingStart(of: rows, isRendered: { $0.role == .user }) == 4)
+    }
+
+    @Test func aShortExchangeCanOpenWithOnePrecedingInlineVisual() throws {
+        let url = try #require(URL(string: "rc-visual:" + String(repeating: "a", count: 64)))
+        let reference = try #require(HTMLVisualReference(url: url))
+        func visual(_ id: String) -> TranscriptRow {
+            let version = VisualVersion(reference: reference, itemID: id)
+            return .content(.visual(VisualRow(title: id, turnID: id, version: version, placement: .latest)))
+        }
+        let rows = [visual("older"), message(.user, 10), visual("gallery")] + turns(1)
+        #expect(opening(rows) == 1)
     }
 
     @Test func aLongLatestTurnOpensAtAMessageWithinTheBudget() {
         let rows = [message(.user, 10), message(.codex, 3_000), message(.codex, 3_000), message(.codex, 3_000)]
-        #expect(TranscriptRow.openingStart(of: rows) == 2)
+        #expect(opening(rows) == 2)
         let agentInitiated = [message(.codex, 3_000), gap, message(.codex, 3_000), message(.codex, 3_000)]
-        #expect(TranscriptRow.openingStart(of: agentInitiated) == 2)
+        #expect(opening(agentInitiated) == 2)
     }
 
     private func turns(_ count: Int) -> [TranscriptRow] {
@@ -99,7 +118,7 @@ struct TranscriptScrollTests {
         let rows = turns(40)
         let start = TranscriptRow.followingStart(of: rows)
         #expect(start == 30)
-        #expect(start < TranscriptRow.openingStart(of: rows))
+        #expect(start < opening(rows))
         #expect(!TranscriptRow.exceedsFollowingBudget(rows[start...]))
     }
 

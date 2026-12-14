@@ -937,7 +937,8 @@ entrypoint linked above.
     height is known. A closed row admits no page and holds no raster. The Mac
     row estimate applies the same rule once the height is known, and native
     measurement corrects rows estimated before it.
-  - On iPhone, occurrence visibility gates first live admission only. Preserve
+  - On iPhone, occurrence visibility gates first live admission only. A new
+    occurrence in the opening viewport skips the scroll settling delay. Preserve
     near-viewport preparation and the existing lifetime of loading/live pages;
     earlier retirement can reset arbitrary JavaScript and form state.
   - A `WebPage` backs at most one `WebView`. Only the host that claimed a
@@ -1631,10 +1632,11 @@ entrypoint linked above.
     secondary clicks. The native lift uses a clipped snapshot and hides the
     source until dismissal. SwiftUI `.contextMenu` can rebuild between
     touch-down and lift-off and drop the tap.
-  - `DrawerRowPress` tracks the original direct touch through release. At lift,
-    `DrawerActionMenu` freezes the actions and their frames. Moving changes only
-    the highlight. Releasing without sliding keeps tap selection available.
-    The row's accessibility actions expose the same commands.
+  - On direct touch, `DrawerRowPress` checks the same row at the 280 ms hold
+    and opens its actions through a native menu button at the press point.
+    UIKit owns highlighting, haptics and slide selection from there. Keep
+    the list order stable while either menu is open. The row's accessibility
+    actions expose the same commands.
 - With marks schema 5, pins are flags and titles come from the provider thread's
   `name`, then its `preview`; Rename uses `thread/name/set`, and Regenerate Name
   is available on pinned and unpinned rows. `thread/name/updated` retitles the

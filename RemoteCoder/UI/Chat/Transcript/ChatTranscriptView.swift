@@ -614,7 +614,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
 
     private func mountedStart(of rows: [TranscriptRow]) -> Int {
         switch reveal {
-        case .opening: TranscriptRow.openingStart(of: rows)
+        case .opening: TranscriptRow.openingStart(of: rows, isRendered: renderedMessages.isRendered)
         case .opened(let rowID), .revealing(let rowID): rows.lastIndex { $0.id == rowID } ?? 0
         case .complete(let firstMessageID): TranscriptRow.completeStart(firstMessageID: firstMessageID, in: rows)
         }
@@ -634,7 +634,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         switch reveal {
         case .opening:
             let rows = rowProjection.rows(for: items)
-            let start = TranscriptRow.openingStart(of: rows)
+            let start = mountedStart(of: rows)
             reveal = start == 0 ? .complete(firstMessageID: rows.first(where: \.isMessage)?.id) : .opened(rows[start].id)
             return
         case .opened:
@@ -1365,6 +1365,7 @@ final class TranscriptVisibility {
     @ObservationIgnored fileprivate private(set) var visibleRowIDs: Set<String> = []
     fileprivate private(set) var isFarFromLatest = false
     @ObservationIgnored private var scrollPhase = ScrollPhase.idle
+    @ObservationIgnored fileprivate private(set) var hasScrolled = false
     @ObservationIgnored private var motion: MotionSignpost?
     #if os(iOS)
     @ObservationIgnored private var latestTail: TranscriptTail?
@@ -1427,6 +1428,7 @@ final class TranscriptVisibility {
     func setScrollPhase(_ phase: ScrollPhase) {
         guard phase != scrollPhase else { return }
         scrollPhase = phase
+        hasScrolled = true
         signpostMotion(phase)
         for id in visibleRowIDs { rowStates[id]?.update(visible: true, phase: phase) }
     }
@@ -1593,8 +1595,29 @@ struct TranscriptRow: Identifiable, Equatable {
     }
 
     #if os(iOS)
-    static func openingStart(of rows: [Self]) -> Int {
-        start(before: rows.endIndex, in: rows, turns: 1, budget: openingBudget)
+    static func openingStart(of rows: [Self], isRendered: (ChatMessage) -> Bool) -> Int {
+        var first = start(before: rows.endIndex, in: rows, turns: 1, budget: openingBudget)
+        let floor = max(0, rows.count - 8)
+        guard first > floor else { return first }
+        var remaining = openingBudget
+        var includesVisual = false
+        for index in (floor..<rows.endIndex).reversed() {
+            let row = rows[index]
+            remaining -= row.mountCost
+            guard remaining >= 0, !row.isHistoryEdge else { break }
+            switch row.kind {
+            case .content(.visual(let visual)) where visual.placement == .latest:
+                guard !includesVisual else { return first }
+                includesVisual = true
+            case .content(.message(let message)):
+                guard message.attachments.isEmpty, isRendered(message) else { return first }
+            case .content(.viewedMedia), .activity:
+                return first
+            default: break
+            }
+            first = min(first, index)
+        }
+        return first
     }
 
     static func followingStart(of rows: [Self]) -> Int {
@@ -1882,10 +1905,14 @@ fileprivate final class TranscriptRowVisibilityState {
 
 struct TranscriptRowVisibility: Equatable {
     private let state: TranscriptRowVisibilityState
+    private let transcript: TranscriptVisibility
 
     @MainActor init(rowID: String, visibility: TranscriptVisibility) {
         state = visibility.rowState(for: rowID)
+        transcript = visibility
     }
+
+    @MainActor var hasScrolled: Bool { transcript.hasScrolled }
 
     @MainActor var isVisible: Bool { state.isVisible }
     @MainActor var isScrolling: Bool { state.isScrolling }
