@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,12 +18,13 @@ spec.loader.exec_module(module)
 
 
 class GatewayEvidenceTests(unittest.TestCase):
-    def keys(self, root, env):
-        files = sorted(
-            path.relative_to(root / "source").as_posix()
-            for path in (root / "source").rglob("*")
-            if path.is_file()
-        )
+    def keys(self, root, env, files=None):
+        if files is None:
+            files = sorted(
+                path.relative_to(root / "source").as_posix()
+                for path in (root / "source").rglob("*")
+                if path.is_file()
+            )
         (root / "source.json").write_text(
             json.dumps(
                 {
@@ -72,6 +74,93 @@ class GatewayEvidenceTests(unittest.TestCase):
                 replaced = self.keys(root, env)
                 self.assertNotEqual(original["tooling"], replaced["tooling"])
                 self.assertNotEqual(original["cargo"], replaced["cargo"])
+
+    def test_prose_reuses_rust_evidence_on_workers_and_hosted_ci(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            source.mkdir()
+            env = {"CARGO_HOME": str(root), "CARGO_TARGET_DIR": str(root / "target")}
+
+            def git(*args):
+                subprocess.run(
+                    [
+                        "git",
+                        "-c",
+                        "user.name=CI fixture",
+                        "-c",
+                        "user.email=ci@example.invalid",
+                        "-c",
+                        "commit.gpgsign=false",
+                        *args,
+                    ],
+                    cwd=source,
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+
+            def write(name, contents):
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(contents)
+
+            def keys():
+                git("add", "--all")
+                git("commit", "-qm", "fixture")
+                hosted = module.rust_tree_inputs(source)
+                tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=source)
+                files = [os.fsdecode(name) for name in tracked.split(b"\0") if name]
+                with (
+                    patch.object(module, "ROOT", source),
+                    patch.object(module.platform, "platform", return_value="test-host"),
+                    patch.object(
+                        module.subprocess,
+                        "check_output",
+                        return_value="fixture compiler",
+                    ),
+                ):
+                    return self.keys(root, env, files) | {"hosted": hosted}
+
+            git("init", "-q")
+            for name in (
+                "README.md",
+                "docs/codex/runtime.md",
+                "docs/codex/compatibility.json",
+                "docs/claude/compatibility.json",
+                "host-daemon-rs/build.rs",
+                "docs/future-input",
+                "future-tool.md",
+            ):
+                write(name, "first")
+            original = keys()
+
+            write("README.md", "updated")
+            write("docs/codex/runtime.md", "updated")
+            write("docs/new-guide.md", "new")
+            prose = keys()
+            self.assertNotEqual(prose["tooling"], original["tooling"])
+            self.assertEqual(prose["cargo"], original["cargo"])
+            self.assertEqual(prose["hosted"], original["hosted"])
+
+            for name in (
+                "docs/codex/compatibility.json",
+                "docs/claude/compatibility.json",
+                "host-daemon-rs/build.rs",
+                "docs/future-input",
+                "future-tool.md",
+            ):
+                with self.subTest(input=name):
+                    write(name, "updated")
+                    changed = keys()
+                    self.assertNotEqual(changed["cargo"], prose["cargo"])
+                    self.assertNotEqual(changed["hosted"], prose["hosted"])
+                    write(name, "first")
+                    self.assertEqual(keys()["hosted"], prose["hosted"])
+
+            (source / "docs/codex/runtime.md").chmod(0o755)
+            metadata = keys()
+            self.assertNotEqual(metadata["cargo"], prose["cargo"])
+            self.assertNotEqual(metadata["hosted"], prose["hosted"])
 
     def test_only_lanes_with_changed_inputs_run(self):
         with tempfile.TemporaryDirectory() as temporary:

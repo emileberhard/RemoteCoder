@@ -41,7 +41,7 @@ jobs:
           inputs() {
             git ls-tree HEAD | awk -F '\t' -v excluded="$1" 'BEGIN { split(excluded, names, " "); for (i in names) skip[names[i]] = 1 } !($2 in skip)' | sha256sum | cut -c1-40
           }
-          gateway=$(inputs "$(python3 scripts/gateway-check.py app-sources)")
+          gateway=$(python3 scripts/gateway-check.py rust-inputs | sha256sum | cut -c1-40)
           apps=$(inputs "$GATEWAY_SOURCES")
           for lane in gateway:$gateway gateway-lint:$gateway gateway-linux:$gateway swift:$(inputs '') apps-ios:$apps apps-mac:$apps; do
             name=ci-lane-${lane%%:*}-${lane#*:}

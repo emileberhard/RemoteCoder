@@ -154,10 +154,11 @@ the private [operations entrypoint](https://github.com/emileberhard/RemoteCoder-
   `just core-test <filter>` is the fast Swift loop; `just gateway-check` and
   `just gateway-test <filter>` are gateway feedback. Successful
   gateway gates may be reused only for identical source, compiler/configuration
-  and command inputs; candidates record that evidence. The tooling lane's
-  source is the whole tree. The Rust lane's source is everything outside
-  `APP_SOURCES` in `scripts/gateway-check.py`, the one list CI's lane reuse
-  also reads, so an app-only change reruns no Rust gate.
+  and command inputs. Candidates record that evidence. The tooling lane uses
+  the whole tree. The Rust lane and its hosted counterparts share the selector
+  in `scripts/gateway-check.py`. It excludes app sources and unused prose.
+  Compatibility manifests, unclassified paths and tracked metadata for
+  retained files still contribute to the key.
 - Scale verification to the changed behavior. This list owns when checks run:
   - **Small app/UI changes:** compile with `just ios-build` or `just mac-build`
     and add the relevant Mac-native tests when changing logic they cover; the user
@@ -231,11 +232,12 @@ only when a justified exception cannot be removed.
 
 Public hosted CI compiles both apps, their extensions, hosted tests and the Mac
 performance harness, runs the existing logic/tooling/gateway checks and targeted
-hosted rendering/history suites. Each macOS lane skips when a main push or
-same-repository pull request already passed its exact inputs: the top-level
-entries it can read. The `reuse` job owns each lane's excluded entries; when a
-lane starts reading another top-level path, stop excluding it there. The `passed`
-job records passing lanes and is the single verdict. The release's store track waits for that exact main CI
+hosted rendering/history suites. A lane can skip when a main push or
+same-repository pull request already passed its exact inputs. The `reuse` job
+uses the shared Rust selector for `gateway`, `gateway-linux` and `gateway-lint`.
+The Swift and app lanes keep their top-level input scopes. Update the owning
+scope when a lane begins reading an excluded path. The `passed` job records
+passing lanes and is the single verdict. The release's store track waits for that exact main CI
 commit; releases do not rerun it. `scripts/select-xcode` selects `.xcode-version`
 without changing the host's default Xcode.
 

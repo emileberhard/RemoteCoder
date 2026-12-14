@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Run deterministic gateway gates, reusing each lane whose verified worker inputs are unchanged. `cargo` runs the Rust gates alone on any host; `app-sources` prints the top-level entries those gates never read."""
+"""Run deterministic gateway gates, reusing each lane whose verified worker inputs are unchanged. `cargo` runs the Rust gates alone on any host; `rust-inputs` writes the selected committed Git tree records for hosted Rust gate reuse."""
 
 import hashlib
 import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -28,6 +29,16 @@ APP_SOURCES = (
     "Shared",
     "Config",
     "web-client",
+)
+RUST_PROSE = frozenset(
+    {
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "PRIVACY.md",
+        "README.md",
+        "SECURITY.md",
+        "docs/web-parity.html",
+    }
 )
 TOOLING = (
     ("scripts", ["just", "gateway-script-check"]),
@@ -60,6 +71,27 @@ CARGO = (
         ["cargo", "test", "--manifest-path", "host-daemon-rs/Cargo.toml", "--locked"],
     ),
 )
+
+
+def rust_input(name: str, plain_file: bool) -> bool:
+    if name.partition("/")[0] in APP_SOURCES:
+        return False
+    return not (
+        plain_file
+        and (name in RUST_PROSE or (name.startswith("docs/") and name.endswith(".md")))
+    )
+
+
+def rust_tree_inputs(root: Path) -> bytes:
+    tree = subprocess.check_output(["git", "ls-tree", "-rz", "HEAD"], cwd=root)
+    records = []
+    for record in tree.split(b"\0"):
+        if not record:
+            continue
+        metadata, name = record.split(b"\t", 1)
+        if rust_input(os.fsdecode(name), metadata.startswith(b"100644 ")):
+            records.append(record)
+    return b"\0".join(records)
 
 
 def tool_identities(environment):
@@ -117,9 +149,11 @@ def lane_keys(provenance, environment):
         "configuration": configuration,
         "environment": compiler_environment,
     }
-    gateway_files = [
-        name for name in manifest["files"] if name.split("/", 1)[0] not in APP_SOURCES
-    ]
+    gateway_files = []
+    for name in manifest["files"]:
+        mode = (ROOT / name).lstat().st_mode
+        if rust_input(name, stat.S_ISREG(mode) and not mode & 0o111):
+            gateway_files.append(name)
     sources = {
         "tooling": (manifest["sourceFingerprint"], TOOLING),
         "cargo": (fingerprint(ROOT, gateway_files), CARGO),
@@ -136,11 +170,11 @@ def lane_keys(provenance, environment):
 
 
 def main(lane=None):
-    if lane == "app-sources":
-        print(" ".join(APP_SOURCES))
+    if lane == "rust-inputs":
+        sys.stdout.buffer.write(rust_tree_inputs(ROOT))
         return 0
     if lane not in (None, "cargo"):
-        raise SystemExit("usage: gateway-check.py [cargo|app-sources]")
+        raise SystemExit("usage: gateway-check.py [cargo|rust-inputs]")
     os.environ.setdefault("RUST_TEST_THREADS", os.environ.get("EMIL_BUILD_JOBS", "4"))
     if lane:
         return run_lanes({"cargo": CARGO}, ROOT)
