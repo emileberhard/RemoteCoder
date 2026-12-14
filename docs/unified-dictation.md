@@ -147,10 +147,10 @@ The probe appends two seconds of a 440 Hz tone, writes the selected result,
 waits `-dictation-synthetic-seal-after <seconds>` (default 0) before sealing,
 then verifies the sealed CAF's size and SHA-256. Options:
 `-dictation-synthetic-text <text>`, `-dictation-synthetic-only-mine` (selected
-child plus unfiltered parent) and `-dictation-synthetic-offline` (no explicit
-profile refresh or publication pass; it then needs a profile cached by an
-earlier online run, and SpeechKit's own early writes still need the network
-blocked). It writes `receipts/<capture>.json` and `receipts/latest.json` at
+child plus unfiltered parent) and `-dictation-synthetic-offline` (the probe
+requests no profile refresh or publication pass of its own; it needs a profile
+cached by an earlier online run, and the producer's automatic passes and
+SpeechKit's early writes still run, so block the device's network as well). It writes `receipts/<capture>.json` and `receipts/latest.json` at
 `resultSaved`, `sealed` and `published` with capture and result IDs, deliveries,
 ISO 8601 timestamps, millisecond offsets, and the original's byte count, hash
 and whether the file matched.
