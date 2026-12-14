@@ -605,7 +605,8 @@ export class TurnDispatcher {
     validateDraft?.();
     const textInput =
       plain ?? (executingChoice?.dictationInput === "text" ? this.plainInput(draft) : undefined);
-    const context = !textInput && draft.visualPins?.length ? this.actions.visualPinContexts(draft.visualPins) : "";
+    const context =
+      !textInput && draft.visualPins?.length ? this.actions.visualPinContexts(draft.visualPins) : "";
     const { input, fallbacks } = textInput
       ? { input: [textInput], fallbacks: [] }
       : buildDictatedInput(draft, context, (clip) => {
