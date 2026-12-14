@@ -200,7 +200,11 @@ final class DictationSession {
         do {
             let delivery: ComposerDictationDelivery
             if transcript.removedVoices { delivery = .filtered(transcript.text, everyone: transcript.everyone) }
-            else if let clip { delivery = .recorded(transcript.text, clip) }
+            else if let clip {
+                let empty = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if empty, case .unavailable(let reason) = clip { throw DictationError.audioRequired(reason) }
+                delivery = .recorded(empty ? Dictation.audioOnlyLabel : transcript.text, clip)
+            }
             else { delivery = .unfiltered(transcript.text) }
             try await drafts.appendDictation(delivery, recordingID: recordingID, to: draft)
         } catch {

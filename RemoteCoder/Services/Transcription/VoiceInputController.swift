@@ -332,7 +332,7 @@ final class VoiceInputController {
         if case .complete(let recording) = stopped.audio {
             eligible = !recording.wasInterrupted && !stopped.captureWasInterrupted
                 && (stopped.configuration.voices != .onlyMine || voiceEligible)
-                && !transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !transcript.removedVoices
         } else {
             eligible = false
         }

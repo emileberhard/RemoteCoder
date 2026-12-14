@@ -38,6 +38,8 @@ extension DictationRecordingStore where Owner == ExecutionTarget {
 }
 
 struct Dictation: Sendable {
+    static let audioOnlyLabel = "[Audio recording — no transcript]"
+
     let transcript: DictationTranscript
     let recordingID: UUID
     let recording: DictationRecording<ExecutionTarget>?
@@ -48,11 +50,13 @@ struct Dictation: Sendable {
 enum DictationError: LocalizedError {
     case noActiveRecording
     case noStoppedRecording
+    case audioRequired(String)
     case recordingNotSaved(any Error)
     case notAddedToDraft(any Error)
 
     var errorDescription: String? {
         switch self {
+        case .audioRequired(let reason): "No transcript is available. " + reason
         case .noActiveRecording: "There is no active recording."
         case .noStoppedRecording: "There is no recording to transcribe."
         case .recordingNotSaved(let error): "The recording could not be saved: \(error.localizedDescription)"

@@ -8,8 +8,8 @@ import Testing
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct DictationVoiceTests {
-    @Test(arguments: [false, true]) @MainActor
-    func everyoneSkipsRecognitionAndOnlyCompleteAudioIsEligible(interrupted: Bool) async throws {
+    @Test(arguments: [false, true], ["Selected provider text.", ""]) @MainActor
+    func everyoneSkipsRecognitionAndOnlyCompleteAudioIsEligible(interrupted: Bool, text: String) async throws {
         let recordings = try TemporaryDictationRecordings()
         defer { recordings.cleanUp() }
         let name = "EveryoneVoices.\(UUID())"
@@ -21,13 +21,13 @@ struct DictationVoiceTests {
         let recorder = VoiceFixtureRecorder()
         recorder.captureWasInterrupted = interrupted
         let controller = VoiceInputController(access: .fixture, owner: ExecutionTarget(hostID: UUID()),
-            transcriber: StubTranscriber(text: "Selected provider text."), recorder: recorder, recordings: recordings.store,
+            transcriber: StubTranscriber(text: text), recorder: recorder, recordings: recordings.store,
             voices: voices, configuration: { .init(model: .azureMAITranscribe2, language: .english, voiceChoice: .everyone) })
         controller.markRecordingRequested()
         try await controller.startAsync()
         try await controller.stopRecording()
         let result = try await controller.transcribe(prepareAudio: true)
-        #expect(result.transcript.text == "Selected provider text.")
+        #expect(result.transcript.text == text)
         #expect(result.transcript.outcome == nil)
         #expect(!recorder.recognitionWasAttached)
         #expect(result.audioEligible == !interrupted)

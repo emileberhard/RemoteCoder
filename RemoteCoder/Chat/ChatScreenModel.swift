@@ -1238,6 +1238,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 parts.append(.dictation(text: fragment.text, reference: reference))
                 ordinals.append(ordinal)
             } else {
+                if fragment.text == Dictation.audioOnlyLabel {
+                    throw DictationError.audioRequired(reason ?? "Choose a model that supports audio or remove the recording.")
+                }
                 parts.append(.text(text: fragment.text, textElements: []))
                 if let reason { fallbacks.append(.init(ordinal: ordinal, mode: .text, reason: reason)) }
             }
