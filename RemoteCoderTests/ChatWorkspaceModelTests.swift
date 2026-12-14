@@ -340,6 +340,10 @@ struct ChatWorkspaceModelTests {
         let model = try #require(fixture.workspace.selectedScreen)
         #expect(await model.prepareDraft())
 
+        var option = try CodexModelFixtures.option(CodexModelFixtures.lunaID)
+        option.dictationInput = .direct
+        model.selectModel(option, for: nil)
+
         for (spoken, outcome) in [("send this", HeldDictationOutcome.readyToSend), ("  ", .unsent)] {
             model.target.voice = VoiceInputController(access: .fixture, owner: model.executionTarget,
                                                transcriber: StubTranscriber(text: spoken),
@@ -349,7 +353,10 @@ struct ChatWorkspaceModelTests {
             model.micTapStopImmediate()
             #expect(await model.finishHeldDictation() == outcome)
         }
-        #expect(model.input == "send this")
+        let clips = try #require(model.composerDocument).recordings
+        #expect(clips.count == 2)
+        #expect(clips.first?.transcript == "send this")
+        #expect(clips.last?.transcript == nil)
     }
 
     @Test func aHeldDictationStaysUnsentAfterTheScreenMovedToAnotherDraft() async throws {
@@ -374,13 +381,17 @@ struct ChatWorkspaceModelTests {
     }
 
     @Test func aHeldDictationStaysUnsentWhenTheComposerWasSentBeforeItsTextArrived() async throws {
-        let fixture = await WorkspaceFixture()
+        let gateway = try FakeGatewayServer()
+        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
         await fixture.restoreCachedModels()
-        defer { fixture.workspace.teardown(); await fixture.cleanUp() }
+        defer { fixture.workspace.teardown(); await fixture.cleanUp(); await gateway.stop() }
         let recordings = try TemporaryDictationRecordings()
         defer { recordings.cleanUp() }
         let model = try #require(fixture.workspace.selectedScreen)
         #expect(await model.prepareDraft())
+        var option = try CodexModelFixtures.option(CodexModelFixtures.lunaID)
+        option.dictationInput = .direct
+        model.selectModel(option, for: nil)
         model.input = "Typed before the hold"
         let draft = try #require(model.currentDraft)
         let transcription = HeldTranscription()
@@ -393,11 +404,13 @@ struct ChatWorkspaceModelTests {
         let finishing = Task { await model.finishHeldDictation() }
         await transcription.waitUntilHeld()
 
+        #expect(model.isPreparingComposerRecording)
         #expect(await model.send())
         #expect(model.currentDraft === draft)
         await transcription.release()
 
         #expect(await finishing.value == .unsent)
+        #expect(model.composerDocument?.recordings.first?.transcript == "spoken later")
     }
 
     @Test func returningToAHostFindsTheSameModelWithItsDraftAndDirectory() async throws {
