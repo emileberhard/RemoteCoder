@@ -66,7 +66,7 @@ struct HostInformationTests {
         await directories.retire()
     }
 
-    @Test func searchIdentitySurvivesDisconnectAndReloadAndRefreshesWithHostInfo() async throws {
+    @Test func searchOwnerSurvivesDisconnectAndRefreshesWithHostInfo() async throws {
         let suite = "HostInformationTests.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -80,24 +80,17 @@ struct HostInformationTests {
         let remote = InformationRemote(information)
         let directories = HostDirectories(gateway: remote, hostID: hostID, hostLabel: "Test", defaults: defaults)
         _ = try await directories.resolveHomePath()
-        #expect(directories.searchGatewayID == gatewayID)
+        #expect(directories.information?.hostId == gatewayID)
         #expect(directories.searchOwnerID == ownerID)
         directories.connectionChanged()
-        #expect(directories.searchGatewayID == gatewayID)
+        #expect(directories.information == nil)
         #expect(directories.searchOwnerID == ownerID)
 
-        let reloaded = HostDirectories(gateway: remote, hostID: hostID, hostLabel: "Test", defaults: defaults)
-        #expect(reloaded.searchGatewayID == gatewayID)
         let replacementID = UUID()
         await remote.replace(.init(homeDirectory: "/home/user", hostId: replacementID))
         _ = try await directories.resolveHomePath()
-        #expect(directories.searchGatewayID == replacementID)
+        #expect(directories.information?.hostId == replacementID)
         #expect(directories.searchOwnerID == nil)
-        directories.invalidateSearchIdentity()
-        directories.connectionChanged()
-        _ = try await directories.resolveHomePath()
-        let rebound = HostDirectories(gateway: remote, hostID: hostID, hostLabel: "Test", defaults: defaults)
-        #expect(rebound.searchGatewayID == nil)
     }
 
     @Test func legacyGatewayDoesNotInventCapabilities() throws {

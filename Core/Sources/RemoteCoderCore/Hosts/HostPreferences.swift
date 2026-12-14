@@ -3,7 +3,6 @@ import Foundation
 enum HostPreferences {
     private static let workingDirectoryKey = "codexWorkingDirectory"
     private static let remoteHomePathKeyPrefix = "gateway.remoteHomePath"
-    private static let searchGatewayIDKeyPrefix = "gateway.searchGatewayID"
     private static let internalBatteryKeyPrefix = "gateway.internalBattery"
     private static let lastSeenKeyPrefix = "gateway.lastSeen"
     private static let unreachableSinceKeyPrefix = "gateway.unreachableSince"
@@ -40,14 +39,6 @@ enum HostPreferences {
         defaults: UserDefaults = AppStorageScope.current.defaults
     ) {
         defaults.set(path, forKey: remoteHomePathKey(hostID: hostID))
-    }
-
-    static func searchGatewayID(hostID: UUID, defaults: UserDefaults) -> UUID? {
-        defaults.string(forKey: "\(searchGatewayIDKeyPrefix).\(hostID.uuidString)").flatMap(UUID.init(uuidString:))
-    }
-
-    static func setSearchGatewayID(_ id: UUID?, hostID: UUID, defaults: UserDefaults) {
-        defaults.set(id?.uuidString, forKey: "\(searchGatewayIDKeyPrefix).\(hostID.uuidString)")
     }
 
     static func internalBattery(hostID: UUID, defaults: UserDefaults) -> Bool? {

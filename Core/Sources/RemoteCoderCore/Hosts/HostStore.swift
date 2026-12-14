@@ -366,12 +366,6 @@ final class HostStore {
     private func apply(_ configurations: [GatewayHostConfiguration], activeHostID: UUID?, directory: HostDirectory) {
         let valid = configurations.compactMap(ValidatedGatewayHost.init)
         let invalid = configurations.filter { ValidatedGatewayHost($0) == nil }
-        for previous in self.configurations {
-            let current = configurations.first { $0.id == previous.id }
-            if current?.hasSameConnection(as: previous) != true {
-                HostPreferences.setSearchGatewayID(nil, hostID: previous.id, defaults: defaults)
-            }
-        }
         self.configurations = configurations
         self.directory = directory
         if hosts != valid { hosts = valid }

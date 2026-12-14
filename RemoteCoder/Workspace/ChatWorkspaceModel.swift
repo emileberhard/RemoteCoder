@@ -690,7 +690,6 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         accountDirectory.reconcile(hosts.filter { !identityFence.contains($0.id) }.map(\.configuration))
         for model in models {
             guard !identityFence.contains(model.hostID), let current = hosts.first(where: { $0.id == model.hostID }), model.host.hasSameConnection(as: current.configuration) else {
-                if !identityFence.contains(model.hostID) { model.directories.invalidateSearchIdentity() }
                 retire(model, reason: "host removed or reconfigured")
                 continue
             }
@@ -1234,7 +1233,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         guard let id = row.originGatewayID else { return true }
         let matches = models.filter { $0.searchGatewayID == id }
         return matches.count == 1 && matches.first?.hostID == row.address.hostID
-            && matches.first?.isGatewayConnected == true && matches.first?.directories.information?.hostId == id
+            && matches.first?.isGatewayConnected == true && matches.first?.directories.information != nil
     }
 
     private static func conversationSearch(over targets: ExecutionTargetRegistry) -> ConversationSearchSession {
@@ -1995,8 +1994,9 @@ struct VoiceCallUnavailable: LocalizedError, CustomLocalizedStringResourceConver
 
 private extension ChatTargetModel {
     var searchGatewayID: UUID? {
-        if isGatewayConnected, let information = directories.information { return information.hostId }
-        return directories.searchGatewayID
+        let reported = directories.information?.hostId
+        if let reported, let verified = host.gatewayID, verified != reported { return nil }
+        return reported ?? host.gatewayID
     }
 
     var conversationSearchRoute: ConversationSearchHost.Route {

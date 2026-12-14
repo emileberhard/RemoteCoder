@@ -10,7 +10,6 @@ import OSLog
 @Observable
 final class HostDirectories {
     private(set) var lastKnownHomePath: String?
-    private(set) var searchGatewayID: UUID?
     private(set) var searchOwnerID: UUID?
     private(set) var information: GatewayClient.HostInfoResponse?
     private(set) var homeChildren: DirectoryListing?
@@ -19,8 +18,6 @@ final class HostDirectories {
     let hostID: UUID
     @ObservationIgnored private let gateway: any HostDirectoryRemote
     @ObservationIgnored private let hostLabel: String
-    @ObservationIgnored private let readLegacyGatewayID: (@Sendable () async throws -> UUID)?
-    @ObservationIgnored private var searchIdentityInvalidated = false
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let favoritesKey: String
     @ObservationIgnored private let legacyFavoritesKey: String
@@ -36,14 +33,11 @@ final class HostDirectories {
     @ObservationIgnored private var isSuspended = false
     @ObservationIgnored private var isRetired = false
 
-    init(gateway: any HostDirectoryRemote, hostID: UUID, hostLabel: String, defaults: UserDefaults,
-         readLegacyGatewayID: (@Sendable () async throws -> UUID)? = nil) {
+    init(gateway: any HostDirectoryRemote, hostID: UUID, hostLabel: String, defaults: UserDefaults) {
         self.hostID = hostID
         self.gateway = gateway
         self.hostLabel = hostLabel
         self.defaults = defaults
-        self.readLegacyGatewayID = readLegacyGatewayID
-        searchGatewayID = HostPreferences.searchGatewayID(hostID: hostID, defaults: defaults)
         favoritesKey = "directoryFavorites.\(hostID.uuidString)"
         legacyFavoritesKey = "directoryPicker.favoritePaths.\(hostID.uuidString)"
         favorites = []
@@ -216,11 +210,6 @@ final class HostDirectories {
         await favoritesSync?.value
     }
 
-    func invalidateSearchIdentity() {
-        searchIdentityInvalidated = true
-        HostPreferences.setSearchGatewayID(nil, hostID: hostID, defaults: defaults)
-    }
-
     func connectionChanged() {
         informationGeneration = UUID()
         information = nil
@@ -256,19 +245,10 @@ final class HostDirectories {
         let gateway = self.gateway
         let task = Task {
             do {
-                var result = try await gateway.readHostInfo()
-                if result.hostId == nil, let readLegacyGatewayID {
-                    result.hostId = try? await readLegacyGatewayID()
-                }
+                let result = try await gateway.readHostInfo()
                 guard generation == informationGeneration, !isRetired else { throw CancellationError() }
                 homeResolutionTask = nil
-                if !searchIdentityInvalidated {
-                    if let gatewayID = result.hostId, searchGatewayID != gatewayID {
-                        searchGatewayID = gatewayID
-                        HostPreferences.setSearchGatewayID(gatewayID, hostID: hostID, defaults: defaults)
-                    }
-                    searchOwnerID = result.conversationSearchOwnerId
-                }
+                searchOwnerID = result.conversationSearchOwnerId
                 information = result
                 if lastKnownHomePath != result.homeDirectory {
                     lastKnownHomePath = result.homeDirectory
