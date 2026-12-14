@@ -16,6 +16,7 @@ struct RenderedInlineMessage: Sendable, Equatable {
         let prepared: [Run] = source.document.runs.map { run in
             switch run {
             case .text(let text): .text(MarkdownInlineRendering.parse(text))
+            case .recording(let span): .text(MarkdownInlineRendering.parse(span.text))
             case .paste(let entry): .paste(entry)
             }
         }

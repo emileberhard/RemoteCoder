@@ -156,6 +156,11 @@ struct ChatComposerView: View {
         #endif
     }
 
+    private var hidesEmptyRecordingEditor: Bool {
+        guard let document = screen.composerDocument, !document.hasEditableContent else { return false }
+        return screen.isPreparingComposerRecording || (!focus.wrappedValue && !document.recordings.isEmpty)
+    }
+
     private var inputLayout: ComposerInputLayout {
         ComposerInputLayout(
             allowsInline: isCompact && !dynamicTypeSize.isAccessibilitySize,
@@ -391,6 +396,15 @@ struct ChatComposerView: View {
         HStack(spacing: LayoutMetrics.actionSpacing) {
             attachmentMenu
                 .composerControlHitRegion()
+
+            if hidesEmptyRecordingEditor && !screen.isPreparingComposerRecording {
+                Button(action: focusInputFromSurfaceTap) {
+                    composerIcon("text.cursor")
+                }
+                .tooltip("Add text")
+                .accessibilityLabel("Add text")
+                .composerControlHitRegion()
+            }
 
             #if os(macOS)
             if let usage = screen.contextWindowUsage {
@@ -697,7 +711,10 @@ struct ChatComposerView: View {
                 .padding(.vertical, 6)
             }
             ComposerSlashCommandArea(screen: screen, focus: focus)
-            if let document = screen.currentDraft?.document { DictationRestoreControl(document: document) }
+            if let document = screen.composerDocument {
+                DictationRestoreControl(document: document)
+                ComposerRecordingStrip(screen: screen, document: document)
+            }
             inputLayout {
                 leadingActions
 
@@ -705,8 +722,12 @@ struct ChatComposerView: View {
                     .composerControlHitRegion()
                     .padding(.horizontal, 12)
                     .padding(.vertical, isCompact ? 0 : 10)
-                    .frame(minWidth: isCompact ? ControlMetrics.minimumTarget * interfaceScale : nil,
+                    .frame(minWidth: isCompact && !hidesEmptyRecordingEditor ? ControlMetrics.minimumTarget * interfaceScale : nil,
                            maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget * interfaceScale)
+                    .frame(height: hidesEmptyRecordingEditor ? 0 : nil)
+                    .opacity(hidesEmptyRecordingEditor ? 0 : 1)
+                    .allowsHitTesting(!hidesEmptyRecordingEditor)
+                    .accessibilityHidden(hidesEmptyRecordingEditor)
                     .accessibilityIdentifier("codex-composer-input")
                     .yieldsToQuickDictation(isQuickDictating && isCompact)
 
@@ -716,6 +737,9 @@ struct ChatComposerView: View {
                 quickDictationBar
             }
             .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: isQuickDictating)
+            .onChange(of: screen.isPreparingComposerRecording, initial: true) { _, preparing in
+                if preparing && screen.composerDocument?.hasEditableContent != true { focus.wrappedValue = false }
+            }
             .task(id: quickDictation) {
                 guard let linger = quickDictation?.phase.linger else { return }
                 try? await Task.sleep(for: linger)
@@ -806,7 +830,10 @@ struct ChatComposerView: View {
     }
 
     private func focusInputFromSurfaceTap() {
-        guard screen.currentDraft != nil, !screen.target.voice.isRecording else { return }
+        guard screen.currentDraft != nil, !screen.target.voice.isRecording, !screen.isPreparingComposerRecording else { return }
+        if hidesEmptyRecordingEditor, let document = screen.composerDocument, case .recording = document.content.runs.last {
+            document.edit(.append(.init(runs: [.text(" ")])))
+        }
         focus.wrappedValue = true
     }
 
@@ -836,7 +863,7 @@ struct ChatComposerView: View {
 
     private var micButton: some View {
         ComposerDictationButton(
-            isTranscribing: screen.target.voice.isTranscribing, phase: quickDictationPhase,
+            isTranscribing: screen.target.voice.isTranscribing || screen.isPreparingComposerRecording, phase: quickDictationPhase,
             onTap: startDictation, onHoldBegan: startQuickDictation,
             onHoldMoved: moveQuickDictation, onRelease: finishQuickDictation
         )

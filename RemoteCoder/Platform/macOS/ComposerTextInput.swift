@@ -186,7 +186,11 @@ private final class ComposerNSTextView: NSTextView, ComposerNativeTextEditor, In
     var composerFontSize: CGFloat { font?.pointSize ?? NSFont.preferredFont(forTextStyle: .body).pointSize }
     var composerAttributes: [NSAttributedString.Key: Any] { typingAttributes }
 
+    private var appliesDocumentEdit = false
+
     func replaceComposerCharacters(in range: NSRange, with text: NSAttributedString, resetsUndo: Bool) {
+        appliesDocumentEdit = true
+        defer { appliesDocumentEdit = false }
         breakUndoCoalescing()
         insertText(text, replacementRange: range)
         breakUndoCoalescing()
@@ -204,12 +208,31 @@ private final class ComposerNSTextView: NSTextView, ComposerNativeTextEditor, In
         return accepted
     }
 
+    override func shouldChangeText(in affectedCharRange: NSRange, replacementString: String?) -> Bool {
+        guard appliesDocumentEdit || composer?.session.document.isTextEditable(in: affectedCharRange) != false else { return false }
+        return super.shouldChangeText(in: affectedCharRange, replacementString: replacementString)
+    }
+
+    override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+        if let document = composer?.session.document, !appliesDocumentEdit, replacementStrings != nil,
+           affectedRanges.contains(where: { !document.isTextEditable(in: $0.rangeValue) }) { return false }
+        return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
+    }
+
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        if let document = composer?.session.document,
+           selectedRanges.contains(where: { !document.isTextEditable(in: $0.rangeValue) }) { return false }
+        return super.writeSelection(to: pboard, types: types)
+    }
+
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
         if insertString is String { clearPasteTypingAttributes() }
         super.insertText(insertString, replacementRange: replacementRange)
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        let range = replacementRange.location == NSNotFound ? self.selectedRange() : replacementRange
+        guard composer?.session.document.isTextEditable(in: range) != false else { return }
         clearPasteTypingAttributes()
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
     }
@@ -223,18 +246,20 @@ private final class ComposerNSTextView: NSTextView, ComposerNativeTextEditor, In
         var attributes = typingAttributes
         attributes.removeValue(forKey: .attachment)
         attributes.removeValue(forKey: ComposerDocument.pastedTextKey)
+        attributes.removeValue(forKey: ComposerDocument.recordingKey)
         typingAttributes = attributes
     }
 
     override func copy(_ sender: Any?) {
         guard let document = composer?.session.document else { return }
-        let text = document.content(in: selectedRange()).expandedText
+        let text = document.content(in: selectedRange()).clipboardText
+        guard !text.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
 
     override func cut(_ sender: Any?) {
-        guard isEditable else { return }
+        guard isEditable, composer?.session.document.isTextEditable(in: selectedRange()) != false else { return }
         copy(sender)
         insertText("", replacementRange: selectedRange())
     }

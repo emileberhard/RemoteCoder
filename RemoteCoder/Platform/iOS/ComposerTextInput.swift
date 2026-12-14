@@ -169,6 +169,7 @@ private final class ComposerTextCoordinator: NSObject, UITextViewDelegate {
     }
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        guard session.document.isTextEditable(in: range) else { return false }
         guard text.isEmpty, let view = textView as? ComposerUITextView else { return true }
         return !view.deleteComposerCharacters(in: range)
     }
@@ -283,12 +284,14 @@ private final class ComposerUITextView: UITextView, ComposerNativeTextEditor, In
     func openPastedText(_ id: UUID) { composer?.actions.openPastedText(id) }
 
     override func insertText(_ text: String) {
+        guard document?.isTextEditable(in: selectedRange) != false else { return }
         clearPasteTypingAttributes()
         super.insertText(text)
     }
 
     override func deleteBackward() {
         let range = selectedRange.length > 0 ? selectedRange : NSRange(location: max(0, selectedRange.location - 1), length: selectedRange.location > 0 ? 1 : 0)
+        guard document?.isTextEditable(in: range) != false else { return }
         if !deleteComposerCharacters(in: range) { super.deleteBackward() }
     }
 
@@ -305,6 +308,7 @@ private final class ComposerUITextView: UITextView, ComposerNativeTextEditor, In
     }
 
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        guard document?.isTextEditable(in: self.selectedRange) != false else { return }
         clearPasteTypingAttributes()
         super.setMarkedText(markedText, selectedRange: selectedRange)
     }
@@ -318,6 +322,7 @@ private final class ComposerUITextView: UITextView, ComposerNativeTextEditor, In
         var attributes = typingAttributes
         attributes.removeValue(forKey: .attachment)
         attributes.removeValue(forKey: ComposerDocument.pastedTextKey)
+        attributes.removeValue(forKey: ComposerDocument.recordingKey)
         typingAttributes = attributes
     }
 
@@ -345,11 +350,12 @@ private final class ComposerUITextView: UITextView, ComposerNativeTextEditor, In
 
     override func copy(_ sender: Any?) {
         guard let document = composer?.session.document else { return }
-        UIPasteboard.general.string = document.content(in: selectedRange).expandedText
+        let text = document.content(in: selectedRange).clipboardText
+        if !text.isEmpty { UIPasteboard.general.string = text }
     }
 
     override func cut(_ sender: Any?) {
-        guard isEditable else { return }
+        guard isEditable, document?.isTextEditable(in: selectedRange) != false else { return }
         copy(sender)
         if let composer { composer.session.document.edit(.replace(selectedRange, .init(runs: []))) }
     }

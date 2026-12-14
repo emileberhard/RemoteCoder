@@ -20,6 +20,7 @@ struct DictationDelivery: Codable, Equatable, Sendable {
 }
 
 struct ConversationInput: Codable, Equatable, Sendable, ExpressibleByStringLiteral {
+    static let audioOnlyLabel = "[Audio recording — no transcript]"
     static let maximumDictationClips = 63
     static let dictationLimitReason = "Too many recordings in one message."
 
@@ -135,7 +136,18 @@ struct ComposerDocumentFragment: Sendable {
     var dictations: [ComposerDictationRestore] = []
 
     func dispatchParts() -> [(text: String, clip: ComposerDictationClip?)] {
-        let clips = dictations.filter { $0.clip != nil }.sorted { $0.location < $1.location }
+        var location = 0
+        var clips = dictations.filter { $0.clip != nil }
+        for run in content.runs {
+            switch run {
+            case .recording(let span):
+                clips.append(.init(location: location, length: 1, clip: span.clip))
+                location += 1
+            case .paste: location += 1
+            case .text(let text): location += text.utf16.count
+            }
+        }
+        clips.sort { $0.location < $1.location }
         guard !clips.isEmpty else { return [(content.prompt, nil)] }
         var result: [(String, ComposerDictationClip?)] = []
         var cursor = 0

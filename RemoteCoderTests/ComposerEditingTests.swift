@@ -321,6 +321,31 @@ struct ComposerEditingTests {
         }
     }
 
+    @Test func recordingStaysAtomicInTheMountedEditorAndOffTheClipboard() async throws {
+        let reference = DictationUploadReference(uploadId: "draft-clip", sha256: String(repeating: "a", count: 64))
+        let span = ComposerRecordingSpan(id: UUID(), transcript: "Spoken", everyone: nil, clip: .uploaded(reference))
+        let document = ComposerDocument(content: .init(runs: [.text("Before after")])) {}
+        try await withComposer(document) { view in
+            view.selectedRange = NSRange(location: 7, length: 0)
+            document.edit(.insertRecording(span))
+            let clipboard = UIPasteboard.general.items
+            defer { UIPasteboard.general.items = clipboard }
+            view.selectedRange = NSRange(location: 0, length: view.textStorage.length)
+            view.copy(nil)
+            #expect(UIPasteboard.general.string == "Before  after")
+            view.cut(nil)
+            view.insertText("Replacement")
+            #expect(document.recordings == [span])
+            #expect(document.content.expandedText == "Before Spoken after")
+            view.selectedRange = NSRange(location: 8, length: 0)
+            view.deleteBackward()
+            #expect(document.recordings == [span])
+            document.edit(.convertRecording(span.id, toEveryone: false))
+            #expect(document.recordings.isEmpty)
+            #expect(view.text == "Before Spoken after")
+        }
+    }
+
     @Test func retirementDrainsMarkedInputAndDetachesLateNativeEditsBeforeSaving() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "native-retirement-\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
