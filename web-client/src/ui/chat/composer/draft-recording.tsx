@@ -1,5 +1,5 @@
 import { Captions, X } from "lucide-react";
-import { type Ref, useCallback, useRef } from "react";
+import { type RefObject, useCallback, useRef } from "react";
 import type { LocalDictationAudio } from "../../../platform/dictation";
 import { downloadPlaybackClip, readPlaybackClips } from "../../../platform/dictation-playback";
 import { audioOnlyLabel } from "../../../protocol/boundary";
@@ -72,13 +72,11 @@ export function ComposerRecording({
   span,
   local,
   pending,
-  routeKey,
 }: {
   clip?: DictationClip;
   span?: TextEdit;
   local?: LocalDictationAudio;
   pending?: boolean;
-  routeKey: string;
 }) {
   const workspace = useWorkspace();
   const { execute } = useDictation();
@@ -92,7 +90,7 @@ export function ComposerRecording({
   };
   return (
     <DraftRecordingPill
-      playerKey={JSON.stringify([draftKey, routeKey, local?.id ?? clip?.uploadId, clip?.sha256])}
+      playerKey={JSON.stringify([draftKey, local?.id ?? clip?.uploadId, clip?.sha256])}
       local={local}
       pending={pending}
       load={
@@ -140,7 +138,7 @@ export function ComposerTextField({
   attach,
 }: {
   span: TextEdit;
-  fieldRef?: Ref<HTMLTextAreaElement>;
+  fieldRef?: RefObject<HTMLTextAreaElement | null>;
   label?: string;
   placeholder?: string;
   send(): void;
@@ -154,8 +152,7 @@ export function ComposerTextField({
   const input = useRef<{ text: string; key: string; edit: TextEdit; kind: string }>(undefined);
   const bind = useCallback(
     (field: HTMLTextAreaElement | null) => {
-      const cleanup = typeof fieldRef === "function" ? fieldRef(field) : undefined;
-      if (fieldRef && typeof fieldRef !== "function") fieldRef.current = field;
+      if (fieldRef) fieldRef.current = field;
       if (!field) return;
       const record = (event: InputEvent) => {
         input.current = {
@@ -168,9 +165,7 @@ export function ComposerTextField({
       field.addEventListener("beforeinput", record);
       return () => {
         field.removeEventListener("beforeinput", record);
-        if (typeof cleanup === "function") cleanup();
-        else if (typeof fieldRef === "function") fieldRef(null);
-        else if (fieldRef) fieldRef.current = null;
+        if (fieldRef) fieldRef.current = null;
         input.current = undefined;
       };
     },

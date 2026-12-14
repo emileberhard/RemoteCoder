@@ -453,7 +453,8 @@ describe("browser speech service ownership", () => {
     await started.promise;
     const preview = service.state.recording;
     if (!preview) throw new Error("Recording was not available while transcribing");
-    expect(await preview.blob.text()).toBe("recorded microphone audio");
+    expect(preview.blob.type).toBe("audio/wav");
+    expect(await preview.blob.slice(0, 4).text()).toBe("RIFF");
     expect(preview.levels).toHaveLength(64);
     expect(preview.levels?.[40]).toBe(0.25);
     await service.discardFinishing(preview.id);

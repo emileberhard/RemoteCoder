@@ -28,6 +28,10 @@ export function waveformPeaks(samples: Float32Array) {
   });
 }
 
+function clientKey(id: string) {
+  return /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id) ? id.toLowerCase() : id;
+}
+
 export function playbackClientIds(primary: unknown, merged?: unknown) {
   if (typeof primary !== "string" || !primary) return [];
   if (
@@ -36,7 +40,9 @@ export function playbackClientIds(primary: unknown, merged?: unknown) {
   )
     return [];
   const previous: string[] = Array.isArray(merged) ? merged : [];
-  const ids = [...new Set([...previous.filter((id) => id !== primary), primary])];
+  const ordered = new Map(previous.map((id) => [clientKey(id), id]));
+  ordered.delete(clientKey(primary));
+  const ids = [...ordered.values(), primary];
   return ids.length <= 64 ? ids : [];
 }
 
@@ -46,7 +52,7 @@ export async function readPlaybackClips(
   signal: AbortSignal,
 ) {
   const ids = "clientIds" in lookup ? lookup.clientIds : [""];
-  if (!ids.length || ids.length > 64 || new Set(ids).size !== ids.length) return [];
+  if (!ids.length || ids.length > 64 || new Set(ids.map(clientKey)).size !== ids.length) return [];
   const value = await transport.request("dictation/playback/read", lookup, { signal, timeout: 15_000 });
   const clips = array(object(value).clips, ids.length * 64);
   const positions = new Map(ids.map((id, index) => [id, index]));

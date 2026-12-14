@@ -1,33 +1,31 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   downloadPlaybackClip,
   type PlaybackClip,
   readPlaybackClips,
-  sameRecording,
 } from "../../../platform/dictation-playback";
-import type { Address, DictationReference } from "../../../protocol/boundary";
+import { type Address, audioOnlyLabel } from "../../../protocol/boundary";
 import { useWorkspace } from "../../workspace-context";
 import { RecordingPlayer, RecordingTranscript } from "../recording-player";
 
 export function SentRecordings({
   address,
   clientIds,
-  refs,
   standaloneTranscript,
   children,
 }: {
   address: Address;
   clientIds: readonly string[];
-  refs?: readonly DictationReference[];
   standaloneTranscript?: string;
   children: ReactNode;
 }) {
   const workspace = useWorkspace();
+  const status = useSyncExternalStore(workspace.subscribe, () => workspace.selectedHost?.status);
   const element = useRef<HTMLDivElement>(null);
   const [clips, setClips] = useState<PlaybackClip[]>([]);
   useEffect(() => {
     const node = element.current;
-    if (!node) return;
+    if (!node || status !== "connected") return;
     let controller: AbortController | undefined;
     let retry: ReturnType<typeof setTimeout>;
     let settled = false;
@@ -60,15 +58,12 @@ export function SentRecordings({
             return;
           }
           settled = true;
-          setClips(
-            values.filter((value) => {
-              if (!refs?.length || value.clientId !== clientIds.at(-1)) return true;
-              const expected = refs[value.ordinal];
-              return expected !== undefined && sameRecording(value, expected);
-            }),
-          );
+          setClips(values);
         } catch {
-          if (!ticket.signal.aborted) settled = true;
+          if (!ticket.signal.aborted) {
+            if (attempt === 0) retry = setTimeout(() => void read(1), 750);
+            else controller = undefined;
+          }
         }
       };
       void read(0);
@@ -78,7 +73,7 @@ export function SentRecordings({
       observer.disconnect();
       stop();
     };
-  }, [address, clientIds, refs, workspace]);
+  }, [address, clientIds, status, workspace]);
 
   return (
     <div ref={element}>
@@ -95,11 +90,11 @@ export function SentRecordings({
           })}
         />
       ))}
-      {standaloneTranscript && clientIds.length === 1 && clips.length === 1 && clips[0]?.standalone ? (
-        <RecordingTranscript>{standaloneTranscript}</RecordingTranscript>
-      ) : (
-        children
-      )}
+      {standaloneTranscript && clientIds.length === 1 && clips.length === 1 && clips[0]?.standalone
+        ? standaloneTranscript !== audioOnlyLabel && (
+            <RecordingTranscript>{standaloneTranscript}</RecordingTranscript>
+          )
+        : children}
     </div>
   );
 }

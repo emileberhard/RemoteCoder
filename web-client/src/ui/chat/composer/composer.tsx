@@ -80,9 +80,15 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
   const { state: dictation, owner, recentAudio } = useDictation();
   const supported = choice?.dictationInput === "direct" || choice?.dictationInput === "file";
   const pendingRecording = supported && owner.current.key === workspace.draftKey && dictation.recording;
-  const recordingSpans = supported ? draftRecordingSpans(draft) : [];
+  const recordingSpans = supported
+    ? draftRecordingSpans({
+        ...draft,
+        dictationClips: draft.dictationClips?.filter(
+          (clip) => choice?.dictationInput === "direct" || !clip.directOnly,
+        ),
+      })
+    : [];
   const finalSpan = { start: recordingSpans.at(-1)?.recordingSpan.end ?? 0, end: draft.text.length };
-  const routeKey = JSON.stringify([choice?.provider, choice?.id, choice?.dictationInput]);
   const providerNotice = workspace.providerNotice(choice);
   const unavailable = workspace.modelUnavailable(choice);
   const settingsFeedback = workspace.settingsFeedback;
@@ -487,14 +493,14 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
               const local = recentAudio.get(`${clip.uploadId}:${clip.sha256}`);
               return (
                 <Fragment key={key}>
-                  {textSpan.end > textSpan.start && (
+                  {draft.text.slice(textSpan.start, textSpan.end).trim().length > 0 && (
                     <ComposerTextField
                       span={textSpan}
                       label={`Message before recording ${index + 1}`}
                       {...fieldActions}
                     />
                   )}
-                  <ComposerRecording clip={clip} span={recordingSpan} local={local} routeKey={routeKey} />
+                  <ComposerRecording clip={clip} span={recordingSpan} local={local} />
                 </Fragment>
               );
             })}
@@ -574,7 +580,7 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
                 </button>
               )}
             </div>
-            {pendingRecording && <ComposerRecording local={pendingRecording} pending routeKey={routeKey} />}
+            {pendingRecording && <ComposerRecording local={pendingRecording} pending />}
           </div>
         )}
       </div>

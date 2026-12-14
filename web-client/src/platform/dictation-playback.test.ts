@@ -10,6 +10,7 @@ const example = {
 
 test("requests ordered exact merged and primary IDs, admitting sparse wire ordinals without reassigning them", async () => {
   const signal = new AbortController().signal;
+  expect(playbackClientIds(example.uploadId, [example.uploadId.toUpperCase()])).toEqual([example.uploadId]);
   const clientIds = playbackClientIds("last", ["last", "first", "first"]);
   const transport = {
     request: async (method: string, params: unknown) => {

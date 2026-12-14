@@ -256,10 +256,11 @@ export class BrowserDictation {
         const durationMs = Math.ceil((samples.length * 1000) / dictationSampleRate);
         if (durationMs < 1 || durationMs > maximumRecordingMilliseconds)
           throw new Error("The recording duration is outside the host limit");
-        if (this.state.recording) this.publishPreview(recording, waveformPeaks(samples), durationMs);
         const file = new File([pcm16WAV(samples, dictationSampleRate)], "dictation.wav", {
           type: "audio/wav",
         });
+        if (this.state.recording)
+          this.publishPreview({ ...recording, blob: file }, waveformPeaks(samples), durationMs);
         const uploader = new BrowserUploadService(this.hostId);
         let uploaded: Awaited<ReturnType<NonNullable<DictationOptions["uploadDictation"]>>>;
         try {

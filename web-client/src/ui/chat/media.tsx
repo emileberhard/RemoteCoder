@@ -30,16 +30,17 @@ const SpeechContext = createContext<{
   speak(id: string, text: string): void;
 }>({ state: { status: "idle" }, speak: () => undefined });
 
-export function MediaProvider({
-  hostId,
-  scope,
-  children,
-}: {
-  hostId?: string;
-  scope: string;
-  children: ReactNode;
-}) {
+export function MediaProvider({ scope, ...props }: { scope: string; hostId?: string; children: ReactNode }) {
+  return (
+    <RecordingPlaybackProvider scope={scope}>
+      <SpeechProvider {...props} />
+    </RecordingPlaybackProvider>
+  );
+}
+
+function SpeechProvider({ hostId, children }: { hostId?: string; children: ReactNode }) {
   const workspace = useWorkspace();
+  const playback = useRecordingPlayback();
   const service = useRef<BrowserSpeechOutput | undefined>(undefined);
   const [state, setState] = useState<SpeechOutputState>({ status: "idle" });
   const [active, setActive] = useState<string>();
@@ -60,14 +61,11 @@ export function MediaProvider({
       setActive(undefined);
       return;
     }
+    playback.stop();
     setActive(id);
     void service.current?.speak(text).catch((error) => workspace.report(error));
   };
-  return (
-    <SpeechContext.Provider value={{ state, active, speak }}>
-      <RecordingPlaybackProvider scope={scope}>{children}</RecordingPlaybackProvider>
-    </SpeechContext.Provider>
-  );
+  return <SpeechContext.Provider value={{ state, active, speak }}>{children}</SpeechContext.Provider>;
 }
 
 export function SpeakMenuItem({ id, text }: { id: string; text: string }) {
@@ -576,6 +574,7 @@ function voiceHistory(conversation: Conversation) {
 
 export function VoiceCallProvider({ children }: { children: ReactNode }) {
   const workspace = useWorkspace();
+  const playback = useRecordingPlayback();
   const call = useRef<VoiceCall | undefined>(undefined);
   const attempt = useRef<object | undefined>(undefined);
   const [address, setAddress] = useState<Address>();
@@ -607,6 +606,7 @@ export function VoiceCallProvider({ children }: { children: ReactNode }) {
   const open = () => {
     setPresented(true);
     if (call.current || attempt.current) return;
+    playback.stop();
     const provisional = !workspace.selectedConversation;
     const current = {};
     attempt.current = current;

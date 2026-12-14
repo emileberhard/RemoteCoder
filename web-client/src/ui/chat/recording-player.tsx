@@ -166,10 +166,10 @@ export function RecordingPlayer({
       };
       audio.onplay = () => setStatus("playing");
       audio.onloadedmetadata = () => {
-        if (Number.isFinite(audio.duration)) {
-          setLoaded({ durationMs: audio.duration * 1000, levels: media.levels });
-          if (retainedPosition.current)
-            audio.currentTime = Math.min(retainedPosition.current, audio.duration);
+        const length = Number.isFinite(audio.duration) ? audio.duration : (media.durationMs ?? 0) / 1000;
+        if (length > 0) {
+          setLoaded({ durationMs: length * 1000, levels: media.levels });
+          if (retainedPosition.current) audio.currentTime = Math.min(retainedPosition.current, length);
         }
       };
       audio.onended = () => {

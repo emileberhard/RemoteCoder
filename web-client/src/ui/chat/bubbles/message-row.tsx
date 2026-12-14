@@ -207,7 +207,6 @@ export const MessageRow = memo(function MessageRow({
                 ])}
                 address={address}
                 clientIds={clientIds}
-                refs={row.dictationRefs}
                 standaloneTranscript={standaloneTranscript}
               >
                 {content}
