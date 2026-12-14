@@ -30,24 +30,26 @@ struct ChatHistoryReadTests {
         }
         let now = Int64(Date.now.timeIntervalSince1970)
         let first = try fixture.thread("first", updatedAt: now)
+        let second = try fixture.thread("second", updatedAt: now - 1)
+        for thread in [first, second] {
+            try await target.conversations.session(threadID: thread.id).restore()
+        }
         _ = target.agents(threadID: first.id)
         await target.conversationList.record(first)
         let warm = try #require(target.warmConversationsIfIdle())
         let readiness = Task { @MainActor in
             defer { await gateway.releaseHeldRead() }
             try #require(await gateway.waitForHeldRead(during: warm), "Warm pass ended before its held history read")
-            let second = try fixture.thread("second", updatedAt: now - 1)
             _ = target.agents(threadID: second.id)
             await target.conversationList.record(second)
             #expect(target.conversationWarmer.needsWarm(first) && target.conversationWarmer.needsWarm(second))
             preparation.setActive(true, conservesEnergy: false)
             preparation.setActive(false, conservesEnergy: false)
             preparation.setActive(true, conservesEnergy: false)
-            return second
         }
         defer { readiness.cancel() }
         await warm.value
-        let second = try await readiness.value
+        try await readiness.value
         #expect(!target.conversationWarmer.needsWarm(first) && !target.conversationWarmer.needsWarm(second))
         let readThreadIDs = await gateway.requestedThreadIDs
         #expect(Set(readThreadIDs) == [first.id, second.id])
