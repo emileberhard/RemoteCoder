@@ -76,7 +76,7 @@ final class DictationSession {
             if dictation.audioEligible, !captureInterrupted {
                 if let audio = dictation.preparedAudio {
                     do { clip = try await drafts.stageDictation(audio.data, fileName: audio.fileName) }
-                    catch is DictationStaging.Failure { clip = .unavailable("Dictation audio storage is full.") }
+                    catch DictationStaging.Failure.full { clip = .unavailable("Dictation audio storage is full.") }
                     catch { clip = .unavailable("The recording could not be saved for sending.") }
                 } else {
                     clip = .unavailable("The recording could not be prepared for sending.")

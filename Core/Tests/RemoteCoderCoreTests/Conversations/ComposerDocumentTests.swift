@@ -231,6 +231,18 @@ struct ComposerDictationAudioTests {
         #expect(try JSONDecoder().decode(String.self, from: JSONEncoder().encode(legacy)) == "Legacy prompt")
     }
 
+    @Test func aTextOnlyModelUsesDictationTextQuietlyUnlessTheAudioWasLost() {
+        let eligible = ComposerDictationClip.uploaded(first)
+        let lost = ComposerDictationClip.unavailable("The recording could not be saved for sending.")
+        #expect(eligible.sendAction(for: .text, gatewaySupportsAudio: true, limitReached: false) == .transcript(reason: nil))
+        #expect(lost.sendAction(for: .text, gatewaySupportsAudio: true, limitReached: false)
+            == .transcript(reason: "The recording could not be saved for sending."))
+        #expect(eligible.sendAction(for: .direct, gatewaySupportsAudio: true, limitReached: true)
+            == .transcript(reason: ConversationInput.dictationLimitReason))
+        #expect(eligible.sendAction(for: .direct, gatewaySupportsAudio: false, limitReached: false)
+            == .transcript(reason: "Audio input is unavailable for this destination."))
+    }
+
     @Test func tooManyRecordingsBecomeTextWithinTheSharedPartLimit() {
         let parts = (0..<65).flatMap { ordinal -> [CodexAppServerV2.UserInput] in
             [.text(text: " typed ", textElements: []), .dictation(text: "clip \(ordinal)", reference: first)]

@@ -441,7 +441,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         self.modelPickerPreferences = modelPickerPreferences
         let drafts = ComposerDraftStore(
             directory: storage.directory(for: .target(hostID: host.id)).appending(path: "drafts"),
-            dictationStaging: .init(root: storage.directory(for: .device).appending(path: "dictation-upload-staging"), hostID: host.id)
+            dictationStaging: .init(root: DictationStaging.root(in: storage), hostID: host.id)
         )
         self.drafts = drafts
         let routes = GatewayRoutes(host: host, directory: storage.directory(for: .host(host.id)),

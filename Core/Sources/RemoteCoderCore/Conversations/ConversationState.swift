@@ -664,7 +664,7 @@ struct ConversationState: Sendable {
             return steer.input.retainingDictation(in: body.replacing(/[ \t\r\n]+$/, with: ""), removing: Array(removed))
         }
         var ordered: [CodexAppServerV2.UserInput] = []
-        for body in bodies where !body.parts.isEmpty {
+        for body in bodies.map(\.input) where !body.parts.isEmpty {
             if !ordered.isEmpty { ordered.append(.text(text: "\n", textElements: [])) }
             ordered += body.parts
         }
@@ -676,13 +676,15 @@ struct ConversationState: Sendable {
         var dictationCount = 0
         var dictationOrdinals: [Int] = []
         var dictationDelivery: [DictationDelivery] = []
-        for steer in steers {
+        for (steer, body) in zip(steers, bodies) {
             let sent = steer.input.parts.count { if case .dictation = $0 { true } else { false } }
-            let committed = steer.message.dictationOrdinals ?? Array(0..<sent)
+            let committed = (0..<sent).map { ordinal in
+                steer.message.dictationOrdinals.flatMap { $0.indices.contains(ordinal) ? $0[ordinal] : nil } ?? ordinal
+            }
             let fallbacks = steer.message.dictationDelivery ?? []
-            dictationOrdinals += committed.map { $0 + dictationCount }
+            dictationOrdinals += body.sourceOrdinals.map { committed[$0] + dictationCount }
             dictationDelivery += fallbacks.map { .init(ordinal: $0.ordinal + dictationCount, mode: $0.mode, reason: $0.reason) }
-            dictationCount += committed.count + fallbacks.count
+            dictationCount += max(committed.max() ?? -1, fallbacks.map(\.ordinal).max() ?? -1) + 1
         }
         for discarded in bounded.overflow {
             let ordinal = dictationOrdinals[discarded]

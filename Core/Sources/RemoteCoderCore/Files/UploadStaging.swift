@@ -98,6 +98,12 @@ actor DictationStaging {
     static let shared = DictationStaging()
     static let maximumBytes = 100 * 1024 * 1024
 
+    private var deletedHosts: [URL: Set<UUID>] = [:]
+
+    static func root(in storage: HostStorage) -> URL {
+        storage.directory(for: .device).appending(path: "dictation-upload-staging", directoryHint: .isDirectory)
+    }
+
     struct Location: Sendable {
         let root: URL
         let hostID: UUID
@@ -105,12 +111,20 @@ actor DictationStaging {
         var staging: UploadStaging { UploadStaging(directory: root.appending(path: hostID.uuidString, directoryHint: .isDirectory)) }
     }
 
-    enum Failure: LocalizedError {
+    enum Failure: LocalizedError, Equatable {
         case full
-        var errorDescription: String? { "Dictation audio storage is full." }
+        case hostDeleted
+
+        var errorDescription: String? {
+            switch self {
+            case .full: "Dictation audio storage is full."
+            case .hostDeleted: "The recording’s host was deleted."
+            }
+        }
     }
 
     func adopt(_ data: Data, fileName: String, in location: Location) throws -> ComposerDictationClip {
+        guard deletedHosts[location.root]?.contains(location.hostID) != true else { throw Failure.hostDeleted }
         let manager = FileManager.default
         var used = 0
         if manager.fileExists(atPath: location.root.path) {
@@ -133,6 +147,17 @@ actor DictationStaging {
         let staged = try location.staging.putDictation(data, fileName: fileName, id: id)
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         return .staged(id: id, fileName: staged.fileName, sha256: digest)
+    }
+
+    func discardDeletedHosts(_ ids: Set<UUID>, in root: URL) throws {
+        try Task.checkCancellation()
+        deletedHosts[root] = ids.isEmpty ? nil : ids
+        for id in ids {
+            try Task.checkCancellation()
+            let directory = Location(root: root, hostID: id).staging.directory
+            do { try FileManager.default.removeItem(at: directory) }
+            catch CocoaError.fileNoSuchFile {}
+        }
     }
 
     func reconcile(_ location: Location, retaining live: Set<UUID>) {

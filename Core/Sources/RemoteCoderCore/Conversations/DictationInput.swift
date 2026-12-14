@@ -88,16 +88,20 @@ struct ConversationInput: Codable, Equatable, Sendable, ExpressibleByStringLiter
         return (.init(parts: kept), overflow)
     }
 
-    func retainingDictation(in updatedText: String, removing removed: [Range<String.Index>]) -> ConversationInput {
+    func retainingDictation(in updatedText: String, removing removed: [Range<String.Index>]) -> (input: Self, sourceOrdinals: [Int]) {
         let original = text
         var position = original.utf8.startIndex
         var cursor = updatedText.utf8.startIndex
         var retained: [CodexAppServerV2.UserInput] = []
+        var sourceOrdinals: [Int] = []
+        var ordinal = 0
         for part in parts {
             guard let fragment = part.displayText else { continue }
             let end = original.utf8.index(position, offsetBy: fragment.utf8.count)
             defer { position = end }
-            guard case .dictation = part, removed.allSatisfy({ !$0.overlaps(position..<end) }) else { continue }
+            guard case .dictation = part else { continue }
+            defer { ordinal += 1 }
+            guard removed.allSatisfy({ !$0.overlaps(position..<end) }) else { continue }
             let preceding = original.utf8.distance(from: original.startIndex, to: position)
             let trimmed = removed.filter { $0.upperBound <= position }.reduce(0) { count, range in
                 count + original.utf8.distance(from: range.lowerBound, to: range.upperBound)
@@ -107,12 +111,13 @@ struct ConversationInput: Codable, Equatable, Sendable, ExpressibleByStringLiter
                   updatedText.utf8[start..<finish].elementsEqual(fragment.utf8) else { continue }
             if cursor < start { retained.append(.text(text: String(decoding: updatedText.utf8[cursor..<start], as: UTF8.self), textElements: [])) }
             retained.append(part)
+            sourceOrdinals.append(ordinal)
             cursor = finish
         }
         if cursor < updatedText.utf8.endIndex {
             retained.append(.text(text: String(decoding: updatedText.utf8[cursor...], as: UTF8.self), textElements: []))
         }
-        return .init(parts: retained)
+        return (.init(parts: retained), sourceOrdinals)
     }
 }
 

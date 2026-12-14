@@ -40,7 +40,7 @@ struct VisualMessageDispatchTests {
         }
         defer { sending.cancel() }
         try #require(await waitUntil { await gateway.hasHeldRequest })
-        try #require(await waitUntil { screen.connectingForSendNotice != nil })
+        try #require(await waitUntil { screen.sendProgressNotice != nil })
         _ = try await present("other", title: "Other visual", digit: "b", on: screen)
         await gateway.releaseRequest()
         #expect(try await sending.value)

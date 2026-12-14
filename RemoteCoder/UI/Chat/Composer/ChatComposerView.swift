@@ -216,14 +216,14 @@ struct ChatComposerView: View {
                 dismissibleNotice(warning.message) { screen.target.gatewayWarning = nil }
                     .accessibilityIdentifier("gateway-warning")
             }
-            if let notice = screen.connectingForSendNotice {
+            if let notice = screen.sendProgressNotice {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
                     Text(notice).scaledFont(.footnote).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12)
-                .accessibilityIdentifier("send-connecting")
+                .accessibilityIdentifier(screen.isUploadingDictationForSend ? "send-uploading-dictation" : "send-connecting")
             }
             if let reason = screen.sendHeldReason {
                 dismissibleNotice(reason) { screen.clearSendHeld() }
