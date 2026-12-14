@@ -79,7 +79,7 @@ final class VoiceInputController {
     private let captureOwner = UUID()
     private let logger = AppLogger(category: "VoiceInput")
 
-    private(set) var failedTranscription: (id: UUID, error: any Error)?
+    private(set) var failedTranscription: (id: UUID, error: any Error, canRetryAudio: Bool)?
     private(set) var isRecording = false
     private(set) var isTranscribing = false
     private(set) var recordingStartTime: Date?
@@ -276,7 +276,7 @@ final class VoiceInputController {
             return result
         } catch {
             if !(error is CancellationError) {
-                failedTranscription = (stopped.recordingID, error)
+                failedTranscription = (stopped.recordingID, error, preparation != nil)
                 logger.error("dictation failed id=\(stopped.recordingID) error=\(error.localizedDescription)")
             }
             await recordAttempt(recordingID: stopped.recordingID, audio: stopped.audio,
@@ -292,9 +292,7 @@ final class VoiceInputController {
 
     private static func prepareAudio(_ audio: SavedAudio) -> Task<TranscriptionAudio?, Never>? {
         guard case .complete(let recording) = audio, !recording.wasInterrupted else { return nil }
-        return Task {
-            try? await recording.transcriptionAudio(maximumByteCount: 50 * 1024 * 1024)
-        }
+        return Task { await Dictation.prepareAudio(recording) }
     }
 
     private func transcribe(_ stopped: StoppedDictation) async throws -> Dictation {
@@ -334,6 +332,7 @@ final class VoiceInputController {
         } else {
             delivery = .text
         }
+        logger.notice("dictation capture id=\(stopped.recordingID) interrupted=\(stopped.captureWasInterrupted) delivery=\(delivery) voices=\(stopped.configuration.voices.rawValue) check=\(transcript.outcome?.path.rawValue ?? "none") labels=\(transcript.outcome?.labelCount.description ?? "unknown") dropped=\(transcript.outcome?.droppedCount.description ?? "unknown")")
         return .init(transcript: transcript, recordingID: stopped.recordingID, recording: stopped.audio.recording, audioDelivery: delivery)
     }
 
@@ -350,7 +349,7 @@ final class VoiceInputController {
             let check = try? result.check?.get()
             let completion = check?.labelledReplyTime.map { String(Self.milliseconds($0)) } ?? "unknown"
             let trigger = check?.labelRequest?.rawValue ?? "none"
-            VoiceModeDiagnostics.log("dictation voice check outcome=\(result.transcript.outcome?.path.rawValue ?? "unknown") labels=\(result.transcript.outcome?.labelCount.description ?? "unknown") labels_trigger=\(trigger) upload_ms=\(upload) labelled_reply_ms=\(completion) added_wait_ms=\(Self.milliseconds(result.wait))")
+            VoiceModeDiagnostics.log("dictation voice check outcome=\(result.transcript.outcome?.path.rawValue ?? "unknown") labels_trigger=\(trigger) upload_ms=\(upload) labelled_reply_ms=\(completion) added_wait_ms=\(Self.milliseconds(result.wait))")
             await recognition.cancel()
             return (result.transcript, result.fileEligible)
         } catch is CancellationError where !Task.isCancelled {

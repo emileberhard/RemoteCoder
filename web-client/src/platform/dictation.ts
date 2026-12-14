@@ -219,7 +219,8 @@ export class BrowserDictation {
     this.publish({ status: "transcribing" });
     try {
       let text: string;
-      let audio: CapturedAudio | undefined;
+      let reference: DictationReference | undefined;
+      let fileEligible = false;
       let everyone: string | undefined;
       try {
         if (!this.options.request) throw new Error("No host transport");
@@ -239,6 +240,8 @@ export class BrowserDictation {
         } finally {
           uploader.dispose();
         }
+        if (recording.interrupted === false && this.options.supportsDictationAudio?.())
+          reference = dictationReference(uploaded);
         const result = await this.options.request(
           "dictation/transcribe",
           { path: uploaded.path, durationMs },
@@ -251,14 +254,7 @@ export class BrowserDictation {
         if (typeof reply.text !== "string") throw new Error("Missing dictation transcript");
         text = reply.text;
         everyone = typeof reply.everyone === "string" ? reply.everyone : undefined;
-        if (
-          recording.interrupted === false &&
-          typeof reply.audioEligible === "boolean" &&
-          this.options.supportsDictationAudio?.()
-        ) {
-          const reference = dictationReference(uploaded);
-          if (reference) audio = reply.audioEligible ? reference : { ...reference, directOnly: true };
-        }
+        fileEligible = reply.audioEligible === true;
       } catch (error) {
         if (controller.signal.aborted) throw error;
         text = await transcribeRecording(
@@ -270,13 +266,16 @@ export class BrowserDictation {
         );
       }
       if (generation !== this.generation || this.retired) return false;
-      if (audio && !text.trim()) await this.onTranscript(audioOnlyLabel, everyone, audio);
-      else if (text || everyone) await this.onTranscript(text, everyone, audio);
-      if (generation !== this.generation || this.retired) return Boolean(text);
+      const audio: CapturedAudio | undefined =
+        reference && !fileEligible ? { ...reference, directOnly: true } : reference;
+      const spoke = Boolean(text.trim());
+      if (audio && !spoke) await this.onTranscript(audioOnlyLabel, everyone, audio);
+      else if (spoke || everyone) await this.onTranscript(text, everyone, audio);
+      if (generation !== this.generation || this.retired) return spoke;
       await this.store.remove(recording.id);
       if (this.unsaved?.id === recording.id) this.unsaved = undefined;
       if (generation === this.generation && !this.retired) this.publish({ status: "idle" });
-      return Boolean(text);
+      return spoke;
     } finally {
       if (this.transcription === controller) this.transcription = undefined;
     }

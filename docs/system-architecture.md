@@ -1019,6 +1019,9 @@ transcript. A range can carry both the original clip and the words for Restore
 Everyone. File delivery still requires Everyone, an unflagged check or one
 speaker label and zero dropped voices. Interrupted captures and drafts without
 clips stay text. Restore Everyone replaces the range with text.
+A retry can use the recording for direct audio while the capture owner still
+knows it completed without interruption. Recovered files alone cannot prove
+that the microphone was never interrupted.
 An insertion at either edge stays outside the range. Editing its interior
 invalidates the entire passage even if the words are restored. Paste chips
 count as one UTF-16 editor position. Copy and recall carry only visible words.

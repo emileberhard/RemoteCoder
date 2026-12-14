@@ -389,7 +389,7 @@ describe("browser speech service ownership", () => {
     { approve: true, negotiate: true, interrupted: false, receivesAudio: true },
     { approve: false, negotiate: true, interrupted: false, receivesAudio: true },
     { approve: false, negotiate: true, interrupted: true, receivesAudio: false },
-    { approve: undefined, negotiate: true, interrupted: false, receivesAudio: false },
+    { approve: undefined, negotiate: true, interrupted: false, receivesAudio: true },
     { approve: true, negotiate: false, interrupted: false, receivesAudio: false },
     { approve: true, negotiate: true, interrupted: true, receivesAudio: false },
   ])(
@@ -451,21 +451,21 @@ describe("browser speech service ownership", () => {
     const filtered = dictation({ text: "", everyone: "only the others", model: "batch" });
     await filtered.start();
     expect(await filtered.finish()).toBe(false);
-    expect(delivered).toEqual([["", "only the others"]]);
+    expect(delivered).toEqual([["[Audio recording — no transcript]", "only the others"]]);
     filtered.dispose();
     const silent = dictation({ text: "", model: "batch" });
     await silent.start();
     expect(await silent.finish()).toBe(false);
-    expect(delivered).toHaveLength(1);
+    expect(delivered).toHaveLength(2);
     silent.dispose();
     const cancelled = dictation({ text: "words", model: "batch" });
     await cancelled.start();
     const finishing = cancelled.finish();
     cancelled.cancel();
     expect(await finishing).toBe(false);
-    expect(delivered).toHaveLength(1);
+    expect(delivered).toHaveLength(2);
     cancelled.dispose();
-    const whisper = dictation({ text: "", audioEligible: true });
+    const whisper = dictation({ text: "  ", audioEligible: true });
     await whisper.start();
     expect(await whisper.finish()).toBe(false);
     expect(delivered.at(-1)).toEqual(["[Audio recording — no transcript]", undefined]);
@@ -583,11 +583,14 @@ describe("browser speech service ownership", () => {
   ])("host failure %s falls back with the original recording", async (failure) => {
     const texts: string[] = [];
     let relayBody: FormData | undefined;
+    const reference = { uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c", sha256: "2".repeat(64) };
+    let clip: unknown;
     const service = new BrowserDictation(
       "host-1",
       () => undefined,
-      (text) => {
+      (text, _everyone, audio) => {
         texts.push(text);
+        clip = audio;
       },
       scribe,
       {
@@ -600,8 +603,9 @@ describe("browser speech service ownership", () => {
         },
         uploadDictation: async (file) => {
           if (failure === "upload") throw new Error("upload failed");
-          return { path: "/upload.wav", bytes: file.size, sha256: "digest" };
+          return { path: "/upload.wav", bytes: file.size, ...reference };
         },
+        supportsDictationAudio: () => true,
         request: async () => {
           if (failure === "malformed") return {};
           throw new Error(failure);
@@ -619,6 +623,9 @@ describe("browser speech service ownership", () => {
     if (!(original instanceof Blob)) throw new Error("Missing relay recording");
     expect(await original.text()).toBe("recorded microphone audio");
     expect(texts).toEqual(["Relay words"]);
+    expect(clip).toEqual(
+      failure === "decode" || failure === "upload" ? undefined : { ...reference, directOnly: true },
+    );
     service.dispose();
   });
 

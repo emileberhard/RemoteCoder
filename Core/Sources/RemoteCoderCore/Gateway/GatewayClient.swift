@@ -153,7 +153,13 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         guard case .daemonReady(let ready) = connectionReady?.server else { return nil }
         return ready
     }
-    var supportsDictationAudio: Bool { daemonReady?.dictationAudioV1 == true }
+    private var supportsDictationAudio: Bool { daemonReady?.dictationAudioV1 == true }
+
+    func connectedDictationAudioSupport() async throws -> Bool {
+        if !isConnected { try await connectIfNeeded() }
+        guard isConnected else { throw ClientError.connectionClosed }
+        return supportsDictationAudio
+    }
     var supportsConversationRoutes: Bool { daemonReady?.conversationRoutes == true }
 
     static let providerOptIn = "antigravity, antigravity-routes"

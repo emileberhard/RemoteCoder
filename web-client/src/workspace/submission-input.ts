@@ -1,4 +1,9 @@
-import { audioOnlyLabel, type DictationDelivery, type InputPart } from "../protocol/boundary";
+import {
+  audioOnlyLabel,
+  type DictationDelivery,
+  type DictationSupport,
+  type InputPart,
+} from "../protocol/boundary";
 import { appendAttachedFiles, parseAttachedFiles } from "./attached-files";
 import type { Attachment, DictationClip, Draft } from "./composer-draft-store";
 import { appendContent, type DraftContent, draftRuns, pasteCoordinates } from "./composer-pastes";
@@ -22,6 +27,7 @@ export const textPart = (text: string): Extract<PromptPart, { type: "text" }> =>
 export function buildDictatedInput(
   draft: Pick<Draft, "text" | "pastes" | "attachments" | "dictationClips">,
   context: string,
+  mode: DictationSupport | undefined,
   reason: (clip: DictationClip) => string | undefined,
 ) {
   const full = draft.text;
@@ -51,12 +57,19 @@ export function buildDictatedInput(
       const clipStart = Math.max(clip.location, start) - position;
       const clipEnd = Math.min(clip.location + clip.length, end) - position;
       if (clipStart < cursor || clipEnd > run.text.length || clipStart >= clipEnd) continue;
+      if (mode === "text" || (mode === "file" && clip.directOnly)) {
+        if (run.text.slice(clipStart, clipEnd) === audioOnlyLabel)
+          throw new Error(
+            "No transcript is available. Choose a model that supports direct audio or remove the recording.",
+          );
+        continue;
+      }
       const fallback =
         reason(clip) ?? (admitted >= 63 ? "The message has too many dictation clips." : undefined);
       if (fallback) {
         if (run.text.slice(clipStart, clipEnd) === audioOnlyLabel)
           throw new Error(`No transcript is available. ${fallback}`);
-        fallbacks.push({ ordinal: nextClip, mode: "text", reason: fallback });
+        fallbacks.push({ ordinal: admitted + fallbacks.length, mode: "text", reason: fallback });
         continue;
       }
       pending += encodeInlineText(run.text.slice(cursor, clipStart), escapeLiteral);

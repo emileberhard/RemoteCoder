@@ -602,12 +602,11 @@ export class TurnDispatcher {
       !plain && draft.visualPins?.length ? this.actions.visualPinContexts(draft.visualPins) : "";
     const { input, fallbacks } = plain
       ? { input: [plain], fallbacks: [] }
-      : buildDictatedInput(draft, context, (clip) => {
+      : buildDictatedInput(draft, context, executingChoice?.dictationInput, (clip) => {
           if (clip.hostId !== host.host.id) return "The recording belongs to another host.";
           if (
             !host.dictationAudioV1 ||
-            (executingChoice?.dictationInput !== "direct" &&
-              (clip.directOnly || executingChoice?.dictationInput !== "file"))
+            (executingChoice?.dictationInput !== "direct" && executingChoice?.dictationInput !== "file")
           )
             return "The selected model route does not support dictation audio.";
         });
@@ -626,10 +625,7 @@ export class TurnDispatcher {
       completedAtMs: null,
       isComplete: true,
     };
-    session.appendSubmission(
-      optimistic,
-      executingChoice?.dictationInput !== "text" && fallbacks.length ? fallbacks : undefined,
-    );
+    session.appendSubmission(optimistic, fallbacks.length ? fallbacks : undefined);
     const delivery = (value: Row["delivery"], error?: string) =>
       session.setDelivery(clientId, Boolean(steerTurnId), value, error);
     delivery("sending");

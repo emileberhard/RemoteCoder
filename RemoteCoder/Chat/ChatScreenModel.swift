@@ -882,6 +882,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         do { try await session.persistSubmission(userMessage.id) }
         catch { throw MessageSaveError(underlying: error) }
         drafts.submitted(outgoing, conversationID: conversationID)
+        logger.notice("queued draft=\(draft.id) message=\(userMessage.id)")
         saved = true
         touches.accepted(visualBatch)
         try await requireDispatchAdmission(userMessage.id, in: session)
@@ -1140,7 +1141,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         if let outgoing { drafts.submitted(outgoing, conversationID: conversationID) }
         saved = true
         touches.accepted(visualBatch)
-        logger.notice("send shown=\(String(describing: started.duration(to: shown))) saved=\(String(describing: started.duration(to: .now))) steer=\(isSteering)")
+        logger.notice("send shown=\(String(describing: started.duration(to: shown))) saved=\(String(describing: started.duration(to: .now))) steer=\(isSteering) draft=\(draft.id) message=\(userMessage.id)")
         try await requireDispatchAdmission(userMessage.id, in: session)
         if currentConversationID == conversationID { observe(session) }
 
@@ -1191,20 +1192,20 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                                    draft: ComposerDraft, revision: Int) async throws -> PreparedDictations? {
         guard case .composed(let content) = resolved.content, resolved.dictations.contains(where: { $0.clip != nil }) else { return nil }
         let mode = model?.dictationInput
-        let supportsAudio = await target.gatewayClient.supportsDictationAudio
+        let supportsAudio = try await target.gatewayClient.connectedDictationAudioSupport()
         var ownsUploadProgress = false
         defer { if ownsUploadProgress && isUploadingDictationForSend { sendAttempt = nil } }
         let fragments = await Self.splitDictations(content, ranges: resolved.dictations)
         var parts: [CodexAppServerV2.UserInput] = []
         var fallbacks: [DictationDelivery] = []
         var ordinals: [Int] = []
-        var ordinal = 0
         for fragment in fragments {
             try requirePreparedDraft(draft, revision: revision, model: model, hasDictations: true)
             guard let clip = fragment.clip else {
                 parts.append(.text(text: fragment.text, textElements: []))
                 continue
             }
+            let ordinal = ordinals.count + fallbacks.count
             let action = clip.sendAction(for: mode, gatewaySupportsAudio: supportsAudio,
                                          limitReached: ordinals.count == ConversationInput.maximumDictationClips)
             let reference: DictationUploadReference?
@@ -1234,6 +1235,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 reason = explanation
             }
 
+            let outcome = reference != nil ? "attached" : reason ?? (mode == .text ? "textModel" : "directOnly")
+            logger.notice("dictation send draft=\(draft.id) clip=\(clip.diagnosticID) mode=\(mode?.rawValue ?? "unknown") supportsAudio=\(supportsAudio) outcome=\(outcome)")
             if let reference {
                 parts.append(.dictation(text: fragment.text, reference: reference))
                 ordinals.append(ordinal)
@@ -1244,7 +1247,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 parts.append(.text(text: fragment.text, textElements: []))
                 if let reason { fallbacks.append(.init(ordinal: ordinal, mode: .text, reason: reason)) }
             }
-            ordinal += 1
         }
         let input = ordinals.isEmpty ? ConversationInput(await Self.encodeComposer(content)) : ConversationInput(parts: parts)
         return .init(input: input, fallbacks: fallbacks, ordinals: ordinals)

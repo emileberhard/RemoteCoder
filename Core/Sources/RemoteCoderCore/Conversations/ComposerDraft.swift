@@ -31,6 +31,14 @@ enum ComposerDictationClip: Codable, Equatable, Sendable {
         }
     }
 
+    var diagnosticID: String {
+        switch self {
+        case .staged(let id, _, _, _): id.uuidString
+        case .uploaded(let reference): reference.uploadId
+        case .unavailable: "unavailable"
+        }
+    }
+
     var stagedID: UUID? {
         if case .staged(let id, _, _, _) = self { id } else { nil }
     }

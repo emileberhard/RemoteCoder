@@ -137,6 +137,32 @@ struct DictationVoiceTests {
         #expect(transcriber.requestCount.withLock { $0 } == 1)
     }
 
+    @Test @MainActor func twoLabelsOnOneVoiceKeepTheFullRecordingForDirectAudio() async throws {
+        let fixture = try await VoiceFixture(trusted: true)
+        defer { fixture.cleanUp() }
+        let recordings = try TemporaryDictationRecordings()
+        defer { recordings.cleanUp() }
+        let name = "SplitVoice.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let voices = DictationVoiceProfiles(defaults: defaults, directory: fixture.directory, history: { nil })
+        let length = Duration.seconds(Double(fixture.owner.count) / 32_000)
+        let phrases = [fixture.phrases[0], SpeakerPhrase(speaker: 1, text: "Still me.", words: [length..<(length + length)])]
+        let transcriber = InjectedVoiceTranscriber(phrases: phrases, refused: false, waitsForRequest: false,
+                                                  words: "Only my words.\nStill me.")
+        let controller = VoiceInputController(access: .fixture, owner: ExecutionTarget(hostID: UUID()),
+            transcriber: transcriber, recorder: VoiceFixtureRecorder(pcm: fixture.owner + fixture.owner), recordings: recordings.store,
+            voices: voices, configuration: { .init(model: .azureMAITranscribe2, language: .english, voiceChoice: .onlyMine) })
+        controller.markRecordingRequested()
+        try await controller.startAsync()
+        try await controller.stopRecording()
+        let result = try await controller.transcribe(prepareAudio: true)
+        #expect(result.transcript.outcome?.path == .keptEveryone)
+        #expect(result.transcript.outcome?.labelCount == 2)
+        #expect(result.audioDelivery == .directOnly)
+        #expect(result.preparedAudio?.data.count == fixture.owner.count * 2 + 44)
+    }
+
     @Test @MainActor func defaultsFollowTheResolvedModelUntilAnExplicitChoice() throws {
         let name = "DictationVoiceTests.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -374,7 +400,10 @@ private final class InjectedVoiceTranscriber: TranscriptionService {
     let refused: Bool
     let waitsForRequest: Bool
     let labelledDelay: Duration
-    init(phrases: [SpeakerPhrase], refused: Bool, waitsForRequest: Bool, labelledDelay: Duration = .zero) {
+    let words: String
+    init(phrases: [SpeakerPhrase], refused: Bool, waitsForRequest: Bool, labelledDelay: Duration = .zero,
+         words: String = "Selected provider text.") {
+        self.words = words
         self.phrases = phrases
         self.refused = refused
         self.waitsForRequest = waitsForRequest
@@ -383,7 +412,7 @@ private final class InjectedVoiceTranscriber: TranscriptionService {
     func makeRealtimeTranscription(configuration: TranscriptionConfiguration) async throws -> RealtimeTranscription? { nil }
     @concurrent func transcribe(_ recording: DictationRecording<ExecutionTarget>, configuration: TranscriptionConfiguration) async throws -> DictationTranscript {
         if waitsForRequest { for await _ in requested.stream { break } }
-        return DictationTranscript(text: "Selected provider text.", model: configuration.model.batchLibraryID)
+        return DictationTranscript(text: words, model: configuration.model.batchLibraryID)
     }
     @concurrent func speakerPhrases(_ pcm16: Data, configuration: TranscriptionConfiguration,
         uploadFinished: @escaping @Sendable (Duration) -> Void) async throws -> [SpeakerPhrase] {

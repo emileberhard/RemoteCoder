@@ -321,6 +321,9 @@ final class ComposerDocument {
                 if NSMaxRange(range) <= restore.location {
                     restore.location += (inserted as NSString).length - range.length
                 } else if range.location < end {
+                    if let clip = restore.clip {
+                        AppLogger(category: "ComposerDrafts").notice("dictation range removed clip=\(clip.diagnosticID) cleared=\(buffer.length == 0)")
+                    }
                     return nil
                 }
                 return restore

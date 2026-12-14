@@ -45,7 +45,11 @@ struct Dictation: Sendable {
     let recording: DictationRecording<ExecutionTarget>?
     enum AudioDelivery { case text, directOnly, directAndFile }
     let audioDelivery: AudioDelivery
-    var preparedAudio: TranscriptionAudio? = nil
+    var preparedAudio: TranscriptionAudio?
+
+    static func prepareAudio(_ recording: DictationRecording<ExecutionTarget>) async -> TranscriptionAudio? {
+        try? await recording.transcriptionAudio(maximumByteCount: 50 * 1024 * 1024)
+    }
 }
 
 enum DictationError: LocalizedError {

@@ -208,6 +208,7 @@ struct DictationRecordingTests {
         #expect(try await waitUntil { try await recordings.listedIDs() == [otherHost.id] })
         #expect(model.recoverableDictations.isEmpty)
         #expect(model.input == "already received recovered words")
+        #expect(model.composerDocument?.dictationRestores.isEmpty == true)
         #expect(try await model.drafts.hasSavedReceipt(for: pending.id))
     }
 
@@ -365,7 +366,11 @@ struct DictationRecordingTests {
         wake.yield()
 
         #expect(await waitUntil { model.recoverableDictations.isEmpty })
-        #expect(model.drafts.document(for: dictated).content.expandedText == "said in the first chat")
+        let document = model.drafts.document(for: dictated)
+        #expect(document.content.expandedText == "said in the first chat")
+        let clip = try #require(document.dictationRestores.first?.clip)
+        #expect(clip.stagedID != nil)
+        #expect(clip.sendAction(for: .file, gatewaySupportsAudio: true, limitReached: false) == .transcript(reason: nil))
         #expect(model.input.isEmpty)
     }
 

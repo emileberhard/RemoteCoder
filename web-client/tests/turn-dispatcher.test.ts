@@ -1131,6 +1131,7 @@ test.each(["direct", "file"])(
     });
     expect(workspace.draft.dictationRestores?.[0]?.everyone).toBe("Mine and theirs");
     await workspace.send();
+    expect(workspace.selectedConversation?.rows.at(-1)?.dictationFallbacks).toBeUndefined();
     const request = harness.calls.find(({ method }) => method === "turn/start");
     expect(request?.params.input).toEqual(
       mode === "direct"

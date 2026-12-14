@@ -255,9 +255,7 @@ extension GatewayClient {
         serviceTier: CodexAppServerV2.ServiceTierOverride?,
         additionalContext: [String: CodexAppServerV2.AdditionalContextEntry]? = nil
     ) async throws -> String {
-        try await connectIfNeeded()
-
-        let userInput = try buildUserInput(input)
+        let userInput = try await buildUserInput(input, messageID: clientUserMessageID)
 
         let params = CodexAppServerV2.TurnStartParams(
             threadId: threadID,
@@ -290,7 +288,7 @@ extension GatewayClient {
     ) async throws -> String {
         guard !expectedTurnID.isEmpty else { throw ClientError.invalidMessage }
 
-        let userInput = try buildUserInput(input)
+        let userInput = try await buildUserInput(input, messageID: clientUserMessageID)
 
         let params = CodexAppServerV2.TurnSteerParams(
             threadId: threadID,
@@ -312,7 +310,7 @@ extension GatewayClient {
         clientUserMessageID: String,
         input: ConversationInput
     ) async throws -> CodexAppServerV2.QueuedSubmission {
-        let userInput = try buildUserInput(input)
+        let userInput = try await buildUserInput(input, messageID: clientUserMessageID)
         let params = CodexAppServerV2.ThreadQueueAddParams(
             threadId: threadID, input: userInput, clientUserMessageId: clientUserMessageID)
         let response: CodexAppServerV2.ThreadQueueAddResponse = try await callDecodable(
@@ -394,9 +392,12 @@ extension GatewayClient {
         )
     }
 
-    private func buildUserInput(_ input: ConversationInput) throws -> [CodexAppServerV2.UserInput] {
+    private func buildUserInput(_ input: ConversationInput, messageID: String) async throws -> [CodexAppServerV2.UserInput] {
         guard !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ClientError.invalidMessage }
-        return input.wireInput(supportsAudio: supportsDictationAudio)
+        guard input.hasDictation else { return input.wireInput(supportsAudio: false) }
+        let supported = try await connectedDictationAudioSupport()
+        AppLogger(category: "CodexGateway").notice("dictation wire message=\(messageID) supportsAudio=\(supported)")
+        return input.wireInput(supportsAudio: supported)
     }
 }
 

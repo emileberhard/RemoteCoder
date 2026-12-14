@@ -484,6 +484,15 @@ them immediately. No transcript, request headers or credentials enter these
 records. A failed live dictation followed by a failed saved-audio attempt retains
 the recording and shows its retry tile immediately.
 
+For a missing recording, match the VoiceInput capture ID and speaker counts
+to the DictationSession draft and clip IDs. ComposerDrafts records range
+removals, including normal clears on send. ChatScreen records clip disposition,
+model input mode and gateway capability before clearing the draft, then the
+draft and message IDs on submission. CodexGateway records the wire decision
+for messages retaining dictations. Match the message to the gateway journal's
+clientUserMessageId and the user item's rcDictationDelivery for the provider's
+initial choice. None of these diagnostics contain words or audio.
+
 Shared dictation publication emits one app-owned `DictationLibrary` notice per
 SpeechKit publication outcome that failed, reported capture failures or changed
 the held count, whether RemoteCoder requested the pass or SpeechKit retried it:

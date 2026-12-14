@@ -22,10 +22,10 @@ gateways refuse unknown result fields.
 
 On a gateway advertising `capabilities.dictationAudioV1`, the serving Mac
 includes `audioEligible` in its result. The browser owns capture completeness.
-For a complete local capture with a successful host result, a boolean value
-retains the verified WAV for direct audio. Only true also permits file delivery.
-An absent field leaves the draft text-only. Relay-only
-transcription and interrupted captures contribute text. See
+A verified WAV upload from a complete capture stays available for direct audio
+even if the browser has to transcribe through the relay. Only an explicit true
+from the Mac also permits file delivery. An interrupted recording or a failed
+upload contributes text. See
 [Dictated messages](system-architecture.md#dictated-messages).
 
 An opted-in Mac app declares `dictation/host/declare` on each connection. The
