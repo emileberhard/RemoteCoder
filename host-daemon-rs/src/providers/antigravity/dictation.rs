@@ -27,6 +27,7 @@ enum Part {
 
 pub(super) struct Dictations {
     parts: Vec<Part>,
+    standalone: bool,
     pub(super) fingerprint: String,
 }
 
@@ -57,7 +58,27 @@ impl Dictations {
             .collect::<Result<Vec<_>, _>>()?;
         let encoded = serde_json::to_vec(input).map_err(|_| upload_unavailable())?;
         let fingerprint = crate::ids::lower_hex(&Sha256::digest(encoded));
-        Ok(Some(Self { parts, fingerprint }))
+        Ok(Some(Self {
+            parts,
+            standalone: crate::files::dictation_playback::is_standalone(items),
+            fingerprint,
+        }))
+    }
+
+    pub(super) fn playback_binding(
+        &self,
+        thread: &str,
+        client: &str,
+    ) -> Option<crate::files::dictation_playback::Binding> {
+        crate::files::dictation_playback::Binding::new(
+            thread,
+            client,
+            self.standalone,
+            self.parts.iter().filter_map(|part| match part {
+                Part::Clip(clip) => Some(clip.reference()),
+                Part::Text(_) => None,
+            }),
+        )
     }
 
     pub(super) fn validate(&self, store: Option<&UploadStore>) -> Result<(), RpcError> {

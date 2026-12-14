@@ -381,6 +381,7 @@ pub(crate) struct UploadStore {
     shutdown: CancellationToken,
     idle_timeout: Duration,
     budget: u64,
+    playback: Arc<super::dictation_playback::Playback>,
 }
 
 impl UploadStore {
@@ -400,6 +401,9 @@ impl UploadStore {
             .map_err(|error| anyhow::anyhow!("cannot canonicalize {}: {error}", dir.display()))?;
         let now = SystemTime::now();
         let store = UploadStore {
+            playback: Arc::new(super::dictation_playback::Playback::new(
+                dir.join(".dictation-playback.json"),
+            )),
             sessions: Arc::new(Mutex::new(load_sessions(&dir, now))),
             dir,
             writers: Arc::new(Semaphore::new(MAX_WRITERS)),
@@ -430,6 +434,10 @@ impl UploadStore {
         Ok(self
             .stored(id)?
             .map_or(UploadStatus::Absent, UploadStatus::Stored))
+    }
+
+    pub(crate) fn playback(&self) -> &super::dictation_playback::Playback {
+        &self.playback
     }
 
     pub(crate) fn dictation_status(&self, id: &UploadId) -> Result<UploadStatus, UploadError> {

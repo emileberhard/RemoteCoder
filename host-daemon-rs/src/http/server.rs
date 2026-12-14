@@ -653,6 +653,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dictation_playback_requires_authorization_and_resolves_both_read_forms() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Error;
+
+        let lan = LanHarness::start().await;
+        let uploads = lan.state.uploads.clone();
+        lan.gateway
+            .configure_device_photos(uploads.clone(), lan.directory.path().join("photos"))
+            .unwrap();
+        let (part, upload) =
+            crate::providers::dictation::store_fixture(&uploads, b"draft audio").await;
+        let thread = "antigravity_00000000-0000-4000-8000-000000000001";
+        let binding = crate::files::dictation_playback::Binding::from_params(&json!({
+            "threadId":thread, "clientUserMessageId":"sent-message", "input":[part]
+        }));
+        uploads.playback().record(&uploads, binding).await;
+        let denied = tokio_tungstenite::client_async(
+            format!("wss://{HOST}/ws"),
+            lan.connect(&lan.pin).await.unwrap(),
+        )
+        .await;
+        assert!(
+            matches!(denied, Err(Error::Http(response)) if response.status() == StatusCode::UNAUTHORIZED)
+        );
+
+        let mut request = format!("wss://{HOST}/ws").into_client_request().unwrap();
+        request.headers_mut().insert(
+            header::AUTHORIZATION,
+            format!("Bearer {OPERATOR}").parse().unwrap(),
+        );
+        let (mut socket, _) =
+            tokio_tungstenite::client_async(request, lan.connect(&lan.pin).await.unwrap())
+                .await
+                .unwrap();
+        for (id, params, client_id, standalone) in [
+            (
+                1,
+                json!({"uploadId":part["uploadId"],"sha256":part["sha256"]}),
+                "",
+                false,
+            ),
+            (
+                2,
+                json!({"threadId":thread,"clientIds":["sent-message"]}),
+                "sent-message",
+                true,
+            ),
+        ] {
+            socket
+                .send(Message::Text(
+                    json!({"id":id,"method":"dictation/playback/read","params":params}).to_string(),
+                ))
+                .await
+                .unwrap();
+            let reply = tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(frame) = socket.next().await {
+                    match frame.unwrap() {
+                        Message::Text(text) => {
+                            let value: Value = serde_json::from_str(&text).unwrap();
+                            if value["id"] == id {
+                                return value;
+                            }
+                        }
+                        Message::Close(frame) => {
+                            panic!("socket closed before playback response: {frame:?}")
+                        }
+                        _ => {}
+                    }
+                }
+                panic!("socket ended before playback response");
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                reply["result"],
+                json!({"clips":[{
+                    "clientId":client_id, "ordinal":0, "uploadId":part["uploadId"], "sha256":part["sha256"],
+                    "path":upload.path, "bytes":upload.bytes, "standalone":standalone
+                }]})
+            );
+        }
+        lan.stop().await;
+    }
+
+    #[tokio::test]
     async fn cancelling_shutdown_closes_idle_lan_connections() {
         let lan = LanHarness::start().await;
         let mut idle = lan.connect(&lan.pin).await.expect("pinned handshake");

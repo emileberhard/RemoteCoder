@@ -1058,6 +1058,9 @@ impl Gateway {
             return Ok(());
         }
         selected |= self.add_conversation_links(&method, &mut params).await;
+        let playback = matches!(method.as_str(), "turn/start" | "turn/steer")
+            .then(|| crate::files::dictation_playback::Binding::from_params(&params))
+            .flatten();
         let admitted = async {
             selected |= self.admit_native(&method, &mut params).await?;
             if matches!(method.as_str(), "turn/start" | "turn/steer") {
@@ -1137,10 +1140,9 @@ impl Gateway {
                 let _ = self.send_json_awaiting_capacity(out_tx, &response).await;
                 return Ok(());
             }
-            pending.insert(
-                id.to_string(),
-                PendingRequest::new(method, object.get("params"), bounded_preview),
-            );
+            let mut request = PendingRequest::new(method, object.get("params"), bounded_preview);
+            request.playback = playback;
+            pending.insert(id.to_string(), request);
         }
         self.capture_client_request_locked(client_id, &object)
             .await
@@ -1300,7 +1302,7 @@ impl Gateway {
                     log_diagnostic_ws_frame("codex->gateway", Some(client_id), &raw);
                     let parsed = serde_json::from_str::<Value>(&raw).ok();
 
-                    let request = if let Some(message) = parsed.as_ref()
+                    let mut request = if let Some(message) = parsed.as_ref()
                         && message.get("method").is_none()
                         && let Some(id) = message.get("id")
                     {
@@ -1311,10 +1313,16 @@ impl Gateway {
                     if let Some(message) = parsed.as_ref()
                         && message.get("result").is_some()
                         && message.get("error").is_none()
-                        && let Some(request) = &request
+                        && let Some(request) = &mut request
                         && matches!(request.method, "turn/start" | "turn/steer")
                         && let Some(thread) = &request.thread_id
                     {
+                        if let Some(uploads) = self.uploads() {
+                            uploads
+                                .playback()
+                                .record(uploads, request.playback.take())
+                                .await;
+                        }
                         self.device_tools.record_driver(client_id, thread);
                     }
                     if let Some(message) = parsed.as_ref()

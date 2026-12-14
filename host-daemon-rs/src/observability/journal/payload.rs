@@ -51,7 +51,10 @@ pub(super) fn redact_call_details(value: &mut Value) {
             if matches!(
                 map.get("method").and_then(Value::as_str),
                 Some(
-                    "dictation/host/result" | "dictation/host/transcribe" | "dictation/transcribe"
+                    "dictation/host/result"
+                        | "dictation/host/transcribe"
+                        | "dictation/transcribe"
+                        | "dictation/playback/read"
                 )
             ) {
                 for field in ["params", "request"] {
@@ -73,6 +76,21 @@ pub(super) fn redact_call_details(value: &mut Value) {
                 }
             }
 
+            if map
+                .get("clips")
+                .and_then(Value::as_array)
+                .is_some_and(|clips| {
+                    clips.iter().any(|clip| {
+                        clip.get("clientId").is_some()
+                            && clip.get("ordinal").is_some()
+                            && clip.get("uploadId").is_some()
+                            && clip.get("sha256").is_some()
+                    })
+                })
+            {
+                *value = json!({"_redacted": true});
+                return;
+            }
             if map.get("type").and_then(Value::as_str) == Some("rcDictation")
                 || map.get("type").and_then(Value::as_str) == Some("localAudio")
                     && map.contains_key("dictation")
@@ -192,7 +210,7 @@ pub(super) fn redact_rpc_payload(payload: &mut Payload, method: Option<&str>, re
         }
     } else if matches!(
         method,
-        Some("dictation/host/result" | "dictation/transcribe")
+        Some("dictation/host/result" | "dictation/transcribe" | "dictation/playback/read")
     ) {
         let field = if request { "params" } else { "result" };
         if let Some(value) = map.get_mut(field) {

@@ -1,3 +1,4 @@
+pub(crate) mod dictation_playback;
 pub(crate) mod upload;
 
 use std::fs::{File, Metadata, OpenOptions};

@@ -151,6 +151,9 @@ impl Gateway {
                     .and_then(|declaration| self.dictation_hosts.declare(out, declaration)),
                 "dictation/host/result" => decode_params(params)
                     .and_then(|result| self.dictation_hosts.result(client_id, result)),
+                "dictation/playback/read" => {
+                    crate::files::dictation_playback::Playback::read(self.uploads(), params).await
+                }
                 "dictation/transcribe" => match decode_params(params) {
                     Ok(request) => self.dictation_hosts.transcribe(out, request).await,
                     Err(error) => Err(error),

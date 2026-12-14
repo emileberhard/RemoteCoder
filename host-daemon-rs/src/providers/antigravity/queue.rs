@@ -172,8 +172,8 @@ impl Antigravity {
     ) -> Result<QueuedMessage, QueueAddError> {
         let request = TurnRequest::from_params(&json!({"threadId":thread,"input":input}))
             .map_err(|error| QueueAddError::Invalid(error.message))?;
-        if let Some(dictations) = request.dictations {
-            self.validate_dictations(dictations)
+        if let Some(dictations) = &request.dictations {
+            self.validate_dictations(Arc::clone(dictations))
                 .await
                 .map_err(|error| QueueAddError::Invalid(error.message))?;
         }
@@ -199,17 +199,23 @@ impl Antigravity {
             delivery: Delivery::Queued,
             failures: 0,
         };
-        let result = self
+        let (result, added) = self
             .queue_edit(thread, move |queue| {
                 if let Some(existing) = queue.entry(&entry.id) {
-                    return Ok((existing.input == entry.input).then(|| existing.clone()));
+                    return Ok((existing.input == entry.input).then(|| (existing.clone(), false)));
                 }
                 queue.entries.push(entry.clone());
-                Ok(Some(entry))
+                Ok(Some((entry, true)))
             })
             .await
             .map_err(QueueAddError::Failed)?
             .ok_or(QueueAddError::Conflict)?;
+        if added && let (Some(uploads), Some(dictations)) = (&self.uploads, request.dictations) {
+            uploads
+                .playback()
+                .record(uploads, dictations.playback_binding(thread, id))
+                .await;
+        }
         self.request_queue_drain(thread);
         Ok(result)
     }

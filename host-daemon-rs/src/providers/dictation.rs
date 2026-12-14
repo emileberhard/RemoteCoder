@@ -12,8 +12,8 @@ use crate::rpc::{RpcError, error::RpcCode};
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Dictation {
     pub(crate) text: String,
-    upload_id: String,
-    sha256: String,
+    #[serde(flatten)]
+    reference: crate::files::dictation_playback::Reference,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -62,17 +62,14 @@ pub(crate) fn has_parts(input: &[Value]) -> bool {
 impl Dictation {
     pub(crate) fn parse(part: &Value) -> Result<Self, RpcError> {
         let parsed: Self = serde_json::from_value(part.clone()).map_err(|_| invalid_binding())?;
-        if parsed.text.trim().is_empty()
-            || UploadId::parse(&parsed.upload_id).is_none_or(|id| id.as_str() != parsed.upload_id)
-            || parsed.sha256.len() != 64
-            || !parsed
-                .sha256
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if parsed.text.trim().is_empty() || !parsed.reference.is_valid() {
             return Err(invalid_binding());
         }
         Ok(parsed)
+    }
+
+    pub(crate) fn reference(&self) -> &crate::files::dictation_playback::Reference {
+        &self.reference
     }
 
     pub(crate) fn resolve(
@@ -80,7 +77,7 @@ impl Dictation {
         store: Option<&UploadStore>,
     ) -> Result<Option<StoredUpload>, RpcError> {
         let Some(store) = store else { return Ok(None) };
-        let id = UploadId::parse(&self.upload_id).ok_or_else(invalid_binding)?;
+        let id = UploadId::parse(self.reference.upload_id()).ok_or_else(invalid_binding)?;
         let status = store.dictation_status(&id).map_err(|error| {
             if matches!(error, UploadError::HashMismatch) {
                 invalid_binding()
@@ -89,7 +86,9 @@ impl Dictation {
             }
         })?;
         match status {
-            UploadStatus::Stored(upload) if upload.sha256 == self.sha256 => Ok(Some(upload)),
+            UploadStatus::Stored(upload) if upload.sha256 == self.reference.sha256() => {
+                Ok(Some(upload))
+            }
             UploadStatus::Absent => Ok(None),
             UploadStatus::Stored(_) | UploadStatus::Incomplete { .. } => Err(invalid_binding()),
         }
@@ -98,11 +97,11 @@ impl Dictation {
     pub(crate) fn codex_part(&self, path: PathBuf) -> Result<Value, RpcError> {
         let path = path.to_str().ok_or_else(upload_unavailable)?;
         Ok(json!({"type":"localAudio","path":path,
-            "dictation":{"text":self.text,"sha256":self.sha256}}))
+            "dictation":{"text":self.text,"sha256":self.reference.sha256()}}))
     }
 
     pub(crate) fn unavailable_path(&self, store: &UploadStore) -> PathBuf {
-        store.unavailable_dictation_path(&self.upload_id)
+        store.unavailable_dictation_path(self.reference.upload_id())
     }
 }
 

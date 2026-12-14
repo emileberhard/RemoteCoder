@@ -174,6 +174,9 @@ impl Gateway {
                 error.context("Persisting the queued message failed"),
             ));
         }
+        let playback = changed_input
+            .then(|| crate::files::dictation_playback::Binding::from_params(&params))
+            .flatten();
         if changed_input {
             params["input"] = projected["input"].take();
         }
@@ -208,6 +211,9 @@ impl Gateway {
             warn!(%error, "failed to persist queued message outcome");
         }
         if outcome.is_ok() {
+            if let Some(uploads) = self.uploads() {
+                uploads.playback().record(uploads, playback).await;
+            }
             self.device_tools.record_driver(client_id, &thread);
         }
         outcome.map_err(|error| queue_change_error(&thread, error))
