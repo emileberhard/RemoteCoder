@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import type { QueuedSubmission } from "../src/protocol/boundary";
+import { RpcError } from "../src/gateway";
+import { addressKey, type QueuedSubmission } from "../src/protocol/boundary";
 import { restorableComposerRuns } from "../src/workspace/sent-prompt-recall";
-import { activity, cleanupWorkspaces, MemoryStorage, setup } from "./fixtures/workspace";
+import { activity, cleanupWorkspaces, deferred, MemoryStorage, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
 
@@ -120,4 +121,91 @@ test("queue Edit persists an ordered dictation reference before removing the gat
   expect(workspace.draft.dictationClips?.[0]).toMatchObject({ location: 9, length: 7, hostId: "mini" });
   expect(workspace.draft.uncertain).toBeUndefined();
   expect(workspace.draft.attachments[0]).toMatchObject({ name: "a.png", path: "/tmp/uploads/a.png" });
+});
+
+test("a definitive queue edit refusal restores just the original draft", async () => {
+  const entry = queued("q1", "Queued follow-up");
+  const { workspace, harness, storage } = await withQueue([entry]);
+  const pending = deferred<void>();
+  const deleting = deferred<void>();
+  const handler = harness.handler;
+  harness.handler = (method, params) => {
+    if (method === "thread/queue/delete") {
+      deleting.resolve();
+      return pending.promise.then(() => {
+        throw new RpcError("Queue edit refused", -32600);
+      });
+    }
+    return handler?.(method, params);
+  };
+  workspace.updateDraft({ text: "Original" });
+  const editing = workspace.editQueued(entry);
+  await deleting.promise;
+  const otherKey = addressKey({ hostId: "mini", threadId: "other" });
+  workspace.updateDraft({ text: "Other draft's new edit" }, otherKey);
+  pending.resolve();
+  await expect(editing).rejects.toThrow("Queue edit refused");
+  expect(workspace.draft.text).toBe("Original");
+  expect(workspace.draft.uncertain).toBeUndefined();
+  expect(workspace.getSnapshot().drafts.get(otherKey)?.text).toBe("Other draft's new edit");
+  expect(storage.getItem("remotecoder.web.drafts.v1")).toContain("Other draft's new edit");
+});
+
+test.each(["exact", "different", "absent", "failed"] as const)(
+  "an ambiguous delete only rolls back when the fresh queue contains the exact entry (%s)",
+  async (freshRead) => {
+    const entry = queued("q1", "Queued follow-up");
+    const { workspace, harness, storage } = await withQueue([entry]);
+    const handler = harness.handler;
+    let attempted = false;
+    harness.handler = (method, params) => {
+      if (method === "thread/queue/delete") {
+        attempted = true;
+        throw new RpcError("Queue acknowledgment lost", -32000, { kind: "queueChangeUncertain" });
+      }
+      if (attempted && method === "thread/queue/list") {
+        if (freshRead === "failed") throw new Error("Queue read disconnected");
+        if (freshRead === "absent") return { data: [], nextCursor: null };
+        if (freshRead === "different")
+          return { data: [{ ...entry, clientUserMessageId: "different-client" }], nextCursor: null };
+      }
+      return handler?.(method, params);
+    };
+    workspace.updateDraft({ text: "Original" });
+    await expect(workspace.editQueued(entry)).rejects.toThrow("Queue acknowledgment lost");
+    if (freshRead === "exact") {
+      expect(workspace.draft.text).toBe("Original");
+      expect(workspace.draft.uncertain).toBeUndefined();
+      return;
+    }
+    expect(workspace.draft.text).toBe("Original\nQueued follow-up");
+    expect(workspace.draft.uncertain).toBe(entry.clientUserMessageId);
+    await expect(workspace.send()).rejects.toThrow("uncertain delivery");
+    workspace.keepUncertainDraft();
+    expect(workspace.draft.uncertain).toBeUndefined();
+    expect(workspace.draft.text).toBe("Original\nQueued follow-up");
+    expect(storage.getItem("remotecoder.web.drafts.v1")).not.toContain('"uncertain"');
+  },
+);
+
+test("a refused deletion preserves edits to the staged draft and keeps explicit resolution available", async () => {
+  const entry = queued("q1", "Queued follow-up");
+  const { workspace, harness } = await withQueue([entry]);
+  const handler = harness.handler;
+  const pending = deferred<unknown>();
+  harness.handler = (method, params) =>
+    method === "thread/queue/delete" ? pending.promise : handler?.(method, params);
+  workspace.updateDraft({ text: "Original" });
+  const editing = workspace.editQueued(entry);
+  workspace.updateDraft({ text: "Changed after staging" });
+  workspace.keepUncertainDraft();
+  expect(workspace.draft.uncertain).toBe(entry.clientUserMessageId);
+  pending.resolve({ deleted: false });
+  await editing;
+  expect(workspace.draft).toMatchObject({
+    text: "Changed after staging",
+    uncertain: entry.clientUserMessageId,
+  });
+  workspace.keepUncertainDraft();
+  expect(workspace.draft.uncertain).toBeUndefined();
 });

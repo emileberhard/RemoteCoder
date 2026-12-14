@@ -194,16 +194,23 @@ for (const route of [
   }
 }
 
-test("a newer provider choice cannot rebind the admitted thread", async () => {
+test("a newer provider choice aborts dispatch after the thread is admitted", async () => {
   const { workspace, harness } = await setup();
   workspace.updateDraft({ model: "test-model", text: "Hello" });
   const pending = deferred<unknown>();
-  harness.handler = (method) => (method === "thread/start" ? pending.promise : undefined);
+  const started = deferred<void>();
+  harness.handler = (method) => {
+    if (method !== "thread/start") return undefined;
+    started.resolve();
+    return pending.promise;
+  };
   const sending = workspace.send();
+  await started.promise;
   workspace.updateDraft({ provider: "claude", model: "opus" });
   pending.resolve({ thread: { ...header("fresh"), modelProvider: "openai" } });
-  await sending;
-  expect(workspace.draft).toMatchObject({ provider: "codex", model: "test-model" });
+  await expect(sending).rejects.toThrow("changed before sending");
+  expect(workspace.draft).toMatchObject({ provider: "codex", model: "test-model", text: "Hello" });
+  expect(harness.calls.some(({ method }) => method === "turn/start")).toBe(false);
 });
 
 test("unchanged admission preserves the Fast preference for a model without Fast", async () => {
@@ -220,17 +227,23 @@ test("unchanged admission preserves the Fast preference for a model without Fast
   expect(harness.calls.find((call) => call.method === "turn/start")?.params.serviceTier).toBeNull();
 });
 
-test("a newer picker choice during unchanged admission survives while first dispatch keeps captured settings", async () => {
+test("a newer picker choice during thread admission stays with the unsent draft", async () => {
   const { workspace, harness } = await setup();
   workspace.updateDraft({ model: "test-model", text: "Hello", effort: "high" });
   const pending = deferred<unknown>();
-  harness.handler = (method) => (method === "thread/start" ? pending.promise : undefined);
+  const started = deferred<void>();
+  harness.handler = (method) => {
+    if (method !== "thread/start") return undefined;
+    started.resolve();
+    return pending.promise;
+  };
   const sending = workspace.send();
+  await started.promise;
   workspace.updateDraft({ effort: "low", fast: true });
   pending.resolve({ thread: header("fresh") });
-  await sending;
-  expect(harness.calls.find((call) => call.method === "turn/start")?.params.effort).toBe("high");
-  expect(workspace.draft).toMatchObject({ effort: "low", fast: true });
+  await expect(sending).rejects.toThrow("changed before sending");
+  expect(harness.calls.some(({ method }) => method === "turn/start")).toBe(false);
+  expect(workspace.draft).toMatchObject({ effort: "low", fast: true, text: "Hello" });
 });
 
 test("a locally prepared thread gains its first submitted preview without changing it on follow-ups", async () => {
@@ -317,23 +330,50 @@ test("a fresh conversation starts its first turn without requiring a stored roll
   expect(workspace.draft.text).toBe("");
 });
 
-test("successor text typed during new-thread setup moves to that conversation and survives its first acknowledgment", async () => {
-  const { workspace, harness } = await setup();
-  workspace.updateDraft({ model: "test-model", text: "Prompt A" });
+test("editing a dictation during new-thread setup retains the edit and dispatches nothing", async () => {
+  const { workspace, harness } = await setup(["mini"], new MemoryStorage());
+  workspace.updateDraft({ model: "test-model" });
+  workspace.applyDictation(workspace.draftKey, "Prompt A", undefined, {
+    hostId: "mini",
+    uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c",
+    sha256: "2".repeat(64),
+  });
   const pending = deferred<unknown>();
-  harness.handler = (method) => (method === "thread/start" ? pending.promise : undefined);
+  const started = deferred<void>();
+  harness.handler = (method) => {
+    if (method !== "thread/start") return undefined;
+    started.resolve();
+    return pending.promise;
+  };
   const sending = workspace.send();
-  workspace.updateDraft({ text: "Successor B" });
+  await started.promise;
+  workspace.updateDraft({ text: "Prompt B" });
   pending.resolve({ thread: header("created") });
-  await sending;
-  expect(workspace.draft.text).toBe("Successor B");
+  await expect(sending).rejects.toThrow("changed before sending");
+  expect(workspace.draft.text).toBe("Prompt B");
+  expect(workspace.draft.dictationClips).toBeUndefined();
   expect(workspace.selectedConversation?.address.threadId).toBe("created");
-  expect(
-    [...workspace.getSnapshot().drafts.values()].filter((draft) => draft.text === "Successor B"),
-  ).toHaveLength(1);
-  expect(harness.calls.find((call) => call.method === "turn/start")?.params.input).toEqual([
-    { type: "text", text: "Prompt A", text_elements: [] },
-  ]);
+  expect(harness.calls.some(({ method }) => method === "turn/start")).toBe(false);
+});
+
+test("a draft edit during write-ahead receipt persistence removes the unsubmitted receipt", async () => {
+  const storage = new MemoryStorage();
+  const { workspace, harness } = await setup(["mini"], storage);
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  workspace.updateDraft({ text: "Original" });
+  const write = storage.setItem.bind(storage);
+  storage.setItem = (key, value) => {
+    write(key, value);
+    if (key === "remotecoder.web.submissions.v1" && value !== "[]") {
+      storage.setItem = write;
+      workspace.updateDraft({ text: "Revised" });
+    }
+  };
+  await expect(workspace.send()).rejects.toThrow("changed before sending");
+  expect(workspace.draft.text).toBe("Revised");
+  expect(workspace.draft.uncertain).toBeUndefined();
+  expect(storage.getItem("remotecoder.web.submissions.v1")).toBe("[]");
+  expect(harness.calls.some(({ method }) => method === "turn/start")).toBe(false);
 });
 
 test("a definitive send rejection replaces the published row and retains its unsent draft", async () => {
@@ -361,10 +401,14 @@ test("acknowledging prompt A keeps successor draft B typed while A was in flight
   await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
   workspace.updateDraft({ model: "test-model", text: "A" });
   const turn = deferred<unknown>();
-  harness.handler = (method) => (method === "turn/start" ? turn.promise : undefined);
+  const dispatched = deferred<void>();
+  harness.handler = (method) => {
+    if (method !== "turn/start") return undefined;
+    dispatched.resolve();
+    return turn.promise;
+  };
   const sending = workspace.send();
-  await Promise.resolve();
-  await Promise.resolve();
+  await dispatched.promise;
   workspace.updateDraft({ text: "B" });
   turn.resolve({ turn: { id: "t" } });
   await sending;
@@ -1083,8 +1127,59 @@ test("an identical replacement invalidates the touched clip permanently", async 
 
 test("delivery numbers include clips that fell back before admission", () => {
   const local = { ordinal: 0, mode: "text" as const, reason: "Recording unavailable" };
-  expect(displayDeliveries([{ ordinal: 0, mode: "file" }], [local])).toEqual([
+  expect(
+    displayDeliveries(
+      [
+        { ordinal: 0, mode: "file" },
+        { ordinal: 1, mode: "text", reason: "uploadUnavailable" },
+      ],
+      [local],
+    ),
+  ).toEqual([
     local,
     { ordinal: 1, mode: "file" },
+    { ordinal: 2, mode: "text", reason: "The recording is no longer available." },
   ]);
+});
+
+test("editing while a dictated submission resumes sends nothing and resumes once", async () => {
+  const { workspace, harness } = await setup(["mini"], new MemoryStorage());
+  const resume = deferred<unknown>();
+  const resuming = deferred<void>();
+  harness.handler = (method) => {
+    if (method === "thread/subscribe") return { status: "unavailable" };
+    if (method === "thread/resume") {
+      resuming.resolve();
+      return resume.promise;
+    }
+  };
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  workspace.applyDictation(workspace.draftKey, "Original speech", undefined, {
+    hostId: "mini",
+    uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c",
+    sha256: "2".repeat(64),
+  });
+  const sending = workspace.send();
+  await resuming.promise;
+  workspace.updateDraft({ text: "Revised speech" });
+  resume.resolve({});
+  await expect(sending).rejects.toThrow("changed before sending");
+  expect(harness.calls.filter(({ method }) => method === "thread/resume")).toHaveLength(1);
+  expect(harness.calls.some(({ method }) => method === "turn/start")).toBe(false);
+  expect(workspace.draft.text).toBe("Revised speech");
+});
+
+test("queue change uncertainty keeps the receipt when the submission cannot be confirmed", async () => {
+  const storage = new MemoryStorage();
+  const { workspace, harness } = await setup(["mini"], storage);
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  workspace.updateDraft({ text: "Keep one copy" });
+  harness.handler = (method) => {
+    if (method === "thread/queue/add")
+      throw new RpcError("Queue acknowledgment lost", -32000, { kind: "queueChangeUncertain" });
+  };
+  await expect(workspace.send("queue")).rejects.toThrow("Queue acknowledgment lost");
+  expect(workspace.draft.uncertain).toBeTruthy();
+  expect(storage.getItem("remotecoder.web.submissions.v1")).toContain("Keep one copy");
+  expect(harness.calls.filter(({ method }) => method === "thread/queue/add")).toHaveLength(1);
 });

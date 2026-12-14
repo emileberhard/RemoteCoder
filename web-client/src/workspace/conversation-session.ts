@@ -650,9 +650,13 @@ export class ConversationSession {
         conversation.queueRead === read
       )
         conversation.queue = { status: "failed", error: failure(error) };
+      this.publish();
+      return undefined;
     }
-    if (conversation.queue.status === "ready") this.actions.reconcileReceipts(conversation);
+    const queue = conversation.queue.status === "ready" ? conversation.queue.value : undefined;
+    if (queue) this.actions.reconcileReceipts(conversation);
     this.publish();
+    return queue;
   }
   async deleteQueued(id: string) {
     const conversation = this.state;
@@ -662,8 +666,9 @@ export class ConversationSession {
         queuedSubmissionId: id,
       }),
     );
+    if (typeof result.deleted !== "boolean") throw new Error("The queue deletion is unconfirmed");
     await this.refreshQueue();
-    return result.deleted === true;
+    return result.deleted;
   }
   async refreshQuestions() {
     const conversation = this.state;

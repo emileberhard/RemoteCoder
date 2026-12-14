@@ -13,17 +13,14 @@ export class RpcError extends Error {
 export class RequestTimeout extends Error {}
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting";
 export type Captured = { value: unknown; receipt: Receipt };
+type CallOptions = { signal?: AbortSignal; timeout?: number; beforeSend?: () => void };
 export type Rpc = {
   capture(
     method: string,
     params?: unknown,
     options?: { signal?: AbortSignal; timeout?: number },
   ): Promise<Captured>;
-  call(
-    method: string,
-    params?: unknown,
-    options?: { signal?: AbortSignal; timeout?: number },
-  ): Promise<unknown>;
+  call(method: string, params?: unknown, options?: CallOptions): Promise<unknown>;
   reply(id: string | number, result: unknown): void;
   notify(method: string, params?: unknown): void;
 };
@@ -176,9 +173,10 @@ export class GatewayConnection implements Rpc {
       Math.min(30000, 1000 * 2 ** Math.min(this.attempt - 1, 5)),
     );
   }
-  async call(method: string, params: unknown = {}, options: { signal?: AbortSignal; timeout?: number } = {}) {
+  async call(method: string, params: unknown = {}, options: CallOptions = {}) {
     await this.connect();
     if (options.signal?.aborted) throw new DOMException("Canceled", "AbortError");
+    options.beforeSend?.();
     return this.callConnected(method, params, options);
   }
   async capture(

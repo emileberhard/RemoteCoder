@@ -144,18 +144,31 @@ export function appendSubmission(
   };
 }
 
+const gatewayDeliveryReasons = new Map([
+  ["missing", "The recording is no longer available."],
+  ["unavailable", "The recording is no longer available."],
+  ["uploadUnavailable", "The recording is no longer available."],
+  ["modelUnsupported", "This model or route can only use the transcript."],
+  ["unsupportedRoute", "This model or route can only use the transcript."],
+  ["invalidAudio", "The recording format is unsupported."],
+  ["unsupportedFormat", "The recording format is unsupported."],
+  ["clipLimit", "The recording exceeds the audio limit."],
+  ["requestLimit", "The message exceeds the audio limit."],
+  ["providerLimit", "The message exceeds the audio limit."],
+]);
+
 export function displayDeliveries(
   confirmed: readonly DictationDelivery[] = [],
   fallbacks: readonly DictationDelivery[] = [],
 ): readonly DictationDelivery[] {
-  if (!fallbacks.length) return confirmed;
   const deliveries = confirmed.map((entry) => {
     let ordinal = entry.ordinal;
     for (const fallback of fallbacks) {
       if (fallback.ordinal > ordinal) break;
       ordinal++;
     }
-    return { ...entry, ordinal };
+    const reason = entry.reason && (gatewayDeliveryReasons.get(entry.reason) ?? entry.reason);
+    return { ...entry, ordinal, ...(reason ? { reason } : {}) };
   });
   return [...deliveries, ...fallbacks].sort((a, b) => a.ordinal - b.ordinal);
 }

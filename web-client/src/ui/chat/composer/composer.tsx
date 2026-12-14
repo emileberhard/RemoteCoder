@@ -15,7 +15,7 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { type Ref, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { type Ref, useCallback, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { droppedFiles } from "../../../platform/dropped-files";
 import { providerNames } from "../../../protocol/agent-provider";
 import type { Provider } from "../../../protocol/boundary";
@@ -160,20 +160,27 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
       (conversation?.header.provider === "claude" && workspace.claudeQueue(conversation.address.hostId)) ||
       (conversation?.header.provider === "antigravity" && workspace.supports(conversation.address, "queue")));
   const beforeInput = useRef<{ key: string; text: string; edit: TextEdit; kind: string }>(undefined);
-  useEffect(() => {
-    const field = textarea.current;
-    if (!field) return;
-    const record = (event: InputEvent) => {
-      beforeInput.current = {
-        key: workspace.draftKey,
-        text: field.value,
-        kind: event.inputType,
-        edit: { start: field.selectionStart, end: field.selectionEnd },
+  const bindTextarea = useCallback(
+    (field: HTMLTextAreaElement | null) => {
+      textarea.current = field;
+      if (!field) return;
+      const record = (event: InputEvent) => {
+        beforeInput.current = {
+          key: workspace.draftKey,
+          text: field.value,
+          kind: event.inputType,
+          edit: { start: field.selectionStart, end: field.selectionEnd },
+        };
       };
-    };
-    field.addEventListener("beforeinput", record);
-    return () => field.removeEventListener("beforeinput", record);
-  });
+      field.addEventListener("beforeinput", record);
+      return () => {
+        field.removeEventListener("beforeinput", record);
+        textarea.current = null;
+        beforeInput.current = undefined;
+      };
+    },
+    [workspace],
+  );
   const editText = (text: string) => {
     const current = workspace.draft;
     const recorded = beforeInput.current;
@@ -283,20 +290,22 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
           {draft.uncertain && (
             <div className="uncertain-draft">
               <AlertCircle size={16} />
-              <span>Delivery uncertain. Check the transcript before sending again.</span>
+              <span>Delivery uncertain. Check the queue and transcript before sending again.</span>
               <button
                 type="button"
+                disabled={workspace.isSubmitting}
                 onClick={() => conversation && run(() => workspace.loadConversation(conversation.address))}
               >
                 Refresh
               </button>
               <button
                 type="button"
+                disabled={workspace.isSubmitting}
                 onClick={() => {
                   if (
-                    window.confirm("The gateway may have accepted this message. Keep it as a draft anyway?")
+                    window.confirm("This message may still be queued or may have run. Keep the draft anyway?")
                   )
-                    workspace.updateDraft({ uncertain: undefined });
+                    workspace.keepUncertainDraft();
                 }}
               >
                 Keep draft
@@ -556,7 +565,7 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
                   }
                 />
                 <textarea
-                  ref={textarea}
+                  ref={bindTextarea}
                   aria-label="Message"
                   placeholder={
                     conversation?.activeTurnId

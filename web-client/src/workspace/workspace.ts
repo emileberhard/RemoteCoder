@@ -920,6 +920,11 @@ export class Workspace {
     if (this.disposed) throw new Error("The workspace closed; the recording was retained for recovery.");
     this.drafts.applyDictation(key, text, everyone, audio);
   }
+  keepUncertainDraft() {
+    if (this.isSubmitting || !this.draft.uncertain) return;
+    this.drafts.update({ uncertain: undefined });
+    this.drafts.flush();
+  }
   restoreEveryone() {
     this.drafts.restoreEveryone();
   }
@@ -973,10 +978,20 @@ export class Workspace {
     const address = this.selectedConversation?.address;
     const draftKey = this.draftKey;
     if (!override && address && this.draft.visualPins?.length) {
+      const draft = this.drafts.get(draftKey);
+      const selection = this.selection;
       await this.hostDirectories(address.hostId).resolveVisualState();
       const selected = this.selectedConversation?.address;
-      if (this.draftKey !== draftKey || !selected || addressKey(selected) !== addressKey(address))
+      if (
+        this.selection !== selection ||
+        this.draftKey !== draftKey ||
+        !selected ||
+        addressKey(selected) !== addressKey(address)
+      )
         throw new Error("The conversation changed before sending");
+      if (this.drafts.get(draftKey) !== draft)
+        throw new Error("The draft changed before sending. Send the updated draft when ready.");
+      if (this.pendingUploads.length) throw new Error("Wait for files to finish uploading");
     }
     return this.dispatcher.send(mode, override);
   }

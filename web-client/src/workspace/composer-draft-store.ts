@@ -229,6 +229,12 @@ export class ComposerDraftStore {
     this.drafts = new Map(this.drafts);
     this.drafts.delete(key);
   }
+  restoreDraft(key: string, previous: Draft | undefined) {
+    this.drafts = new Map(this.drafts);
+    if (previous) this.drafts.set(key, previous);
+    else this.drafts.delete(key);
+    this.publish();
+  }
   restoreSnapshot(snapshot: ReadonlyMap<string, Draft>) {
     this.drafts = new Map(snapshot);
   }
@@ -277,9 +283,11 @@ export class ComposerDraftStore {
   }
   update(change: Partial<Draft>, key = this.current().key, edit?: TextEdit) {
     this.drafts = this.candidate(change, key, edit);
+    const updated = this.drafts.get(key);
     this.publish();
     clearTimeout(this.persistence);
     this.persistence = setTimeout(() => this.persist(), 1000);
+    return updated;
   }
   applyDictation(
     key: string,

@@ -155,18 +155,19 @@ export const MessageRow = memo(function MessageRow({
                 parts
               );
             })}
-            {dictationDelivery.map((delivery, index) => {
+            {dictationDelivery.map((delivery) => {
               const label = delivery.mode === "text" ? "Sent as text" : "Dictation audio";
+              const title =
+                dictationDelivery.length > 1 ? `Dictation ${delivery.ordinal + 1} · ${label}` : label;
               return (
                 <button
-                  key={index}
+                  key={delivery.ordinal}
                   type="button"
                   className="attachment-link"
-                  aria-label={`Dictation ${delivery.ordinal + 1}, ${label}`}
                   onClick={() => setDeliveryDetail(delivery)}
                 >
                   {delivery.mode !== "text" && <AudioLines size={14} aria-hidden="true" />}
-                  {label}
+                  {title}
                 </button>
               );
             })}

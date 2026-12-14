@@ -73,6 +73,37 @@ export type SubmissionReceipt = {
   };
 };
 
+class DraftChangedBeforeSending extends Error {
+  constructor() {
+    super("The draft or model changed before sending. Send the updated draft when ready.");
+  }
+}
+
+function requireCurrentDraft(isCurrent?: () => boolean) {
+  if (isCurrent && !isCurrent()) throw new DraftChangedBeforeSending();
+}
+
+function sameSendChoice(a: ModelChoice | undefined, b: ModelChoice | undefined) {
+  return (
+    a?.id === b?.id &&
+    a?.provider === b?.provider &&
+    a?.modelProvider === b?.modelProvider &&
+    a?.dictationInput === b?.dictationInput &&
+    a?.daybreakBlue === b?.daybreakBlue &&
+    a?.fast === b?.fast &&
+    a?.ultrafast === b?.ultrafast
+  );
+}
+
+function uncertainQueueChange(error: unknown) {
+  return (
+    !(error instanceof RpcError) ||
+    (typeof error.data === "object" &&
+      error.data !== null &&
+      (error.data as Record<string, unknown>).kind === "queueChangeUncertain")
+  );
+}
+
 export class TurnDispatcher {
   private readonly admissions = new Set<string>();
   private readonly preparations = new Map<string, Promise<Conversation>>();
@@ -249,6 +280,7 @@ export class TurnDispatcher {
     draftKey: string,
     fence: number,
     serviceName: "RemoteCoder" | "RemoteCoder Voice",
+    draftIsCurrent?: () => boolean,
   ) {
     if (!draft.cwd) throw new Error("Choose a host working directory first");
     const modelID = draft.provider === "claude" ? canonicalModelID(draft.model) : draft.model;
@@ -262,6 +294,8 @@ export class TurnDispatcher {
       throw new Error(`This edit forks a ${name} conversation. Choose a ${name} model before sending.`);
     }
     await this.validateExecution(host);
+    requireCurrentDraft(draftIsCurrent);
+    const validateDraft = draftIsCurrent && (() => requireCurrentDraft(draftIsCurrent));
     const release = this.sessions.reserve();
     let response: Record<string, unknown>;
     try {
@@ -270,7 +304,7 @@ export class TurnDispatcher {
           ? await host.rpc.call(
               "thread/fork",
               { threadId: fork.threadId, lastTurnId: fork.lastTurnId },
-              { timeout: 150000, signal: host.controller.signal },
+              { timeout: 150000, signal: host.controller.signal, beforeSend: validateDraft },
             )
           : await host.rpc.call(
               "thread/start",
@@ -294,7 +328,7 @@ export class TurnDispatcher {
                 provider: draft.provider,
                 ...(draft.effort ? { config: { model_reasoning_effort: draft.effort } } : {}),
               },
-              { timeout: 150000, signal: host.controller.signal },
+              { timeout: 150000, signal: host.controller.signal, beforeSend: validateDraft },
             ),
       );
       await this.validateExecution(host);
@@ -339,13 +373,15 @@ export class TurnDispatcher {
             draft.fast &&
             (draft.serviceTier === "ultrafast" ? choice.ultrafast === true : choice.fast),
     };
+    const sourceIsCurrent = draftIsCurrent?.() ?? true;
     const address = conversationAddress(host.target, header.id);
     const destinationKey = addressKey(address);
     const session = this.sessions.admitStarted(host, address, header);
     const conversation = session.snapshot;
     this.hosts.recordThread(host, header);
     this.actions.selectStarted(address, fence);
-    const latest = this.drafts.snapshot.get(draftKey) ?? draft;
+    const sourceDraft = this.drafts.get(draftKey);
+    const latest = sourceDraft ?? draft;
     const settingsUnchanged =
       latest.provider === draft.provider &&
       latest.model === draft.model &&
@@ -362,7 +398,7 @@ export class TurnDispatcher {
       latestChoice !== undefined &&
       (header.provider !== "codex" ||
         (latestChoice.modelProvider ?? "openai") === (rawThread.modelProvider ?? "openai"));
-    this.drafts.update(
+    const destinationDraft = this.drafts.update(
       {
         ...latest,
         forkPoint: undefined,
@@ -377,9 +413,7 @@ export class TurnDispatcher {
       destinationKey,
     );
     const destinationRevision =
-      latest.revision === draft.revision
-        ? (this.drafts.snapshot.get(destinationKey)?.revision ?? draft.revision)
-        : draft.revision;
+      latest.revision === draft.revision ? (destinationDraft?.revision ?? draft.revision) : draft.revision;
     if (draftKey.startsWith("new:")) this.drafts.remove(draftKey);
     this.drafts.persist(true);
     this.publish();
@@ -392,7 +426,7 @@ export class TurnDispatcher {
       }
       await this.validateExecution(host);
     }
-    return { conversation, destinationRevision, settings };
+    return { conversation, destinationRevision, settings, sourceIsCurrent, destinationDraft };
   }
   prepareVoiceConversation(): Promise<Conversation> {
     const key = this.current().draftKey;
@@ -461,10 +495,31 @@ export class TurnDispatcher {
       throw new Error(
         "This draft has an uncertain delivery. Refresh the conversation and explicitly keep or discard it before resending.",
       );
-    const choice = this.actions
-      .choices()
-      .find((choice) => choice.id === draft.model && choice.provider === draft.provider);
+    const modelChoice = (provider: Draft["provider"], model: string) =>
+      this.actions.choices().find((choice) => choice.id === model && choice.provider === provider);
+    const choice = modelChoice(draft.provider, draft.model);
     if (!choice) throw new Error("Choose a model from the host catalog before sending");
+    const sourceDraft = this.drafts.get(draftKey);
+    let expectedKey = draftKey;
+    let expectedDraft = sourceDraft;
+    let expectedProvider = draft.provider;
+    let expectedModel = draft.model;
+    let expectedChoice: ModelChoice | undefined = choice;
+    const draftIsCurrent = override
+      ? undefined
+      : () => {
+          const current = this.current();
+          return (
+            !this.actions.isRetired() &&
+            current.host === host &&
+            current.selection === fence &&
+            current.draftKey === expectedKey &&
+            this.drafts.get(expectedKey) === expectedDraft &&
+            !current.draft.uncertain &&
+            sameSendChoice(expectedChoice, modelChoice(expectedProvider, expectedModel))
+          );
+        };
+    const validateDraft = draftIsCurrent && (() => requireCurrentDraft(draftIsCurrent));
     let settings = {
       model: draft.model,
       effort: draft.effort,
@@ -499,16 +554,26 @@ export class TurnDispatcher {
     if (conversation?.submitting) throw new Error("A submission is still waiting for acknowledgment");
     if (conversation && compactionBlocksSending(this.compactions.get(addressKey(conversation.address))))
       throw new Error("Wait for compaction to finish or refresh its status");
+    validateDraft?.();
     const clientId = crypto.randomUUID();
     let destinationRevision = draft.revision;
     if (!conversation) {
-      ({ conversation, destinationRevision, settings } = await this.startConversation(
+      const started = await this.startConversation(
         host,
         draft,
         draftKey,
         fence,
         "RemoteCoder",
-      ));
+        draftIsCurrent,
+      );
+      ({ conversation, destinationRevision, settings } = started);
+      if (!started.sourceIsCurrent) throw new DraftChangedBeforeSending();
+      expectedKey = addressKey(conversation.address);
+      expectedDraft = started.destinationDraft;
+      expectedProvider = started.settings.provider;
+      expectedModel = settings.model;
+      expectedChoice = modelChoice(expectedProvider, expectedModel);
+      validateDraft?.();
       const admittedChoice = (host.choices.status === "ready" ? host.choices.value : []).find(
         (candidate) =>
           candidate.id === settings.model && candidate.provider === conversation?.header.provider,
@@ -529,7 +594,7 @@ export class TurnDispatcher {
     )
       throw new Error("This host's Gemini cannot take a message while it works. Wait for it or stop it.");
     if (!plain && host.connection) await host.connection.connect();
-    if (!plain && mode !== "queue" && current.resumeRequired) {
+    if (mode !== "queue" && current.resumeRequired) {
       await host.rpc.call(
         "thread/resume",
         { threadId: current.address.threadId, excludeTurns: true },
@@ -537,8 +602,7 @@ export class TurnDispatcher {
       );
       session.markResumed();
     }
-    const capturedDraft = this.drafts.snapshot.get(destinationKey) ?? this.drafts.snapshot.get(draftKey);
-    const latestClips = capturedDraft?.dictationClips ?? [];
+    validateDraft?.();
     const context =
       draft.dictationClips?.length && draft.visualPins?.length
         ? this.actions.visualPinContexts(draft.visualPins)
@@ -547,8 +611,6 @@ export class TurnDispatcher {
       ? { input: [plain], fallbacks: [] }
       : buildDictatedInput(draft, context, (clip) => {
           if (clip.hostId !== host.host.id) return "The recording belongs to another host.";
-          if (!override && !latestClips.some((entry) => entry.uploadId === clip.uploadId))
-            return "The recording changed before sending.";
           if (
             !host.dictationAudioV1 ||
             (executingChoice?.dictationInput !== "direct" && executingChoice?.dictationInput !== "file")
@@ -576,14 +638,7 @@ export class TurnDispatcher {
     delivery("sending");
     this.publish();
     try {
-      if (mode !== "queue" && current.resumeRequired) {
-        await host.rpc.call(
-          "thread/resume",
-          { threadId: current.address.threadId, excludeTurns: true },
-          { timeout: 150000 },
-        );
-        session.markResumed();
-      }
+      validateDraft?.();
       let result: Record<string, unknown>;
       if (this.receipts.size >= 64)
         throw new Error(
@@ -615,53 +670,68 @@ export class TurnDispatcher {
       });
       this.drafts.persist(true);
       this.persistReceipts();
-      submitted = true;
+      validateDraft?.();
       const preview = display.slice(0, 512);
       this.hosts.seedThreadPreview(host, current.address.threadId, preview);
       session.seedPreview(preview);
       this.publish();
+      validateDraft?.();
+      submitted = true;
+      const dispatchOptions = { beforeSend: validateDraft };
       if (mode === "queue")
         result = object(
-          await host.rpc.call("thread/queue/add", {
-            threadId: current.address.threadId,
-            input,
-            clientUserMessageId: clientId,
-          }),
+          await host.rpc.call(
+            "thread/queue/add",
+            {
+              threadId: current.address.threadId,
+              input,
+              clientUserMessageId: clientId,
+            },
+            dispatchOptions,
+          ),
         );
       else if (steerTurnId)
         result = object(
-          await host.rpc.call("turn/steer", {
-            threadId: current.address.threadId,
-            input,
-            expectedTurnId: steerTurnId,
-            clientUserMessageId: clientId,
-          }),
+          await host.rpc.call(
+            "turn/steer",
+            {
+              threadId: current.address.threadId,
+              input,
+              expectedTurnId: steerTurnId,
+              clientUserMessageId: clientId,
+            },
+            dispatchOptions,
+          ),
         );
       else
         result = object(
-          await host.rpc.call("turn/start", {
-            threadId: current.address.threadId,
-            input,
-            clientUserMessageId: clientId,
-            model: settings.model,
-            ...(this.actions
-              .choices()
-              .some(
-                (candidate) =>
-                  candidate.daybreakBlue &&
-                  candidate.id === settings.model &&
-                  candidate.provider === current.header.provider,
-              )
-              ? { cyberAccessProgram: "daybreakBlue" }
-              : {}),
-            effort: settings.effort || null,
-            cwd: current.header.cwd,
-            approvalPolicy: "never",
-            sandboxPolicy: { type: "dangerFullAccess" },
-            ...(providerTraits(current.header.provider).speedTiers
-              ? { serviceTier: settings.serviceTier }
-              : {}),
-          }),
+          await host.rpc.call(
+            "turn/start",
+            {
+              threadId: current.address.threadId,
+              input,
+              clientUserMessageId: clientId,
+              model: settings.model,
+              ...(this.actions
+                .choices()
+                .some(
+                  (candidate) =>
+                    candidate.daybreakBlue &&
+                    candidate.id === settings.model &&
+                    candidate.provider === current.header.provider,
+                )
+                ? { cyberAccessProgram: "daybreakBlue" }
+                : {}),
+              effort: settings.effort || null,
+              cwd: current.header.cwd,
+              approvalPolicy: "never",
+              sandboxPolicy: { type: "dangerFullAccess" },
+              ...(providerTraits(current.header.provider).speedTiers
+                ? { serviceTier: settings.serviceTier }
+                : {}),
+            },
+            dispatchOptions,
+          ),
         );
       if (mode !== "queue") {
         const turnId = result.turn ? identifier(object(result.turn).id) : identifier(result.turnId);
@@ -720,12 +790,17 @@ export class TurnDispatcher {
         steerFallback = { error, turnId: steerTurnId, draftKey, revision: draft.revision };
         return;
       }
-      const uncertain = submitted && this.receipts.has(clientId) && !(error instanceof RpcError);
+      const canceledDraft = error instanceof DraftChangedBeforeSending;
+      const uncertain =
+        submitted &&
+        this.receipts.has(clientId) &&
+        !canceledDraft &&
+        (mode === "queue" ? uncertainQueueChange(error) : !(error instanceof RpcError));
       if (!uncertain) {
-        this.receipts.delete(clientId);
-        this.persistReceipts();
+        if (this.receipts.delete(clientId)) this.persistReceipts();
       }
-      delivery(uncertain ? "uncertain" : "failed", failure(error));
+      if (canceledDraft) session.removeSubmission(clientId);
+      else delivery(uncertain ? "uncertain" : "failed", failure(error));
       if (uncertain && !override) this.drafts.update({ uncertain: clientId }, addressKey(current.address));
       this.drafts.persist();
       if (uncertain) {
@@ -947,41 +1022,45 @@ export class TurnDispatcher {
       throw new Error("Editing this queued message would exceed the draft text capacity");
     const visualPins = restored.visualPins.reduce<VisualPin[]>(pinnedVisual, draft.visualPins ?? []);
     const attachments = restoreQueuedAttachments(draft.attachments, restored.paths);
-    const previous = this.drafts.snapshot;
+    const previous = this.drafts.get(key);
     this.admissions.add(key);
     try {
-      this.drafts.update({ ...content, visualPins, attachments, uncertain: entry.clientUserMessageId }, key, {
-        start: draft.text.length,
-        end: draft.text.length,
-      });
-      const revision = this.drafts.snapshot.get(key)?.revision;
+      const staged = this.drafts.update(
+        { ...content, visualPins, attachments, uncertain: entry.clientUserMessageId },
+        key,
+        { start: draft.text.length, end: draft.text.length },
+      );
+      const restoreUnedited = () => {
+        if (this.drafts.get(key) !== staged) return false;
+        this.drafts.restoreDraft(key, previous);
+        return true;
+      };
       try {
         this.drafts.flushRequired();
       } catch (error) {
-        this.drafts.restoreSnapshot(previous);
+        restoreUnedited();
         throw error;
       }
       let deleted: boolean;
       try {
         deleted = await session.deleteQueued(entry.id);
       } catch (error) {
-        await session.refreshQueue();
+        if (uncertainQueueChange(error)) {
+          const queue = await session.refreshQueue();
+          const stillQueued = queue?.entries.some(
+            (candidate) =>
+              candidate.id === entry.id && candidate.clientUserMessageId === entry.clientUserMessageId,
+          );
+          if (stillQueued && restoreUnedited()) this.drafts.flushRequired();
+        } else {
+          if (restoreUnedited()) this.drafts.flushRequired();
+          await session.refreshQueue();
+        }
         throw error;
       }
-      if (!deleted && this.drafts.snapshot.get(key)?.revision === revision) {
-        if (previous.has(key))
-          this.drafts.update(
-            {
-              ...draft,
-              uncertain: undefined,
-              dictationClips: draft.dictationClips,
-              dictationRestores: draft.dictationRestores,
-              visualPins: draft.visualPins,
-            },
-            key,
-          );
-        else this.drafts.remove(key);
-      } else if (deleted) this.drafts.update({ uncertain: undefined }, key);
+      if (!deleted) restoreUnedited();
+      else if (this.drafts.get(key)?.uncertain === entry.clientUserMessageId)
+        this.drafts.update({ uncertain: undefined }, key);
       this.drafts.flushRequired();
     } finally {
       this.admissions.delete(key);
