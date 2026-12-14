@@ -620,7 +620,12 @@ export class TurnDispatcher {
     const steerTurnId = mode === "queue" ? null : current.activeTurnId;
     const optimistic: Entry = {
       turnId: steerTurnId ?? `submission-${clientId}`,
-      item: { type: "userMessage", id: clientId, clientId, content: [textPart(display)] },
+      item: {
+        type: "userMessage",
+        id: clientId,
+        clientId,
+        content: uploaded.size ? input : [textPart(display)],
+      },
       startedAtMs: Date.now(),
       completedAtMs: null,
       isComplete: true,

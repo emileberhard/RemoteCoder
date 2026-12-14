@@ -78,6 +78,7 @@ export function inputParts(value: unknown): InputPart[] {
 type UserMessage = Omit<Extract<ThreadItem, { type: "userMessage" }>, "content"> & {
   content: InputPart[];
   rcDictationDelivery?: DictationDelivery[];
+  mergedClientIds?: readonly string[];
 };
 export type Item =
   | (Exclude<ThreadItem, { type: "userMessage" }> & { rcVisual?: VisualPublication; rcMedia?: ToolMedia[] })

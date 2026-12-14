@@ -2,6 +2,7 @@ import { audioOnlyLabel, type DictationReference, dictationReference } from "../
 import type { TranscriptionSettings } from "../transcription-settings";
 import { canceled, errorMessage, type FeatureTransport, isCanceled, record } from "./contracts";
 import { dictationSampleRate, maximumRecordingMilliseconds } from "./dictation-limits";
+import { waveformPeaks } from "./dictation-playback";
 import { BrowserRecordingStore, type RecordingStore, type SavedRecording } from "./recordings";
 import { decodeMono, pcm16WAV, type TranscriptionOptions, transcribeRecording } from "./transcription";
 import { BrowserUploadService } from "./uploads";
@@ -9,6 +10,7 @@ import { BrowserUploadService } from "./uploads";
 export type DictationState = {
   status: "idle" | "starting" | "recording" | "transcribing" | "failed";
   error?: string;
+  recording?: LocalDictationAudio;
 };
 
 export type DictationOptions = TranscriptionOptions & {
@@ -23,6 +25,7 @@ export type DictationOptions = TranscriptionOptions & {
     Omit<Awaited<ReturnType<BrowserUploadService["uploadDictation"]>>, "uploadId"> & { uploadId?: string }
   >;
   supportsDictationAudio?: () => boolean;
+  previewRecording?: () => boolean;
 };
 
 const maximumRecordingBytes = 32 * 1024 * 1024;
@@ -38,6 +41,13 @@ type Capture = {
   stopping: boolean;
 };
 
+export type LocalDictationAudio = Readonly<{
+  id: string;
+  blob: Blob;
+  durationMs?: number;
+  levels?: number[];
+}>;
+
 type CapturedAudio = DictationReference & { directOnly?: true };
 
 export class BrowserDictation {
@@ -46,6 +56,7 @@ export class BrowserDictation {
   private transcription?: AbortController;
   private finishing?: { capture: Capture; operation: Promise<boolean> };
   private unsaved?: SavedRecording;
+  private pendingSave?: Promise<void>;
   private retired = false;
   private readonly store: RecordingStore;
   state: DictationState = { status: "idle" };
@@ -57,6 +68,7 @@ export class BrowserDictation {
       text: string,
       everyone?: string,
       audio?: CapturedAudio,
+      local?: LocalDictationAudio,
     ) => void | Promise<void>,
     private readonly settings: () => TranscriptionSettings,
     private readonly options: DictationOptions = {},
@@ -198,7 +210,14 @@ export class BrowserDictation {
         blob,
       };
       this.unsaved = recording;
-      await this.store.save(recording);
+      this.publishPreview(recording);
+      const save = this.store.save(recording);
+      this.pendingSave = save;
+      try {
+        await save;
+      } finally {
+        if (this.pendingSave === save) this.pendingSave = undefined;
+      }
       if (this.unsaved === recording) this.unsaved = undefined;
       if (generation !== this.generation || this.retired) return false;
       return await this.transcribe(recording, capture.settings, generation);
@@ -209,6 +228,14 @@ export class BrowserDictation {
     }
   }
 
+  private publishPreview(recording: SavedRecording, levels?: number[], durationMs = recording.durationMs) {
+    const preview = !recording.interrupted && this.options.previewRecording?.();
+    this.publish({
+      status: "transcribing",
+      recording: preview ? { id: recording.id, blob: recording.blob, durationMs, levels } : undefined,
+    });
+  }
+
   private async transcribe(
     recording: SavedRecording,
     settings: TranscriptionSettings,
@@ -216,7 +243,7 @@ export class BrowserDictation {
   ): Promise<boolean> {
     const controller = new AbortController();
     this.transcription = controller;
-    this.publish({ status: "transcribing" });
+    this.publishPreview(recording);
     try {
       let text: string;
       let reference: DictationReference | undefined;
@@ -229,6 +256,7 @@ export class BrowserDictation {
         const durationMs = Math.ceil((samples.length * 1000) / dictationSampleRate);
         if (durationMs < 1 || durationMs > maximumRecordingMilliseconds)
           throw new Error("The recording duration is outside the host limit");
+        if (this.state.recording) this.publishPreview(recording, waveformPeaks(samples), durationMs);
         const file = new File([pcm16WAV(samples, dictationSampleRate)], "dictation.wav", {
           type: "audio/wav",
         });
@@ -269,8 +297,8 @@ export class BrowserDictation {
       const audio: CapturedAudio | undefined =
         reference && !fileEligible ? { ...reference, directOnly: true } : reference;
       const spoke = Boolean(text.trim());
-      if (audio && !spoke) await this.onTranscript(audioOnlyLabel, everyone, audio);
-      else if (spoke || everyone) await this.onTranscript(text, everyone, audio);
+      if (audio && !spoke) await this.onTranscript(audioOnlyLabel, everyone, audio, this.state.recording);
+      else if (spoke || everyone) await this.onTranscript(text, everyone, audio, this.state.recording);
       if (generation !== this.generation || this.retired) return spoke;
       await this.store.remove(recording.id);
       if (this.unsaved?.id === recording.id) this.unsaved = undefined;
@@ -304,6 +332,15 @@ export class BrowserDictation {
         throw error;
       }
     }
+  }
+
+  async discardFinishing(id: string) {
+    if (this.state.recording?.id !== id) return;
+    const save = this.pendingSave;
+    this.cancel();
+    await save?.catch(() => undefined);
+    await this.store.remove(id);
+    if (this.unsaved?.id === id) this.unsaved = undefined;
   }
 
   async discard(id: string): Promise<void> {
