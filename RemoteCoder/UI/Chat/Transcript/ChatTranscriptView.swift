@@ -891,6 +891,10 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                 HapticService.shared.play(.buttonPress)
                 load(edge)
             }
+        #if os(iOS)
+        case .message(let message) where message.visualReplyPart == nil:
+            messageRow(message)
+        #endif
         case .message(let message):
             messageRow(message).modifier(actionStrip(for: item))
         case .question(let prompt):
