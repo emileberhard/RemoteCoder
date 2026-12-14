@@ -25,6 +25,8 @@ enum DirectoryWait {
 pub(super) struct DirectoryQuery {
     #[serde(default)]
     refresh: bool,
+    #[serde(default)]
+    fresh: bool,
     wait: Option<DirectoryWait>,
 }
 
@@ -73,6 +75,18 @@ pub(super) async fn directory(
 ) -> Response {
     match service(&state) {
         Ok(accounts) => {
+            if query.fresh {
+                return match tokio::time::timeout(REFRESH_WAIT_BOUND, accounts.check_codex()).await
+                {
+                    Ok(checked) => result(checked),
+                    Err(_) => (
+                        StatusCode::GATEWAY_TIMEOUT,
+                        [(header::CACHE_CONTROL, "no-store")],
+                        Json(json!({"error":"Codex usage check timed out"})),
+                    )
+                        .into_response(),
+                };
+            }
             if query.refresh {
                 accounts.start_refresh().await;
             }

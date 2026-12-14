@@ -191,6 +191,26 @@ impl Router {
             .as_ref()
             .ok_or_else(|| RouterError::NotConfigured.into())
     }
+    pub(crate) async fn refresh_claude_accounts(&self) -> Result<Value> {
+        self.response(
+            self.client
+                .post(self.config()?.accounts_url.join("accounts/refresh")?)
+                .timeout(Duration::from_secs(42))
+                .json(&serde_json::json!({"scope":"claude"})),
+        )
+        .await
+    }
+
+    pub(crate) async fn codex_quota(&self, account: &str, fresh: bool) -> Result<Value> {
+        self.response(
+            self.client
+                .post(self.config()?.accounts_url.join("codex/quota")?)
+                .timeout(Duration::from_secs(14))
+                .json(&serde_json::json!({"account_id":account,"fresh":fresh})),
+        )
+        .await
+    }
+
     pub(crate) async fn post(&self, path: &str, body: Value) -> Result<Value> {
         self.response(
             self.client

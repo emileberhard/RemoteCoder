@@ -12,7 +12,7 @@ struct GeminiHostStatus: Identifiable, Equatable {
     let reading: Reading
     var id: UUID { hostID }
 
-    @MainActor static func read(_ models: [ChatTargetModel], known: Set<UUID>) async -> [GeminiHostStatus] {
+    @MainActor static func read(_ models: [ChatTargetModel], known: Set<UUID>, interactive: Bool) async -> [GeminiHostStatus] {
         await withTaskGroup(of: GeminiHostStatus?.self) { group in
             for model in models {
                 let client = model.gatewayClient
@@ -22,7 +22,7 @@ struct GeminiHostStatus: Identifiable, Equatable {
                 group.addTask {
                     let reading: Reading
                     do {
-                        let status = try await model.refreshAntigravityQuota()
+                        let status = try await model.refreshAntigravityQuota(interactive: interactive)
                         guard status.enabled else { return nil }
                         reading = .reported
                     } catch GatewayClient.ClientError.serverError(_, let code?) where code == -32601 || code == -32600 {
@@ -84,7 +84,7 @@ struct GeminiAccountDetails: View {
         if let status {
             if let quota = status.quota {
                 if let error = quota.error {
-                    Text(error).scaledFont(.caption).foregroundStyle(.secondary)
+                    Text(usageFailure(error, observedAt: quota.observedAt)).scaledFont(.caption).foregroundStyle(.secondary)
                 } else if quota.windows == nil, problem == nil {
                     Text("Not checked yet").scaledFont(.caption).foregroundStyle(.secondary)
                 }
@@ -99,8 +99,8 @@ struct GeminiAccountDetails: View {
     private var problem: String? {
         switch row.reading {
         case .reported: break
-        case .unreachable: return "Couldn't reach this host"
-        case .unreadable: return "Couldn't read this host's status"
+        case .unreachable: return usageFailure("Couldn't reach this host", observedAt: status?.quota?.observedAt)
+        case .unreadable: return usageFailure("Couldn't read this host's status", observedAt: status?.quota?.observedAt)
         }
         guard let status else { return "Couldn't reach this host" }
         switch (status.health, status.modelAvailable) {

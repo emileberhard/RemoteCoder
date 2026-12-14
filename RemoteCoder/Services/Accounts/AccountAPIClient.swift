@@ -66,8 +66,11 @@ actor AccountAPIClient {
         return response
     }
 
-    func refreshedDirectory() async throws -> AccountDirectoryResponse {
-        try await directory(query: [URLQueryItem(name: "refresh", value: "true"), URLQueryItem(name: "wait", value: "refresh")])
+    func refreshedDirectory(interactive: Bool) async throws -> AccountDirectoryResponse {
+        if interactive {
+            return try await directory(query: [URLQueryItem(name: "fresh", value: "true")])
+        }
+        return try await directory(query: [URLQueryItem(name: "refresh", value: "true"), URLQueryItem(name: "wait", value: "refresh")])
     }
 
     private func directory(query: [URLQueryItem]) async throws -> AccountDirectoryResponse {
@@ -107,7 +110,7 @@ actor AccountAPIClient {
         if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else { throw AccountServiceError.invalidResponse }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
-                                 timeoutInterval: path.hasPrefix("claude/") || path.hasSuffix("/route") || path == "conversation/provider" ? 15 : 100)
+                                 timeoutInterval: path == "claude/accounts/refresh" ? 45 : path.hasPrefix("claude/") || path.hasSuffix("/route") || path == "conversation/provider" ? 15 : 100)
         request.httpShouldHandleCookies = false
         request.httpMethod = method
         request.httpBody = body
@@ -129,6 +132,9 @@ actor AccountAPIClient {
     private func rejection(status: Int, data: Data) -> AccountServiceError {
         if let failure = try? JSONDecoder().decode(RouterFailure.self, from: data) {
             return .rejected(failure.error.message ?? failure.error.code)
+        }
+        if let message = try? JSONDecoder().decode([String: String].self, from: data)["error"] {
+            return .rejected(message)
         }
         if status == 404 || status == 503 { return .unavailable(host.displayName) }
         return .rejected("Account request failed (\(status)).")

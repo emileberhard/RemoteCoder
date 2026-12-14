@@ -80,6 +80,7 @@ struct ClaudeAccount {
     availability: Availability,
     available_at: Option<String>,
     usage: Option<RouterUsage>,
+    usage_error: Option<String>,
     resets: Option<Value>,
     #[serde(default)]
     models: Option<Vec<String>>,
@@ -178,6 +179,8 @@ struct Account {
     availability: Availability,
     available_at: Option<f64>,
     windows: Vec<UsageWindow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage_error: Option<String>,
     observed_at: Option<f64>,
     resets: Option<crate::accounts::resets::ResetSnapshot>,
     models: Option<Vec<String>>,
@@ -238,6 +241,7 @@ fn map_directory(value: Value) -> Result<Directory> {
             availability: account.availability,
             available_at: account.available_at.as_deref().map(timestamp).transpose()?,
             windows,
+            usage_error: account.usage_error,
             observed_at,
             resets: crate::accounts::resets::from_router(account.resets),
             models: account.models,
@@ -750,7 +754,7 @@ pub(super) async fn refresh(
     _: Authorized,
     Json(_): Json<Refresh>,
 ) -> Response {
-    response(state.router.post("accounts/refresh", json!({})).await)
+    response(state.router.refresh_claude_accounts().await)
 }
 
 #[cfg(test)]

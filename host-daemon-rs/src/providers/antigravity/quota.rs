@@ -43,7 +43,7 @@ enum Phase {
 pub(super) enum QuotaEvent {
     Activity,
     Requested,
-    Exhausted,
+    Immediate,
     Deadline,
     ReadFinished(Result<Vec<UsageWindow>, QuotaError>),
 }
@@ -83,6 +83,8 @@ pub(super) struct QuotaSnapshot {
     pub(super) windows: Option<Vec<UsageWindow>>,
     pub(super) error: Option<String>,
     pub(super) revision: u64,
+    #[serde(skip)]
+    pub(super) started_at: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -115,8 +117,8 @@ impl QuotaState {
     ) -> Option<QuotaAction> {
         match (self.phase, event) {
             (Phase::Stopped, _) => None,
-            (Phase::Reading { .. }, QuotaEvent::Exhausted) => None,
-            (_, QuotaEvent::Exhausted) => self.read(),
+            (Phase::Reading { .. }, QuotaEvent::Immediate) => None,
+            (_, QuotaEvent::Immediate) => self.read(),
             (Phase::Idle, QuotaEvent::Activity) => {
                 self.phase = Phase::Waiting { until: now + wait };
                 None
@@ -176,6 +178,7 @@ impl QuotaState {
             windows: self.windows.clone(),
             error: self.error.as_ref().map(ToString::to_string),
             revision: self.revision,
+            started_at: None,
         }
     }
 }
@@ -335,6 +338,7 @@ pub(super) async fn read_usage(
 pub(super) struct QuotaHandle {
     activity: Arc<Notify>,
     request: Arc<Notify>,
+    manual: Arc<Notify>,
     exhausted: Arc<Notify>,
     exhausted_revision: AtomicU64,
     startup: Once,
@@ -344,6 +348,20 @@ pub(super) struct QuotaHandle {
 impl QuotaHandle {
     pub(super) fn activity(&self) {
         self.activity.notify_one();
+    }
+
+    pub(super) async fn check_now(&self) -> bool {
+        let since = Instant::now();
+        let mut snapshot = self.snapshot.clone();
+        self.manual.notify_one();
+        matches!(
+            tokio::time::timeout(
+                READ_TIMEOUT * 2,
+                snapshot.wait_for(|value| value.started_at.is_some_and(|start| start >= since))
+            )
+            .await,
+            Ok(Ok(_))
+        )
     }
 
     pub(super) fn request(&self) {
@@ -461,15 +479,18 @@ pub(super) fn spawn_actor(
 ) -> QuotaHandle {
     let activity = Arc::new(Notify::new());
     let request = Arc::new(Notify::new());
+    let manual = Arc::new(Notify::new());
     let exhausted = Arc::new(Notify::new());
     let (snapshot_tx, snapshot) = watch::channel(QuotaSnapshot::default());
     tasks.spawn({
         let activity = Arc::clone(&activity);
         let request = Arc::clone(&request);
+        let manual = Arc::clone(&manual);
         let exhausted = Arc::clone(&exhausted);
         async move {
             let mut state = QuotaState::default();
             let mut read: Option<ReadFuture> = None;
+            let mut started_at = None;
             let mut readings = ReadingLog::new(&settings.state_dir);
             loop {
                 let event = tokio::select! {
@@ -482,7 +503,8 @@ pub(super) fn spawn_actor(
                         }
                         QuotaEvent::ReadFinished(result)
                     }
-                    () = exhausted.notified() => QuotaEvent::Exhausted,
+                    () = exhausted.notified() => QuotaEvent::Immediate,
+                    () = manual.notified(), if read.is_none() => QuotaEvent::Immediate,
                     () = request.notified() => QuotaEvent::Requested,
                     () = sleep_until(state.deadline()) => QuotaEvent::Deadline,
                     () = activity.notified() => QuotaEvent::Activity,
@@ -490,10 +512,14 @@ pub(super) fn spawn_actor(
                 let finished = matches!(event, QuotaEvent::ReadFinished(..));
                 let jitter = getrandom::u32().expect("operating system entropy");
                 if state.on(event, Instant::now(), wait_for(jitter)) == Some(QuotaAction::Read) {
+                    started_at = Some(Instant::now());
                     read = Some(Box::pin(read_usage(settings.clone(), account.clone())));
                 }
                 if finished {
-                    snapshot_tx.send_replace(state.snapshot());
+                    snapshot_tx.send_replace(QuotaSnapshot {
+                        started_at,
+                        ..state.snapshot()
+                    });
                     tokio::select! {
                         biased;
                         () = closing.cancelled() => return,
@@ -509,6 +535,7 @@ pub(super) fn spawn_actor(
     QuotaHandle {
         activity,
         request,
+        manual,
         exhausted,
         exhausted_revision: AtomicU64::new(0),
         startup: Once::new(),
@@ -537,6 +564,34 @@ mod tests {
     use super::*;
 
     const WAIT: Duration = Duration::from_secs(700);
+
+    #[tokio::test]
+    async fn manual_check_waits_for_a_read_started_after_the_request() {
+        let (tx, snapshot) = watch::channel(QuotaSnapshot::default());
+        let handle = QuotaHandle {
+            activity: Arc::default(),
+            request: Arc::default(),
+            manual: Arc::default(),
+            exhausted: Arc::default(),
+            exhausted_revision: AtomicU64::default(),
+            startup: Once::new(),
+            snapshot,
+        };
+        let check = handle.check_now();
+        tokio::pin!(check);
+        tokio::select! {
+            _ = handle.manual.notified() => {}
+            _ = &mut check => panic!("check returned before the read"),
+        }
+        tx.send_modify(|value| value.started_at = Some(Instant::now() - READ_FLOOR));
+        tokio::select! {
+            biased;
+            _ = &mut check => panic!("older read satisfied a manual check"),
+            _ = std::future::ready(()) => {}
+        }
+        tx.send_modify(|value| value.started_at = Some(Instant::now()));
+        assert!(check.await);
+    }
 
     fn weekly(used_percent: f64, observed_at: f64) -> Vec<UsageWindow> {
         vec![UsageWindow {

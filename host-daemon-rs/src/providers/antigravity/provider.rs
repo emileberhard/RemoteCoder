@@ -658,8 +658,8 @@ impl Antigravity {
         health
     }
 
-    pub(crate) fn request_quota(&self) {
-        self.quota.request();
+    pub(crate) async fn check_quota(&self) -> bool {
+        self.quota.check_now().await
     }
 
     pub(crate) fn status_notification(&self) -> Value {

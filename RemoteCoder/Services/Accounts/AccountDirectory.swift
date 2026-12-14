@@ -26,6 +26,10 @@ final class AccountDirectory {
 
     private(set) var hosts: [HostAccounts] = []
     private(set) var groups: [AccountGroup] = []
+    var hasUsageFailure: Bool {
+        let covered = Set(groups.filter { $0.provider == .codex && !$0.sample.stale }.flatMap { $0.hosts.map(\.host.id) })
+        return hosts.contains { $0.error != nil && !covered.contains($0.id) }
+    }
     let router: RouterAccountDirectory
     let names: AccountNameStore
     let resetRedemptions: AccountResetRedemptions
@@ -36,7 +40,6 @@ final class AccountDirectory {
     @ObservationIgnored private var epochs: [UUID: UUID] = [:]
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var taskIDs: [UUID: UUID] = [:]
-    @ObservationIgnored private var lastAttempt: [UUID: Date] = [:]
     @ObservationIgnored private var foreground: Task<Void, Never>?
 
     init(defaults: UserDefaults, storage: HostStorage = .live,
@@ -95,7 +98,6 @@ final class AccountDirectory {
             tasks.removeValue(forKey: host.id)?.cancel()
             clients.removeValue(forKey: host.id)
             epochs.removeValue(forKey: host.id)
-            lastAttempt.removeValue(forKey: host.id)
         }
         hosts = configured.map { host in
             if let previous = hosts.first(where: { $0.id == host.id }), previous.host.hasSameConnection(as: host) {
@@ -105,7 +107,6 @@ final class AccountDirectory {
             tasks.removeValue(forKey: host.id)?.cancel()
             clients[host.id] = AccountAPIClient(host: host) { [routes] in routes(host) }
             epochs[host.id] = UUID()
-            lastAttempt.removeValue(forKey: host.id)
             return HostAccounts(host: host)
         }
         regroup()
@@ -205,29 +206,53 @@ final class AccountDirectory {
 
     func refreshCodex(interactive: Bool) async {
         await resetRedemptions.restore()
-        let ids = hosts.map(\.id)
-        for offset in stride(from: 0, to: ids.count, by: 3) {
-            let batch = Array(ids[offset..<min(ids.count, offset + 3)])
+        let candidates = Dictionary(grouping: hosts) { host in
+            let identity = host.accounts.first { $0.provider == .codex && $0.isDefault }?.identity
+            return interactive ? identity?.key ?? host.id.uuidString : host.id.uuidString
+        }.values.map { group in
+            group.map(\.id).sorted { isConnected($0) && !isConnected($1) }
+        }
+        for offset in stride(from: 0, to: candidates.count, by: 3) {
+            let batch = candidates[offset..<min(candidates.count, offset + 3)]
             await withTaskGroup(of: Void.self) { group in
-                for id in batch { group.addTask { await self.refresh(hostID: id, interactive: interactive) } }
+                for ids in batch {
+                    group.addTask { await self.refreshFirstAvailable(ids, interactive: interactive) }
+                }
             }
         }
     }
 
-    func refresh(hostID: UUID, interactive: Bool = false) async {
-        if let task = tasks[hostID] { await task.value; return }
+    private func refreshFirstAvailable(_ ids: [UUID], interactive: Bool) async {
+        for id in ids {
+            guard !Task.isCancelled else { return }
+            await refresh(hostID: id, interactive: interactive)
+            if let host = hosts.first(where: { $0.id == id }), host.error == nil,
+               host.accounts.contains(where: { $0.provider == .codex && !$0.stale }) { return }
+        }
+    }
+
+    private func refresh(hostID: UUID, interactive: Bool) async {
         guard let client = clients[hostID], let epoch = epochs[hostID] else { return }
-        if !interactive, let last = lastAttempt[hostID], Date.now.timeIntervalSince(last) < 110 { return }
-        lastAttempt[hostID] = .now
+        if let task = tasks[hostID] {
+            await task.value
+            guard interactive, !Task.isCancelled, epochs[hostID] == epoch else { return }
+            if let next = tasks[hostID] { await next.value; return }
+        }
         let taskID = UUID()
         taskIDs[hostID] = taskID
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             guard !Task.isCancelled else { return }
             setRefreshing(true, hostID: hostID)
-            defer { if epochs[hostID] == epoch, taskIDs[hostID] == taskID { setRefreshing(false, hostID: hostID) } }
+            defer {
+                if epochs[hostID] == epoch, taskIDs[hostID] == taskID {
+                    setRefreshing(false, hostID: hostID)
+                    tasks.removeValue(forKey: hostID)
+                    taskIDs.removeValue(forKey: hostID)
+                }
+            }
             do {
-                let response = try await client.refreshedDirectory()
+                let response = try await client.refreshedDirectory(interactive: interactive)
                 try await accept(response, hostID: hostID, epoch: epoch)
             } catch is CancellationError {
             } catch {
@@ -237,6 +262,7 @@ final class AccountDirectory {
                 failed.error = error.localizedDescription
                 for account in failed.accounts.indices {
                     failed.accounts[account].stale = true
+                    failed.accounts[account].error = failed.error
                     if failed.accounts[account].state == .ready { failed.accounts[account].state = .unavailable }
                 }
                 hosts[index] = failed
@@ -245,10 +271,6 @@ final class AccountDirectory {
         }
         tasks[hostID] = task
         await task.value
-        if epochs[hostID] == epoch, taskIDs[hostID] == taskID {
-            tasks.removeValue(forKey: hostID)
-            taskIDs.removeValue(forKey: hostID)
-        }
     }
 
     private func accept(_ received: AccountDirectoryResponse, hostID: UUID, epoch: UUID) async throws {
@@ -271,7 +293,6 @@ final class AccountDirectory {
     }
     func routesBecameAvailable(for hostIDs: Set<UUID>) {
         guard foreground != nil, !hostIDs.isEmpty else { return }
-        for hostID in hostIDs { lastAttempt.removeValue(forKey: hostID) }
         foreground?.cancel()
         foreground = nil
         startForeground()

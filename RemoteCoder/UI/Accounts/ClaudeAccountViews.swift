@@ -13,7 +13,7 @@ struct ClaudeUsageRingButton: View {
         UsageRingButtonShell(
             workspace: workspace,
             mark: copilot == nil ? .provider(.claude) : .copilot,
-            rows: copilot?.usageRows(now: .now) ?? selected?.usageRows(now: .now) ?? [],
+            rows: copilot?.usageRows(now: .now, failed: directory.error != nil) ?? selected?.usageRows(now: .now) ?? [],
             status: status,
             diameter: diameter,
             tooltip: "Show Claude usage",
@@ -113,10 +113,10 @@ struct ClaudeUsageDetailsView: View {
                 ProviderWarningLabel(text: providerReason).scaledFont(.footnote)
             }
             if let error = directory.error {
-                Text(error).scaledFont(.footnote).foregroundStyle(.secondary)
+                Text(usageFailure(error, observedAt: directory.effectiveAccount?.observedAt)).scaledFont(.footnote).foregroundStyle(.secondary)
             }
             if let copilot {
-                UsageDetailsContent(rows: copilot.usageRows(now: .now), notice: copilot.notice, isLoading: directory.isRefreshing)
+                UsageDetailsContent(rows: copilot.usageRows(now: .now, failed: directory.error != nil), notice: copilot.notice, isLoading: directory.isRefreshing)
             } else if case .route(let route)? = directory.state.choice, route != "anthropic" {
                 UsageDetailsContent(rows: [], notice: "Usage unavailable", isLoading: directory.isRefreshing)
             } else if let list = directory.state.list, list.accounts.count > 1,
@@ -321,7 +321,7 @@ struct ClaudeAccountSummaryRow: View {
             }
             Text([account.planTitle, account.shared ? "Shared" : nil, account.availabilityText].compactMap { $0 }.joined(separator: " · "))
                 .scaledFont(.caption).foregroundStyle(.secondary).padding(.leading, 32)
-            UsageDetailsContent(rows: account.usageRows(now: .now), notice: account.notice, isLoading: directory.isRefreshing)
+            UsageDetailsContent(rows: account.usageRows(now: .now), notice: directory.error.map { usageFailure($0, observedAt: account.observedAt) } ?? account.notice, isLoading: directory.isRefreshing)
                 .padding(.leading, 32)
             AccountResetCount(resets: account.resets, isStale: account.resets?.isStale(now: .now) != false).padding(.leading, 32)
         }
@@ -358,7 +358,7 @@ struct CopilotAccountSummaryRow: View {
             .accessibilityIdentifier("select-claude-copilot")
             Text([account.label, account.plan.capitalized, account.availabilityText].joined(separator: " · "))
                 .scaledFont(.caption).foregroundStyle(.secondary).padding(.leading, 32)
-            UsageDetailsContent(rows: account.usageRows(now: .now), notice: account.notice, isLoading: directory.isRefreshing)
+            UsageDetailsContent(rows: account.usageRows(now: .now, failed: directory.error != nil), notice: directory.error ?? account.notice, isLoading: directory.isRefreshing)
                 .padding(.leading, 32)
         }
         .padding(.vertical, 6)
@@ -390,7 +390,7 @@ struct ClaudeAccountDetailView: View {
                         .scaledFont(.subheadline).foregroundStyle(.secondary)
                 }
                 Section("Allowance remaining") {
-                    UsageDetailsContent(rows: account.usageRows(now: .now), notice: account.notice, isLoading: directory.isRefreshing)
+                    UsageDetailsContent(rows: account.usageRows(now: .now), notice: directory.error.map { usageFailure($0, observedAt: account.observedAt) } ?? account.notice, isLoading: directory.isRefreshing)
                 }
                 Section("Usage resets") {
                     AccountResetOffersView(resets: account.resets, accountName: account.label,
@@ -414,8 +414,8 @@ struct ClaudeAccountDetailView: View {
         }
         .navigationTitle("Account details")
         .inlineNavigationTitle()
-        .refreshable { await directory.refresh(interactive: true) }
-        .task { await directory.refresh(interactive: true) }
+        .accountRefresh { await directory.refresh(interactive: true) }
+        .task { await directory.refresh(interactive: false) }
     }
 }
 

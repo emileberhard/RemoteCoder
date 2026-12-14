@@ -88,7 +88,18 @@ export type AccountUsageSnapshot = Readonly<{
       canSelect: boolean;
     }>;
 }>;
-type Sample = { windows: UsageWindow[]; observedAt?: number; plan?: string; resets?: AccountResets };
+export function lastKnown(reason: string, observedAt?: number) {
+  return observedAt === undefined
+    ? reason
+    : `${reason} · Last checked ${new Date(observedAt * 1000).toLocaleString()}`;
+}
+type Sample = {
+  usageError?: string;
+  windows: UsageWindow[];
+  observedAt?: number;
+  plan?: string;
+  resets?: AccountResets;
+};
 export type CodexUsageSample = Sample & { choice: CodexChoice; stale: boolean };
 export type ClaudeUsageSample = Sample & {
   id: string;
@@ -155,6 +166,7 @@ function accountUsageDirectory(
       windows: usageWindows(account.windows),
       observedAt: optionalNumber(account.observedAt),
       stale: flag(account.stale),
+      usageError: optionalText(account.error),
       plan: optionalText(account.plan),
       resets: parseResets(account.resets),
     };
@@ -184,6 +196,7 @@ export function parseClaudeUsageDirectory(value: unknown): ClaudeUsageDirectory 
       label: string(account.label),
       plan: string(account.plan),
       shared: flag(account.shared),
+      usageError: optionalText(account.usageError),
       credential: credential as ClaudeUsageSample["credential"],
       availability,
       availableAt: optionalNumber(account.availableAt),
@@ -365,7 +378,6 @@ export class AccountUsageStore {
   private claudeOperation?: {
     controller: AbortController;
     task: Promise<void>;
-    interactive: boolean;
     selecting: boolean;
     foreground?: object;
   };
@@ -453,6 +465,7 @@ export class AccountUsageStore {
         const effective: CodexUsageSample = state.error
           ? {
               ...sample,
+              usageError: state.error,
               stale: true,
               choice: {
                 ...sample.choice,
@@ -485,31 +498,39 @@ export class AccountUsageStore {
         rows: usageRows(sample, () => stale, now),
         resets: sample.resets,
         redeemable: sample.choice.isDefault,
-        notice:
-          sample.choice.state !== "ready"
-            ? stateTitles[sample.choice.state]
-            : stale
-              ? "Last known usage"
-              : undefined,
+        notice: stale
+          ? lastKnown(
+              sample.usageError ??
+                (sample.choice.state !== "ready" ? stateTitles[sample.choice.state] : "Last known usage"),
+              sample.observedAt,
+            )
+          : undefined,
       };
       if (selectedTarget && account.targets.some((target) => sameBinding(target, selectedTarget)))
         codexAccount = account;
       return account;
     });
     const codexHosts = [...this.hosts.values()];
+    const codexErrors = codexHosts
+      .filter(
+        (state) =>
+          state.error &&
+          !state.accounts.some(
+            ({ choice }) =>
+              choice.isDefault && choice.groupId && groups.get(choice.groupId)?.sample.stale === false,
+          ),
+      )
+      .map((state) => `${state.host.host.name}: ${state.error}`);
     const codexStatus = codexHosts.some((state) => state.loading)
       ? "loading"
-      : codexHosts.some((state) => state.error)
+      : codexErrors.length
         ? "failed"
         : !codexHosts.length || codexHosts.some((state) => state.catalog === undefined)
           ? "unread"
           : "ready";
-    const codexErrors = codexHosts
-      .filter((state) => state.error)
-      .map((state) => `${state.host.host.name}: ${state.error}`);
     const claudeAccounts = (this.claude?.accounts ?? []).map((sample): UsageAccount => {
       const isStale = (observedAt: number | undefined) =>
-        Boolean(this.claudeError) ||
+        Boolean(this.claudeError || sample.usageError) ||
         sample.credential !== "ready" ||
         observedAt === undefined ||
         now - observedAt > 900;
@@ -529,13 +550,15 @@ export class AccountUsageStore {
         resets: sample.resets,
         redeemable: true,
         notice:
-          sample.credential === "rejected"
-            ? "Credential rejected"
-            : !sample.windows.length
-              ? "Usage unavailable"
-              : stale
-                ? "Last known usage"
-                : undefined,
+          this.claudeError || sample.usageError
+            ? lastKnown(this.claudeError || sample.usageError || "Usage refresh failed", sample.observedAt)
+            : sample.credential === "rejected"
+              ? "Credential rejected"
+              : !sample.windows.length
+                ? "Usage unavailable"
+                : stale
+                  ? lastKnown("Last known usage", sample.observedAt)
+                  : undefined,
       };
     });
     const value: AccountUsageSnapshot = {
@@ -571,8 +594,11 @@ export class AccountUsageStore {
         codexRoute: this.claude && activeCodexRoute(this.claude.routes),
         copilot: this.claude?.routes.copilot && {
           account: this.claude.routes.copilot,
-          rows: copilotUsageRows(this.claude.routes.copilot, Boolean(this.claudeError)),
-          notice: copilotNotice(this.claude.routes.copilot),
+          rows: copilotUsageRows(
+            this.claude.routes.copilot,
+            Boolean(this.claudeError || this.claude.routes.copilot.error),
+          ),
+          notice: this.claudeError ?? copilotNotice(this.claude.routes.copilot),
         },
         selecting: Boolean(this.claudeOperation?.selecting),
         canSelect: Boolean(this.claudeHost && !this.claudeOperation?.selecting),
@@ -609,43 +635,37 @@ export class AccountUsageStore {
       if (previous) {
         await previous.task;
         if (this.disposed || (foreground && this.foreground !== foreground)) return;
-        if (
-          previous.controller.signal.aborted ||
-          (interactive && !previous.interactive && !previous.selecting)
-        )
-          return this.refreshProvider(provider, interactive, foreground);
-        return;
+        if (this.claudeOperation) return this.claudeOperation.task;
+        if (!interactive && !previous.controller.signal.aborted) return;
       }
       return this.runClaude(
-        interactive,
         false,
         async (controller) => {
           const failures: string[] = [];
           let succeeded = false;
-          const hosts = [...this.hosts.keys()];
-          for (let offset = 0; offset < hosts.length; offset += 3) {
-            await Promise.all(
-              hosts.slice(offset, offset + 3).map(async (host) => {
-                try {
-                  const value = parseClaudeUsageDirectory(
-                    await this.http(
-                      host,
-                      interactive ? "claude/accounts/refresh" : "claude/accounts",
-                      controller,
-                      interactive ? { method: "POST", body: "{}" } : undefined,
-                    ),
-                  );
-                  if (controller.signal.aborted || !this.present(host)) return;
-                  this.claude = value;
-                  this.claudeHost = host;
-                  succeeded = true;
-                } catch (error) {
-                  if (!controller.signal.aborted && this.present(host))
-                    failures.push(`${host.host.name}: ${failure(error)}`);
-                }
-              }),
-            );
+          const rank = (host: HostState) =>
+            Number(host.status === "connected") * 2 + Number(host === this.claudeHost);
+          const hosts = [...this.hosts.keys()].sort((a, b) => rank(b) - rank(a));
+          for (const host of hosts) {
             if (controller.signal.aborted) return;
+            try {
+              const value = parseClaudeUsageDirectory(
+                await this.http(
+                  host,
+                  interactive ? "claude/accounts/refresh" : "claude/accounts",
+                  controller,
+                  interactive ? { method: "POST", body: "{}" } : undefined,
+                ),
+              );
+              if (controller.signal.aborted || !this.present(host)) return;
+              this.claude = value;
+              this.claudeHost = host;
+              succeeded = true;
+              break;
+            } catch (error) {
+              if (controller.signal.aborted) return;
+              if (this.present(host)) failures.push(`${host.host.name}: ${failure(error)}`);
+            }
           }
           this.claudeError = succeeded
             ? undefined
@@ -655,20 +675,36 @@ export class AccountUsageStore {
         foreground,
       );
     }
-    const hosts = [...this.hosts.values()];
-    for (let offset = 0; offset < hosts.length; offset += 3) {
-      if (foreground && this.foreground !== foreground) return;
-      await Promise.all(hosts.slice(offset, offset + 3).map((state) => this.refreshCodex(state, foreground)));
+    const groups = new Map<string, HostRead[]>();
+    for (const state of this.hosts.values()) {
+      const id =
+        (interactive && state.accounts.find((a) => a.choice.isDefault)?.choice.groupId) || state.host.host.id;
+      const group = groups.get(id) ?? [];
+      if (state.host.status === "connected") group.unshift(state);
+      else group.push(state);
+      groups.set(id, group);
+    }
+    const candidates = [...groups.values()];
+    for (let offset = 0; offset < candidates.length; offset += 3) {
+      await Promise.all(
+        candidates.slice(offset, offset + 3).map(async (group) => {
+          for (const state of group) {
+            if (foreground && this.foreground !== foreground) return;
+            await this.refreshCodex(state, foreground, interactive);
+            if (!state.error && state.accounts.some((a) => !a.stale)) break;
+          }
+        }),
+      );
     }
   }
-  private async refreshCodex(state: HostRead, foreground?: object): Promise<void> {
+  private async refreshCodex(state: HostRead, foreground?: object, interactive = false): Promise<void> {
     if (!this.present(state.host)) return;
     if (state.task) {
       const controller = state.controller;
       await state.task;
-      if (controller.signal.aborted && (!foreground || this.foreground === foreground))
-        return this.refreshCodex(state, foreground);
-      return;
+      if (!this.present(state.host) || (foreground && this.foreground !== foreground)) return;
+      if (state.task) return state.task;
+      if (!interactive && !controller.signal.aborted) return;
     }
     const controller = state.controller;
     const current = () =>
@@ -679,7 +715,11 @@ export class AccountUsageStore {
       try {
         const directory = accountUsageDirectory(
           state.host.host.id,
-          await this.http(state.host, "accounts?refresh=true&wait=refresh", controller),
+          await this.http(
+            state.host,
+            interactive ? "accounts?fresh=true" : "accounts?refresh=true&wait=refresh",
+            controller,
+          ),
         );
         if (!current()) return;
         state.accounts = directory.accounts;
@@ -701,13 +741,12 @@ export class AccountUsageStore {
     return task;
   }
   private runClaude(
-    interactive: boolean,
     selecting: boolean,
     action: (controller: AbortController) => Promise<void>,
     foreground?: object,
   ) {
     const controller = new AbortController();
-    const operation = { controller, task: Promise.resolve(), interactive, selecting, foreground };
+    const operation = { controller, task: Promise.resolve(), selecting, foreground };
     this.claudeOperation = operation;
     operation.task = action(controller).finally(() => {
       if (this.claudeOperation !== operation) return;
@@ -725,7 +764,7 @@ export class AccountUsageStore {
     if (this.claude ? !offers(this.claude, selection) : !automatic)
       throw new Error(this.selectionUnavailable(selection));
     this.claudeOperation?.controller.abort();
-    return this.runClaude(false, true, async (controller) => {
+    return this.runClaude(true, async (controller) => {
       const hosts = [...this.hosts.keys()].sort(
         (a, b) => Number(b === this.claudeHost) - Number(a === this.claudeHost),
       );

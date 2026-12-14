@@ -62,16 +62,24 @@ impl Gateway {
         self.call_control("account/read", json!({"refreshToken": false}))
             .await
     }
-    pub(crate) async fn account_quota(&self) -> Result<crate::providers::codex::router::Quota> {
+    pub(crate) fn uses_router_quota(&self) -> bool {
+        self.external_auth.is_some()
+    }
+
+    pub(crate) async fn account_quota(
+        &self,
+        fresh: bool,
+    ) -> Result<crate::providers::codex::router::Quota> {
         let Some(auth) = self.external_auth.as_ref() else {
             return Ok(crate::providers::codex::router::Quota {
                 rate_limits: self
                     .call_control("account/rateLimits/read", json!({}))
                     .await?,
+                observed_at: crate::time::unix_seconds(),
                 resets: None,
             });
         };
-        auth.router.quota(&auth.account_id).await
+        auth.router.quota(&auth.account_id, fresh).await
     }
     pub(crate) async fn refreshed_claude_status(&self) -> Value {
         let snapshot = self.claude_auth.snapshot_refreshing().await;

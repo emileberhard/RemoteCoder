@@ -17,7 +17,6 @@ final class RouterAccountDirectory {
     @ObservationIgnored private var revision = UUID()
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var operationID: UUID?
-    @ObservationIgnored private var refreshProbesUsage = false
     @ObservationIgnored private var providerReadIDs: [UUID: UUID] = [:]
     @ObservationIgnored private var providerWrites: Set<UUID> = []
 
@@ -156,6 +155,13 @@ final class RouterAccountDirectory {
         }
     }
 
+    private var rankedHosts: [GatewayHostConfiguration] {
+        func rank(_ host: GatewayHostConfiguration) -> Int {
+            (isConnected(host.id) ? 2 : 0) + (host.id == respondingHostID ? 1 : 0)
+        }
+        return hosts.sorted { rank($0) > rank($1) }
+    }
+
     func requestRead() {
         guard !hosts.isEmpty, !isSelecting, task == nil else { return }
         _ = startRefresh(interactive: false)
@@ -164,14 +170,11 @@ final class RouterAccountDirectory {
     func refresh(interactive: Bool) async {
         await resetRedemptions.restore()
         guard !hosts.isEmpty else { error = "No gateway is available for Claude accounts."; return }
-        guard !isSelecting else { return }
         if let task {
             let fence = revision
-            let needsProbe = interactive && !refreshProbesUsage
             await task.value
-            guard needsProbe, !Task.isCancelled, revision == fence, !isSelecting else { return }
-            await refresh(interactive: true)
-            return
+            guard interactive, !Task.isCancelled, revision == fence else { return }
+            if let next = self.task { await next.value; return }
         }
         await startRefresh(interactive: interactive).value
     }
@@ -180,44 +183,27 @@ final class RouterAccountDirectory {
         let fence = revision
         let operationID = UUID()
         self.operationID = operationID
-        refreshProbesUsage = interactive
         isRefreshing = true
         let task = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled, revision == fence, self.operationID == operationID else { return }
             defer { finish(operationID: operationID, fence: fence) }
             var failures: Set<String> = []
             var succeeded = false
-            var receivedRouteOptions = false
-            let configured = hosts
-            for offset in stride(from: 0, to: configured.count, by: 3) {
-                let batch = configured[offset..<min(configured.count, offset + 3)]
-                await withTaskGroup(of: (GatewayHostConfiguration, Result<ClaudeRouterAccountList, Error>).self) { group in
-                    for host in batch {
-                        guard let client = clients[host.id] else {
-                            failures.insert("\(host.displayName): Gateway unavailable")
-                            continue
-                        }
-                        group.addTask {
-                            do {
-                                let response = try await (interactive ? client.refreshClaudeAccounts() : client.claudeAccounts())
-                                return (host, .success(response))
-                            } catch { return (host, .failure(error)) }
-                        }
-                    }
-                    for await (host, result) in group {
-                        guard !Task.isCancelled, revision == fence else { group.cancelAll(); return }
-                        do {
-                            let inventory = try result.get()
-                            guard !receivedRouteOptions || inventory.reportsRouteOptions else { continue }
-                            try state.accept(inventory)
-                            respondingHostID = host.id
-                            succeeded = true
-                            receivedRouteOptions = inventory.reportsRouteOptions
-                        } catch is CancellationError { continue }
-                        catch { failures.insert("\(host.displayName): \(error.localizedDescription)") }
-                    }
-                }
+            let candidates = rankedHosts
+            for host in candidates {
                 guard !Task.isCancelled, revision == fence else { return }
+                guard let client = clients[host.id] else { continue }
+                do {
+                    let inventory = try await (interactive ? client.refreshClaudeAccounts() : client.claudeAccounts())
+                    guard !Task.isCancelled, revision == fence else { return }
+                    try state.accept(inventory)
+                    respondingHostID = host.id
+                    succeeded = true
+                    if interactive || inventory.reportsRouteOptions { break }
+                } catch {
+                    guard !Task.isCancelled, revision == fence else { return }
+                    failures.insert("\(host.displayName): \(error.localizedDescription)")
+                }
             }
             if succeeded {
                 error = nil
@@ -247,7 +233,7 @@ final class RouterAccountDirectory {
         let task = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled, revision == fence, self.operationID == operationID else { return }
             defer { finish(operationID: operationID, fence: fence) }
-            let candidates = hosts.filter { $0.id == respondingHostID } + hosts.filter { $0.id != respondingHostID }
+            let candidates = rankedHosts
             var failures: Set<String> = []
             for host in candidates {
                 guard !Task.isCancelled, revision == fence else { return }

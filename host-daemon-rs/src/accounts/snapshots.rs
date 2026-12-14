@@ -21,6 +21,60 @@ pub(crate) struct Directory {
 }
 
 impl Accounts {
+    async fn acquire_refresh(self: &Arc<Self>, key: &str) -> Result<RefreshOwner> {
+        let mut refreshing = self.refreshing.subscribe();
+        loop {
+            if self.stopping.load(Ordering::Acquire) {
+                return Err(super::GatewayStopping.into());
+            }
+            if self
+                .refreshing
+                .send_if_modified(|owners| owners.insert(key.to_owned()))
+            {
+                return Ok(RefreshOwner {
+                    owner: Arc::clone(self),
+                    key: key.to_owned(),
+                });
+            }
+            refreshing.wait_for(|owners| !owners.contains(key)).await?;
+        }
+    }
+
+    pub(crate) async fn check_codex(self: &Arc<Self>) -> Result<Directory> {
+        let requested = Instant::now();
+        let mut resets = self.reset_refreshing.subscribe();
+        loop {
+            resets
+                .wait_for(|pending| !pending.contains_key(DEFAULT_CODEX))
+                .await?;
+            let guard = self.acquire_refresh(DEFAULT_CODEX).await?;
+            if resets.borrow().contains_key(DEFAULT_CODEX) {
+                continue;
+            }
+            let checked = self
+                .last_check
+                .lock()
+                .expect("Codex usage check")
+                .is_some_and(|start| start >= requested);
+            if !checked {
+                let _permit = self.capacity.acquire().await?;
+                let start = Instant::now();
+                if self.refresh_one(DEFAULT_CODEX, true).await {
+                    self.attempts
+                        .lock()
+                        .expect("account refresh attempts")
+                        .remove(DEFAULT_CODEX);
+                }
+                *self.last_check.lock().expect("Codex usage check") = Some(start);
+            }
+            drop(guard);
+            let directory = self.directory().await;
+            if !resets.borrow().contains_key(DEFAULT_CODEX) {
+                return Ok(directory);
+            }
+        }
+    }
+
     pub(crate) async fn start_refresh(self: &Arc<Self>) {
         self.refresh_directory();
     }
@@ -47,12 +101,7 @@ impl Accounts {
             tokio::select! {
                 _ = owner.cancellation.cancelled() => {},
                 _ = async {
-                    let mut refreshing = owner.refreshing.subscribe();
-                    loop {
-                        if owner.refreshing.send_if_modified(|owners| owners.insert(key.clone())) { break; }
-                        if refreshing.wait_for(|owners| !owners.contains(&key)).await.is_err() { return; }
-                    }
-                    let _refresh = RefreshOwner { owner: Arc::clone(&owner), key: key.clone() };
+                    let Ok(_refresh) = owner.acquire_refresh(&key).await else { return; };
                     loop {
                         let generation = owner.reset_refreshing.borrow()[&key];
                         if let Some(snapshot) = owner.snapshots.write().await.get_mut(&key) {
@@ -63,7 +112,7 @@ impl Accounts {
                         }
                         let _ = owner.persist_snapshots().await;
                         let Ok(permit) = owner.capacity.acquire().await else { return; };
-                        owner.refresh_one(&key).await;
+                        owner.refresh_one(&key, true).await;
                         drop(permit);
                         if pending.settle(generation) { break; }
                     }
@@ -134,12 +183,12 @@ impl Accounts {
                 .expect("account refresh attempts")
                 .get(&key)
                 .is_none_or(|(at, failures)| {
-                    at.elapsed()
-                        >= Duration::from_secs(if *failures == 0 {
-                            120
-                        } else {
-                            (30u64 << (*failures - 1).min(3)).min(300)
-                        })
+                    let delay = match *failures {
+                        0 if key == DEFAULT_CODEX && self.host.uses_router_quota() => return true,
+                        0 => 120,
+                        count => (30u64 << (count - 1).min(3)).min(300),
+                    };
+                    at.elapsed() >= Duration::from_secs(delay)
                 });
             if !due
                 || !self
@@ -155,7 +204,7 @@ impl Accounts {
                     _ = owner.cancellation.cancelled() => {},
                     _ = async {
                         let Ok(_permit) = owner.capacity.acquire().await else { return; };
-                        let fresh = owner.refresh_one(&key).await;
+                        let fresh = owner.refresh_one(&key, false).await;
                         let mut attempts = owner.attempts.lock().expect("account refresh attempts");
                         let failures = if fresh { 0 } else { attempts.get(&key).map_or(1, |(_, failures)| failures.saturating_add(1)) };
                         attempts.insert(key, (Instant::now(), failures));
@@ -165,7 +214,7 @@ impl Accounts {
         }
     }
 
-    pub(super) async fn refresh_one(self: &Arc<Self>, key: &str) -> bool {
+    pub(super) async fn refresh_one(self: &Arc<Self>, key: &str, fresh: bool) -> bool {
         let mut snapshot;
         let result: Result<()> = async {
             let (gateway, provider) = match key {
@@ -183,7 +232,7 @@ impl Accounts {
                     let limits = if account["account"]["type"] == "chatgpt" {
                         sample.identity = gateway.verified_codex_identity(&account).await?;
                         gateway
-                            .account_quota()
+                            .account_quota(fresh)
                             .await
                             .inspect_err(|error| {
                                 tracing::warn!(
@@ -196,11 +245,7 @@ impl Accounts {
                     } else {
                         None
                     };
-                    usage::apply_codex(
-                        &mut sample,
-                        &account,
-                        limits.as_ref().map(|quota| &quota.rate_limits),
-                    )?;
+                    usage::apply_codex(&mut sample, &account, limits.as_ref())?;
                     sample.resets = limits.as_ref().and_then(|quota| quota.resets.clone());
                     if sample.state == AccountState::Ready
                         && limits.is_none()
@@ -208,7 +253,10 @@ impl Accounts {
                     {
                         usage::retain_codex_usage(&mut sample, previous, unix_seconds());
                     }
-                    sample.error = gateway.external_auth_error();
+                    sample.error = gateway.external_auth_error().or_else(|| {
+                        (sample.state == AccountState::Ready && sample.stale)
+                            .then(|| "Codex usage refresh failed".to_owned())
+                    });
                 }
                 Provider::Claude => {
                     let status = gateway.refreshed_claude_status().await;

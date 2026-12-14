@@ -366,7 +366,7 @@ async fn claude_accounts_routes_require_authorization_without_codex_availability
         Json(inventory(body["account"].clone())).into_response()
     }
     async fn refreshed(Json(body): Json<serde_json::Value>) -> Json<serde_json::Value> {
-        assert_eq!(body, serde_json::json!({}));
+        assert_eq!(body, serde_json::json!({"scope":"claude"}));
         Json(inventory(serde_json::json!("second")))
     }
     let key = harness.directory.path().join("router-key");

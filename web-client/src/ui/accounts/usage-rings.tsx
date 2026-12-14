@@ -140,13 +140,15 @@ function UsageRingButton({
   const workspace = useWorkspace();
   const run = useRun();
   const { id, trigger, surface } = useAnchoredPopover("center");
-  const name = providerNames[provider];
+  const { claude } = useSnapshot().accountUsage;
+  const onCopilot = provider === "codex" && claude.codexRoute === "copilot";
+  const name = onCopilot ? "Copilot" : providerNames[provider];
   const brokenReason = providerReason(workspace.selectedHost?.providerHealth?.get(provider));
   const refresh = () =>
     run(() =>
       provider === "antigravity"
         ? workspace.refreshGeminiQuota(usage.account?.id)
-        : workspace.refreshAccountUsage(provider, true),
+        : workspace.refreshAccountUsage(onCopilot ? "claude" : provider, true),
     );
   return (
     <>
@@ -185,6 +187,15 @@ function UsageRingButton({
           />
         ) : (
           <UsageDetails
+            content={
+              onCopilot ? (
+                <UsageDetailsContent
+                  rows={claude.copilot?.rows ?? []}
+                  notice={claude.error ?? claude.copilot?.notice}
+                  loading={claude.loading}
+                />
+              ) : undefined
+            }
             provider={provider}
             usage={usage}
             showAccounts={() => {
@@ -296,10 +307,21 @@ function ClaudeUsageDetails({
 
 export function UsageRingsControl({ showAccounts }: { showAccounts(): void }) {
   const { accountUsage, geminiUsage } = useSnapshot();
+  const { codex, claude } = accountUsage;
+  const codexRing =
+    claude.codexRoute === "copilot"
+      ? {
+          ...codex,
+          error: claude.error,
+          account: { id: "copilot", title: "Copilot", rows: claude.copilot?.rows ?? [], targets: [] },
+          weekly: claude.copilot?.rows[0],
+          innerRing: undefined,
+        }
+      : codex;
   return (
     <span className="usage-capsule">
       <UsageRingButton provider="claude" usage={accountUsage.claude} showAccounts={showAccounts} />
-      <UsageRingButton provider="codex" usage={accountUsage.codex} showAccounts={showAccounts} />
+      <UsageRingButton provider="codex" usage={codexRing} showAccounts={showAccounts} />
       {geminiUsage && (
         <UsageRingButton provider="antigravity" usage={geminiUsage} showAccounts={showAccounts} />
       )}

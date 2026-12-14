@@ -175,6 +175,7 @@ test("unknown usage stays absent and failed refresh retains stale observations",
   await store.refresh("codex");
   const failed = store.snapshot(now, { hostId: "mini" }).codex;
   expect(failed.error).toContain("offline");
+  expect(failed.account?.notice).toContain("offline · Last checked");
   expect(failed.weekly?.remainingPercent).toBe(0);
   expect(failed.weekly?.stale).toBe(true);
   store.dispose();
@@ -493,6 +494,39 @@ test("routing requires exact account membership", () => {
   ).toThrow("unavailable account");
 });
 
+test("a pull during a cached read verifies a shared upgrade once", async () => {
+  const services = hosts(["mini", "book"]);
+  const pending = deferred<unknown>();
+  const cached = directory(account({ plan: "prolite", windows: [window(10080, 98)] }));
+  const requests: string[] = [];
+  const store = new AccountUsageStore(
+    () => services.snapshot,
+    () => {},
+    async (path) => {
+      requests.push(path);
+      if (requests.length <= 2) return cached;
+      if (path.includes("/mini/") && !path.includes("fresh=true")) throw new Error("offline");
+      if (path.endsWith("accounts?fresh=true"))
+        return directory(account({ plan: "pro", observedAt: now + 1, windows: [window(10080, 0)] }));
+      return pending.promise;
+    },
+  );
+  await store.refresh("codex", false);
+  expect(store.snapshot(now, { hostId: "mini" }).codex.weekly?.remainingPercent).toBe(2);
+  const initial = store.refresh("codex", false);
+  const pull = store.refresh("codex");
+  pending.resolve(cached);
+  await initial;
+  await pull;
+  expect(requests.filter((path) => path.endsWith("accounts?fresh=true"))).toHaveLength(1);
+  const result = store.snapshot(now + 1, { hostId: "book" }).codex;
+  expect(result.account?.plan).toBe("pro");
+  expect(result.weekly?.remainingPercent).toBe(100);
+  expect(result.error).toBeUndefined();
+  store.dispose();
+  services.dispose();
+});
+
 test("context catalogs and usage acknowledge one document and coalesce refreshes", async () => {
   const pending = deferred<unknown>();
   let reads = 0;
@@ -505,7 +539,7 @@ test("context catalogs and usage acknowledge one document and coalesce refreshes
   });
   const store = services.accountUsage;
   const first = services.refreshAccounts("mini");
-  const second = store.refresh("codex");
+  const second = store.refresh("codex", false);
   expect(services.get("mini").accounts.status).toBe("loading");
   pending.resolve(directory(account({ id: enrollment, isDefault: false, generation: 1 })));
   await Promise.all([first, second]);

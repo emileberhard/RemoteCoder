@@ -122,13 +122,16 @@ export function AccountsOverview() {
     route !== geminiDefault?.geminiRoute &&
     run(() => workspace.setGeminiRoute(selectedHostId, route));
   const { claude, codex } = accountUsage;
-  const refresh = useCallback(() => {
-    run(() => workspace.refreshAccountUsage("claude", true));
-    run(() => workspace.refreshAccountUsage("codex", true));
-    run(() => workspace.refreshGeminiQuota());
-    run(() => workspace.refreshConversationProviders());
-  }, [workspace, run]);
-  useEffect(refresh, [refresh]);
+  const refresh = useCallback(
+    (interactive: boolean) => {
+      run(() => workspace.refreshAccountUsage("claude", interactive));
+      run(() => workspace.refreshAccountUsage("codex", interactive));
+      if (interactive) run(() => workspace.refreshGeminiQuota());
+      run(() => workspace.refreshConversationProviders());
+    },
+    [workspace, run],
+  );
+  useEffect(() => refresh(false), [refresh]);
   const choose = (choice: ClaudeChoice) =>
     run(() => workspace.selectAccountRoute({ provider: "claude", choice }));
   const routeName = (route: string, provider: "codex" | "claude") =>
@@ -138,6 +141,12 @@ export function AccountsOverview() {
   const failed = [claude.error, codex.error].filter((error): error is string => Boolean(error));
   return (
     <>
+      <div className="account-heading">
+        <h3>Accounts &amp; Usage</h3>
+        <IconButton label="Refresh" onClick={() => refresh(true)}>
+          <RotateCw size={14} />
+        </IconButton>
+      </div>
       {claude.accounts.length > 0 && (
         <section className="settings-section account-section">
           <h3>Claude</h3>
@@ -336,9 +345,6 @@ export function AccountsOverview() {
         <div className="inline-error">
           <AlertTriangle size={16} />
           <span>Some accounts couldn't be updated. {failed.join(" ")}</span>
-          <IconButton label="Refresh" onClick={refresh}>
-            <RotateCw size={14} />
-          </IconButton>
         </div>
       )}
     </>
