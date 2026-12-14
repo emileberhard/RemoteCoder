@@ -1,4 +1,15 @@
-import { AudioLines, ChevronDown, File, Flag, Folder, MessageCircleQuestion, Users } from "lucide-react";
+import {
+  AudioLines,
+  ChevronDown,
+  Download,
+  Ellipsis,
+  File,
+  Folder,
+  Maximize2,
+  MessageCircleQuestion,
+  SquarePen,
+  Users,
+} from "lucide-react";
 import { memo, useRef, useState } from "react";
 import type { Address, DictationDelivery, QuestionRecord } from "../../../protocol/boundary";
 import type { Row } from "../../../workspace/conversation-session";
@@ -7,9 +18,11 @@ import { displayDeliveries } from "../../../workspace/submission-input";
 import { userMessageCopyText, userMessageText } from "../../../workspace/user-message-text";
 import { useContextMenu } from "../../design-system/context-menu";
 import { Dialog } from "../../design-system/dialog";
+import { IconButton } from "../../design-system/icon-button";
+import { Menu, MenuItem } from "../../design-system/menu";
 import { downloadFile } from "../../files/download";
 import { useRun, useWorkspace } from "../../workspace-context";
-import { SpeakButton } from "../media";
+import { SpeakMenuItem } from "../media";
 import { QuestionCard } from "../questions/question-card";
 import type { QuestionDelivery } from "../questions/question-flow";
 import type { CompactionPhase } from "../transcript/compaction";
@@ -20,13 +33,14 @@ import { PublishedVisual } from "../transcript/published-visual";
 import { timelineEvent } from "../transcript/timeline-event";
 import { TimelineEventRow } from "../transcript/timeline-event-row";
 import type { PlacedVisual } from "../transcript/timeline-segments";
-import { VisualCaption } from "../visual/visual-viewer";
+import { exportVisual, useOpenVisual, VisualCaption } from "../visual/visual-viewer";
 import { CopyButton } from "./copy-button";
 import { Diff } from "./diff";
 import { ForkReply } from "./fork-reply";
 import { adjacentRuns, HostAttachment, sentPhoto } from "./host-attachment";
 import { InlineImage } from "./inline-image";
-import { MessageMenu } from "./message-menu";
+import { MessageMenu, MessageOptions } from "./message-menu";
+import { renderedPlainText } from "./rendered-plain-text";
 import { UserText } from "./user-text";
 
 const inlineImage = /^data:image\/(png|jpeg|gif|webp);base64,/;
@@ -71,6 +85,7 @@ export const MessageRow = memo(function MessageRow({
   const workspace = useWorkspace();
   const run = useRun();
   const menu = useContextMenu<true>();
+  const openVisual = useOpenVisual();
   const [deliveryDetail, setDeliveryDetail] = useState<DictationDelivery>();
   const rendered = useRef<HTMLDivElement>(null);
   const hostId = address.hostId;
@@ -90,7 +105,7 @@ export const MessageRow = memo(function MessageRow({
   const countChangesFromHere = () =>
     workspace.selectChangesView(address, { kind: "since", turnId: row.entry.turnId, boundary: "end" });
   const displayVisual = (visual: PlacedVisual) => (
-    <div key={visual.marker}>
+    <div key={visual.marker} data-placed-visual="">
       {visual.earlier ? (
         <div className="agent-row">
           <VisualCaption
@@ -118,6 +133,8 @@ export const MessageRow = memo(function MessageRow({
     const copyText = display
       .flatMap((input) => (input.type === "text" ? [userMessageCopyText(userMessageText(input.text))] : []))
       .join("\n\n");
+    const editAsFork = edit ? () => workspace.editAsFork(address, edit.text, edit.lastTurnId) : undefined;
+    const settled = row.delivery === undefined || row.delivery === "admitted";
     const dictationDelivery = displayDeliveries(
       item.rcDictationDelivery,
       !row.delivery || row.delivery === "admitted" ? row.dictationFallbacks : undefined,
@@ -172,9 +189,16 @@ export const MessageRow = memo(function MessageRow({
               );
             })}
           </div>
-          <div className="message-actions">
-            <CopyButton label="Copy message" text={copyText} />
-          </div>
+          {settled && (copyText.trim() || editAsFork) && (
+            <div className="message-actions">
+              {copyText.trim() && <CopyButton label="Copy message" text={copyText} />}
+              {editAsFork && (
+                <IconButton label="Edit as Fork" onClick={() => run(editAsFork)}>
+                  <SquarePen size={15} />
+                </IconButton>
+              )}
+            </div>
+          )}
           {deliveryDetail && (
             <Dialog
               title={`Dictation ${deliveryDetail.ordinal + 1}`}
@@ -218,7 +242,7 @@ export const MessageRow = memo(function MessageRow({
           actions={{
             text: copyText,
             ...(row.delivery === "failed" ? { remove: () => workspace.removeNotSent(address, item.id) } : {}),
-            ...(edit ? { editAsFork: () => workspace.editAsFork(address, edit.text, edit.lastTurnId) } : {}),
+            editAsFork,
           }}
         />
       </>
@@ -237,21 +261,22 @@ export const MessageRow = memo(function MessageRow({
           </button>
         </article>
       );
-    const text = placements
-      ? item.text
-          .split("\n")
-          .map((line) => {
-            for (const visual of placements.values()) if (line.trim() === visual.marker) return visual.title;
-            return line;
-          })
-          .join("\n")
-      : item.text;
+    const text = placements?.size ? (row.markdown?.visualProse ?? item.text) : item.text;
     const complete = item.type === "agentMessage" && row.entry.isComplete === true;
+    const placed = placements ? [...placements.values()] : [];
+    const exportPage = !text && placed.length === 1 ? placed[0] : undefined;
+    const actions = {
+      text,
+      rendered: text && row.markdown?.blocks.length ? rendered : undefined,
+      forkFromHere: complete && (reply || forkItem) ? forkFromHere : undefined,
+      countChanges: complete && countChanges ? countChangesFromHere : undefined,
+    };
+    const ready = !item.text.includes("](rc-visual:") || row.markdown?.revision === row.revision;
     return (
       <>
         <article
           className={`agent-row ${item.type === "agentMessage" && item.phase === "commentary" ? "commentary" : ""}`}
-          {...menuTriggers}
+          {...(text || actions.forkFromHere || actions.countChanges ? menuTriggers : {})}
         >
           {item.type === "plan" && <div className="agent-label">Plan</div>}
           <div className="markdown" ref={rendered}>
@@ -276,37 +301,43 @@ export const MessageRow = memo(function MessageRow({
             )}
             {row.markdown?.error && <p className="error">{row.markdown.error}</p>}
           </div>
-          {item.type === "agentMessage" && row.entry.isComplete === true && (
-            <div className="message-actions">
-              <CopyButton text={text} label="Copy message" />
-              <SpeakButton id={`${hostId}:${item.id}`} text={text} />
-              {(reply || forkItem) && (
+          {complete && ready && (text || placed.length > 0) && (
+            <div className="message-actions" data-visual={placed.length > 0 || undefined}>
+              {actions.forkFromHere && (
                 <ForkReply address={address} turnId={row.entry.turnId} itemId={reply ? undefined : item.id} />
               )}
-              {countChanges && (
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="Count changes from here"
-                  title="Count changes from here"
-                  onClick={() => run(countChangesFromHere)}
-                >
-                  <Flag size={15} />
-                </button>
+              {text && (
+                <CopyButton
+                  text={() => (rendered.current ? renderedPlainText(rendered.current) || text : text)}
+                  label="Copy message"
+                />
               )}
+              {exportPage && (
+                <IconButton
+                  label="Export HTML"
+                  onClick={() => exportVisual(hostId, exportPage.title, exportPage.digest)}
+                >
+                  <Download size={15} />
+                </IconButton>
+              )}
+              <Menu label="More" icon={<Ellipsis size={15} />} align="start">
+                <MessageOptions actions={actions} />
+                {text && <SpeakMenuItem id={`${hostId}:${item.id}`} text={text} />}
+                {placed.map((page) => (
+                  <MenuItem
+                    key={page.marker}
+                    icon={<Maximize2 size={15} />}
+                    disabled={!openVisual}
+                    onSelect={() => openVisual?.(page.title, page.digest)}
+                  >
+                    {placed.length === 1 ? "Open Visual" : page.title}
+                  </MenuItem>
+                ))}
+              </Menu>
             </div>
           )}
         </article>
-        <MessageMenu
-          surface={menu.surface}
-          open={menu.subject === true}
-          actions={{
-            text,
-            ...(row.markdown?.blocks.length ? { rendered } : {}),
-            ...(complete && (reply || forkItem) ? { forkFromHere } : {}),
-            ...(complete && countChanges ? { countChanges: countChangesFromHere } : {}),
-          }}
-        />
+        <MessageMenu surface={menu.surface} open={menu.subject === true} actions={actions} />
       </>
     );
   }

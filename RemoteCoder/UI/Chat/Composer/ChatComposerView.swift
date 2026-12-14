@@ -1230,6 +1230,10 @@ struct ChatComposerPreview: View {
                             ForEach(visualRows, id: \.rowID) { row in
                                 VisualTranscriptRow(row: row)
                                     .environment(\.transcriptRowVisibility, TranscriptRowVisibility(rowID: row.rowID, visibility: previewVisibility))
+                                    .modifier(MessageActionStrip(controls: MessageActionControls(
+                                        target: MessageActionTarget(message: ChatMessage(role: .codex, text: ""), fragmentIDs: []),
+                                        visual: row, renderedMessages: screen.target.renderedMessages,
+                                        actions: MessageActions(fork: { _ in }, edit: nil, count: nil, selectText: nil))))
                             }
                         }
                         .padding(.vertical, 14).padding(.horizontal, TranscriptColumn.horizontalMargin)

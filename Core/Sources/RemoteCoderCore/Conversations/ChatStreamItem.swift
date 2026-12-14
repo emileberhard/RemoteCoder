@@ -15,6 +15,20 @@ enum ChatStreamItem: Identifiable, Sendable, Equatable {
     static func questionRowID(itemID: String) -> String { "question-\(itemID)" }
     static func activityRowID(eventID: String) -> String { "activity-\(eventID)" }
 
+    var actionTarget: MessageActionTarget? {
+        switch self {
+        case .visual(let visual): return visual.reply
+        case .message(let message):
+            guard !message.isStreaming, message.delivery == nil || message.delivery == .steered else { return nil }
+            switch message.visualReplyPart {
+            case .interior: return nil
+            case .last(let reply): return reply
+            case nil: return MessageActionTarget(message: message, fragmentIDs: [])
+            }
+        default: return nil
+        }
+    }
+
     var id: String {
         switch self {
         case .historyEdge(let edge): return edge.id

@@ -20,6 +20,10 @@ export const useOpenVisual = () => useContext(VisualViewerContext);
 export const visualURL = (hostId: string, digest: string) =>
   `/api/hosts/${encodeURIComponent(hostId)}/visuals/${digest}${webBuild ? `?v=${encodeURIComponent(webBuild)}` : ""}`;
 
+export function exportVisual(hostId: string, title: string, digest: string) {
+  saveURL(browserVisuals.exportURL(visualURL(hostId, digest)), `${title}.html`);
+}
+
 function useVisualErrors(address: Address, title: string) {
   const workspace = useWorkspace();
   const [errors, setErrors] = useState<readonly string[]>([]);
@@ -236,12 +240,7 @@ export function VisualViewer({
               Ask to fix
             </button>
           )}
-          <button
-            type="button"
-            onClick={() =>
-              saveURL(browserVisuals.exportURL(visualURL(address.hostId, digest)), `${title}.html`)
-            }
-          >
+          <button type="button" onClick={() => exportVisual(address.hostId, title, digest)}>
             <Download size={15} aria-hidden="true" />
             Export HTML
           </button>

@@ -13,13 +13,13 @@ for (const example of examples)
   test(`chunk boundaries preserve Markdown: ${example.slice(0, 30)}`, () => {
     for (const size of [1, 3, 17]) {
       const parser = new IncrementalMarkdown();
-      let settled: ReturnType<IncrementalMarkdown["finish"]> = [];
+      let settled: ReturnType<IncrementalMarkdown["finish"]>["blocks"] = [];
       for (let offset = 0; offset < example.length; offset += size) {
         parser.append(example.slice(offset, offset + size));
         const update = parser.flush();
         settled = [...settled.slice(0, update.offset), ...update.added];
       }
-      const final = parser.finish();
+      const final = parser.finish().blocks;
       expect(final.join("")).toBe(renderMarkdown(example));
       if (!example.includes("[key]")) expect(final.slice(0, settled.length)).toEqual(settled);
     }
@@ -43,7 +43,7 @@ test("streaming settles old blocks without changing their markup", () => {
   const second = parser.flush();
   expect(second.offset).toBe(2);
   expect(second.added).toEqual(["<p>Three.</p>\n"]);
-  expect(parser.finish().slice(0, 2)).toEqual(first.added);
+  expect(parser.finish().blocks.slice(0, 2)).toEqual(first.added);
 });
 test("Mermaid fence completion respects indentation, delimiter and length while source stays escaped", () => {
   expect(closedCodeFence("````mermaid\nA-->B\n```\n")).toBe(false);
@@ -116,4 +116,18 @@ test("saved snippets take native's extension for their language", () => {
     "snippet.txt",
     "snippet.txt",
   ]);
+});
+
+test("visual actions use prose alone and preserve marker examples inside fences", () => {
+  const marker = `![Chart](rc-visual:${"a".repeat(64)})`;
+  const parser = new IncrementalMarkdown();
+  parser.append(marker);
+  expect(parser.finish().visualProse).toBe("");
+  const example = ["Before", "", "```md", marker, "```"].join("\n");
+  const mixed = new IncrementalMarkdown();
+  mixed.append([example, marker, "After"].join("\n"));
+  const text = mixed.finish().visualProse;
+  expect(text?.trimEnd()).toEndWith("After");
+  expect(text?.split(marker)).toHaveLength(2);
+  expect(text).toStartWith(example);
 });

@@ -53,14 +53,16 @@ self.addEventListener("message", ({ data }: MessageEvent<Message>) => {
     entry.complete = data.complete === true;
     const flush = () => {
       entry.timer = undefined;
-      if (entry.complete)
+      if (entry.complete) {
+        const { blocks, visualProse } = entry.parser.finish();
         self.postMessage({
           id: data.id,
           generation: entry.generation,
           revision: entry.revision,
-          final: entry.parser.finish(),
+          final: blocks,
+          visualProse,
         });
-      else
+      } else
         self.postMessage({
           id: data.id,
           generation: entry.generation,

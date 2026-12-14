@@ -81,6 +81,15 @@ extension HTMLVisualReference {
     }
 }
 
+struct MessageActionTarget: Sendable, Equatable {
+    let message: ChatMessage
+    let fragmentIDs: [UUID]
+}
+
+enum VisualReplyPart: Sendable, Equatable {
+    case interior
+    indirect case last(MessageActionTarget)
+}
 
 extension ChatMessage {
     func placingVisuals(from pending: inout [String: VisualRow]) -> [ChatStreamItem] {
@@ -93,8 +102,10 @@ extension ChatMessage {
             let body = text[start..<end].trimmingCharacters(in: .whitespacesAndNewlines)
             guard !body.isEmpty else { return }
             let fragmentID = firstText ? id : Self.deterministicID(for: "\(id)-part-\(result.count)")
-            result.append(.message(ChatMessage(id: fragmentID, role: role, text: body, date: date,
-                canonicalTurnID: canonicalTurnID, canonicalItemID: canonicalItemID, isStreaming: streaming)))
+            var fragment = ChatMessage(id: fragmentID, role: role, text: body, date: date,
+                canonicalTurnID: canonicalTurnID, canonicalItemID: canonicalItemID, isStreaming: streaming)
+            fragment.visualReplyPart = .interior
+            result.append(.message(fragment))
             firstText = false
         }
         for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
@@ -120,6 +131,20 @@ extension ChatMessage {
         }
         guard !result.isEmpty else { return [.message(self)] }
         appendText(until: text.endIndex, streaming: isStreaming)
+        guard !isStreaming, let last = result.indices.last else { return result }
+        let fragments = result.compactMap { if case .message(let fragment) = $0 { fragment } else { nil } }
+        var source = self
+        source.text = fragments.map(\.text).joined(separator: "\n\n")
+        let reply = MessageActionTarget(message: source, fragmentIDs: fragments.map(\.id))
+        switch result[last] {
+        case .message(var fragment):
+            fragment.visualReplyPart = .last(reply)
+            result[last] = .message(fragment)
+        case .visual(var visual):
+            visual.reply = reply
+            result[last] = .visual(visual)
+        default: break
+        }
         return result
     }
 }

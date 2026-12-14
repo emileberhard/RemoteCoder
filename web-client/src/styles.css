@@ -747,23 +747,32 @@ button.primary:hover:not(:disabled) {
 }
 .message-actions {
   display: flex;
-  gap: 2px;
-  margin: 2px 0 0 -8px;
+  gap: 0;
+  margin-inline-start: -6px;
   opacity: 0;
   transition: opacity 0.15s;
 }
+.user-row .message-actions {
+  margin-inline: 0 -6px;
+}
+.message-actions[data-visual],
+.message-actions:has(:popover-open),
 .agent-row:hover .message-actions,
 .user-row:hover .message-actions,
 .message-actions:focus-within {
   opacity: 1;
 }
 .message-actions .icon-button {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
 }
 @media (pointer: coarse) {
   .message-actions {
     opacity: 1;
+  }
+  .message-actions .icon-button {
+    width: 30px;
+    height: 44px;
   }
 }
 .markdown {
@@ -3033,8 +3042,7 @@ li.selected .directory-name > svg:first-child,
   align-items: center;
   gap: 2px;
 }
-.icon-button.recording,
-.speak-button.active {
+.icon-button.recording {
   color: var(--accent);
   background: var(--accent-soft);
 }

@@ -27,6 +27,7 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         #expect(snapshot.messages.isEmpty)
         #expect(!snapshot.items.contains { if case .turnOutcome = $0 { true } else { false } })
         #expect(snapshot.forkBoundaries.isEmpty)
+        #expect(snapshot.items.compactMap(\.actionTarget).isEmpty)
         var historical = ConversationState(conversationID: live.conversationID, threadID: "thread")
         historical.merge(history(items: [item], status: .completed))
         #expect(ConversationProjection.project(historical).items.map(\.id) == snapshot.items.map(\.id))
@@ -70,6 +71,66 @@ struct VisualPublicationTests: ConversationHistoryFixtures {
         let only = ConversationProjection.project(historyState)
         #expect(only.messages.isEmpty)
         #expect(only.items.filter { $0.id == "published-visual-publication" }.count == 1)
+    }
+
+    @Test func onlySettledBubblesCanOfferMessageActions() {
+        var message = ChatMessage(role: .user, text: "Send me the chart")
+        for delivery in [ChatMessage.Delivery.queueing, .queued, .notSent, .unconfirmed, .sending, .pendingSteer] {
+            message.delivery = delivery
+            #expect(ChatStreamItem.message(message).actionTarget == nil)
+        }
+        message.delivery = .steered
+        #expect(ChatStreamItem.message(message).actionTarget?.message.id == message.id)
+    }
+
+    @Test func mixedReplyOffersOneActionTargetOnItsLastPart() throws {
+        for (text, prose) in [(embed, ""), ("Before\n" + embed, "Before"),
+                              (embed + "\nAfter", "After"), ("Before\n" + embed + "\nAfter", "Before\n\nAfter")] {
+            let item = try publication("mcpToolCall", marker: embed)
+            var state = ConversationState(conversationID: UUID(), threadID: "thread")
+            state.merge(history(items: [item, .agentMessage(id: "answer", text: text)], status: .completed))
+            let snapshot = ConversationProjection.project(state)
+            let target = try #require(snapshot.items.last?.actionTarget)
+            #expect(snapshot.items.compactMap(\.actionTarget).count == 1)
+            #expect(target.fragmentIDs == snapshot.messages.map(\.id))
+            #expect(target.message.text == prose)
+            #expect(snapshot.forkBoundaries[target.message.id] == .turnEnd("turn"))
+        }
+    }
+
+    @Test func visualActionsFollowTheAnswerAcrossStreamingAndLaterVersions() throws {
+        let first = try publication("mcpToolCall", marker: embed)
+        let answer = CodexAppServerV2.ThreadItem.agentMessage(id: "answer", text: "Before\n" + embed)
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        state.apply(try event("item/completed", item: first, ordinal: 1))
+        state.apply(try event("item/started", item: answer, ordinal: 2))
+        #expect(ConversationProjection.project(state).items.compactMap(\.actionTarget).isEmpty)
+        state.apply(try event("item/completed", item: answer, ordinal: 2))
+        let settled = ConversationProjection.project(state)
+        let target = try #require(settled.items.last?.actionTarget)
+        #expect(settled.forkBoundaries[target.message.id] == .item(turnID: "turn", itemID: "answer"))
+
+        let latest = try publication("mcpToolCall", id: "latest", referenceDigest: String(repeating: "e", count: 64))
+        var history = ConversationState(conversationID: UUID(), threadID: "thread")
+        history.merge(.fixture(wire: entries([latest], turnID: "later") + entries([first, answer], turnID: "turn"),
+                               turns: [summary("later", status: .completed), summary("turn", status: .completed)]))
+        let loaded = ConversationProjection.project(history)
+        let earlier = try #require(loaded.items.first { $0.id == "published-visual-publication" })
+        #expect(earlier.actionTarget?.message.id == target.message.id)
+        #expect(loaded.forkBoundaries[target.message.id] == .turnEnd("turn"))
+        #expect(loaded.items.last?.actionTarget == nil)
+    }
+
+    @Test func twoVisualsInOneReplyHaveOneForkBoundary() throws {
+        let marker = "![Table](rc-visual:\(digest))"
+        let first = try publication("mcpToolCall", marker: embed)
+        let second = try publication("mcpToolCall", id: "table", title: "Table", marker: marker)
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        state.merge(history(items: [first, second, .agentMessage(id: "answer", text: embed + "\n" + marker)], status: .completed))
+        let snapshot = ConversationProjection.project(state)
+        #expect(snapshot.items.compactMap(\.actionTarget).count == 1)
+        let last = try #require(snapshot.items.last?.actionTarget)
+        #expect(snapshot.forkBoundaries[last.message.id] == .turnEnd("turn"))
     }
 
     @Test func oldEmbedHasNoPlacementAuthority() throws {

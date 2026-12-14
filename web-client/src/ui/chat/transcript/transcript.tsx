@@ -391,6 +391,7 @@ export function Transcript({
             workspace.supportsItemForks(conversation.address) &&
             row.entry.isComplete === true &&
             row.entry.item.type === "agentMessage" &&
+            row.entry.item.delivery !== "async" &&
             !row.entry.item.questions &&
             !row.entry.turnId.startsWith("submission-")
           }

@@ -825,20 +825,15 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     #endif
 
     private func rowInputs(_ row: TranscriptRow) -> TranscriptRowInputs {
-        switch row.kind {
-        case .content(.message(let message)):
-            TranscriptRowInputs(row: row, isForkable: forkBoundaries[message.id] != nil, isEditable: editBases[message.id] != nil,
-                                countsChanges: countsChanges(from: message), edgeStatus: nil,
-                                canSendQueuedMessage: message.delivery == .queued && deliveryActions.sendNow != nil,
-                                isSearchHighlighted: scrollToRow?.highlightedRowID == row.id)
-        case .content(.historyEdge(let edge)):
-            TranscriptRowInputs(row: row, isForkable: false, isEditable: false, countsChanges: false,
-                                edgeStatus: historyEdgeStatus[edge.kind], canSendQueuedMessage: false)
-        default:
-            TranscriptRowInputs(row: row, isForkable: false, isEditable: false, countsChanges: false, edgeStatus: nil,
-                                canSendQueuedMessage: false,
-                                isSearchHighlighted: scrollToRow?.highlightedRowID == row.id)
-        }
+        let message = row.actionTarget?.message ?? row.message
+        let status: HistoryEdge.Status? = if case .content(.historyEdge(let edge)) = row.kind {
+            historyEdgeStatus[edge.kind]
+        } else { nil }
+        return TranscriptRowInputs(row: row, isForkable: message.map { forkBoundaries[$0.id] != nil } ?? false,
+                                   isEditable: message.map { editBases[$0.id] != nil } ?? false,
+                                   countsChanges: message.map { countsChanges(from: $0) } ?? false, edgeStatus: status,
+                                   canSendQueuedMessage: message?.delivery == .queued && deliveryActions.sendNow != nil,
+                                   isSearchHighlighted: scrollToRow?.highlightedRowID == row.id)
     }
 
     #if os(iOS)
@@ -897,7 +892,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                 load(edge)
             }
         case .message(let message):
-            messageRow(message)
+            messageRow(message).modifier(actionStrip(for: item))
         case .question(let prompt):
             questionCard(prompt)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -936,6 +931,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             VisualTranscriptRow(row: visual)
                 .environment(\.transcriptBlockIndex, 0)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(actionStrip(for: item, visual: visual))
         case .compaction(let marker):
             #if os(macOS)
             let refresh: (() -> Void)? = onRefreshCompaction == nil ? nil : { [actions = nativePresentation.actions] in
@@ -953,28 +949,47 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         return message.canonicalTurnID != countChanges.startTurnID
     }
 
-    private func messageRow(_ message: ChatMessage) -> some View {
+    private func messageActions(for message: ChatMessage) -> MessageActions {
         #if os(macOS)
         let fork: (ChatMessage) -> Void = { [actions = nativePresentation.actions] in actions.fork($0) }
         let edit: (ChatMessage) -> Void = { [actions = nativePresentation.actions] in actions.editAsFork($0) }
         let count: (ChatMessage) -> Void = { [actions = nativePresentation.actions] in actions.countChanges($0) }
-        let delivery = nativePresentation.actions.deliveryActions
-        let attachment: (MessageAttachment) -> Void = { [actions = nativePresentation.actions] in actions.openAttachment($0) }
         #else
         let fork = onFork
         let edit = onEditAsFork
         let count: (ChatMessage) -> Void = { [countChanges] in countChanges?.select($0) }
+        #endif
+        return MessageActions(fork: forkBoundaries[message.id] != nil ? fork : nil,
+                              edit: editBases[message.id] != nil ? edit : nil,
+                              count: countsChanges(from: message) ? count : nil,
+                              selectText: textSelectionAction(for: message))
+    }
+
+    private func actionStrip(for item: ChatStreamItem, visual: VisualRow? = nil) -> MessageActionStrip {
+        MessageActionStrip(controls: item.actionTarget.map { target in
+            MessageActionControls(target: target, visual: visual, renderedMessages: renderedMessages,
+                                  actions: messageActions(for: target.message))
+        })
+    }
+
+    private func messageRow(_ message: ChatMessage) -> some View {
+        let source: ChatMessage = if case .last(let reply) = message.visualReplyPart { reply.message } else { message }
+        let actions = messageActions(for: source)
+        #if os(macOS)
+        let delivery = nativePresentation.actions.deliveryActions
+        let attachment: (MessageAttachment) -> Void = { [actions = nativePresentation.actions] in actions.openAttachment($0) }
+        #else
         let delivery = deliveryActions
         let attachment: (MessageAttachment) -> Void = { [selection = $openingAttachment] in selection.wrappedValue = $0 }
         #endif
         return ChatBubble(
             message: message,
             renderedMessages: renderedMessages,
-            onFork: forkBoundaries[message.id] != nil ? fork : nil,
-            onEditAsFork: editBases[message.id] != nil ? edit : nil,
-            onCountChanges: countsChanges(from: message) ? count : nil,
+            onFork: actions.fork.map { fork in { _ in fork(source) } },
+            onEditAsFork: actions.edit,
+            onCountChanges: actions.count.map { count in { _ in count(source) } },
             deliveryActions: message.delivery == .queued || message.delivery == .notSent ? delivery : nil,
-            onSelectText: textSelectionAction(for: message),
+            onSelectText: actions.selectText,
             onOpenAttachment: attachment
         )
         .frame(
@@ -1435,6 +1450,11 @@ struct TranscriptRow: Identifiable, Equatable {
     var isHistoryEdge: Bool {
         if case .content(.historyEdge) = kind { return true }
         return false
+    }
+
+    var actionTarget: MessageActionTarget? {
+        if case .content(let item) = kind { return item.actionTarget }
+        return nil
     }
 
     var isMessage: Bool { message != nil }

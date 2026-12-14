@@ -774,6 +774,13 @@ entrypoint linked above.
     replica; host invalidations and reconnect retain their full refresh paths.
   - Unknown state offers Refresh, never an inferred pending prompt. Summary
     previews never pin an unpositioned question to the transcript tail.
+- **Message actions** sit below settled content, outside the bubble menu and
+  visual hit area. A reply split around published visuals carries one
+  marker-free action target on the last part only. Keep the original authored
+  UUID for Fork and Count, the ordered prose fragment IDs for Copy, and the
+  publication version for Share. A standalone tool has no authored target.
+  Preserve the content view's identity when controls appear and account for
+  eligibility and height in Mac row inputs and estimates.
 - **Fork from Here** comes from the projection's `ConversationSnapshot.forkBoundaries`.
   The final assistant bubble of a completed turn, with its history tail loaded,
   forks through that turn and offers, beside it, **Count Changes from Here**

@@ -409,7 +409,7 @@ test("the assistant places the visual once between paragraphs, outside literal e
     update(id, source, revision) {
       const parser = new IncrementalMarkdown();
       parser.append(source);
-      workspace.markdownReady(id, { revision, blocks: parser.finish() });
+      workspace.markdownReady(id, { revision, ...parser.finish() });
     },
     append() {},
     remove() {},

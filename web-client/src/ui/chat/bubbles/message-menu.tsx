@@ -25,7 +25,7 @@ export function MessageMenu({
 }) {
   const run = useRun();
   const copy = (text: string) => run(() => navigator.clipboard.writeText(text));
-  const share = typeof navigator.share === "function";
+
   return (
     <ContextMenu surface={surface}>
       {open && (
@@ -35,34 +35,18 @@ export function MessageMenu({
               Remove
             </MenuItem>
           )}
-          <MenuItem
-            icon={<Copy size={16} />}
-            onSelect={() => {
-              const rendered = actions.rendered?.current;
-              copy(rendered ? renderedPlainText(rendered) : actions.text);
-            }}
-          >
-            Copy
-          </MenuItem>
-          {actions.rendered && (
-            <MenuItem icon={<FileText size={16} />} onSelect={() => copy(actions.text)}>
-              Copy as Markdown
-            </MenuItem>
-          )}
-          {share && (
+          {actions.text && (
             <MenuItem
-              icon={<Share size={16} />}
-              onSelect={() =>
-                run(() =>
-                  navigator.share({ text: actions.text }).catch((error: unknown) => {
-                    if (!(error instanceof DOMException && error.name === "AbortError")) throw error;
-                  }),
-                )
-              }
+              icon={<Copy size={16} />}
+              onSelect={() => {
+                const rendered = actions.rendered?.current;
+                copy(rendered ? renderedPlainText(rendered) : actions.text);
+              }}
             >
-              Share
+              Copy
             </MenuItem>
           )}
+          <MessageOptions actions={actions} />
           {actions.editAsFork && (
             <MenuItem
               icon={<SquarePen size={16} />}
@@ -79,16 +63,44 @@ export function MessageMenu({
               Fork from Here
             </MenuItem>
           )}
-          {actions.countChanges && (
-            <MenuItem
-              icon={<Flag size={16} />}
-              onSelect={() => run(actions.countChanges ?? (() => undefined))}
-            >
-              Count Changes from Here
-            </MenuItem>
-          )}
         </>
       )}
     </ContextMenu>
+  );
+}
+
+export function MessageOptions({ actions }: { actions: MessageMenuActions }) {
+  const run = useRun();
+  const share = typeof navigator.share === "function";
+  return (
+    <>
+      {actions.rendered && (
+        <MenuItem
+          icon={<FileText size={16} />}
+          onSelect={() => run(() => navigator.clipboard.writeText(actions.text))}
+        >
+          Copy as Markdown
+        </MenuItem>
+      )}
+      {share && actions.text && (
+        <MenuItem
+          icon={<Share size={16} />}
+          onSelect={() =>
+            run(() =>
+              navigator.share({ text: actions.text }).catch((error: unknown) => {
+                if (!(error instanceof DOMException && error.name === "AbortError")) throw error;
+              }),
+            )
+          }
+        >
+          Share
+        </MenuItem>
+      )}
+      {actions.countChanges && (
+        <MenuItem icon={<Flag size={16} />} onSelect={() => run(actions.countChanges ?? (() => undefined))}>
+          Count Changes from Here
+        </MenuItem>
+      )}
+    </>
   );
 }

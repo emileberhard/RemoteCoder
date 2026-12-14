@@ -10,7 +10,7 @@ test("Copy reads rendered text without code toolbars, keeping list and block str
   const window = new Window({ settings: { disableJavaScriptEvaluation: true } });
   const root = window.document.createElement("div");
   root.innerHTML =
-    '<h2>Plan</h2><p>Use <strong>two</strong> steps:</p><ol><li>First</li><li>Second</li></ol><ul><li>note</li></ul><div class="code-block"><div class="code-toolbar"><span>rust</span><button>Copy</button></div><pre><code>fn main() {}</code></pre></div><p>Done.</p>';
+    '<h2>Plan</h2><p>Use <strong>two</strong> steps:</p><ol><li>First</li><li>Second</li></ol><ul><li>note</li></ul><div class="code-block"><div class="code-toolbar"><span>rust</span><button>Copy</button></div><pre><code>fn main() {}</code></pre></div><div data-placed-visual><p>Chart</p></div><p>Done.</p>';
   expect(renderedPlainText(root as unknown as Element)).toBe(
     "Plan\n\nUse two steps:\n\n1. First\n2. Second\n\n- note\n\nfn main() {}\n\nDone.",
   );

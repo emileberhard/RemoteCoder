@@ -18,6 +18,7 @@ import { defaultTranscriptionModel } from "../../transcription-settings";
 import type { Conversation } from "../../workspace/conversation-session";
 import { Dialog } from "../design-system/dialog";
 import { IconButton } from "../design-system/icon-button";
+import { MenuItem } from "../design-system/menu";
 import { effortLabel } from "../formatting";
 import { useWorkspace } from "../workspace-context";
 
@@ -55,19 +56,16 @@ export function MediaProvider({ hostId, children }: { hostId?: string; children:
   return <SpeechContext.Provider value={{ state, active, speak }}>{children}</SpeechContext.Provider>;
 }
 
-export function SpeakButton({ id, text }: { id: string; text: string }) {
+export function SpeakMenuItem({ id, text }: { id: string; text: string }) {
   const speech = useContext(SpeechContext);
   const active = speech.active === id && ["speaking", "preparing"].includes(speech.state.status);
   return (
-    <button
-      type="button"
-      className={`icon-button speak-button ${active ? "active" : ""}`}
-      aria-label={active ? "Stop spoken reply" : "Read reply aloud"}
-      title={active ? "Stop spoken reply" : "Read reply aloud"}
-      onClick={() => speech.speak(id, text)}
+    <MenuItem
+      icon={active ? <Square size={13} /> : <Volume2 size={15} />}
+      onSelect={() => speech.speak(id, text)}
     >
-      {active ? <Square size={13} /> : <Volume2 size={15} />}
-    </button>
+      {active ? "Stop spoken reply" : "Read reply aloud"}
+    </MenuItem>
   );
 }
 

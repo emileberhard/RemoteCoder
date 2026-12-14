@@ -1,4 +1,4 @@
-const chrome = ".code-toolbar, .diagram-preview, .diagram-status, button";
+const chrome = "[data-placed-visual], .code-toolbar, .diagram-preview, .diagram-status, button";
 const blocks = "p, h1, h2, h3, h4, h5, h6, pre, blockquote, table, hr, .code-block, ul, ol";
 
 export function renderedPlainText(root: Element) {

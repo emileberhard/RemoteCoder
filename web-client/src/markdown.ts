@@ -128,7 +128,7 @@ export class IncrementalMarkdown {
   }
   finish() {
     const tokens = parser.lexer(this.source);
-    return tokens
+    const blocks = tokens
       .filter((token) => token.type !== "space")
       .map((token) => {
         if (token.type === "htmlVisual") return { marker: token.raw.trim() };
@@ -136,5 +136,12 @@ export class IncrementalMarkdown {
         block.links = tokens.links;
         return parser.parser(block);
       });
+    const visualProse = tokens.some((token) => token.type === "htmlVisual")
+      ? tokens
+          .map((token) => (token.type === "htmlVisual" ? "\n\n" : token.raw))
+          .join("")
+          .trim()
+      : undefined;
+    return { blocks, visualProse };
   }
 }

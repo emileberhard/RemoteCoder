@@ -19,6 +19,7 @@ struct ChatMessage: Identifiable, Sendable, Equatable, Codable {
     var delivery: Delivery?
     var deliveryError: String?
     var isStreaming: Bool
+    var visualReplyPart: VisualReplyPart?
     var canonicalTurnID: String?
     var canonicalItemID: String?
     /// Set when this user message is a reply envelope to a model question; the

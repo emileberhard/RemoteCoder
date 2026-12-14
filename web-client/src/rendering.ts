@@ -1,5 +1,10 @@
 export type MarkdownPart = string | { marker: string };
-export type MarkdownBlocks = Readonly<{ revision: number; blocks: readonly MarkdownPart[]; error?: string }>;
+export type MarkdownBlocks = Readonly<{
+  revision: number;
+  blocks: readonly MarkdownPart[];
+  visualProse?: string;
+  error?: string;
+}>;
 export class MarkdownRendering {
   private readonly worker = new Worker(new URL("/markdown.worker.js", location.href), { type: "module" });
   private readonly entries = new Map<
@@ -15,7 +20,7 @@ export class MarkdownRendering {
         entry.result = { revision: data.revision, blocks: entry.result.blocks, error: data.error };
       else if (data.final) {
         entry.settled = data.final;
-        entry.result = { revision: data.revision, blocks: data.final };
+        entry.result = { revision: data.revision, blocks: data.final, visualProse: data.visualProse };
       } else {
         entry.settled = [...entry.settled.slice(0, data.offset), ...data.added];
         entry.result = { revision: data.revision, blocks: [...entry.settled, ...data.tail] };

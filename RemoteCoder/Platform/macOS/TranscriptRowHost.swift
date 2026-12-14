@@ -105,7 +105,7 @@ final class TranscriptLogicalRow {
             default: height = 24 * scale
             }
         }
-        height += inputs.row.verticalPadding
+        height += inputs.row.verticalPadding + inputs.actionHeight(scale: scale)
     }
 
     func update(_ next: TranscriptRowInputs, width: CGFloat, environment: TranscriptHostEnvironment) {
@@ -118,7 +118,9 @@ final class TranscriptLogicalRow {
            old.placement != new.placement || old.version.reference.digest != new.version.reference.digest {
             height = Self.visualHeight(new, width: width, scale: environment.interfaceScale,
                                        theme: environment.htmlVisualTheme, source: environment.htmlVisualSource)
-                + next.row.verticalPadding
+                + next.row.verticalPadding + next.actionHeight(scale: environment.interfaceScale)
+        } else {
+            height += next.actionHeight(scale: environment.interfaceScale) - inputs.actionHeight(scale: environment.interfaceScale)
         }
         inputs = next
     }
@@ -299,6 +301,12 @@ private final class TranscriptHostingView: NSHostingView<AnyView> {
         PerfBuild.count("native.rowLayouts")
         onDetachedLayout()
         super.layout()
+    }
+}
+
+private extension TranscriptRowInputs {
+    func actionHeight(scale: CGFloat) -> CGFloat {
+        row.actionTarget?.showsActions(editable: isEditable) == true ? ControlMetrics.minimumTarget * scale : 0
     }
 }
 #endif
