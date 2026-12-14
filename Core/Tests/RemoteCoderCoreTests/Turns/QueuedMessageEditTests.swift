@@ -45,7 +45,9 @@ struct QueuedMessageEditTests {
         let saved = try await ComposerDraftPersistence.open(directory: fixture.temporary.storage.root.appending(path: "drafts"))
             .load(destination: ComposerDraftStore.Destination.thread(fixture.turn.threadID).key)
         #expect(saved?.snapshot.content.expandedText == "Typed\n\nLater")
-        #expect(saved?.snapshot.dictationRestores == [.init(location: 7, length: 5, clip: .uploaded(reference))])
+        let recordings = try #require(saved).snapshot.content.recordings
+        #expect(recordings.map(\.transcript) == ["Later"])
+        #expect(recordings.map(\.clip) == [.uploaded(reference)])
         #expect(try await coldCheckpoint(fixture)?.submissions[message.id] == nil)
         await fixture.close()
     }
