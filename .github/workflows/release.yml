@@ -35,7 +35,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           started=$SECONDS
+          recheck=$((SECONDS + 60))
           while :; do
+            if (( SECONDS >= recheck )); then
+              python3 scripts/release_tag.py "$VERSION" "$GITHUB_SHA"
+              recheck=$((SECONDS + 60))
+            fi
             state=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" --json status,conclusion \
               --jq 'if any(.[]; .conclusion == "success") then "passed" elif any(.[]; .status != "completed") then "running" elif length > 0 then "failed" else "missing" end') \
               || state=unknown
