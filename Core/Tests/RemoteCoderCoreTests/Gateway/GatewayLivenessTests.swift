@@ -31,32 +31,23 @@ struct GatewayLivenessTests {
         let proxy = try BandwidthLimitedSocket(upstreamPort: upstreamPort, bytesPerSecond: 48 * 1024)
         let port = try await proxy.start()
         let client = try client(port: port)
-        do {
-            try await client.connectIfNeeded()
-            let connection = try #require(await client.connectionIdentity)
-            let disconnections = await client.disconnections
-            let notifications = await client.notifications()
-            let frame = CodexAppServerV2.JSONRPC.Message.notification(.init(method: "test/large-frame",
-                params: .string(String(repeating: "x", count: 256 * 1024))))
-            try await peer.send(.notification(.init(method: "connection/largeFrame",
-                params: .object(["bytes": .number(Double(try JSONEncoder().encode(frame).count))]))))
-            try await peer.send(frame)
-            let received = try #require(await notifications.first { $0.method != "daemon/ready" })
-            #expect(received.method == "test/large-frame")
-            #expect(received.params?.stringValue?.utf8.count == 256 * 1024)
-            #expect(await client.connectionIdentity == connection)
-            #expect(await client.disconnections == disconnections)
-            #expect(await client.isConnected)
-            #expect(await peer.acceptedConnections == 1)
-            await client.retire()
-            await proxy.stop()
-            await peer.stop()
-        } catch {
-            await client.retire()
-            await proxy.stop()
-            await peer.stop()
-            throw error
-        }
+        defer { await client.retire(); await proxy.stop(); await peer.stop() }
+        try await client.connectIfNeeded()
+        let connection = try #require(await client.connectionIdentity)
+        let disconnections = await client.disconnections
+        let notifications = await client.notifications()
+        let frame = CodexAppServerV2.JSONRPC.Message.notification(.init(method: "test/large-frame",
+            params: .string(String(repeating: "x", count: 256 * 1024))))
+        try await peer.send(.notification(.init(method: "connection/largeFrame",
+            params: .object(["bytes": .number(Double(try JSONEncoder().encode(frame).count))]))))
+        try await peer.send(frame)
+        let received = try #require(await notifications.first { $0.method != "daemon/ready" })
+        #expect(received.method == "test/large-frame")
+        #expect(received.params?.stringValue?.utf8.count == 256 * 1024)
+        #expect(await client.connectionIdentity == connection)
+        #expect(await client.disconnections == disconnections)
+        #expect(await client.isConnected)
+        #expect(await peer.acceptedConnections == 1)
     }
 
     @Test func silentPeerIsDetectedWithoutWaitingForAnRPC() async throws {
@@ -138,25 +129,18 @@ struct GatewayLivenessTests {
                                               pongDelay: replies ? .milliseconds(2500) : nil)
         let port = try await peer.start()
         let client = try client(port: port)
-        do {
-            try await client.connectIfNeeded()
-            try #require(await peer.pings.first { _ in true } == 1)
-            let started = ContinuousClock.now
-            for _ in 0..<45 {
-                await client.networkPathChanged()
-                await client.resumeLivenessChecks()
-                try await Task.sleep(for: .milliseconds(200))
-            }
-            let replyPacedProbes = Int((started.duration(to: .now) / .milliseconds(2500)).rounded(.up))
-            #expect(await client.isConnected == replies)
-            #expect(await peer.pingCount <= (replies ? 1 + replyPacedProbes : 1))
-            await client.retire()
-            await peer.stop()
-        } catch {
-            await client.retire()
-            await peer.stop()
-            throw error
+        defer { await client.retire(); await peer.stop() }
+        try await client.connectIfNeeded()
+        try #require(await peer.pings.first { _ in true } == 1)
+        let started = ContinuousClock.now
+        for _ in 0..<45 {
+            await client.networkPathChanged()
+            await client.resumeLivenessChecks()
+            try await Task.sleep(for: .milliseconds(200))
         }
+        let replyPacedProbes = Int((started.duration(to: .now) / .milliseconds(2500)).rounded(.up))
+        #expect(await client.isConnected == replies)
+        #expect(await peer.pingCount <= (replies ? 1 + replyPacedProbes : 1))
     }
 
     @Test func aStalledRouteHandsOverToAFreshConnectionWithoutReportingADisconnect() async throws {
@@ -164,28 +148,21 @@ struct GatewayLivenessTests {
         let port = try await peer.start()
         let client = try client(port: port)
         var events = await client.connectionEvents().makeAsyncIterator()
-        do {
-            try await client.connectIfNeeded()
-            let original = try #require(await client.connectionIdentity)
-            #expect(await events.next() == .connected(connection: original, route: .configured))
-            let disconnections = await client.disconnections
-            await client.suspendLivenessChecks()
-            await peer.stallExistingConnections()
-            await client.resumeLivenessChecks()
-            let handover = try #require(await events.next())
-            let replacement = try #require(await client.connectionIdentity)
-            #expect(handover == .connected(connection: replacement, route: .configured))
-            #expect(replacement != original)
-            #expect(await client.isConnected)
-            #expect(await client.disconnections == disconnections)
-            #expect(await peer.acceptedConnections == 2)
-            await client.retire()
-            await peer.stop()
-        } catch {
-            await client.retire()
-            await peer.stop()
-            throw error
-        }
+        defer { await client.retire(); await peer.stop() }
+        try await client.connectIfNeeded()
+        let original = try #require(await client.connectionIdentity)
+        #expect(await events.next() == .connected(connection: original, route: .configured))
+        let disconnections = await client.disconnections
+        await client.suspendLivenessChecks()
+        await peer.stallExistingConnections()
+        await client.resumeLivenessChecks()
+        let handover = try #require(await events.next())
+        let replacement = try #require(await client.connectionIdentity)
+        #expect(handover == .connected(connection: replacement, route: .configured))
+        #expect(replacement != original)
+        #expect(await client.isConnected)
+        #expect(await client.disconnections == disconnections)
+        #expect(await peer.acceptedConnections == 2)
     }
 
     @Test func anUpgradedPeerThatNeverSendsItsFirstFrameTimesOutAfterTheReadyWait() async throws {
@@ -345,35 +322,21 @@ struct GatewayLivenessTests {
         #expect(pingIndex >= 8)
     }
 
-    @Test func virtualSilentDeathIsBoundedAndFreshProbesResetTheRTTEstimate() {
+    @Test func receiveProgressAndResumptionEachStartAFreshGracePeriod() {
         let start = ContinuousClock.now
         var deadline = GatewayReceiveDeadline(now: start)
         deadline.recordPing(at: start)
-        for second in 1...4 { deadline.recordWake(at: start.advanced(by: .seconds(second))) }
-        deadline.recordPong(at: start.advanced(by: .seconds(4)), processedAt: start.advanced(by: .seconds(4)))
-        for second in 5...20 {
-            let now = start.advanced(by: .seconds(second))
-            deadline.recordWake(at: now)
-            if second == 6 { deadline.recordPing(at: now) }
-            #expect(!deadline.hasExpired(at: now))
-        }
-        let expiry = start.advanced(by: .seconds(21))
-        deadline.recordWake(at: expiry)
-        #expect(deadline.hasExpired(at: expiry))
-        #expect(start.advanced(by: .seconds(4)).duration(to: expiry) == .seconds(17))
-        deadline = GatewayReceiveDeadline(now: expiry)
-        deadline.recordPing(at: expiry)
-        for second in 22...28 {
-            let now = start.advanced(by: .seconds(second))
-            deadline.recordWake(at: now)
-            #expect(!deadline.hasExpired(at: now))
-        }
-        let resetExpiry = start.advanced(by: .seconds(29))
-        deadline.recordWake(at: resetExpiry)
-        #expect(deadline.hasExpired(at: resetExpiry))
+        deadline.recordReceive(at: start.advanced(by: .seconds(6)))
+        #expect(!deadline.hasExpired(at: start.advanced(by: .seconds(13))))
+        #expect(deadline.hasExpired(at: start.advanced(by: .seconds(14))))
+
+        let resumed = start.advanced(by: .seconds(30))
+        deadline.resume(at: resumed)
+        #expect(!deadline.hasExpired(at: resumed.advanced(by: .milliseconds(7999))))
+        #expect(deadline.hasExpired(at: resumed.advanced(by: .seconds(8))))
     }
 
-    @Test func virtualPathFlapsCannotPostponeSilentDeath() {
+    @Test func virtualPathFlapsCannotPostponeSilentDeathAndFreshProbesResetTheRTTEstimate() {
         let start = ContinuousClock.now
         var deadline = GatewayReceiveDeadline(now: start)
         deadline.recordPing(at: start)
@@ -387,6 +350,12 @@ struct GatewayLivenessTests {
             #expect(deadline.hasExpired(at: now) == (second == 21))
         }
         #expect(probesDuringFlaps == 1)
+
+        let expiry = start.advanced(by: .seconds(21))
+        deadline = GatewayReceiveDeadline(now: expiry)
+        deadline.recordPing(at: expiry)
+        #expect(!deadline.hasExpired(at: expiry.advanced(by: .milliseconds(7999))))
+        #expect(deadline.hasExpired(at: expiry.advanced(by: .seconds(8))))
     }
 
     @Test(arguments: [(true, 30000), (false, 30000), (true, 600), (false, 600)])

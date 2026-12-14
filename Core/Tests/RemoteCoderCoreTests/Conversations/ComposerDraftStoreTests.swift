@@ -4,15 +4,19 @@ import Testing
 @testable import RemoteCoderCore
 
 @MainActor
-struct ComposerDraftStoreTests {
+final class ComposerDraftStoreTests {
+    private let directory = FileManager.default.temporaryDirectory.appending(path: "composer-drafts-\(UUID())")
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
+
     @Test func everyonesTextStaysWithTheDraftAcrossReopening() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .newChatFixture))
         try await store.appendDictation("Mine.", everyone: "Mine. Background.", recordingID: UUID(), to: draft)
         #expect(await store.flush())
         let reopened = ComposerDraftStore(directory: directory)
+        defer { await reopened.retire() }
         let restored = try #require(await reopened.draft(for: .newChatFixture))
         let document = try #require(restored.document)
         #expect(document.dictationRestores.count == 1)
@@ -22,8 +26,6 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func aSealedRecordingSurvivesReopeningUntilItsWordsAreEdited() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let location = DictationStaging.Location(root: directory.appending(path: "clips"), hostID: UUID())
         let store = ComposerDraftStore(directory: directory, dictationStaging: location)
         let draft = try #require(await store.draft(for: .newChatFixture))
@@ -39,6 +41,7 @@ struct ComposerDraftStoreTests {
         #expect(await store.retire())
 
         let reopened = ComposerDraftStore(directory: directory, dictationStaging: location)
+        defer { await reopened.retire() }
         let restored = try #require(await reopened.draft(for: .newChatFixture))
         let document = reopened.document(for: restored)
         #expect(try await reopened.hasSavedReceipt(for: recordingID))
@@ -62,8 +65,6 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func atomicRecordingsKeepTheirReceiptAndFileUntilExplicitConversion() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let location = DictationStaging.Location(root: directory.appending(path: "clips"), hostID: UUID())
         let store = ComposerDraftStore(directory: directory, dictationStaging: location)
         let draft = try #require(await store.draft(for: .newChatFixture))
@@ -77,6 +78,7 @@ struct ComposerDraftStoreTests {
         #expect(await store.retire())
 
         let reopened = ComposerDraftStore(directory: directory, dictationStaging: location)
+        defer { await reopened.retire() }
         let restored = try #require(await reopened.draft(for: .newChatFixture))
         let document = reopened.document(for: restored)
         #expect(document.recordings.map(\.id) == [recordingID])
@@ -94,9 +96,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func queuedEditRestoresOnlyExactRecordingTextAndKeepsPasteOrder() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .newChatFixture))
         let paste = ComposerDocumentContent(runs: [.paste(.init(id: UUID(), text: "Pasted"))])
         let content = ComposerDocumentContent(runs: [.text("Before Spoken ")] + paste.runs + [.text(" After")])
@@ -116,17 +117,16 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func legacyTextAttachmentsRestoreExactWhitespaceAndUsefulPasteIdentity() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let blank = ComposerAttachment.text(" \n\t ")
         let useful = ComposerAttachment.text(" useful pasted context\n")
-        let legacy = try seedLegacyNewChat(in: directory) { draft in
+        let legacy = try seedLegacyNewChat { draft in
             draft.text = "Before"
             draft.attachments = [blank, useful]
         }
         let expected = ComposerDocumentContent(runs: [.text("Before \n\t "),
             .paste(.init(id: useful.id, text: " useful pasted context\n"))])
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .newChat(legacy)))
         #expect(draft.id == legacy)
         #expect(draft.document?.content == expected)
@@ -139,9 +139,8 @@ struct ComposerDraftStoreTests {
 
 
     @Test func quitBlocksInteractiveEditsButSavesAdmittedDictationAndCanReopen() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .newChatFixture))
         store.setText("Original draft", in: draft)
         let reservation = try #require(store.reserveSubmission(of: draft))
@@ -175,8 +174,6 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func aRejectedLateEditCannotPreventCleanStorageRetirement() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
         let draft = try #require(await store.draft(for: .newChatFixture))
         store.setText("Durable text", in: draft)
@@ -197,10 +194,7 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func retirementJoinsAnAcceptedComposingDictationAndItsReceipt() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
-        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .newChatFixture))
         store.setText("before", in: draft)
         let document = store.document(for: draft)
@@ -224,24 +218,7 @@ struct ComposerDraftStoreTests {
         #expect(try await replacement.hasSavedReceipt(for: recordingID))
     }
 
-    @Test func retainedDocumentRejectsEditsBeforeMutationAfterRetirement() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ComposerDraftStore(directory: directory)
-        let draft = try #require(await store.draft(for: .newChatFixture))
-        store.setText("Before retirement", in: draft)
-        let document = store.document(for: draft)
-        #expect(await store.retire())
-
-        await #expect(throws: ComposerDraftPersistence.Failure.self) {
-            try await document.apply(.replaceAll(.init(runs: [.text("Rejected edit")])))
-        }
-        #expect(document.content.expandedText == "Before retirement")
-    }
-
     @Test func retirementSavesAnAcceptedEditQueuedDuringComposition() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
         let draft = try #require(await store.draft(for: .newChatFixture))
         store.setText("Before composition", in: draft)
@@ -249,16 +226,7 @@ struct ComposerDraftStoreTests {
         let document = store.document(for: draft)
         let storage = NSMutableAttributedString(attributedString: document.buffer)
         var composing = true
-        let token = try #require(document.mount(storage, editor: { request in
-            guard let (range, replacement) = document.replacement(for: request.edit) else {
-                request.complete(.success(())); return
-            }
-            let removed = storage.attributedSubstring(from: range).string
-            let inserted = ComposerDocument.attributed(replacement)
-            storage.replaceCharacters(in: range, with: inserted)
-            document.changedCharacters(in: range, removed: removed, inserted: inserted.string)
-            request.complete(.success(()))
-        }, select: { _ in }, isComposing: { composing }, onRetire: {}))
+        let token = try #require(mountApplyingEditor(document, storage: storage) { composing })
         store.setText("Accepted while composing", in: draft)
 
         #expect(await store.retire())
@@ -272,8 +240,6 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func failedRetirementRetainsDirtyTextAndReceiptsForRecovery() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
         let draft = try #require(await store.draft(for: .thread("collision")))
         store.setText("Pending text", in: draft)
@@ -300,24 +266,22 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func retirementSavesPendingEditsAndRejectsLaterWritesWithoutReopeningStorage() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
-        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .newChatFixture))
         store.setText("Saved before retirement", in: draft)
 
-        await store.retire()
-        await store.retire()
+        let document = store.document(for: draft)
+        #expect(await store.retire())
+        await #expect(throws: ComposerDraftPersistence.Failure.retired) {
+            try await document.apply(.replaceAll(.init(runs: [.text("Rejected edit")])))
+        }
+        #expect(document.content.expandedText == "Saved before retirement")
         store.setText("Late edit", in: draft)
         #expect(draft.composerText == "Saved before retirement")
         #expect(await store.flush() == false)
         let recordingID = UUID()
-        do {
+        await #expect(throws: ComposerDraftPersistence.Failure.retired) {
             try await store.appendDictation("Late dictation", recordingID: recordingID, to: draft)
-            Issue.record("Retired storage must reject dictation with its typed retired error")
-        } catch ComposerDraftPersistence.Failure.retired {} catch {
-            Issue.record("Expected retired storage, received \(error)")
         }
         let replacement = ComposerDraftStore(directory: directory)
         defer { await replacement.retire() }
@@ -327,9 +291,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func cachedPresentationStaysUnknownUntilAnOffMainLoadAndDurableSaveComplete() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         #expect(store.cachedDraft(for: .newChatFixture) == nil)
         #expect(!FileManager.default.fileExists(atPath: directory.path))
         let draft = try #require(await store.draft(for: .newChatFixture))
@@ -344,9 +307,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func conversationsAndNewChatRestoreTextAndAttachmentsFromDisk() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let newChat = try #require(await store.draft(for: .newChatFixture))
         let text = "An unfinished message\n\nwith whitespace  "
         store.setText(text, in: newChat)
@@ -367,9 +329,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func editingPastedTextPersistsInItsOriginalDraftAndCannotRestoreASentAttachment() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let first = try #require(await store.draft(for: .thread("first")))
         let attachment = ComposerAttachment.text("original pasted text")
         store.setAttachments([attachment], in: first)
@@ -389,9 +350,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func sendingNewChatSeparatesItsFollowupFromTheNextNewChat() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let original = try #require(await store.draft(for: .newChatFixture))
         store.setText("Send this", in: original)
         store.submitted(try #require(store.beginSending(original)), conversationID: original.id)
@@ -413,9 +373,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func newChatDraftsKeepIndependentKeysUntilEachIsSent() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let firstKey = ComposerDraftStore.Destination.newChat(UUID())
         let secondKey = ComposerDraftStore.Destination.newChat(UUID())
         let first = try #require(await store.draft(for: firstKey))
@@ -439,9 +398,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func editsWhileAMessageIsOutgoingSurviveItsSubmission() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let first = try #require(await store.draft(for: .thread("first")))
         store.setText("Submitted text", in: first)
         let outgoing = try #require(store.beginSending(first))
@@ -464,10 +422,10 @@ struct ComposerDraftStoreTests {
         #expect(first.attachments.count == 1)
     }
 
-    @Test func anOutgoingMessageStaysSavedInItsDraftUntilTheTranscriptHoldsIt() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
+    @Test(arguments: ["", "Next thought"])
+    func anOutgoingMessageStaysSavedInItsDraftUntilTheTranscriptHoldsIt(followup: String) async throws {
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .thread("thread")))
         store.setText("Send me", in: draft)
         store.setAttachments([file()], in: draft)
@@ -475,40 +433,23 @@ struct ComposerDraftStoreTests {
         #expect(draft.composerText == "")
         #expect(draft.attachments.isEmpty)
         #expect(store.hasContent(draft))
-        store.setText("Next thought", in: draft)
+        if !followup.isEmpty { store.setText(followup, in: draft) }
         #expect(await store.flush())
         let crashed = try #require(await ComposerDraftStore(directory: directory).draft(for: .thread("thread")))
-        #expect(crashed.composerText == "Send me\nNext thought")
+        #expect(crashed.composerText == (followup.isEmpty ? "Send me" : "Send me\n\(followup)"))
         #expect(crashed.attachments.count == 1)
 
         store.submitted(outgoing, conversationID: UUID())
+        #expect(store.hasContent(draft) == !followup.isEmpty)
         #expect(await store.flush())
         let reopened = try #require(await ComposerDraftStore(directory: directory).draft(for: .thread("thread")))
-        #expect(reopened.composerText == "Next thought")
+        #expect(reopened.composerText == followup)
         #expect(reopened.attachments.isEmpty)
     }
 
-    @Test func aMessageThatCouldNotBeSavedReturnsAheadOfNewText() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ComposerDraftStore(directory: directory)
-        let draft = try #require(await store.draft(for: .thread("thread")))
-        let attachment = file()
-        store.setText("Send me", in: draft)
-        store.setAttachments([attachment], in: draft)
-        let outgoing = try #require(store.beginSending(draft))
-        store.setText("Typed after", in: draft)
-        store.returnToComposer(outgoing)
-        #expect(draft.composerText == "Send me\nTyped after")
-        #expect(draft.attachments == [attachment])
-        #expect(await store.flush())
-        #expect(await ComposerDraftStore(directory: directory).draft(for: .thread("thread"))?.composerText == "Send me\nTyped after")
-    }
-
     @Test func messagesThatCouldNotBeSavedReturnInTheOrderTheyWereSent() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .thread("thread")))
         let firstFile = file()
         let secondFile = file()
@@ -524,6 +465,10 @@ struct ComposerDraftStoreTests {
         store.returnToComposer(first)
         #expect(draft.composerText == "First\nSecond\nTyped after")
         #expect(draft.attachments == [firstFile, secondFile])
+        #expect(await store.flush())
+        let restored = try #require(await ComposerDraftStore(directory: directory).draft(for: .thread("thread")))
+        #expect(restored.composerText == draft.composerText)
+        #expect(restored.attachments == draft.attachments)
 
         let other = try #require(await store.draft(for: .thread("other")))
         store.setText("Saved", in: other)
@@ -537,9 +482,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func aReturnedMessageWaitsForCompositionAndKeepsTheCommittedText() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .thread("thread")))
         store.setText("Send me", in: draft)
         let outgoing = try #require(store.beginSending(draft))
@@ -563,9 +507,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func aRestoreTheComposerRefusesReturnsWithTheNextFailedMessage() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .thread("thread")))
         store.setText("First", in: draft)
         let first = try #require(store.beginSending(draft))
@@ -586,27 +529,11 @@ struct ComposerDraftStoreTests {
         document.unmount(token)
     }
 
-    @Test func clearedDraftStaysEmptyAfterRelaunch() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ComposerDraftStore(directory: directory)
-        let draft = try #require(await store.draft(for: .thread("thread")))
-        store.setText("Sent", in: draft)
-        store.setAttachments([file()], in: draft)
-        store.submitted(try #require(store.beginSending(draft)), conversationID: UUID())
-        #expect(!store.hasContent(draft))
-        #expect(await store.flush())
-        let reopened = ComposerDraftStore(directory: directory)
-        #expect(await reopened.draft(for: .thread("thread"))?.composerText == "")
-        #expect(await reopened.draft(for: .thread("thread"))?.attachments.isEmpty == true)
-    }
-
     @Test func identicalThreadIDsInDifferentDirectoriesRestoreIndependentDrafts() async throws {
-        let root = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let directories = [root.appending(path: "first-host"), root.appending(path: "second-host")]
+        let directories = [directory.appending(path: "first-host"), directory.appending(path: "second-host")]
         for (directory, text) in zip(directories, ["First host", "Second host"]) {
             let store = ComposerDraftStore(directory: directory)
+            defer { await store.retire() }
             store.setText(text, in: try #require(await store.draft(for: .thread("shared"))))
             #expect(await store.flush())
         }
@@ -617,8 +544,6 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func openingFailureIsVisibleAndRetryCanRecover() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         try Data([1]).write(to: directory)
         let store = ComposerDraftStore(directory: directory)
         #expect(await store.draft(for: .newChatFixture) == nil)
@@ -629,9 +554,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func aSuccessfulUnrelatedLoadCannotHideAFailedNavigationSave() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .thread("first")))
         let external = try await ComposerDraftPersistence.open(directory: directory)
         _ = try await external.save([.init(id: UUID(), destination: draft.destination, revision: 0,
@@ -651,9 +575,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func admissionIsScopedToADraftRevisionAndFailureReleasesIt() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .newChatFixture))
         store.setText("First revision", in: draft)
         let first = try #require(store.reserveSubmission(of: draft))
@@ -667,9 +590,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func retirementDrainJoinsAnAdmittedTransferBeforeAReplacementReadsTheStore() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .newChatFixture))
         store.setText("Before transfer", in: draft)
         #expect(await store.flush())
@@ -700,6 +622,7 @@ struct ComposerDraftStoreTests {
         await retirement.value
         #expect(retired)
         let replacement = ComposerDraftStore(directory: directory)
+        defer { await replacement.retire() }
         let restored = try #require(await replacement.draft(for: .newChatFixture))
         replacement.setText("New owner typing", in: restored)
         #expect(await replacement.flush())
@@ -707,9 +630,8 @@ struct ComposerDraftStoreTests {
     }
 
     @Test func dirtyLiveDraftsBeyondTheCacheLimitSaveInBoundedBatchesWithoutDroppingData() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         var live: [ComposerDraft] = []
         for index in 0..<65 {
             live.append(try #require(await store.draft(for: .thread("thread-\(index)"))))
@@ -728,27 +650,40 @@ struct ComposerDraftStoreTests {
         #expect(try await reopened.hasSavedReceipt(for: recording))
     }
 
-    @Test func aReceiptCannotCommitAheadOfItsDraftRevision() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
+    @Test func receiptsRequireTheirDraftRevisionAndExpireOnlyBeforeTheCutoff() async throws {
         let persistence = try await ComposerDraftPersistence.open(directory: directory)
         let id = UUID()
-        let recording = UUID()
-        let receipt = ComposerDraftReceipt(draftID: id, requiredRevision: 1, receivedAt: .now)
-        await #expect(throws: ComposerDraftPersistence.Failure.self) {
-            try await persistence.save([], receipts: [recording: receipt])
+        let expired = UUID()
+        let retained = UUID()
+        let cutoff = Date(timeIntervalSinceReferenceDate: 1_000)
+        let receipt = ComposerDraftReceipt(draftID: id, requiredRevision: 1, receivedAt: cutoff)
+        await #expect(throws: ComposerDraftPersistence.Failure.unsavedReceipt) {
+            try await persistence.save([], receipts: [retained: receipt])
         }
-        #expect(try await !persistence.hasSavedReceipt(recording))
-        _ = try await persistence.save([.init(id: id, destination: "thread:dictation", revision: 1,
-            content: .init(runs: [.text("Received text")]), attachments: [], modifiedAt: nil, newChat: nil)], receipts: [recording: receipt])
-        #expect(try await persistence.hasSavedReceipt(recording))
-        #expect(try await persistence.load(destination: "thread:dictation")?.text == "Received text")
+        #expect(try await !persistence.hasSavedReceipt(retained))
+
+        let destination = ComposerDraftStore.Destination.thread("dictation")
+        let draft = ComposerDraftSnapshot(id: id, destination: destination.key, revision: 1,
+            content: .init(runs: [.text("Received text")]), attachments: [], modifiedAt: nil, newChat: nil)
+        _ = try await persistence.save([draft], receipts: [
+            expired: .init(draftID: id, requiredRevision: 1, receivedAt: cutoff.addingTimeInterval(-1)),
+            retained: receipt
+        ])
+        try #require(try await persistence.hasSavedReceipt(expired))
+        await persistence.retire()
+
+        let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
+        try await store.removeReceipts(receivedBefore: cutoff)
+        let reopened = ComposerDraftStore(directory: directory)
+        #expect(await reopened.draft(for: destination)?.composerText == "Received text")
+        #expect(try await !reopened.hasSavedReceipt(for: expired))
+        #expect(try await reopened.hasSavedReceipt(for: retained))
     }
 
     @Test func applyingTheSameRecordingTwiceInsertsItsTextOnce() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         let draft = try #require(await store.draft(for: .newChatFixture))
         let recordingID = UUID()
         try await store.appendDictation("Dictated once", recordingID: recordingID, to: draft)
@@ -759,6 +694,7 @@ struct ComposerDraftStoreTests {
         #expect(try await store.hasSavedReceipt(for: recordingID))
 
         let reopened = ComposerDraftStore(directory: directory)
+        defer { await reopened.retire() }
         let restored = try #require(await reopened.draft(for: .newChatFixture))
         #expect(restored.composerText == "Dictated once")
         #expect(try await reopened.hasSavedReceipt(for: recordingID))
@@ -767,34 +703,11 @@ struct ComposerDraftStoreTests {
         #expect(restored.composerText == "Dictated once")
     }
 
-    @Test func receiptsAreRemovedOnlyOnceTheyAreOlderThanTheCutoff() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ComposerDraftStore(directory: directory)
-        let draft = try #require(await store.draft(for: .newChatFixture))
-        let expired = UUID()
-        let recent = UUID()
-        try await store.appendDictation("Earlier", recordingID: expired, to: draft)
-        try await Task.sleep(for: .milliseconds(20))
-        let cutoff = Date.now
-        try await Task.sleep(for: .milliseconds(20))
-        try await store.appendDictation("later", recordingID: recent, to: draft)
-        #expect(await store.flush())
-
-        try await store.removeReceipts(receivedBefore: cutoff)
-
-        let reopened = ComposerDraftStore(directory: directory)
-        #expect(await reopened.draft(for: .newChatFixture)?.composerText == "Earlier later")
-        #expect(try await !reopened.hasSavedReceipt(for: expired))
-        #expect(try await reopened.hasSavedReceipt(for: recent))
-    }
-
     @Test func draftsSavedBeforeDictationReceiptsSurviveTheSchemaChange() async throws {
-        let directory = temporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let legacy = try seedLegacyNewChat(in: directory) { $0.text = "Written by the previous build" }
+        let legacy = try seedLegacyNewChat { $0.text = "Written by the previous build" }
 
         let store = ComposerDraftStore(directory: directory)
+        defer { await store.retire() }
         #expect(store.errorMessage == nil)
         let draft = try #require(await store.draft(for: .newChat(legacy)))
         #expect(draft.composerText == "Written by the previous build")
@@ -804,7 +717,7 @@ struct ComposerDraftStoreTests {
         #expect(try await store.hasSavedReceipt(for: recordingID))
     }
 
-    private func seedLegacyNewChat(in directory: URL, _ fill: (ComposerDraft) -> Void) throws -> UUID {
+    private func seedLegacyNewChat(_ fill: (ComposerDraft) -> Void) throws -> UUID {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let configuration = ModelConfiguration(url: directory.appending(path: "drafts.store"), cloudKitDatabase: .none)
         let context = ModelContext(try ModelContainer(for: ComposerDraft.self, configurations: configuration))
@@ -813,10 +726,6 @@ struct ComposerDraftStoreTests {
         context.insert(draft)
         try context.save()
         return draft.id
-    }
-
-    private func temporaryDirectory() -> URL {
-        FileManager.default.temporaryDirectory.appending(path: "composer-drafts-\(UUID())")
     }
 
     private func mountApplyingEditor(_ document: ComposerDocument, storage: NSMutableAttributedString,

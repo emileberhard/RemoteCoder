@@ -86,19 +86,12 @@ struct DeviceToolHostTests {
         })
         let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
             authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
-        do {
-            try await gateway.connectIfNeeded()
-            #expect(await gateway.isConnected)
-            #expect(try await gateway.call(method: "test/ping", params: nil, timeout: .seconds(3)) == .object([:]))
-            let declared = await fixture.requests.first { $0.method == "dictation/host/declare" }
-            #expect(declared?.params == .object(["serving": .bool(true)]))
-            await gateway.retire()
-            await fixture.stop()
-        } catch {
-            await gateway.retire()
-            await fixture.stop()
-            throw error
-        }
+        defer { await gateway.retire(); await fixture.stop() }
+        try await gateway.connectIfNeeded()
+        #expect(await gateway.isConnected)
+        #expect(try await gateway.call(method: "test/ping", params: nil, timeout: .seconds(3)) == .object([:]))
+        let declared = await fixture.requests.first { $0.method == "dictation/host/declare" }
+        #expect(declared?.params == .object(["serving": .bool(true)]))
     }
 
     @Test func browserHostFramesBypassTheNotificationStreamAndReturnAResult() async throws {
@@ -114,25 +107,18 @@ struct DeviceToolHostTests {
         let notifications = await gateway.notifications()
         let next = Task { await notifications.first { $0.method == "test/afterHost" || $0.method.hasPrefix("dictation/host/") } }
         defer { next.cancel() }
-        do {
-            try await gateway.connectIfNeeded()
-            #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" } })
-            try await fixture.send(.notification(.init(method: "dictation/host/transcribe", params: .object([
-                "operationId": .string("one"), "path": .string("/upload/recording.wav"),
-                "deadlineUnixMs": .number(Double(Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000))
-            ]))))
-            try await fixture.send(.notification(.init(method: "dictation/host/future", params: .object([:]))))
-            try await fixture.send(.notification(.init(method: "test/afterHost", params: .object([:]))))
-            #expect(await next.value?.method == "test/afterHost")
-            let result = await fixture.requests.first { $0.method == "dictation/host/result" }
-            #expect(result?.params?.objectValue?["text"] == .string("Filtered text"))
-            await gateway.retire()
-            await fixture.stop()
-        } catch {
-            await gateway.retire()
-            await fixture.stop()
-            throw error
-        }
+        defer { await gateway.retire(); await fixture.stop() }
+        try await gateway.connectIfNeeded()
+        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" } })
+        try await fixture.send(.notification(.init(method: "dictation/host/transcribe", params: .object([
+            "operationId": .string("one"), "path": .string("/upload/recording.wav"),
+            "deadlineUnixMs": .number(Double(Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000))
+        ]))))
+        try await fixture.send(.notification(.init(method: "dictation/host/future", params: .object([:]))))
+        try await fixture.send(.notification(.init(method: "test/afterHost", params: .object([:]))))
+        #expect(await next.value?.method == "test/afterHost")
+        let result = await fixture.requests.first { $0.method == "dictation/host/result" }
+        #expect(result?.params?.objectValue?["text"] == .string("Filtered text"))
     }
     @MainActor
     @Test func browserAdmissionRequiresEnabledRoleAndSentDeclaration() async throws {
@@ -405,62 +391,53 @@ struct DeviceToolHostTests {
             sessionIndex: ConversationIndex(hostID: hostID, storage: temporary.storage),
             contentSubscriptions: gateway, storage: temporary.storage)
         if selected { _ = await sessions.session(threadID: "claude_a") }
-        do {
-            let read = Task { try await gateway.historyPageData(method: "thread/items/list", params: .object(["threadId": .string("claude_b"), "limit": .number(10)])) }
-            let initial = try #require(await fixture.requests.first { $0.method == "conversation/subscriptions/set" })
-            #expect(initial.params == .object(["threadIds": .array(selected ? [.string("claude_a")] : [])]))
-            #expect(await !gateway.isConnected)
-            await gateway.replaceContentSubscriptions(threadIDs: ["claude_b"], revision: 2)
-            await gateway.replaceContentSubscriptions(threadIDs: ["claude_a"], revision: 1)
-            try await fixture.releaseContentSubscriptionReply()
-            let updated = try #require(await fixture.requests.first { $0.method == "conversation/subscriptions/set" })
-            #expect(updated.params == .object(["threadIds": .array([.string("claude_b")])]))
-            #expect(await !fixture.recordedRequests.contains { $0.method == "thread/items/list" })
-            try await fixture.releaseContentSubscriptionReply()
-            try assertRecoveredHistory(try await read.value)
-            await gateway.disconnect()
-            let reconnect = Task { try await gateway.connectIfNeeded() }
-            let restored = try #require(await fixture.requests.first { $0.method == "conversation/subscriptions/set" })
-            #expect(restored.params == updated.params)
-            try await fixture.releaseContentSubscriptionReply()
-            try await reconnect.value
-            let restoredHistory = try await gateway.historyPageData(method: "thread/items/list",
-                params: .object(["threadId": .string("claude_b"), "limit": .number(10)]))
-            try assertRecoveredHistory(restoredHistory)
-            let replay = try await gateway.replayThreadNotifications(afterSequence: 0, epoch: nil, threadID: "claude_b")
-            #expect(replay.notifications.count == 1)
-            #expect(replay.notifications[0].message == DeviceToolSocketFixture.completedMessage)
-            await gateway.replaceContentSubscriptions(threadIDs: [], revision: 3)
-            let emptyRead = Task { try await gateway.historyPageData(method: "thread/items/list", params: .object(["threadId": .string("claude_b"), "limit": .number(10)])) }
-            let empty = try #require(await fixture.requests.first { $0.method == "conversation/subscriptions/set" })
-            #expect(empty.params == .object(["threadIds": .array([])]))
-            try await fixture.releaseContentSubscriptionReply()
-            try assertRecoveredHistory(try await emptyRead.value)
-            await gateway.replaceContentSubscriptions(threadIDs: Set((0..<65).map { "claude_\($0)" }), revision: 4)
-            try assertRecoveredHistory(try await gateway.historyPageData(method: "thread/items/list",
-                params: .object(["threadId": .string("claude_b"), "limit": .number(10)])))
-            guard case .failed(.subscriptionCapacity(let actual, let limit)) = await gateway.contentSubscriptionState else {
-                Issue.record("Overflow must retain an explicit failed subscription state")
-                await gateway.retire()
-                await fixture.stop()
-                return
-            }
-            #expect(actual == 65 && limit == 64)
-            #expect(await fixture.recordedRequests.filter { $0.method == "thread/items/list" }.count == 4)
-            #expect(await fixture.recordedRequests.filter { $0.method == "conversation/subscriptions/set" }.count == 4)
-            await gateway.replaceContentSubscriptions(threadIDs: ["claude_c"], revision: 5)
-            let recoveredRead = Task { try await gateway.historyPageData(method: "thread/items/list", params: .object(["threadId": .string("claude_b"), "limit": .number(10)])) }
-            let recovered = try #require(await fixture.requests.first { $0.method == "conversation/subscriptions/set" })
-            #expect(recovered.params == .object(["threadIds": .array([.string("claude_c")])]))
-            try await fixture.releaseContentSubscriptionReply()
-            try assertRecoveredHistory(try await recoveredRead.value)
-            await gateway.retire()
-            await fixture.stop()
-        } catch {
-            await gateway.retire()
-            await fixture.stop()
-            throw error
+        defer { await gateway.retire(); await fixture.stop() }
+        let read = Task { try await gateway.historyPageData(method: "thread/items/list", params: .object(["threadId": .string("claude_b"), "limit": .number(10)])) }
+        let initial = try #require(await fixture.requests.first { $0.method == "conversation/subscriptions/set" })
+        #expect(initial.params == .object(["threadIds": .array(selected ? [.string("claude_a")] : [])]))
+        #expect(await !gateway.isConnected)
+        await gateway.replaceContentSubscriptions(threadIDs: ["claude_b"], revision: 2)
+        await gateway.replaceContentSubscriptions(threadIDs: ["claude_a"], revision: 1)
+        try await fixture.releaseContentSubscriptionReply()
+        let updated = try #require(await fixture.requests.first { $0.method == "conversation/subscriptions/set" })
+        #expect(updated.params == .object(["threadIds": .array([.string("claude_b")])]))
+        #expect(await !fixture.recordedRequests.contains { $0.method == "thread/items/list" })
+        try await fixture.releaseContentSubscriptionReply()
+        try assertRecoveredHistory(try await read.value)
+        await gateway.disconnect()
+        let reconnect = Task { try await gateway.connectIfNeeded() }
+        let restored = try #require(await fixture.requests.first { $0.method == "conversation/subscriptions/set" })
+        #expect(restored.params == updated.params)
+        try await fixture.releaseContentSubscriptionReply()
+        try await reconnect.value
+        let restoredHistory = try await gateway.historyPageData(method: "thread/items/list",
+            params: .object(["threadId": .string("claude_b"), "limit": .number(10)]))
+        try assertRecoveredHistory(restoredHistory)
+        let replay = try await gateway.replayThreadNotifications(afterSequence: 0, epoch: nil, threadID: "claude_b")
+        #expect(replay.notifications.count == 1)
+        #expect(replay.notifications[0].message == DeviceToolSocketFixture.completedMessage)
+        await gateway.replaceContentSubscriptions(threadIDs: [], revision: 3)
+        let emptyRead = Task { try await gateway.historyPageData(method: "thread/items/list", params: .object(["threadId": .string("claude_b"), "limit": .number(10)])) }
+        let empty = try #require(await fixture.requests.first { $0.method == "conversation/subscriptions/set" })
+        #expect(empty.params == .object(["threadIds": .array([])]))
+        try await fixture.releaseContentSubscriptionReply()
+        try assertRecoveredHistory(try await emptyRead.value)
+        await gateway.replaceContentSubscriptions(threadIDs: Set((0..<65).map { "claude_\($0)" }), revision: 4)
+        try assertRecoveredHistory(try await gateway.historyPageData(method: "thread/items/list",
+            params: .object(["threadId": .string("claude_b"), "limit": .number(10)])))
+        guard case .failed(.subscriptionCapacity(let actual, let limit)) = await gateway.contentSubscriptionState else {
+            Issue.record("Overflow must retain an explicit failed subscription state")
+            return
         }
+        #expect(actual == 65 && limit == 64)
+        #expect(await fixture.recordedRequests.filter { $0.method == "thread/items/list" }.count == 4)
+        #expect(await fixture.recordedRequests.filter { $0.method == "conversation/subscriptions/set" }.count == 4)
+        await gateway.replaceContentSubscriptions(threadIDs: ["claude_c"], revision: 5)
+        let recoveredRead = Task { try await gateway.historyPageData(method: "thread/items/list", params: .object(["threadId": .string("claude_b"), "limit": .number(10)])) }
+        let recovered = try #require(await fixture.requests.first { $0.method == "conversation/subscriptions/set" })
+        #expect(recovered.params == .object(["threadIds": .array([.string("claude_c")])]))
+        try await fixture.releaseContentSubscriptionReply()
+        try assertRecoveredHistory(try await recoveredRead.value)
     }
 
     private func assertRecoveredHistory(_ data: Data) throws {
@@ -526,57 +503,23 @@ struct DeviceToolHostTests {
         let port = try await fixture.start()
         let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
                                                   authToken: "fixture", hostLabel: "Fixture"), routes: nil)
-        do {
-            try await gateway.connectIfNeeded()
-            let response = Task {
-                try await gateway.call(method: transfer == .completes ? "probe/largeFrameComplete" : "probe/largeFrameStall",
-                    params: nil, timeout: .seconds(20))
-            }
-            try await Task.sleep(for: .seconds(5))
+        defer { await gateway.retire(); await fixture.stop() }
+        try await gateway.connectIfNeeded()
+        let response = Task {
+            try await gateway.call(method: transfer == .completes ? "probe/largeFrameComplete" : "probe/largeFrameStall",
+                params: nil, timeout: .seconds(20))
+        }
+        try await Task.sleep(for: .seconds(5))
+        #expect(await gateway.isConnected)
+        if transfer == .completes {
+            #expect(try await response.value == .object(["padding": .string(String(repeating: "x", count: 65_536))]))
             #expect(await gateway.isConnected)
-            if transfer == .completes {
-                #expect(try await response.value == .object(["padding": .string(String(repeating: "x", count: 65_536))]))
-                #expect(await gateway.isConnected)
-            } else {
-                #expect(await waitUntil(timeout: .seconds(10)) { await !gateway.isConnected })
-                await #expect(throws: (any Error).self) { try await response.value }
-            }
-            await gateway.retire()
-            await fixture.stop()
-        } catch {
-            await gateway.retire()
-            await fixture.stop()
-            throw error
+        } else {
+            #expect(await waitUntil(timeout: .seconds(10)) { await !gateway.isConnected })
+            await #expect(throws: (any Error).self) { try await response.value }
         }
     }
 
-    @Test func receiveProgressKeepsAPeerAliveAndSilentReactivationHasANewGrace() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted, repliesToPings: false)
-        let port = try await fixture.start()
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-                                                  authToken: "fixture", hostLabel: "Fixture"), routes: nil)
-        do {
-            try await gateway.connectIfNeeded()
-            for _ in 0..<6 {
-                try await fixture.send(.notification(.init(method: "test/progress", params: .object([:]))))
-                try await Task.sleep(for: .seconds(1))
-                #expect(await gateway.isConnected)
-            }
-            await gateway.suspendLivenessChecks()
-            try await Task.sleep(for: .seconds(5))
-            #expect(await gateway.isConnected)
-            await gateway.resumeLivenessChecks()
-            try await Task.sleep(for: .seconds(2))
-            #expect(await gateway.isConnected)
-            #expect(await waitUntil(timeout: .seconds(10)) { await !gateway.isConnected })
-            await gateway.retire()
-            await fixture.stop()
-        } catch {
-            await gateway.retire()
-            await fixture.stop()
-            throw error
-        }
-    }
     @Test(arguments: [true, false])
     func receiveLoopProcessesFramesWhileDeviceToolIsRunning(cancel: Bool) async throws {
         let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
@@ -591,33 +534,25 @@ struct DeviceToolHostTests {
         let notifications = await gateway.notifications()
         let nextFrame = Task { await notifications.first { $0.method == "test/frame" } }
         defer { nextFrame.cancel() }
-        do {
-            try await gateway.connectIfNeeded()
-            let declared = await fixture.requests.first { $0.method == "device/tools/declare" }
-            #expect(declared?.params == .object(["tools": .array([.object(["name": .string("take_photo"), "version": .number(1)])])]))
-            try await fixture.send(.notification(.init(method: "device/tool/invoke", params: try gateway.encodeToJSONValue(invoke))))
-            await gate.waitUntilStarted()
-            try await fixture.send(.notification(.init(method: "test/frame", params: .object(["text": .string("still streaming")]))))
-            #expect(try await gateway.call(method: "test/ping", params: nil, timeout: .seconds(3)) == .object([:]))
-            #expect(await nextFrame.value?.params == .object(["text": .string("still streaming")]))
-            if cancel {
-                try await fixture.send(.notification(.init(method: "device/tool/cancel", params: .object(["operationId": .string("first")]))))
-                await gate.waitUntilCancelled()
-            }
-            await gate.finish()
-            let resultRequest = try #require(await fixture.requests.first { $0.method == "device/tool/result" })
-            let resultParams = try #require(resultRequest.params)
-            let result = try JSONDecoder().decode(DeviceToolResult.self, from: JSONEncoder().encode(resultParams))
-            #expect(result.operationId == "first")
-            #expect(result.outcome == (cancel ? .cancelled : .succeeded))
-            await gateway.retire()
-            await fixture.stop()
-        } catch {
-            await gate.finish()
-            await gateway.retire()
-            await fixture.stop()
-            throw error
+        defer { await gate.finish(); await gateway.retire(); await fixture.stop() }
+        try await gateway.connectIfNeeded()
+        let declared = await fixture.requests.first { $0.method == "device/tools/declare" }
+        #expect(declared?.params == .object(["tools": .array([.object(["name": .string("take_photo"), "version": .number(1)])])]))
+        try await fixture.send(.notification(.init(method: "device/tool/invoke", params: try gateway.encodeToJSONValue(invoke))))
+        await gate.waitUntilStarted()
+        try await fixture.send(.notification(.init(method: "test/frame", params: .object(["text": .string("still streaming")]))))
+        #expect(try await gateway.call(method: "test/ping", params: nil, timeout: .seconds(3)) == .object([:]))
+        #expect(await nextFrame.value?.params == .object(["text": .string("still streaming")]))
+        if cancel {
+            try await fixture.send(.notification(.init(method: "device/tool/cancel", params: .object(["operationId": .string("first")]))))
+            await gate.waitUntilCancelled()
         }
+        await gate.finish()
+        let resultRequest = try #require(await fixture.requests.first { $0.method == "device/tool/result" })
+        let resultParams = try #require(resultRequest.params)
+        let result = try JSONDecoder().decode(DeviceToolResult.self, from: JSONEncoder().encode(resultParams))
+        #expect(result.operationId == "first")
+        #expect(result.outcome == (cancel ? .cancelled : .succeeded))
     }
 
     @Test(arguments: [DeviceToolSocketFixture.DeclarationReply.rejected(-32601), .rejected(-32600), .rejected(-32000), .ignored])
@@ -627,21 +562,14 @@ struct DeviceToolHostTests {
         let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
                                                   authToken: "fixture", hostLabel: "Fixture"), routes: nil,
                                     timeouts: .init(request: .seconds(2)))
-        do {
-            for _ in 0..<2 {
-                try await gateway.connectIfNeeded()
-                #expect(await gateway.isConnected)
-                #expect(try await gateway.call(method: "test/ping", params: nil, timeout: .seconds(3)) == .object([:]))
-                let declared = await fixture.requests.first { $0.method == "device/tools/declare" }
-                #expect(declared?.params == .object(["tools": .array([])]))
-                await gateway.disconnect()
-            }
-            await gateway.retire()
-            await fixture.stop()
-        } catch {
-            await gateway.retire()
-            await fixture.stop()
-            throw error
+        defer { await gateway.retire(); await fixture.stop() }
+        for _ in 0..<2 {
+            try await gateway.connectIfNeeded()
+            #expect(await gateway.isConnected)
+            #expect(try await gateway.call(method: "test/ping", params: nil, timeout: .seconds(3)) == .object([:]))
+            let declared = await fixture.requests.first { $0.method == "device/tools/declare" }
+            #expect(declared?.params == .object(["tools": .array([])]))
+            await gateway.disconnect()
         }
     }
 
@@ -660,22 +588,15 @@ struct DeviceToolHostTests {
             return seen
         }
         defer { methods.cancel() }
-        do {
-            try await gateway.connectIfNeeded()
-            let refreshID = CodexAppServerV2.JSONRPC.RequestId.string("refresh-request")
-            try await fixture.send(.request(.init(id: refreshID, method: "account/chatgptAuthTokens/refresh", params: .object([:]))))
-            try await fixture.send(.notification(.init(method: "test/afterRefresh", params: nil)))
-            #expect(await methods.value == ["daemon/ready", "test/afterRefresh"])
-            #expect(try await gateway.call(method: "test/ping", params: nil, timeout: .seconds(3)) == .object([:]))
-            #expect(await fixture.replyIDs.isEmpty)
-            #expect(await gateway.isConnected)
-            await gateway.retire()
-            await fixture.stop()
-        } catch {
-            await gateway.retire()
-            await fixture.stop()
-            throw error
-        }
+        defer { await gateway.retire(); await fixture.stop() }
+        try await gateway.connectIfNeeded()
+        let refreshID = CodexAppServerV2.JSONRPC.RequestId.string("refresh-request")
+        try await fixture.send(.request(.init(id: refreshID, method: "account/chatgptAuthTokens/refresh", params: .object([:]))))
+        try await fixture.send(.notification(.init(method: "test/afterRefresh", params: nil)))
+        #expect(await methods.value == ["daemon/ready", "test/afterRefresh"])
+        #expect(try await gateway.call(method: "test/ping", params: nil, timeout: .seconds(3)) == .object([:]))
+        #expect(await fixture.replyIDs.isEmpty)
+        #expect(await gateway.isConnected)
     }
 
     @Test func slowToolDoesNotBlockAdmissionAndIsExclusiveAcrossConnections() async throws {
