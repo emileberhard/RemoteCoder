@@ -17,7 +17,7 @@ struct ComposerSendControl: View {
     }
 
     private func accessibilityLabel(input: String, command: ComposerSlashCommand.Input, state: ComposerSendState) -> String {
-        if screen.isPreparingComposerRecording { return String(localized: "Preparing recording") }
+        if screen.isPreparingComposerRecording && !state.canSend { return String(localized: "Preparing recording") }
         if screen.isUploadingDictationForSend { return "Uploading dictation" }
         if screen.compaction?.blocksSending == true { return "Wait for compaction to finish or refresh its status" }
         switch command {

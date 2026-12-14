@@ -722,7 +722,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     func composerSendState(input: String, command: ComposerSlashCommand.Input) -> ComposerSendState {
-        if isPreparingComposerRecording || isUploadingDictationForSend || compaction?.blocksSending == true || composerDocument?.isComposing == true
+        if isUploadingDictationForSend || compaction?.blocksSending == true || composerDocument?.isComposing == true
             || composerDocument?.isPasting == true { return .blocked }
         switch command {
         case .command: return compactionUnavailableReason == nil ? .send : .blocked
@@ -1113,9 +1113,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let revision = draft.revision
         try await connectOnceForSend()
         let dictation = try await prepareDictations(resolved, for: settings.model, draft: draft, revision: revision)
-        try requirePreparedDraft(draft, revision: revision, model: settings.model, hasDictations: dictation != nil)
         var outgoing: ComposerDraftStore.OutgoingMessage?
         if case .composed = resolved.content {
+            try requirePreparedDraft(draft, revision: revision, model: settings.model, hasDictations: dictation != nil)
             guard let message = drafts.beginSending(draft) else { throw CancellationError() }
             outgoing = message
             composerSends += 1
@@ -1189,11 +1189,13 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     private func requirePreparedDraft(_ draft: ComposerDraft, revision: Int, model: ModelOption?, hasDictations: Bool) throws {
-        if hasDictations {
-            try Task.checkCancellation()
-            guard currentDraft === draft, !draft.isDiscarded, draft.revision == revision, selectedModel == model, target.acceptsWork else {
-                throw CancellationError()
-            }
+        guard hasDictations else {
+            if draft.document?.recordings.isEmpty == false { throw CancellationError() }
+            return
+        }
+        try Task.checkCancellation()
+        guard currentDraft === draft, !draft.isDiscarded, draft.revision == revision, selectedModel == model, target.acceptsWork else {
+            throw CancellationError()
         }
     }
 
