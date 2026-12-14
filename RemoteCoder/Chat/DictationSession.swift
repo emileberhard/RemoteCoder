@@ -7,6 +7,7 @@ import SpeechKit
 @MainActor
 protocol DictationHost: AnyObject {
     var voice: VoiceInputController { get }
+    var sendsDictationAudio: Bool { get }
     func dictationFailed(_ message: String)
 }
 
@@ -58,7 +59,7 @@ final class DictationSession {
         guard let voice = host?.voice else { return }
         if let captured = captureDraft, captured === draft {
             captureMode = mode
-            if mode == .direct || mode == .file { preparation = (UUID(), captured.id) }
+            if host?.sendsDictationAudio == true, mode == .direct || mode == .file { preparation = (UUID(), captured.id) }
         }
         voice.markStopRequested()
     }
@@ -88,7 +89,7 @@ final class DictationSession {
         do {
             try await voice.stopRecording(onCaptureEnded: { feedback?(.commit) })
             let dictation: Dictation
-            do { dictation = try await voice.transcribe(prepareAudio: !captureInterrupted) }
+            do { dictation = try await voice.transcribe(prepareAudio: !captureInterrupted && host?.sendsDictationAudio == true) }
             catch {
                 if !(error is CancellationError), let draft, let failed = voice.failedTranscription {
                     dictatedDrafts[failed.id] = (draft, mode, failed.canRetryAudio)
@@ -152,7 +153,7 @@ final class DictationSession {
             do {
                 let transcript = try await voice.transcribe(recording)
                 guard let self, !Task.isCancelled, !self.isRetired else { return }
-                let complete = self.dictatedDrafts[id]?.canRetryAudio == true && !recording.wasInterrupted
+                let complete = self.host?.sendsDictationAudio == true && self.dictatedDrafts[id]?.canRetryAudio == true && !recording.wasInterrupted
                 let audio = complete ? await Dictation.prepareAudio(recording) : nil
                 guard !Task.isCancelled, !self.isRetired else { return }
                 let result = Dictation(transcript: transcript, recordingID: id, recording: recording,
@@ -221,7 +222,7 @@ final class DictationSession {
         let recordingID = dictation.recordingID
         let transcript = dictation.transcript
         let clip: ComposerDictationClip?
-        if dictation.audioDelivery == .text || source == .handoff {
+        if host?.sendsDictationAudio != true || dictation.audioDelivery == .text || source == .handoff {
             clip = nil
         } else if let audio = dictation.preparedAudio {
             do {

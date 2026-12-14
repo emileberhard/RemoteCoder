@@ -341,6 +341,7 @@ struct ChatWorkspaceModelTests {
         #expect(await model.prepareDraft())
 
         var option = try CodexModelFixtures.option(CodexModelFixtures.lunaID)
+        fixture.defaults.set(true, forKey: TranscriptionSettings.sendAudioKey)
         option.dictationInput = .direct
         model.selectModel(option, for: nil)
 
@@ -390,6 +391,7 @@ struct ChatWorkspaceModelTests {
         let model = try #require(fixture.workspace.selectedScreen)
         #expect(await model.prepareDraft())
         var option = try CodexModelFixtures.option(CodexModelFixtures.lunaID)
+        fixture.defaults.set(true, forKey: TranscriptionSettings.sendAudioKey)
         option.dictationInput = .direct
         model.selectModel(option, for: nil)
         model.input = "Typed before the hold"

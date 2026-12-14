@@ -1075,6 +1075,7 @@ test.each([true, false])(
       method === "model/list"
         ? { data: [{ ...model, dictationInput: "direct" }], nextCursor: null }
         : undefined;
+    workspace.setPreference("transcription.sendAudio", true);
     harness.emit("daemon/ready", { capabilities: supported ? { dictationAudioV1: true } : {} });
     await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
     await workspace.refreshModelCatalog();
@@ -1123,6 +1124,7 @@ test.each(["direct", "file"])(
     harness.emit("daemon/ready", { capabilities: { dictationAudioV1: true } });
     await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
     await workspace.refreshModelCatalog();
+    workspace.setPreference("transcription.sendAudio", true);
     const audio = { uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c", sha256: "2".repeat(64) };
     workspace.applyDictation(workspace.draftKey, "Mine", "Mine and theirs", {
       ...audio,
@@ -1138,6 +1140,32 @@ test.each(["direct", "file"])(
         ? [{ type: "rcDictation", text: "Mine", ...audio }]
         : [{ type: "text", text: "Mine", text_elements: [] }],
     );
+  },
+);
+
+test.each(["direct", "file"])(
+  "dictation defaults to text and disabling audio protects an existing %s draft",
+  async (mode) => {
+    const { workspace, harness } = await setup(["mini"], new MemoryStorage());
+    harness.handler = (method) =>
+      method === "model/list" ? { data: [{ ...model, dictationInput: mode }], nextCursor: null } : undefined;
+    harness.emit("daemon/ready", { capabilities: { dictationAudioV1: true } });
+    await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+    await workspace.refreshModelCatalog();
+    const target = workspace.selectedHost?.target;
+    expect(workspace.supportsDictationAudio(target)).toBe(false);
+    workspace.setPreference("transcription.sendAudio", true);
+    expect(workspace.supportsDictationAudio(target)).toBe(true);
+    workspace.applyDictation(workspace.draftKey, "My transcript", undefined, {
+      hostId: "mini",
+      uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c",
+      sha256: "2".repeat(64),
+    });
+    workspace.setPreference("transcription.sendAudio", false);
+    await workspace.send();
+    expect(harness.calls.find(({ method }) => method === "turn/start")?.params.input).toEqual([
+      { type: "text", text: "My transcript", text_elements: [] },
+    ]);
   },
 );
 

@@ -1013,7 +1013,12 @@ Receipts expire only by age, after the recordings' own 7-day retention.
 
 ### Dictated messages
 
-A complete recording eligible for the selected audio route becomes a
+Dictation produces editable text by default. The synced Experimental setting
+Send Dictations as Audio (`transcription.sendAudio`) opts into model audio.
+Turning it off also sends unsent clips as text or blocks them if no transcript
+exists. It leaves submitted messages, playback and transcription unchanged.
+
+With the setting on, a complete recording eligible for the selected audio route becomes a
 playable draft. The native document holds an atomic run and the browser
 presents a protected span. Remove discards it from the draft. Convert to text
 detaches the audio and makes the transcript editable. On text-only routes

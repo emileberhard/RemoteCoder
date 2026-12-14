@@ -96,6 +96,25 @@ export function VoiceSettings() {
         </label>
       </section>
       <section className="settings-section">
+        <h3>Experimental</h3>
+        <label className="switch-row">
+          <span>Send Dictations as Audio</span>
+          <input
+            type="checkbox"
+            role="switch"
+            className="switch"
+            checked={workspace.sendsDictationAudio}
+            aria-checked={workspace.sendsDictationAudio}
+            aria-describedby="dictation-audio-warning"
+            onChange={(event) => workspace.setPreference("transcription.sendAudio", event.target.checked)}
+          />
+        </label>
+        <small className="subtle" id="dictation-audio-warning">
+          Supported models receive the full recording, including background voices. As recordings build up in
+          a chat, replies can become much slower.
+        </small>
+      </section>
+      <section className="settings-section">
         <h3>Voice Mode</h3>
         <label className="account-route">
           <span>Voice</span>

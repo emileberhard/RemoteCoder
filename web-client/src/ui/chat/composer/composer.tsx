@@ -78,7 +78,9 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
   );
   const choice = available.find((choice) => choice.id === draft.model && choice.provider === draft.provider);
   const { state: dictation, owner, recentAudio } = useDictation();
-  const supported = choice?.dictationInput === "direct" || choice?.dictationInput === "file";
+  const supported =
+    workspace.sendsDictationAudio &&
+    (choice?.dictationInput === "direct" || choice?.dictationInput === "file");
   const pendingRecording = supported && owner.current.key === workspace.draftKey && dictation.recording;
   const recordingSpans = supported
     ? draftRecordingSpans({

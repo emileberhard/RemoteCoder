@@ -3,6 +3,7 @@ import SwiftUI
 struct ComposerRecordingStrip: View {
     let screen: ChatScreenModel
     let document: ComposerDocument
+    @AppStorage(TranscriptionSettings.sendAudioKey) private var sendAudio = false
 
     @Environment(\.interfaceScale) private var interfaceScale
 
@@ -57,7 +58,7 @@ struct ComposerRecordingStrip: View {
             } else {
                 VoiceDraftPlayer(screen: screen, clip: span.clip)
                     .frame(maxWidth: .infinity)
-                if case .transcript = span.clip.sendAction(for: screen.selectedModel?.dictationInput,
+                if case .transcript = span.clip.sendAction(for: sendAudio ? screen.selectedModel?.dictationInput : .text,
                                                            gatewaySupportsAudio: true, limitReached: false) {
                     Text(span.transcript == nil ? "Audio required" : "Sends text")
                         .scaledFont(.caption).foregroundStyle(.secondary)

@@ -25,13 +25,14 @@ export type PreferenceValues = {
   "conversationDrawer.mode": "priority" | "projects";
   "transcription.model": TranscriptionModel;
   "transcription.language": TranscriptionLanguage;
+  "transcription.sendAudio": boolean;
   "realtimeVoice.selectedVoice": string;
   "accounts.names-by-group.v1": Record<string, string>;
 };
 export type PreferenceKey = keyof PreferenceValues;
 export type PreferenceEntry = { value: JsonValue; updatedAt: number; device: string };
 export type PreferenceDocument = { entries: Partial<Record<PreferenceKey, PreferenceEntry>> };
-const kinds: Record<PreferenceKey, "string" | "speed" | "names"> = {
+const kinds: Record<PreferenceKey, "string" | "boolean" | "speed" | "names"> = {
   "codex.modelVisibility": "string",
   "claude.modelVisibility": "string",
   "antigravity.modelVisibility": "string",
@@ -46,6 +47,7 @@ const kinds: Record<PreferenceKey, "string" | "speed" | "names"> = {
   "conversationDrawer.mode": "string",
   "transcription.model": "string",
   "transcription.language": "string",
+  "transcription.sendAudio": "boolean",
   "realtimeVoice.selectedVoice": "string",
   "accounts.names-by-group.v1": "names",
 };

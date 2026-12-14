@@ -885,6 +885,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let session = await conversations.session(conversationID: conversationID, threadID: threadID)
         try Task.checkCancellation()
         guard target.acceptsWork else { throw CancellationError() }
+        if dictation?.ordinals.isEmpty == false, !target.sendsDictationAudio { throw CancellationError() }
         if currentConversationID == conversationID { observe(session) }
         do { await publish(try await session.submitToQueue(userMessage, input: prepared.input)) }
         catch { throw MessageSaveError(underlying: error) }
@@ -1141,6 +1142,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let session = await conversations.session(conversationID: conversationID, threadID: sessionID)
         try Task.checkCancellation()
         guard target.acceptsWork else { throw CancellationError() }
+        if dictation?.ordinals.isEmpty == false, !target.sendsDictationAudio { throw CancellationError() }
         if currentConversationID == conversationID { observe(session) }
         do { await publish(try await session.submit(userMessage, input: prepared.input, expectedQuestionVersion: expectedQuestionVersion)) }
         catch { throw MessageSaveError(underlying: error) }
@@ -1203,8 +1205,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private func prepareDictations(_ resolved: ResolvedDispatchMessage, for model: ModelOption?,
                                    draft: ComposerDraft, revision: Int) async throws -> PreparedDictations? {
         guard case .composed(let content) = resolved.content, (!content.recordings.isEmpty || resolved.dictations.contains(where: { $0.clip != nil })) else { return nil }
-        let mode = model?.dictationInput
-        let supportsAudio = try await target.gatewayClient.connectedDictationAudioSupport()
+        let mode: DictationInputMode? = target.sendsDictationAudio ? model?.dictationInput : .text
+        let supportsAudio = mode == .text ? false : try await target.gatewayClient.connectedDictationAudioSupport()
         var ownsUploadProgress = false
         defer { if ownsUploadProgress && isUploadingDictationForSend { sendAttempt = nil } }
         let fragments = await Self.splitDictations(content, ranges: resolved.dictations)
@@ -1217,6 +1219,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 parts.append(.text(text: fragment.text, textElements: []))
                 continue
             }
+            if mode != .text, !target.sendsDictationAudio { throw CancellationError() }
             let ordinal = ordinals.count + fallbacks.count
             let action = clip.sendAction(for: mode, gatewaySupportsAudio: supportsAudio,
                                          limitReached: ordinals.count == ConversationInput.maximumDictationClips)
@@ -1255,6 +1258,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 ordinals.append(ordinal)
             } else {
                 if fragment.text == ConversationInput.audioOnlyLabel {
+                    if !target.sendsDictationAudio {
+                        throw DictationError.audioRequired("Turn on Send Dictations as Audio or remove the recording.")
+                    }
                     throw DictationError.audioRequired(reason ?? "Choose a model that supports audio or remove the recording.")
                 }
                 parts.append(.text(text: fragment.text, textElements: []))

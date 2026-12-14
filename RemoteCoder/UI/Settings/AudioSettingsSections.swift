@@ -7,6 +7,7 @@ struct TranscriptionSettingsSection: View {
     private var library: SharedDictationLibrary? { workspace.dictationLibrary }
     private var voices: DictationVoiceProfiles { workspace.dictationVoices }
     private var hostID: UUID? { workspace.selectedScreen?.hostID }
+    @AppStorage(TranscriptionSettings.sendAudioKey) private var sendAudio = false
     @State private var confirmsVoiceForget = false
 
     var body: some View {
@@ -97,6 +98,14 @@ struct TranscriptionSettingsSection: View {
         }
         .task(id: HistoryInputs(voices: workspace.dictationVoiceSelection, usesLibrary: library?.profile != nil)) {
             workspace.refreshDictationVoices()
+        }
+
+        Section {
+            Toggle("Send Dictations as Audio", isOn: $sendAudio)
+        } header: {
+            Text("Experimental")
+        } footer: {
+            Text("Supported models receive the full recording, including background voices. As recordings build up in a chat, replies can become much slower.")
         }
     }
 

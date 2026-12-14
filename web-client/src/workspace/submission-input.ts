@@ -60,7 +60,7 @@ export function buildDictatedInput(
       if (mode === "text" || (mode === "file" && clip.directOnly)) {
         if (run.text.slice(clipStart, clipEnd) === audioOnlyLabel)
           throw new Error(
-            "No transcript is available. Choose a model that supports direct audio or remove the recording.",
+            "No transcript is available. Enable Send Dictations as Audio with a compatible model or remove the recording.",
           );
         continue;
       }

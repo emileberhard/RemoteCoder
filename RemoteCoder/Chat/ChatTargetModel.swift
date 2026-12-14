@@ -1938,6 +1938,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         onActiveSessionChange?(self)
     }
 
+    var sendsDictationAudio: Bool { chatDefaults.bool(forKey: TranscriptionSettings.sendAudioKey) }
+
     func dictationFailed(_ message: String) {
         voiceError = message
     }

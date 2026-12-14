@@ -235,6 +235,34 @@ struct DictationRecordingTests {
         #expect(try await model.drafts.hasSavedReceipt(for: recording.id))
     }
 
+    @Test(arguments: [DictationInputMode.direct, .file])
+    func audioCapableModelsGetEditableTextByDefault(_ mode: DictationInputMode) async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let recordings = try TemporaryDictationRecordings()
+        defer { recordings.cleanUp() }
+        let screen = try #require(fixture.workspace.selectedScreen)
+        try #require(await screen.prepareDraft())
+        var option = try CodexModelFixtures.option(CodexModelFixtures.lunaID)
+        option.dictationInput = mode
+        screen.selectModel(option, for: nil)
+        screen.target.voice = VoiceInputController(access: .fixture, owner: screen.executionTarget,
+            transcriber: StubTranscriber(text: "editable words"), recorder: StubVoiceRecorder(),
+            recordings: recordings.store, voices: recordings.voiceProfiles)
+
+        screen.micTapStart()
+        await screen.micTapStartAsync()
+        screen.micTapStopImmediate()
+        #expect(!screen.isPreparingComposerRecording)
+        await screen.micTapStopAsync()
+
+        let document = try #require(screen.composerDocument)
+        #expect(screen.input == "editable words")
+        #expect(document.recordings.isEmpty)
+        #expect(document.dictationRestores.allSatisfy { $0.clip == nil })
+        #expect(try await recordings.listedIDs().isEmpty)
+    }
+
     @Test(arguments: [DictationInputMode.direct, .text], ["spoken offline", ""])
     func offlineDictationIsTranscribedFromItsSavedAudioThenDiscarded(mode: DictationInputMode, text: String) async throws {
         let fixture = await WorkspaceFixture()
@@ -244,6 +272,7 @@ struct DictationRecordingTests {
         let model = try #require(fixture.workspace.selectedScreen)
         #expect(await model.prepareDraft())
         var option = try CodexModelFixtures.option(CodexModelFixtures.lunaID)
+        fixture.defaults.set(true, forKey: TranscriptionSettings.sendAudioKey)
         option.dictationInput = mode
         model.selectModel(option, for: nil)
         let transcriber = ScriptedTranscriber(realtime: UnreachableRealtimeSession(), batchText: text)
@@ -358,6 +387,7 @@ struct DictationRecordingTests {
         defer { recordings.cleanUp() }
         let model = try #require(fixture.workspace.selectedScreen)
         #expect(await model.prepareDraft())
+        fixture.defaults.set(true, forKey: TranscriptionSettings.sendAudioKey)
         let dictated = try #require(model.currentDraft)
         let transcriber = ScriptedTranscriber(realtime: UnreachableRealtimeSession(), batchText: nil)
         model.target.voice = VoiceInputController(access: .fixture, owner: model.executionTarget, transcriber: transcriber,

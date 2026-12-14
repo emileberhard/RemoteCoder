@@ -322,6 +322,7 @@ export class Workspace {
       () => this.current(),
       {
         choices: () => this.choices(),
+        sendsDictationAudio: () => this.sendsDictationAudio,
         selectStarted: (address, fence) => {
           if (this.selection === fence) this.state.selected = address;
         },
@@ -907,9 +908,12 @@ export class Workspace {
       edit,
     );
   }
+  get sendsDictationAudio() {
+    return this.preference("transcription.sendAudio") === true;
+  }
   supportsDictationAudio(target: ExecutionTarget | undefined) {
     const host = target ? this.hosts.allContexts.get(targetKey(target)) : undefined;
-    return host?.dictationAudioV1 === true;
+    return this.sendsDictationAudio && host?.dictationAudioV1 === true;
   }
   applyDictation(key: string, text: string, everyone?: string, audio?: DraftRecording) {
     if (this.disposed) throw new Error("The workspace closed; the recording was retained for recovery.");

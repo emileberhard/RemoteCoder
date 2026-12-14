@@ -149,7 +149,8 @@ enum TranscriptionSettings {
     private static let languageKey = "transcription.language"
     private static let voicesKey = "transcription.voices"
     static let voiceForgottenAtKey = "transcription.voiceForgottenAt"
-    static let syncedKeys: Set<String> = [modelKey, languageKey, voicesKey, voiceForgottenAtKey]
+    static let sendAudioKey = "transcription.sendAudio"
+    static let syncedKeys: Set<String> = [modelKey, languageKey, voicesKey, voiceForgottenAtKey, sendAudioKey]
 
     static func defaultVoices(for model: TranscriptionModel) -> DictationVoiceSelection {
         model == DictationVoicePolicy.labelledModel ? .onlyMine : .everyone

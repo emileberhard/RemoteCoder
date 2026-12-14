@@ -130,6 +130,7 @@ export class TurnDispatcher {
     },
     private readonly actions: {
       choices(): ModelChoice[];
+      sendsDictationAudio(): boolean;
       selectStarted(address: Address, fence: number): void;
       isRetired(): boolean;
       claudeQueue(hostId: string): boolean;
@@ -600,14 +601,12 @@ export class TurnDispatcher {
 
     const context =
       !plain && draft.visualPins?.length ? this.actions.visualPinContexts(draft.visualPins) : "";
+    const dictationMode = this.actions.sendsDictationAudio() ? executingChoice?.dictationInput : "text";
     const { input, fallbacks } = plain
       ? { input: [plain], fallbacks: [] }
-      : buildDictatedInput(draft, context, executingChoice?.dictationInput, (clip) => {
+      : buildDictatedInput(draft, context, dictationMode, (clip) => {
           if (clip.hostId !== host.host.id) return "The recording belongs to another host.";
-          if (
-            !host.dictationAudioV1 ||
-            (executingChoice?.dictationInput !== "direct" && executingChoice?.dictationInput !== "file")
-          )
+          if (!host.dictationAudioV1 || (dictationMode !== "direct" && dictationMode !== "file"))
             return "The selected model route does not support dictation audio.";
         });
     if (!input.length) throw new Error("Write a message or attach a file first");
