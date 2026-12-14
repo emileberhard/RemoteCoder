@@ -57,6 +57,11 @@ struct ComposerRecordingStrip: View {
             } else {
                 VoiceDraftPlayer(screen: screen, clip: span.clip)
                     .frame(maxWidth: .infinity)
+                if case .transcript = span.clip.sendAction(for: screen.selectedModel?.dictationInput,
+                                                           gatewaySupportsAudio: true, limitReached: false) {
+                    Text(span.transcript == nil ? "Audio required" : "Sends text")
+                        .scaledFont(.caption).foregroundStyle(.secondary)
+                }
             }
 
             if span.transcript != nil || span.everyone != nil {

@@ -3,7 +3,20 @@ import CryptoKit
 import Foundation
 
 struct VoiceMessageRecording: Sendable {
-    struct Clip: Decodable, Sendable {
+    @MainActor final class Cache {
+        private var items: [[String]: [VoiceMessageRecording]] = [:]
+
+        subscript(thread: String, ids: [String]) -> [VoiceMessageRecording]? {
+            get { items[[thread] + ids] }
+            set {
+                guard let newValue, !newValue.isEmpty, newValue.count <= 64 else { return }
+                if items.count >= 64, let key = items.keys.first { items.removeValue(forKey: key) }
+                items[[thread] + ids] = newValue
+            }
+        }
+    }
+
+    private struct Clip: Decodable, Sendable {
         let clientId: String
         let ordinal: Int
         let uploadId: String
@@ -69,7 +82,8 @@ struct VoiceMessageRecording: Sendable {
         return try reply.clips.map { clip in
             guard (0..<ConversationInput.maximumDictationClips).contains(clip.ordinal),
                   (1...GatewayFileDownloadSource.maximumDictationBytes).contains(clip.bytes),
-                  (clip.levels?.count ?? 0) <= 64 else { throw HostFileError.invalidResponse }
+                  clip.durationMs.map({ (1...1_800_000).contains($0) }) != false,
+                  (clip.levels?.count ?? 0) <= 64, clip.levels?.allSatisfy({ (0...1).contains($0) }) != false else { throw HostFileError.invalidResponse }
             return Self(source: .remote(clip, files), duration: clip.durationMs.map { Double($0) / 1000 },
                         levels: clip.levels ?? [], standalone: clip.standalone)
         }

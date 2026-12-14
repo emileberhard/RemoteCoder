@@ -65,7 +65,10 @@ final class DictationSession {
 
     @discardableResult
     func finish(feedback: ((HapticEvent) -> Void)? = nil, captureInterrupted: Bool = false) async -> DictationArrival {
-        guard drafts.acceptsInput, !isRetired else { return .nothing }
+        guard drafts.acceptsInput, !isRetired else {
+            preparation = nil
+            return .nothing
+        }
         var arrival = DictationArrival.nothing
         let task = ownedTasks.start(.finish) { [weak self] in
             if let self { arrival = await self.finishCapture(feedback: feedback, captureInterrupted: captureInterrupted) }
@@ -78,7 +81,7 @@ final class DictationSession {
         guard let voice = host?.voice else { return .nothing }
         let draft = captureDraft
         let mode = captureMode
-        let preparationID = captureInterrupted || preparation?.draftID != draft?.id ? nil : preparation?.id
+        let preparationID = preparation?.draftID == draft?.id ? preparation?.id : nil
         captureDraft = nil
         captureMode = nil
         defer { clearPreparation(preparationID) }
@@ -187,6 +190,7 @@ final class DictationSession {
         do { try await host?.voice.quiesceForTermination() }
         catch { failure = error.localizedDescription }
         captureDraft = nil
+        preparation = nil
         return failure
     }
 

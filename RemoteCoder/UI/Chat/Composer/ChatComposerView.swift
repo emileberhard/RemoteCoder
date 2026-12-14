@@ -900,8 +900,9 @@ struct ChatComposerView: View {
             return
         }
         let origin = screen
+        let shouldSend = release == .sends && origin.canSendDictation
         origin.micTapStopImmediate()
-        guard release == .sends, origin.canSendDictation else {
+        guard shouldSend else {
             quickDictation = nil
             Task { await origin.micTapStopAsync() }
             return

@@ -16,6 +16,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         case searchAsk
     }
 
+    @ObservationIgnored let voiceRecordings = VoiceMessageRecording.Cache()
     private(set) var currentDraft: ComposerDraft?
     private(set) var currentConversationID = UUID()
     // Drives the transcript view's identity. Changes only on explicit

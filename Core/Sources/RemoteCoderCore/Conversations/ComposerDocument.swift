@@ -93,12 +93,15 @@ final class ComposerDocument {
     var length: Int { _ = revision; return buffer.length }
     var isComposing: Bool { _ = revision; return editors.values.contains { $0.isComposing() } }
 
+    @ObservationIgnored private var cachedRecordings: [ComposerRecordingSpan]?
     var recordings: [ComposerRecordingSpan] {
         _ = revision
+        if let cachedRecordings { return cachedRecordings }
         var entries: [ComposerRecordingSpan] = []
         buffer.enumerateAttribute(Self.recordingKey, in: NSRange(location: 0, length: buffer.length)) { value, _, _ in
             if let span = value as? ComposerRecordingSpan { entries.append(span) }
         }
+        cachedRecordings = entries
         return entries
     }
 
@@ -452,6 +455,7 @@ final class ComposerDocument {
     func changedInlineAttributes() { changed() }
 
     private func changed() {
+        cachedRecordings = nil
         revision += 1
         onChange()
     }

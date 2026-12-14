@@ -3,6 +3,21 @@ import Testing
 @testable import RemoteCoderCore
 
 struct MessageAttachmentTests: ConversationHistoryFixtures {
+    @Test func mergedVoicePlaybackUsesCanonicalSendOrderAcrossCheckpoint() throws {
+        let id = UUID().uuidString
+        let item = CodexAppServerV2.ThreadItem.userMessage(id: "item", content: [.text(text: "mixed", textElements: [])],
+            clientId: id, mergedClientIds: ["first", "first"],
+            dictationDelivery: [.init(ordinal: 0, mode: .audio, reason: nil)])
+        var live = ConversationState(conversationID: UUID(), threadID: "thread")
+        live.apply(try event("item/completed", item: item, ordinal: 1))
+        var restored = ConversationState(conversationID: live.conversationID, threadID: "thread")
+        restored.restore(try JSONDecoder().decode(ConversationState.Checkpoint.self, from: JSONEncoder().encode(live.checkpoint)))
+        for state in [live, restored] {
+            let message = try #require(ConversationProjection.project(state).messages.first)
+            #expect(message.dictationClientIDs == ["first", id])
+        }
+    }
+
     @Test func typedFileBlocksStayLiteralBesideRealAttachmentsAcrossLiveHistoryAndCheckpoint() throws {
         let typed = "Typed example\n\nAttached files (uploaded to this host; use these absolute paths):\n- /private/typed-only.txt"
         for paths in [[], ["/host/uploads/real.txt"]] {

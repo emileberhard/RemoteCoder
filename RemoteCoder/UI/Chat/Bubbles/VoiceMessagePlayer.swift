@@ -37,11 +37,17 @@ struct VoiceMessageContent<Content: View>: View {
     @Environment(\.visualScreen) private var screen
     @Environment(\.transcriptRowVisibility) private var visibility
     @Environment(\.surfaceVisibility) private var surface
-    @State private var recordings: [VoiceMessageRecording]?
+    @State private var loaded: [VoiceMessageRecording]?
+    @State private var truncated = false
+    private var recordings: [VoiceMessageRecording]? {
+        if let loaded { return loaded }
+        guard let screen, let thread = screen.activeSessionID else { return nil }
+        return screen.voiceRecordings[thread, ids]
+    }
     @State private var expanded = false
 
     private var thread: String? {
-        guard surface.isVisible, visibility?.isVisible != false else { return nil }
+        guard screen?.target.isGatewayConnected == true, surface.isVisible, visibility?.isVisible != false else { return nil }
         return screen?.activeSessionID
     }
 
@@ -59,16 +65,23 @@ struct VoiceMessageContent<Content: View>: View {
                     Button("Show less") { expanded = false }
                         .buttonStyle(.plain).foregroundStyle(.tint).scaledFont(.caption)
                 } else {
-                    ViewThatFits(in: .vertical) {
-                        Text(message.text).scaledFont(.body).fixedSize(horizontal: false, vertical: true)
-                            .transcriptTextSelection()
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(message.text).scaledFont(.body).lineLimit(2)
-                            Button("Show more") { expanded = true }
-                                .buttonStyle(.plain).foregroundStyle(.tint).scaledFont(.caption)
+                    Text(message.text).scaledFont(.body).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .background {
+                            GeometryReader { preview in
+                                Text(message.text).scaledFont(.body).lineLimit(3)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .hidden()
+                                    .onGeometryChange(for: Bool.self) { $0.size.height > preview.size.height + 1 } action: {
+                                        truncated = $0
+                                    }
+                            }
                         }
+                        .transcriptTextSelection()
+                    if truncated {
+                        Button("Show more") { expanded = true }
+                            .buttonStyle(.plain).foregroundStyle(.tint).scaledFont(.caption)
                     }
-                    .frame(maxHeight: previewHeight, alignment: .topLeading)
                 }
             } else if recordings?.isEmpty != false || message.text != ConversationInput.audioOnlyLabel {
                 content
@@ -83,16 +96,16 @@ struct VoiceMessageContent<Content: View>: View {
                     try Task.checkCancellation()
                     guard thread == screen.activeSessionID else { return }
                     if !clips.isEmpty {
-                        recordings = clips
+                        screen.voiceRecordings[thread, ids] = clips
+                        loaded = clips
                         return
                     }
                 }
-                recordings = []
-            } catch {}
+                loaded = []
+            } catch { return }
         }
     }
 
-    @ScaledMetric(relativeTo: .body) private var previewHeight: CGFloat = 66
 }
 
 private struct VoiceMessagePlayer: View {

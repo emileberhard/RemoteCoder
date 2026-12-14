@@ -265,6 +265,14 @@ struct DictationRecordingTests {
         let recordingID = try #require(transcriber.batchRecordingIDs.first)
         #expect(transcriber.batchRecordingIDs == [recordingID])
         let draftClips = try #require(model.composerDocument).recordings
+        if let clip = draftClips.first?.clip {
+            let recording = try await VoiceMessageRecording.draft(clip, screen: model)
+            #expect(recording.levels.count == 64)
+            #expect(recording.levels.allSatisfy { $0 > 0 })
+            #expect(recording.duration == 0.1)
+            let audio = try await recording.audio()
+            #expect(audio.prefix(4) == Data("RIFF".utf8))
+        }
         #expect(draftClips.map(\.id) == (mode == .direct ? [recordingID] : []))
         #expect(try await model.drafts.hasSavedReceipt(for: recordingID))
         #expect(try await recordings.listedIDs().isEmpty)
