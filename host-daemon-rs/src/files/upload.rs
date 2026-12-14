@@ -432,6 +432,47 @@ impl UploadStore {
             .map_or(UploadStatus::Absent, UploadStatus::Stored))
     }
 
+    pub(crate) fn dictation_status(&self, id: &UploadId) -> Result<UploadStatus, UploadError> {
+        if let Some(session) = self.session(id) {
+            return Ok(UploadStatus::Incomplete {
+                offset: session.offset.load(Ordering::Acquire),
+            });
+        }
+        Ok(self
+            .stored_file(id, true)?
+            .map_or(UploadStatus::Absent, UploadStatus::Stored))
+    }
+
+    pub(crate) fn unavailable_dictation_path(&self, id: &str) -> PathBuf {
+        self.dir
+            .join(id)
+            .join(".dictation-unavailable")
+            .join("recording.wav")
+    }
+
+    pub(crate) fn dictation_path_id(&self, path: &Path) -> Option<UploadId> {
+        let relative = path.strip_prefix(&self.dir).ok()?;
+        let mut parts = relative.components();
+        let std::path::Component::Normal(id) = parts.next()? else {
+            return None;
+        };
+        let id = UploadId::parse(id.to_str()?)?;
+        let std::path::Component::Normal(name) = parts.next()? else {
+            return None;
+        };
+        match parts.next() {
+            None => Some(id),
+            Some(std::path::Component::Normal(file))
+                if name == ".dictation-unavailable"
+                    && file == "recording.wav"
+                    && parts.next().is_none() =>
+            {
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn finished_path(&self, path: &Path) -> Result<Option<StoredUpload>, UploadError> {
         let Ok(relative) = path.strip_prefix(&self.dir) else {
             return Ok(None);
@@ -562,6 +603,14 @@ impl UploadStore {
     }
 
     fn stored(&self, id: &UploadId) -> Result<Option<StoredUpload>, UploadError> {
+        self.stored_file(id, false)
+    }
+
+    fn stored_file(
+        &self,
+        id: &UploadId,
+        require_unchanged: bool,
+    ) -> Result<Option<StoredUpload>, UploadError> {
         let dir = self.dir.join(id.as_str());
         let Some(record) = read_record(&dir) else {
             return Ok(None);
@@ -575,6 +624,7 @@ impl UploadStore {
                     sha256: record.sha256,
                 }))
             }
+            Ok(_) if require_unchanged => Err(UploadError::HashMismatch),
             Ok(_) => Ok(None),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(UploadError::Io(error.to_string())),
@@ -889,7 +939,7 @@ impl UploadStore {
             if let Err(error) = std::fs::File::open(&session.dir).and_then(|dir| dir.sync_all()) {
                 warn!(dir = %session.dir.display(), %error, "stored upload's directory was not synced");
             }
-            info!(path = %path.display(), bytes = session.record.length, "stored upload");
+            info!(upload_id = id.as_str(), bytes = session.record.length, "stored upload");
             Ok(StoredUpload {
                 path,
                 bytes: session.record.length,

@@ -127,7 +127,7 @@ impl Gateway {
         let mut ready = serde_json::json!({
             "notificationEpoch": notification_epoch,
             "notificationSequence": opened_after,
-            "capabilities": {"cancelRequest": true, "claudeAccount": true, "dictationEveryone": true}
+            "capabilities": {"cancelRequest": true, "claudeAccount": true, "dictationEveryone": true, "dictationAudioV1": true}
         });
         if out_tx.antigravity_routes || !out_tx.antigravity {
             ready["capabilities"]["conversationRoutes"] = serde_json::json!(true);
@@ -1058,10 +1058,16 @@ impl Gateway {
             return Ok(());
         }
         selected |= self.add_conversation_links(&method, &mut params).await;
-        let admitted = self
-            .admit_native(&method, &mut params)
-            .await
-            .map(|rewritten| rewritten || selected);
+        let admitted = async {
+            selected |= self.admit_native(&method, &mut params).await?;
+            if matches!(method.as_str(), "turn/start" | "turn/steer") {
+                selected |= self
+                    .project_codex_dictation(&mut params, self.codex_supports_dictation().await)
+                    .await?;
+            }
+            Ok::<_, RpcError>(selected)
+        }
+        .await;
         if !params.is_null() {
             object.insert("params".into(), params);
         }
@@ -1331,6 +1337,16 @@ impl Gateway {
                         .and_then(|(message, request)| tag_upstream_error(message, request));
                     let mut reencode = tagged.is_some();
                     let mut parsed = tagged.or(parsed);
+                    if history_method == Some("thread/queue/list")
+                        && let Some(entries) = parsed
+                            .as_mut()
+                            .and_then(|message| message.pointer_mut("/result/data"))
+                            .and_then(Value::as_array_mut)
+                    {
+                        for entry in entries {
+                            reencode |= self.restore_codex_queue_input(entry);
+                        }
+                    }
                     if matches!(history_method, Some("thread/read" | "thread/list"))
                         && let Some(result) = parsed
                             .as_mut()

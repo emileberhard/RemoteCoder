@@ -359,6 +359,7 @@ impl Harness {
             crate::agents::mcp::McpTokens::default(),
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -462,6 +463,8 @@ fn agy_model_list_compacts_at_the_policy_within_each_router_window() {
         window_tokens,
         output_tokens: 65536,
         thinking,
+        audio: false,
+        catalog_audio: false,
     };
     let models = RouterModels::from([
         ("gemini-4-neon".to_owned(), model(1048576, true)),

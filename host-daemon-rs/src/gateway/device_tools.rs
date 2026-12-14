@@ -765,6 +765,10 @@ impl Gateway {
         self.device_tools.invoke(self, caller, arguments).await
     }
 
+    pub(crate) fn uploads(&self) -> Option<&UploadStore> {
+        self.dictation_hosts.uploads()
+    }
+
     pub(crate) fn configure_device_photos(
         &self,
         uploads: UploadStore,

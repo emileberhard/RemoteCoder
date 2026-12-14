@@ -48,7 +48,12 @@ pub(super) fn parse_and_elide(raw: &str) -> Payload {
 pub(super) fn redact_call_details(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            if map.get("method").and_then(Value::as_str) == Some("dictation/host/result") {
+            if matches!(
+                map.get("method").and_then(Value::as_str),
+                Some(
+                    "dictation/host/result" | "dictation/host/transcribe" | "dictation/transcribe"
+                )
+            ) {
                 for field in ["params", "request"] {
                     if let Some(value) = map.get_mut(field) {
                         *value = json!({"_redacted": true});
@@ -68,6 +73,21 @@ pub(super) fn redact_call_details(value: &mut Value) {
                 }
             }
 
+            if map.get("type").and_then(Value::as_str) == Some("rcDictation")
+                || map.get("type").and_then(Value::as_str) == Some("localAudio")
+                    && map.contains_key("dictation")
+            {
+                *value = json!({"_redacted": true});
+                return;
+            }
+            if map.get("type").and_then(Value::as_str) == Some("userMessage") {
+                map.remove("content");
+            }
+            if map.get("type").and_then(Value::as_str) == Some("audio")
+                && let Some(data) = map.get_mut("data")
+            {
+                *data = json!({"_redacted": true});
+            }
             if map.get("type").and_then(Value::as_str) == Some("image")
                 && let Some(data) = map.get_mut("data")
                 && let Some(encoded) = data.as_str()
@@ -120,11 +140,22 @@ pub(super) fn redact_call_details(value: &mut Value) {
                 *value = Value::String(nested.to_string());
             }
         }
+        Value::String(text) if text.starts_with("data:audio/") || contains_upload_path(text) => {
+            *value = json!({"_redacted": true});
+        }
         Value::String(text) if text.starts_with("data:image/") => {
             *value = json!({"imageCount": 1, "imageBytes": text.split_once(',').map_or(0, |(_, data)| data.len())});
         }
         _ => (),
     }
+}
+
+fn contains_upload_path(text: &str) -> bool {
+    text.match_indices("/uploads/").any(|(start, _)| {
+        let tail = &text[start + "/uploads/".len()..];
+        tail.get(..36).and_then(crate::ids::parse_uuid).is_some()
+            && tail.as_bytes().get(36) == Some(&b'/')
+    })
 }
 
 pub(super) fn redact_rpc_payload(payload: &mut Payload, method: Option<&str>, request: bool) {
@@ -144,9 +175,10 @@ pub(super) fn redact_rpc_payload(payload: &mut Payload, method: Option<&str>, re
             value.retain(|key, _| matches!(key.as_str(), "threadId" | "title" | "revision"));
             value.insert("bytes".into(), json!(bytes));
         }
-    } else if (request && method == Some("dictation/host/result"))
-        || (!request && method == Some("dictation/transcribe"))
-    {
+    } else if matches!(
+        method,
+        Some("dictation/host/result" | "dictation/transcribe")
+    ) {
         let field = if request { "params" } else { "result" };
         if let Some(value) = map.get_mut(field) {
             *value = json!({"_redacted": true});
@@ -405,5 +437,34 @@ mod search_privacy_tests {
                 assert!(stored.contains("[redacted]") && stored.contains("limit"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod dictation_privacy_tests {
+    use super::*;
+
+    #[test]
+    fn dictation_alternates_and_recording_paths_do_not_enter_diagnostics() {
+        let path = "/home/user/.remote-coder/uploads/e845c974-bd89-4d35-9184-5081a022dff5/clip.wav";
+        let raw = json!({
+            "input":[
+                {"type":"rcDictation","text":"private alternate"},
+                {"type":"localAudio","path":path,"dictation":{"text":"private alternate"}}
+            ],
+            "item":{"type":"userMessage","content":[{"type":"text","text":"private alternate"}],
+                    "rcDictationDelivery":[{"ordinal":0,"mode":"file"}]},
+            "arguments":format!("Open the recording with read_file: {path}"),
+            "returnedAudio":"data:audio/wav;base64,riffBytes"
+        });
+        let payload = parse_and_elide(&raw.to_string());
+        let stored = payload.value().to_string();
+        for secret in [path, "clip.wav", "private alternate", "riffBytes"] {
+            assert!(!stored.contains(secret));
+        }
+        assert_eq!(
+            payload.value()["item"]["rcDictationDelivery"][0]["mode"],
+            "file"
+        );
     }
 }

@@ -1,4 +1,5 @@
 mod acp;
+mod dictation;
 mod migration;
 mod model_list;
 mod outcome;

@@ -38,6 +38,7 @@ pub(super) struct HostResult {
     outcome: Outcome,
     text: Option<String>,
     everyone: Option<String>,
+    audio_eligible: Option<bool>,
     model: Option<String>,
     detail: Option<String>,
     reason: Option<String>,
@@ -77,6 +78,10 @@ pub(super) struct DictationHosts {
 }
 
 impl DictationHosts {
+    pub(super) fn uploads(&self) -> Option<&UploadStore> {
+        self.uploads.get()
+    }
+
     pub(super) fn configure_uploads(&self, uploads: UploadStore) -> anyhow::Result<()> {
         self.uploads
             .set(uploads)
@@ -241,12 +246,16 @@ impl DictationHosts {
             biased;
             result = receiver => (match result {
                 Ok(result) => match result.outcome {
-                    Outcome::Succeeded => Ok(match result.everyone {
-                        Some(everyone) => {
-                            json!({"text": result.text, "everyone": everyone, "model": result.model})
+                    Outcome::Succeeded => {
+                        let mut response = json!({"text": result.text, "model": result.model});
+                        if let Some(everyone) = result.everyone {
+                            response["everyone"] = json!(everyone);
                         }
-                        None => json!({"text": result.text, "model": result.model}),
-                    }),
+                        if let Some(eligible) = result.audio_eligible {
+                            response["audioEligible"] = json!(eligible);
+                        }
+                        Ok(response)
+                    }
                     Outcome::Failed if result.reason.as_deref() == Some("busy") => Err(reason("busy")),
                     Outcome::Failed | Outcome::Cancelled => Err(reason("failed")),
                 },
@@ -663,7 +672,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_filtered_transcript_returns_the_removed_voices() {
+    async fn dictation_relay_preserves_the_explicit_eligibility_decision() {
         let (relay, _dir, path) = fixture().await;
         let (requester, _) = client(1);
         let (host, mut rx) = client(2);
@@ -676,14 +685,14 @@ mod tests {
                 serde_json::from_value(json!({
                     "operationId": request["params"]["operationId"],
                     "outcome": "succeeded", "text": "mine", "everyone": "mine and theirs",
-                    "model": "batch"
+                    "model": "batch", "audioEligible": false
                 }))
                 .unwrap(),
             )
             .unwrap();
         assert_eq!(
             operation.await.unwrap().unwrap(),
-            json!({"text":"mine", "everyone":"mine and theirs", "model":"batch"})
+            json!({"text":"mine", "everyone":"mine and theirs", "model":"batch", "audioEligible":false})
         );
     }
 }

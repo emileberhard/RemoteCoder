@@ -7,12 +7,13 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::acp::{AcpError, AcpEvent, AcpProcess, PendingResponse, Permissions};
+use super::dictation::{Dictations, Projection, verified_reader};
 use super::quota::{self, QuotaHandle};
 use super::store::{
     Header, INTERRUPTED_BY_STOP, MAX_CWD_BYTES, MAX_PROMPT_BYTES, MAX_REPLY_BYTES, MAX_STEER_BYTES,
@@ -24,9 +25,11 @@ use super::{
     wire,
 };
 use crate::agents::mcp::{McpTokenLease, McpTokens};
+use crate::files::upload::UploadStore;
 use crate::providers::claude::projection::{
     ItemsListParams, ItemsView, SortDirection, TurnsListParams, paginate,
 };
+use crate::providers::dictation::upload_unavailable;
 use crate::providers::input::{UserInput, wrap_app_context};
 use crate::rpc::RpcError;
 use crate::rpc::error::{ErrorKind, RpcCode, RpcData};
@@ -121,6 +124,7 @@ pub(crate) struct TurnRequest {
     pub(crate) text: String,
     pub(crate) image_count: u8,
     pub(crate) prompt: Vec<Value>,
+    dictations: Option<Arc<Dictations>>,
     pub(crate) session_context: String,
     pub(crate) coordination_socket: Option<PathBuf>,
     pub(crate) client_id: Option<String>,
@@ -176,6 +180,7 @@ impl TurnRequest {
             text,
             image_count: image_count as u8,
             prompt,
+            dictations: Dictations::parse(&params["input"])?.map(Arc::new),
             session_context: String::new(),
             coordination_socket: None,
             client_id: string_param(params, "clientUserMessageId"),
@@ -254,7 +259,8 @@ struct TurnContext {
     kind: TurnKind,
     thread_id: String,
     turn_id: String,
-    prompt: Vec<Value>,
+    dictations: Option<Arc<Dictations>>,
+    dictation_route: OnceCell<bool>,
     session_context: String,
     coordination_socket: Option<PathBuf>,
     cwd: PathBuf,
@@ -319,6 +325,8 @@ pub(crate) struct Antigravity {
     events: mpsc::Sender<AntigravityEvent>,
     quota: QuotaHandle,
     gemini_router: GeminiRouter,
+    uploads: Option<UploadStore>,
+    dictation_reader: OnceCell<bool>,
     closing: CancellationToken,
     restarting: CancellationToken,
     admission: tokio::sync::Mutex<()>,
@@ -332,6 +340,7 @@ impl Antigravity {
         mcp_tokens: McpTokens,
         tool_media: Option<crate::storage::tool_media::ToolMediaStore>,
         router: Option<Arc<Router>>,
+        uploads: Option<UploadStore>,
     ) -> anyhow::Result<Arc<Self>> {
         let migration_settings = settings.clone();
         tokio::task::spawn_blocking(move || super::migration::migrate(&migration_settings))
@@ -378,6 +387,8 @@ impl Antigravity {
             events,
             quota,
             gemini_router: GeminiRouter::new(router),
+            uploads,
+            dictation_reader: OnceCell::new(),
             closing,
             restarting: CancellationToken::new(),
             admission: tokio::sync::Mutex::new(()),
@@ -437,17 +448,31 @@ impl Antigravity {
             .as_ref()
             .filter(|id| **id == restart.session_id && !id.is_empty())
             .cloned();
-        let input = bounded_prefix(&turn.input, MAX_PROMPT_BYTES);
+        let input = turn
+            .dictation_model_text
+            .as_deref()
+            .unwrap_or_else(|| bounded_prefix(&turn.input, MAX_PROMPT_BYTES));
         let image_count = turn.image_count;
-        let notice = format!(
+        let mut notice = format!(
             "{RECOVERY_NOTICE} RemoteCoder turn: {turn_id}.\n\nOriginal request ({image_count} attached images, omitted from this continuation):\n{input}"
         );
+        for step in &turn.steps {
+            if let StepKind::Steer {
+                dictation_model_text: Some(text),
+                ..
+            } = &step.kind
+            {
+                notice.push_str("\n\nSubsequent steering already submitted in this turn. Check the native history before replaying it:\n");
+                notice.push_str(text);
+            }
+        }
         let request = TurnRequest {
             kind: TurnKind::User,
             thread_id,
             text: String::new(),
             image_count: 0,
             prompt: vec![json!({"type":"text","text":notice})],
+            dictations: None,
             session_context,
             coordination_socket: coordination_socket.filter(|_| restart.job),
             client_id: None,
@@ -490,26 +515,33 @@ impl Antigravity {
 
     pub(crate) async fn model_rows(self: &Arc<Self>) -> Vec<Value> {
         self.spawn_discovery();
-        let mut models: Models = self
-            .gemini_router
-            .auto_models()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(id, model)| (id, model.name))
+        let (routed, reader) =
+            tokio::join!(self.gemini_router.auto_models(), self.dictation_reader());
+        let routed = routed.unwrap_or_default();
+        let mut models: Models = routed
+            .iter()
+            .map(|(id, model)| (id.clone(), model.name.clone()))
             .collect();
         let catalog = self.catalog.lock().expect("Antigravity catalog poisoned");
         models.extend(catalog.models.clone());
         models
             .into_iter()
             .map(|(id, name)| {
-                model_row(
+                let mut row = model_row(
                     &id,
                     &name,
                     &catalog.efforts,
                     catalog.default_effort.as_deref(),
                     catalog.default_model.as_deref() == Some(&id),
-                )
+                );
+                if reader
+                    && routed.get(&id).is_some_and(|model| {
+                        model.audio || (catalog.models.contains_key(&id) && model.catalog_audio)
+                    })
+                {
+                    row["dictationInput"] = json!("file");
+                }
+                row
             })
             .collect()
     }
@@ -1068,7 +1100,7 @@ impl Antigravity {
             .await
             .map_err(Refusal::into_error)?;
         Ok(
-            json!({"turn": {"id": turn.id, "items": [], "itemsView": "full", "status": "inProgress"}}),
+            json!({"turn": {"id": turn.id, "items": [], "itemsView": "full", "status": turn.status.wire()}}),
         )
     }
 
@@ -1099,6 +1131,7 @@ impl Antigravity {
             text: String::new(),
             image_count: 0,
             prompt: vec![json!({"type":"text","text":"/compact"})],
+            dictations: None,
             session_context: String::new(),
             coordination_socket: None,
             client_id: None,
@@ -1123,6 +1156,29 @@ impl Antigravity {
         };
         let _admission = self.admission.lock().await;
         self.refuse_when_closing().map_err(Refusal::Retry)?;
+        if let Some(dictations) = &request.dictations {
+            self.validate_dictations(Arc::clone(dictations))
+                .await
+                .map_err(Refusal::Final)?;
+            if let Some(client_id) = &request.client_id
+                && let Some(previous) = self
+                    .snapshot(&request.thread_id)
+                    .await
+                    .map_err(Refusal::Final)?
+                    .turns
+                    .into_iter()
+                    .find(|turn| turn.client_id.as_ref() == Some(client_id))
+            {
+                return if previous.dictation_fingerprint.as_ref() == Some(&dictations.fingerprint) {
+                    Ok(previous)
+                } else {
+                    Err(Refusal::Final(RpcError::new(
+                        RpcCode::Conflict,
+                        "the message identity already names a different input",
+                    )))
+                };
+            }
+        }
         let grant = self
             .compaction_grants
             .lock()
@@ -1199,7 +1255,8 @@ impl Antigravity {
             kind: request.kind,
             thread_id: request.thread_id.clone(),
             turn_id: turn.id.clone(),
-            prompt: request.prompt,
+            dictations: request.dictations,
+            dictation_route: OnceCell::new(),
             session_context: request.session_context,
             coordination_socket: request.coordination_socket,
             cwd: if record.cwd.is_empty() {
@@ -1231,7 +1288,11 @@ impl Antigravity {
                     process: None,
                     commands,
                     started_at_ms: turn.started_at_ms,
-                    prompt_preview: crate::prompt_summary::prompt_summary(&turn.input).to_string(),
+                    prompt_preview: if turn.dictation_fingerprint.is_some() {
+                        "Dictated message".to_owned()
+                    } else {
+                        crate::prompt_summary::prompt_summary(&turn.input).into_owned()
+                    },
                     stop,
                     record: Arc::clone(&context.record),
                     finished: finished_rx,
@@ -1242,7 +1303,7 @@ impl Antigravity {
         let _ = self.events.send(AntigravityEvent::ActiveTurnsChanged).await;
         let provider = Arc::clone(self);
         self.tasks.spawn(async move {
-            let outcome = provider.drive(&context, incoming).await;
+            let outcome = provider.drive(&context, incoming, request.prompt).await;
             provider.finish(&context, outcome).await;
         });
     }
@@ -1294,6 +1355,12 @@ impl Antigravity {
             agent_item_id: crate::ids::new_session_uuid(),
             client_id: request.client_id.clone(),
             input: request.text.clone(),
+            dictation_model_text: None,
+            dictation_delivery: Vec::new(),
+            dictation_fingerprint: request
+                .dictations
+                .as_ref()
+                .map(|clips| clips.fingerprint.clone()),
             image_count: request.image_count,
             reply: String::new(),
             status: TurnStatus::InProgress,
@@ -1434,31 +1501,100 @@ impl Antigravity {
         }
     }
 
+    async fn dictation_reader(&self) -> bool {
+        self.uploads.is_some()
+            && *self
+                .dictation_reader
+                .get_or_init(|| verified_reader(&self.settings.binary))
+                .await
+    }
+
+    async fn validate_dictations(&self, dictations: Arc<Dictations>) -> Result<(), RpcError> {
+        let uploads = self.uploads.clone();
+        tokio::task::spawn_blocking(move || dictations.validate(uploads.as_ref()))
+            .await
+            .map_err(|_| upload_unavailable())?
+    }
+
+    async fn project_dictations(
+        &self,
+        context: &TurnContext,
+        launch: &TurnLaunch,
+        dictations: Option<&Arc<Dictations>>,
+        max_text: usize,
+    ) -> Result<Projection, RpcError> {
+        let Some(dictations) = dictations.cloned() else {
+            return Ok(Projection::default());
+        };
+        let reader = *context
+            .dictation_route
+            .get_or_init(|| async {
+                if !self.dictation_reader().await {
+                    return false;
+                }
+                let route = match launch {
+                    TurnLaunch::Native => AUTO,
+                    TurnLaunch::Router { route } => route.as_str(),
+                };
+                self.gemini_router.models(route).await.is_ok_and(|models| {
+                    models
+                        .get(&context.selection.model)
+                        .is_some_and(|model| match launch {
+                            TurnLaunch::Native => model.catalog_audio,
+                            TurnLaunch::Router { .. } => model.audio,
+                        })
+                })
+            })
+            .await;
+        let uploads = self.uploads.clone();
+        tokio::task::spawn_blocking(move || dictations.project(uploads.as_ref(), reader, max_text))
+            .await
+            .map_err(|_| upload_unavailable())?
+    }
+
     async fn dispatch_steer(
         &self,
         context: &TurnContext,
         process: &AcpProcess,
         session_id: &str,
-        request: TurnRequest,
+        launch: &TurnLaunch,
+        mut request: TurnRequest,
     ) -> Result<Option<PendingResponse>, RpcError> {
+        let projected = self
+            .project_dictations(
+                context,
+                launch,
+                request.dictations.as_ref(),
+                MAX_STEER_BYTES / 2,
+            )
+            .await?;
+        if let Some(text) = &projected.text {
+            request.prompt[0] = json!({"type":"text", "text":text});
+        }
         let steer = timeline::new_step(
             crate::ids::new_session_uuid(),
             StepKind::Steer {
                 input: request.text,
                 image_count: request.image_count,
                 client_id: request.client_id,
+                dictation_fingerprint: request
+                    .dictations
+                    .as_ref()
+                    .map(|clips| clips.fingerprint.clone()),
+                dictation_model_text: projected.text,
+                dictation_delivery: projected.delivery,
             },
             crate::time::unix_millis(),
         );
         {
             let mut record = context.record.lock().expect("Antigravity record poisoned");
             let turn = record.turn_mut(&context.turn_id).expect("active turn");
-            if let StepKind::Steer { client_id: Some(wanted), input, image_count } = &steer.kind
-                && let Some(StepKind::Steer { input: saved_input, image_count: saved_images, .. }) =
+            if let StepKind::Steer { client_id: Some(wanted), input, image_count, dictation_fingerprint, .. } = &steer.kind
+                && let Some(StepKind::Steer { input: saved_input, image_count: saved_images, dictation_fingerprint: saved_fingerprint, .. }) =
                     turn.steps.iter().map(|step| &step.kind).find(|kind|
                         matches!(kind, StepKind::Steer { client_id: Some(saved), .. } if saved == wanted))
             {
-                return if input == saved_input && image_count == saved_images {
+                return if input == saved_input && image_count == saved_images && dictation_fingerprint == saved_fingerprint {
                     Ok(None)
                 } else {
                     Err(RpcError::new(RpcCode::Conflict,
@@ -1479,6 +1615,10 @@ impl Antigravity {
                     "The Antigravity turn has reached its steering history limit",
                 ));
             }
+        }
+        self.refuse_when_closing()?;
+        if context.stop.is_cancelled() {
+            return Err(steer_turn_not_running(&context.thread_id, &context.turn_id));
         }
         let pending = process
             .call(
@@ -1508,6 +1648,7 @@ impl Antigravity {
         context: &TurnContext,
         launch: Option<&TurnLaunch>,
         route: Option<InferenceRoute>,
+        projection: Projection,
     ) -> Result<(), RpcError> {
         let record = {
             let mut record = context.record.lock().expect("Antigravity record poisoned");
@@ -1517,8 +1658,13 @@ impl Antigravity {
             turn.launch = launch.cloned();
             turn.selection = Some(context.selection.clone());
             turn.inference_route = route;
+            if context.dictations.is_some() {
+                turn.dictation_model_text = projection.text;
+                turn.dictation_delivery = projection.delivery;
+            }
             record.clone()
         };
+        let record = self.persist(record).await?;
         let turn = record.turns.last().expect("Antigravity owns turn");
         let thread_id = &context.thread_id;
         self.emit(wire::turn_started(thread_id, turn)).await;
@@ -1539,7 +1685,6 @@ impl Antigravity {
             ))
             .await;
         }
-        self.persist(record).await?;
         Ok(())
     }
 
@@ -1595,8 +1740,9 @@ impl Antigravity {
         &self,
         context: &TurnContext,
         mut steers: mpsc::Receiver<TurnCommand>,
+        prompt: Vec<Value>,
     ) -> Outcome {
-        let outcome = self.drive_turn(context, &mut steers).await;
+        let outcome = self.drive_turn(context, &mut steers, prompt).await;
         steers.close();
         while let Ok(request) = steers.try_recv() {
             if let TurnCommand::Steer(request) = request {
@@ -1613,6 +1759,7 @@ impl Antigravity {
         &self,
         context: &TurnContext,
         steers: &mut mpsc::Receiver<TurnCommand>,
+        mut model_prompt: Vec<Value>,
     ) -> Outcome {
         if let Some(mut done) = context.side_done.clone() {
             let _ = done.wait_for(|done| *done).await;
@@ -1645,8 +1792,21 @@ impl Antigravity {
         };
         let launch = match resolved {
             Ok((launch, route)) => {
+                let projection = tokio::select! {
+                    biased;
+                    () = context.stop.cancelled() => return Outcome::Interrupted(None),
+                    () = self.closing.cancelled() => return self.shutdown_outcome(),
+                    projection = self.project_dictations(context, &launch, context.dictations.as_ref(), MAX_PROMPT_BYTES) => projection,
+                };
+                let projection = match projection {
+                    Ok(projection) => projection,
+                    Err(error) => return Outcome::Failed(error.message),
+                };
+                if let Some(text) = &projection.text {
+                    model_prompt[0] = json!({"type":"text", "text":text});
+                }
                 if let Err(error) = self
-                    .publish_turn_started(context, Some(&launch), Some(route))
+                    .publish_turn_started(context, Some(&launch), Some(route), projection)
                     .await
                 {
                     return Outcome::Failed(error.message);
@@ -1654,7 +1814,9 @@ impl Antigravity {
                 launch
             }
             Err(message) => {
-                let _ = self.publish_turn_started(context, None, None).await;
+                let _ = self
+                    .publish_turn_started(context, None, None, Projection::default())
+                    .await;
                 return Outcome::Failed(message);
             }
         };
@@ -1730,7 +1892,7 @@ impl Antigravity {
         let prompt = process
             .call(
                 "session/prompt",
-                json!({"sessionId": session_id, "prompt": context.prompt}),
+                json!({"sessionId": session_id, "prompt": model_prompt}),
             )
             .await;
         let prompt = match prompt {
@@ -1816,7 +1978,7 @@ impl Antigravity {
                         let _ = request.result.send(Err(RpcError::draining()));
                         continue;
                     }
-                    match self.dispatch_steer(context, &process, &session_id, request.input).await {
+                    match self.dispatch_steer(context, &process, &session_id, &launch, request.input).await {
                         Ok(pending) => {
                             if let Some(pending) = pending {
                                 latest += 1;
@@ -3040,7 +3202,7 @@ fn model_row(
         "supportedReasoningEfforts": efforts.iter()
             .map(|effort| json!({"reasoningEffort": effort, "description": ""})).collect::<Vec<_>>(),
         "defaultReasoningEffort": default_effort,
-        "inputModalities": ["text"], "supportsPersonality": false,
+        "inputModalities": ["text"], "dictationInput": "text", "supportsPersonality": false,
         "additionalSpeedTiers": [], "serviceTiers": [], "isDefault": is_default,
         "agentProvider": wire::MODEL_PROVIDER,
     })

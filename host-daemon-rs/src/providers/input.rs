@@ -29,11 +29,16 @@ impl UserInput {
             return Ok(Self::default());
         };
 
+        let separator = if super::dictation::has_parts(items) {
+            ""
+        } else {
+            "\n"
+        };
         let mut texts: Vec<&str> = Vec::new();
         let mut images: Vec<InputImage> = Vec::new();
         for item in items {
             match item.get("type").and_then(Value::as_str) {
-                Some("text") | None => {
+                Some("text" | "rcDictation") | None => {
                     if let Some(text) = item.get("text").and_then(Value::as_str) {
                         texts.push(text);
                     }
@@ -52,7 +57,7 @@ impl UserInput {
         }
 
         Ok(Self {
-            text: texts.join("\n"),
+            text: texts.join(separator),
             images,
         })
     }

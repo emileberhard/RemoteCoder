@@ -30,6 +30,7 @@ mod accounts;
 mod bootstrap;
 mod control_owner;
 mod desktop;
+mod dictation_rollback;
 mod gateway_probe;
 pub(crate) mod gateway_recovery;
 pub(crate) mod gateway_shutdown;
