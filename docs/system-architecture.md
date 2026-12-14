@@ -1537,7 +1537,16 @@ stranded tall transcripts in blank space. Mac owns estimates, exact measurements
 and scroll correction in its native container. Each row uses its canonical ID:
 `ForEach` on iOS and a `TranscriptLogicalRow` with a separately admitted
 `TranscriptRowHost` on Mac, without a second inner identity. The bottom sentinel
-retains its explicit ID. On iOS, `TranscriptLayout` shares measurements between
+retains its explicit ID.
+
+The transcript owns the theme accent and the space between items. Native
+`rowView` applies `TranscriptRow.contentInsets` once around each content row,
+and Mac estimates include those same insets. Expanded thoughts share one
+outer inset across the header and events so their connectors stay continuous.
+In the browser, `.transcript-content` owns the row gap. Keep local padding
+inside the bubble, card or image frame.
+
+On iOS, `TranscriptLayout` shares measurements between
 sizing and placement, retaining at most two proposed widths. `updateCache`
 clears its measurements when the layout or any subview changes, including
 streaming renders, folding, image loading and zoom. On Mac,

@@ -8,6 +8,28 @@ import UIKit
 @Suite(.serialized)
 @MainActor
 struct TranscriptScrollRenderingTests {
+    @Test func transcriptSpacingChangesOnlyInsideExpandedThoughts() {
+        let photo = ViewedMedia(itemID: "shot", index: 0, path: "/shot.png", caption: "Shot")
+        let events = (0..<2).map {
+            JobTimelineEvent(id: "event-\($0)", sequence: $0, kind: .toolCall, title: "Read", subtitle: nil, timestamp: nil, details: [])
+        }
+        func thought(_ id: String, expanded: Bool) -> ChatStreamItem {
+            .timeline(JobTimeline(id: id, startedAt: nil, anchorDate: .distantPast, completedAt: nil,
+                                  isLive: false, isExpanded: expanded, events: events))
+        }
+        let rows = TranscriptRow.make([
+            .message(ChatMessage(role: .user, text: "Look")),
+            thought("collapsed", expanded: false),
+            .viewedImages(id: "photos", images: [photo]),
+            thought("expanded", expanded: true),
+            .message(ChatMessage(role: .codex, text: "Done"))
+        ])
+        let gaps = zip(rows, rows.dropFirst()).map { previous, next in
+            previous.contentInsets.bottom + TranscriptLayout.spacing + next.contentInsets.top
+        }
+        #expect(gaps == [28, 28, 28, 12, 12, 28])
+    }
+
     @Test func foldingVisualAboveReaderPreservesItsPosition() async throws {
         let fixture = TranscriptScrollFixture()
         let messages = (0..<25).map { index in
@@ -345,7 +367,7 @@ struct TranscriptScrollRenderingTests {
     }
 
     private func bubbleRestingTop(in scroll: UIScrollView) -> CGFloat {
-        scroll.adjustedContentInset.top + ChatBubble.messageVerticalInset
+        scroll.adjustedContentInset.top + TranscriptLayout.rowInset
     }
 
     private func userBubbleTop(in view: UIView) throws -> CGFloat {

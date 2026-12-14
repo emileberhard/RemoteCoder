@@ -79,8 +79,8 @@ final class TranscriptLogicalRow {
         presentation = TranscriptRowPresentation(store: presentations, rowID: inputs.row.id)
         if let message = inputs.row.message {
             let charactersPerLine = max(24, width / (7 * scale))
-            height = min(1_600 * scale, max(48 * scale,
-                ceil(CGFloat(message.text.utf8.count) / charactersPerLine) * 18 * scale + 32 * scale))
+            height = min(1_600 * scale, max(32 * scale,
+                ceil(CGFloat(message.text.utf8.count) / charactersPerLine) * 18 * scale + 16 * scale))
             let side = ComposerMetrics.attachmentTileHeight * scale
             let columns = max(1, Int((width - 48 - 28 + 5) / (side + 5)))
             var photos = 0
@@ -102,20 +102,23 @@ final class TranscriptLogicalRow {
                 height = PhotoStripMetrics(count: images.count, width: width, scale: scale).height
             case .content(.visual(let visual)):
                 height = Self.visualHeight(visual, width: width, scale: scale, theme: htmlVisualTheme, source: htmlVisualSource)
-            default: height = 40 * scale
+            default: height = 24 * scale
             }
         }
+        height += inputs.row.verticalPadding
     }
 
     func update(_ next: TranscriptRowInputs, width: CGFloat, environment: TranscriptHostEnvironment) {
         if case .content(.viewedImages(_, let old)) = inputs.row.kind,
            case .content(.viewedImages(_, let images)) = next.row.kind, old.count != images.count {
             height = PhotoStripMetrics(count: images.count, width: width, scale: environment.interfaceScale).height
+                + next.row.verticalPadding
         }
         if case .content(.visual(let old)) = inputs.row.kind, case .content(.visual(let new)) = next.row.kind,
            old.placement != new.placement || old.version.reference.digest != new.version.reference.digest {
             height = Self.visualHeight(new, width: width, scale: environment.interfaceScale,
                                        theme: environment.htmlVisualTheme, source: environment.htmlVisualSource)
+                + next.row.verticalPadding
         }
         inputs = next
     }
