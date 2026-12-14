@@ -62,6 +62,12 @@ Macs. No official app, extension bundle or Chrome preferences are patched.
 Self-hosters own their browser-management policy; the gateway's public bootstrap
 does not require the maintainer's MDM or hosting.
 
+Before reversing to a runtime without `dictationAudioV1`, fence admission
+and finish or remove queued dictated messages on the supporting runtime.
+Resolve accepted turns there before switching. Check each configured SQLite
+home, including a custom `sqlite_home`. An older queue reader cannot dispatch
+`DictatedUserInput` safely. Never rewrite queue rows to force a downgrade.
+
 Linux deployment uses service-free `runtime activate-prepared` and
 `runtime restore-prepared` after its service owner has verified shutdown. The
 runtime owns package validation, stopped-generation identity and durable swap;

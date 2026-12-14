@@ -179,6 +179,11 @@ drops records and the writer reports the count in-band as a `journal_drop`
 line. Retention is swept at rotation time, so a day change both opens the new
 file and prunes expired ones; no cron is involved.
 
+The journal omits upload filenames and paths, dictation transcripts and
+audio data URLs from structured dictation records. Use the upload ID and
+user item delivery metadata for diagnosis. Ordinary message content can
+still contain sensitive information.
+
 Every line is self-contained: `ts` (RFC3339 UTC with millis), `kind`, and
 kind-specific fields.
 
@@ -195,7 +200,7 @@ kind-specific fields.
   the client got `requestTimedOut`.
 - `notify` — a notification leaving the gateway: `method`, `threadId`,
   `turnId`, `source` (`codex|claude|gateway`), `clients` at broadcast (or
-  `clientId` for single-client routing such as voice), and the full `payload`.
+  `clientId` for single-client routing such as voice), and the redacted `payload`.
 - `deliver_drop` — a client's bounded outbound queue rejected a frame:
   `clientId`, `method`, `reason`. This is the smoking gun for "the app missed a
   frame"; before the journal it was one log line that scrolled away.
@@ -269,7 +274,7 @@ kind-specific fields.
   `docs/async-questions.md` for recovery and isolated-probe receipts.
 
 - `upload` — one `/uploads/<id>` request, keyed by the upload `id`: `stored`
-  with the requested `name`, the absolute `path` on disk and `bytes`; `paused`
+  with the byte count (`bytes`); `paused`
   with the `offset` kept and the `reason` the append stopped (the body ended,
   went idle, was superseded or the gateway drained); `rejected` with the
   `reason` the client received; or `discarded`. Never the file's contents.

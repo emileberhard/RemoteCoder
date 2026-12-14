@@ -469,6 +469,12 @@ These hold across the app and the gateway. Each is detailed in the area files.
   automatically (dictation sync, ownership, uploads, storage, retries) happens
   without a control; keep a control only for a genuine user decision, such as
   the Sync Dictations Between Apps toggle or retrying and deleting a recording.
+- **One representation per dictated passage.** The composer owns untouched
+  ranges. An edit within a passage permanently removes its recording from the
+  draft. Keep verified references in ordered submission input through queueing,
+  steering and recovery. The gateway resolves uploads on the destination host.
+  The executing provider chooses audio or text once per passage and preserves
+  the display transcript separately. See [Dictated messages](docs/system-architecture.md#dictated-messages).
 - **Unknown stays unknown.** An unavailable or unread value (usage, question
   coverage, external activity, timestamps, settings readback, token usage) is
   reported as unknown or absent, never as zero, empty, idle or a guess.

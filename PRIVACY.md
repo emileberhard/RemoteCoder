@@ -46,6 +46,19 @@ Dictation sends microphone audio through the configured gateway speech relay
 to the selected speech provider. Supported configurations include OpenAI, Google Gemini,
 ElevenLabs, AssemblyAI and Azure Speech. Provider keys stay on the host/router.
 
+When you send an unedited dictation to an audio-capable coding model,
+RemoteCoder can also send the original recording to the selected host and
+model provider. This works independently of iCloud sync. Your message still
+shows the transcript. Editing within a dictated passage sends your edited
+words instead. Other unedited passages can still include audio.
+
+A recording includes background sound. Only Mine uses its existing speaker
+check to decide whether to include a recording. If the check removes speech,
+is inconclusive or fails, the message uses text. The check can miss voices.
+The native apps keep up to 100 MiB of staged dictation audio for drafts.
+Completed uploads share the host's 30-day, 64 GiB upload store and can be
+evicted earlier. Model history and provider retention are separate.
+
 Only Mine learns a voice template silently from dictations on this device and
 from recent shared-library originals already stored locally. Up to 24 qualifying
 recordings contribute voice samples, which can include other people. Only Mine

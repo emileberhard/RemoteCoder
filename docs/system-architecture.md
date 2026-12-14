@@ -1011,6 +1011,41 @@ receipt exists is discarded instead of offered again, and the draft store skips
 text whose receipt already exists, so recovered text is never inserted twice.
 Receipts expire only by age, after the recordings' own 7-day retention.
 
+### Dictated messages
+
+The composer retains a recording only for a complete, unedited passage.
+Everyone permits the whole clip. Only Mine requires a completed unflagged
+check or one speaker label and zero dropped voices. Filtered speech, Restore
+Everyone, uncertain checks, interrupted captures and old drafts stay text.
+An insertion at either edge stays outside the range. Editing its interior
+invalidates the entire passage even if the words are restored. Paste chips
+count as one UTF-16 editor position. Copy and recall carry only visible words.
+
+Native drafts reference host-scoped staged files under a shared 100 MiB
+budget. The draft save includes the range and receipt before recovery cleanup.
+On Send the selected model's `dictationInput` hint (`direct`, `file`, `text`)
+and `daemon/ready.capabilities.dictationAudioV1` decide whether to upload.
+The [browser](browser-dictation.md) reuses the upload made for transcription.
+A missing capability keeps the existing text form.
+
+The submission's ordered `input` is the retry and queue identity. A
+`{type: "rcDictation", text, uploadId, sha256}` part carries the escaped
+display fragment. With dictations present, concatenate text fields without
+adding whitespace. Encode inline pastes and visual context once and append
+the file footer once. No user-authored marker can create a recording.
+The host checks the upload ID and digest. An expired file uses its text.
+A conflicting binding fails admission.
+
+The executing provider chooses one representation per passage. Codex stores
+the paired text in harness history, keeping it outside audio requests. It
+can restore those words when the model changes or the audio budget is full.
+Antigravity supplies numbered paths for the verified file reader, keeps
+the display message separate and saves the actual prompt for recovery.
+Other providers receive text. The optional user item field
+`rcDictationDelivery` describes the initial choice with a zero-based ordinal,
+mode (`audio`, `file` or `text`) and optional reason. A file reference alone
+does not establish that the model heard the recording.
+
 ### File attachments
 
 Every attachment except pasted text is a file on the host. The Photos library

@@ -20,6 +20,13 @@ when nothing was removed, and the Mac sends it only to a gateway whose
 `daemon/ready` advertises `capabilities.dictationEveryone`, because older
 gateways refuse unknown result fields.
 
+On a gateway advertising `capabilities.dictationAudioV1`, the serving Mac
+includes `audioEligible` in its result. Only explicit success on a complete
+capture lets the browser keep the verified WAV upload ID and SHA-256 with
+that draft range. An absent `everyone` field is insufficient. Relay-only
+transcription and interrupted captures contribute text. See
+[Dictated messages](system-architecture.md#dictated-messages).
+
 An opted-in Mac app declares `dictation/host/declare` on each connection. The
 newest serving declaration receives new operations; declarations are applied in
 socket order and already admitted work stays with its chosen connection. A host
