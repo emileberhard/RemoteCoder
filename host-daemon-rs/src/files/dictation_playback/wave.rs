@@ -117,11 +117,12 @@ pub(super) fn inspect(upload: &StoredUpload) -> io::Result<Option<Wave>> {
         let end = (offset + length as u64).min(start + data_bytes);
         if first < end {
             let data = &block[(first - offset) as usize..(end - offset) as usize];
-            for (index, sample) in data.chunks_exact(2).enumerate() {
+            let (samples, _) = data.as_chunks::<2>();
+            for (index, &sample) in samples.iter().enumerate() {
                 let sample_index = (first - start) / 2 + index as u64;
                 let frame = sample_index / channels;
                 let bin = (frame * LEVEL_COUNT as u64 / frames) as usize;
-                let peak = i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs();
+                let peak = i16::from_le_bytes(sample).unsigned_abs();
                 peaks[bin] = peaks[bin].max(peak);
             }
         }
