@@ -36,7 +36,7 @@ struct QueuedMessageEditTests {
         let input = ConversationInput(parts: [.dictation(text: "Later", reference: reference)])
         _ = try await fixture.session.submitToQueue(message, input: input)
         try await fixture.session.persistSubmission(message.id)
-        await fixture.session.queued(message.id, submission: .init(id: "queued", clientUserMessageId: message.id.uuidString, input: input.parts))
+        await fixture.session.queued(message.id, submission: .init(id: "queued", clientUserMessageId: message.id.uuidString))
 
         fixture.dispatcher.editQueued(messageID: message.id, conversationID: fixture.conversationID, threadID: fixture.turn.threadID,
                                       content: try #require(message.restorableComposerContent), pins: [], into: fixture.draft)

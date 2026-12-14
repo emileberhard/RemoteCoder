@@ -102,4 +102,51 @@ struct GatewayHostStorageTests {
         #expect(store.delete(invalid))
         #expect(try HostStore.load(defaults: defaults, credentials: credentials).invalidHosts.isEmpty)
     }
+
+    @MainActor @Test func onlyACommittedHostDeletionReleasesItsDictationStorage() async throws {
+        let suiteName = "GatewayHostStorageTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let temporary = TemporaryHostStorage()
+        defer { temporary.cleanUp() }
+        let first = GatewayHostConfiguration(id: UUID(), name: "First", hostname: "first.example", port: 443,
+                                             authToken: "fixture-first")
+        let second = GatewayHostConfiguration(id: UUID(), name: "Second", hostname: "second.example", port: 443,
+                                              authToken: "fixture-second")
+        let store = HostStore(hosts: [first, second], activeHostID: first.id, defaults: defaults,
+                              credentials: MemoryGatewayCredentials(), storage: temporary.storage)
+        let root = DictationStaging.root(in: temporary.storage)
+        let removed = DictationStaging.Location(root: root, hostID: first.id)
+        let retained = DictationStaging.Location(root: root, hostID: second.id)
+        let staging = DictationStaging.shared
+        let firstClip = try await staging.adopt(Data([1]), fileName: "dictation.wav", in: removed)
+        let secondClip = try await staging.adopt(Data([2]), fileName: "dictation.wav", in: retained)
+        let firstID = try #require(firstClip.stagedID)
+        let secondID = try #require(secondClip.stagedID)
+        let removedFile = removed.staging.dictationURL(id: firstID, fileName: "dictation.wav")
+        let retainedFile = retained.staging.dictationURL(id: secondID, fileName: "dictation.wav")
+
+        var changed = first
+        changed.hostname = "moved.example"
+        #expect(store.upsert(changed))
+        #expect(!store.delete(first))
+        await store.synchronize()
+        #expect(FileManager.default.fileExists(atPath: removedFile.path))
+        #expect(FileManager.default.fileExists(atPath: retainedFile.path))
+
+        #expect(store.delete(changed))
+        await store.synchronize()
+        #expect(!FileManager.default.fileExists(atPath: removed.staging.directory.path))
+        #expect(FileManager.default.fileExists(atPath: retainedFile.path))
+        await #expect(throws: DictationStaging.Failure.hostDeleted) {
+            try await staging.adopt(Data([3]), fileName: "dictation.wav", in: removed)
+        }
+        #expect(!FileManager.default.fileExists(atPath: removed.staging.directory.path))
+
+        #expect(store.upsert(changed))
+        await store.synchronize()
+        _ = try await staging.adopt(Data([4]), fileName: "dictation.wav", in: removed)
+        #expect(FileManager.default.fileExists(atPath: removed.staging.directory.path))
+    }
+
 }

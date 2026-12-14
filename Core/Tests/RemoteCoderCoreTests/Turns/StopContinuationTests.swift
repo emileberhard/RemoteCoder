@@ -191,7 +191,9 @@ struct StopContinuationTests {
     @Test(arguments: [false, true])
     func codexContinuesTheServerFIFOIncludingOtherDeviceEntries(hasLocalReceipt: Bool) async throws {
         let fixture = try await StopFixture.open()
-        let remote = CodexAppServerV2.QueuedSubmission(id: "remote-first", clientUserMessageId: "other-device-client")
+        let remote = try JSONDecoder().decode(CodexAppServerV2.QueuedSubmission.self, from: Data("""
+            {"id":"remote-first","clientUserMessageId":"other-device-client","input":[{"type":"futureInput"}]}
+            """.utf8))
         var entries = [remote]
         if hasLocalReceipt {
             let local = ChatMessage(role: .user, text: "Local later")

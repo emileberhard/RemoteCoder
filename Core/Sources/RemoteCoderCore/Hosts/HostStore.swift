@@ -26,6 +26,9 @@ final class HostStore {
     @ObservationIgnored private var enrollmentTask: Task<Void, Never>?
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var syncRequested = false
+    @ObservationIgnored private let dictationStagingRoot: URL
+    @ObservationIgnored private var deletedDictationHosts: Set<UUID> = []
+    @ObservationIgnored private var dictationCleanup: Task<Void, Never>?
 
     nonisolated static let installationIDKey = "gateway.installationID"
     private static let hostsKey = "gateway.hosts"
@@ -55,7 +58,9 @@ final class HostStore {
     }
 
     init(defaults: UserDefaults, credentials: any GatewayCredentialStorage, sharedDirectory: any GatewayCredentialStorage,
-         configuration: Result<LocalConfiguration, any Error>, defaultsDomain: String = AppStorageScope.current.defaultsDomainName) {
+         configuration: Result<LocalConfiguration, any Error>, defaultsDomain: String = AppStorageScope.current.defaultsDomainName,
+         storage: HostStorage = .live) {
+        self.dictationStagingRoot = DictationStaging.root(in: storage)
         self.defaults = defaults
         self.defaultsDomain = defaultsDomain
         self.credentials = credentials
@@ -71,7 +76,9 @@ final class HostStore {
     }
 
     init(hosts: [GatewayHostConfiguration], activeHostID: UUID?, defaults: UserDefaults,
-         credentials: any GatewayCredentialStorage, defaultsDomain: String = AppStorageScope.current.defaultsDomainName) {
+         credentials: any GatewayCredentialStorage, defaultsDomain: String = AppStorageScope.current.defaultsDomainName,
+         storage: HostStorage = .live) {
+        self.dictationStagingRoot = DictationStaging.root(in: storage)
         self.defaults = defaults
         self.defaultsDomain = defaultsDomain
         self.credentials = credentials
@@ -80,6 +87,8 @@ final class HostStore {
         directory.adopt(hosts)
         _ = commit(hosts, activeHostID: activeHostID ?? hosts.first?.id, directory: directory)
     }
+
+    deinit { dictationCleanup?.cancel() }
 
     var activeHost: ValidatedGatewayHost? {
         hosts.first(where: { $0.id == activeHostID }) ?? hosts.first
@@ -104,6 +113,7 @@ final class HostStore {
     func synchronize() async {
         requestSync()
         await syncTask?.value
+        await dictationCleanup?.value
     }
 
     static func load(
@@ -253,7 +263,8 @@ final class HostStore {
 
     @discardableResult
     func delete(_ host: GatewayHostConfiguration) -> Bool {
-        guard !identityMigrationHostIDs.contains(host.id),
+        guard configurations.contains(where: { $0.id == host.id && $0.hasSameConnection(as: host) }),
+              !identityMigrationHostIDs.contains(host.id),
               invalidHosts.contains(where: { $0.id == host.id }) || hosts.count > 1 else { return false }
         var directory = directory
         directory.remove(host.id, at: .now)
@@ -371,6 +382,25 @@ final class HostStore {
         if hosts != valid { hosts = valid }
         if invalidHosts != invalid { invalidHosts = invalid }
         if self.activeHostID != activeHostID { self.activeHostID = activeHostID }
+        if !directory.deletions.isEmpty || !deletedDictationHosts.isEmpty {
+            let configured = Set(configurations.flatMap { [$0.id] + $0.legacyIDs })
+            let deleted = Set(directory.deletions.map(\.id)).subtracting(configured)
+            if deleted != deletedDictationHosts { discardDeletedDictationHosts(deleted) }
+        }
+    }
+
+    private func discardDeletedDictationHosts(_ deleted: Set<UUID>) {
+        deletedDictationHosts = deleted
+        dictationCleanup?.cancel()
+        let root = dictationStagingRoot
+        dictationCleanup = Task { [weak self] in
+            do {
+                try await DictationStaging.shared.discardDeletedHosts(deleted, in: root)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.errorMessage = "Could not remove recordings for a deleted host."
+            }
+        }
     }
 
     private func requestSync() {

@@ -1194,35 +1194,36 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 parts.append(.text(text: fragment.text, textElements: []))
                 continue
             }
-            let reason: String
-            if case .unavailable(let failure) = clip {
-                reason = failure
-            } else if ordinals.count == ConversationInput.maximumDictationClips {
-                reason = ConversationInput.dictationLimitReason
-            } else if supportsAudio {
-                do {
-                    let reference: DictationUploadReference
-                    switch clip {
-                    case .staged(let id, let name, let digest):
-                        reference = try await target.fileImports.uploadDictation(id: id, fileName: name, sha256: digest)
-                    case .uploaded(let stored):
-                        reference = stored
-                    case .unavailable:
-                        preconditionFailure("An unavailable recording cannot be uploaded.")
-                    }
-                    parts.append(.dictation(text: fragment.text, reference: reference))
-                    ordinals.append(ordinal)
-                    ordinal += 1
-                    continue
-                } catch {
-                    try Task.checkCancellation()
-                    reason = "The recording upload did not finish."
-                }
+            let uploadBlock: String?
+            if ordinals.count == ConversationInput.maximumDictationClips {
+                uploadBlock = ConversationInput.dictationLimitReason
+            } else if !supportsAudio {
+                uploadBlock = "Audio input is unavailable for this destination."
             } else {
-                reason = "Audio input is unavailable for this destination."
+                uploadBlock = nil
             }
-            fallbacks.append(.init(ordinal: ordinal, mode: .text, reason: reason))
-            parts.append(.text(text: fragment.text, textElements: []))
+
+            var part = CodexAppServerV2.UserInput.text(text: fragment.text, textElements: [])
+            let reason: String?
+            do {
+                switch (clip, uploadBlock) {
+                case (.unavailable(let failure), _), (_, .some(let failure)):
+                    reason = failure
+                case (.staged(let id, let name, let digest), nil):
+                    let reference = try await target.fileImports.uploadDictation(id: id, fileName: name, sha256: digest)
+                    part = .dictation(text: fragment.text, reference: reference)
+                    reason = nil
+                case (.uploaded(let reference), nil):
+                    part = .dictation(text: fragment.text, reference: reference)
+                    reason = nil
+                }
+            } catch {
+                try Task.checkCancellation()
+                reason = "The recording upload did not finish."
+            }
+            if let reason { fallbacks.append(.init(ordinal: ordinal, mode: .text, reason: reason)) }
+            else { ordinals.append(ordinal) }
+            parts.append(part)
             ordinal += 1
         }
         let input = ordinals.isEmpty ? ConversationInput(await Self.encodeComposer(content)) : ConversationInput(parts: parts)

@@ -155,41 +155,77 @@ private extension ChatBubble {
 
 private struct DictationDeliveryChips: View {
     let delivery: [DictationDelivery]
-    @State private var selected: Int?
+    @State private var selectedOrdinal: Int?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(delivery.sorted { $0.ordinal < $1.ordinal }.enumerated()), id: \.offset) { index, item in
-                Button {
-                    selected = selected == index ? nil : index
-                } label: {
-                    switch item.mode {
-                    case .text: Label("Sent as text", systemImage: "text.alignleft")
-                    case .audio, .file: Label("Dictation \(item.ordinal + 1)", systemImage: "waveform")
-                    }
+        let ordered = delivery.sorted { $0.ordinal < $1.ordinal }
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) { buttons(ordered) }
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 0) { buttons(ordered) }
                 }
-                .buttonStyle(.plain)
-                .scaledFont(.caption)
-                if selected == index { detail(item) }
+            }
+            if let selected = ordered.first(where: { $0.ordinal == selectedOrdinal }) {
+                detail(selected).scaledFont(.caption)
             }
         }
         .foregroundStyle(.secondary)
     }
 
-    private func detail(_ item: DictationDelivery) -> some View {
-        Group {
-            switch item.mode {
-            case .audio: Text("Recording attached to the request.")
-            case .file: Text("Recording linked in the request.")
-            case .text:
-                if let reason = item.reason {
-                    Text("Dictation \(item.ordinal + 1): \(reason)")
-                } else {
-                    Text("The request used the transcript for dictation \(item.ordinal + 1).")
+    private func buttons(_ ordered: [DictationDelivery]) -> some View {
+        ForEach(ordered, id: \.ordinal) { item in
+            let expanded = selectedOrdinal == item.ordinal
+            Button {
+                selectedOrdinal = expanded ? nil : item.ordinal
+            } label: {
+                Label {
+                    if item.mode == .text { Text("Sent as text") }
+                    else { Text("Dictation \(item.ordinal + 1)") }
+                } icon: {
+                    Image(systemName: item.mode == .text ? "text.alignleft" : "waveform")
                 }
+                .scaledFont(.caption)
+                .padding(.horizontal, 8)
+                .frame(minHeight: ControlMetrics.minimumTarget)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.mode == .text
+                ? Text("Dictation \(item.ordinal + 1), sent as text")
+                : Text("Dictation \(item.ordinal + 1)"))
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        }
+    }
+
+    private func detail(_ item: DictationDelivery) -> Text {
+        switch item.mode {
+        case .audio: Text("Recording attached to the request.")
+        case .file: Text("Recording linked in the request.")
+        case .text:
+            if let reason = item.reason {
+                Text("Dictation \(item.ordinal + 1): \(reasonText(reason))")
+            } else {
+                Text("The request used the transcript for dictation \(item.ordinal + 1).")
             }
         }
-        .scaledFont(.caption)
+    }
+
+    private func reasonText(_ reason: String) -> Text {
+        switch reason {
+        case "missing", "unavailable", "uploadUnavailable":
+            Text("The recording is no longer available.")
+        case "modelUnsupported", "unsupportedRoute":
+            Text("This model or route can only use the transcript.")
+        case "invalidAudio", "unsupportedFormat":
+            Text("The recording format is unsupported.")
+        case "clipLimit":
+            Text("The recording exceeds the audio limit.")
+        case "requestLimit", "providerLimit":
+            Text("The message exceeds the audio limit.")
+        default:
+            Text(verbatim: reason)
+        }
     }
 }
 
