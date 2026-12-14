@@ -203,7 +203,10 @@ struct ConversationRow: View, Equatable {
 
     private func tap() {
         guard selection != nil else {
-            _ = actions.select(row.address, drawerMotion == nil ? .selection : nil)
+            let outcome = actions.select(row.address, drawerMotion == nil ? .selection : nil)
+            if drawerMotion != nil, outcome != .refusedWhileDictating {
+                HapticService.shared.play(.buttonPress)
+            }
             return
         }
         HapticService.shared.play(.selection)

@@ -48,7 +48,6 @@ struct DrawerRowPress: UIGestureRecognizerRepresentable {
             press.menu.directPress = self
             super.touchesBegan(touches, with: event)
             guard let motion = press.motion, motion.acceptsRowPress else { return }
-            HapticService.shared.play(.buttonPress)
             anchor.layer.cornerRadius = anchor.content.cornerRadius
             anchor.backgroundColor = UIColor.label.withAlphaComponent(0.13)
             if !press.reduceMotion {

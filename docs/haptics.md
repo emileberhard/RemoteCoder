@@ -89,11 +89,11 @@ horizontal drag release only when the chosen destination differs from its initia
 side and the drawer is strictly between its endpoints. Cancelled drags, returns to the initial side, endpoint releases,
 touch-down, movement, settle, drawer-button and dismissal taps, and programmatic
 open/close are silent. In the overlay drawer, a direct press on a conversation
-row plays a button impact and highlights the row, even if the opening spring
-is still running. Once open, the panel also moves slightly within the row
-margin unless Reduce Motion is on. Selection on release adds no second tick.
-A scroll or menu lift cancels the press feedback. A scroll starting on a row
-therefore gets the initial impact. VoiceOver, menu actions, persistent sidebars
+row highlights it immediately, even during the opening spring. Once open,
+the panel also moves slightly within the row margin unless Reduce Motion is on.
+An accepted tap plays one button impact on release, including a tap on the
+current chat. Scrolling, cancelling or holding for the menu produces no row
+impact. VoiceOver, menu actions, persistent sidebars
 and draft selection retain their selection feedback.
 The drag prepares one view-attached selection generator at its start. Release
 submits the tick synchronously through the prepared interaction owner; it never
