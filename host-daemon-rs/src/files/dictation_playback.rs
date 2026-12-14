@@ -264,7 +264,7 @@ impl Playback {
         let uploads = uploads.clone();
         if self
             .with_ledger(move |path, state| {
-                let mut next = state.as_ref().expect("loaded playback ledger").clone();
+                let next = state.as_mut().expect("loaded playback ledger");
                 let fingerprint = crate::ids::sha256_hex(serde_json::to_vec(&(
                     binding.standalone,
                     &binding.references,
@@ -284,13 +284,12 @@ impl Playback {
                 } else {
                     next.push_back(bind(binding, fingerprint, &uploads));
                 }
-                let bytes = trim(&mut next, MAX_SENDS, MAX_LEDGER_BYTES)?;
-                if let Err(error) = private_state::replace(path, &bytes) {
+                let result = trim(next, MAX_SENDS, MAX_LEDGER_BYTES)
+                    .and_then(|bytes| private_state::replace(path, &bytes));
+                if result.is_err() {
                     *state = None;
-                    return Err(error);
                 }
-                *state = Some(next);
-                Ok(())
+                result
             })
             .await
             .is_err()
@@ -314,9 +313,14 @@ impl Playback {
                     return Ok(json!({"clips": []}));
                 };
                 tokio::task::spawn_blocking(move || {
-                    let clip = reference
-                        .available(&uploads)
-                        .and_then(|upload| Clip::new("", 0, &reference, upload, false, None));
+                    let clip = reference.available(&uploads).and_then(|upload| {
+                        let wave = if upload.bytes <= WAVE_SCAN_BYTES_PER_SEND {
+                            wave::inspect(&upload).ok()?
+                        } else {
+                            None
+                        };
+                        Clip::new("", 0, &reference, upload, false, wave.as_ref())
+                    });
                     Ok(json!({"clips": clip.into_iter().collect::<Vec<_>>() }))
                 })
                 .await
@@ -391,20 +395,16 @@ fn trim(
     while sends.len() > max_sends {
         sends.pop_front();
     }
-    let mut bytes = serde_json::to_vec(sends)?;
-    let mut removed = 0;
-    let end = bytes.len();
-    while end - removed > max_bytes {
-        let Some(oldest) = sends.pop_front() else {
-            anyhow::bail!("playback ledger limit is too small")
-        };
-        removed += serde_json::to_vec(&oldest)?.len() + usize::from(!sends.is_empty());
+    loop {
+        let bytes = serde_json::to_vec(sends)?;
+        if bytes.len() <= max_bytes {
+            return Ok(bytes);
+        }
+        anyhow::ensure!(
+            sends.pop_front().is_some(),
+            "playback ledger limit is too small"
+        );
     }
-    if removed > 0 {
-        bytes.copy_within(1 + removed..end, 1);
-        bytes.truncate(end - removed);
-    }
-    Ok(bytes)
 }
 
 fn bind(binding: Binding, fingerprint: String, uploads: &UploadStore) -> SendManifest {

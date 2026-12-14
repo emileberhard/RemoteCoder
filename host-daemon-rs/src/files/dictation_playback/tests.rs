@@ -25,6 +25,14 @@ async fn dictation_playback_resolves_ordered_sparse_clips_after_relaunch() {
     let directory = tempfile::tempdir().unwrap();
     let uploads = UploadStore::open_in(directory.path().join("uploads")).unwrap();
     let (first, uploaded) = store_fixture(&uploads, pcm_fixture()).await;
+    let draft = Playback::read(
+        Some(&uploads),
+        json!({"uploadId": first["uploadId"], "sha256": first["sha256"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(draft["clips"][0]["durationMs"], 4);
+    assert_eq!(draft["clips"][0]["levels"][0], 1.0);
     let (second, removed) = store_fixture(&uploads, b"remove this audio").await;
     let (third, _) = store_fixture(&uploads, b"unsupported waveform").await;
     record(
