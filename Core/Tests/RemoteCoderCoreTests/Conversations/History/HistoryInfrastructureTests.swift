@@ -2,15 +2,16 @@ import Foundation
 import Testing
 @testable import RemoteCoderCore
 
+@Suite(.timeLimit(.minutes(1)))
 struct HistoryInfrastructureTests {
     @Test func freshReadDoesNotJoinOrCancelAnOlderReadOfTheSamePage() async throws {
         let scheduler = HistoryReadScheduler()
         let gate = ReadGate()
         let page = key("same")
         let older = Task { try await scheduler.read(key: page, priority: .foreground) { await gate.read("older") } }
-        try await eventually { await gate.started == ["older"] }
+        try #require(await gate.nextStart() == "older")
         let fresh = Task { try await scheduler.readFresh(key: page, priority: .reconciliation) { await gate.read("fresh") } }
-        try await eventually { await gate.started == ["older", "fresh"] }
+        try #require(await gate.nextStart() == "fresh")
         #expect(await scheduler.statistics(hostID: "host").running == 2)
         let joined = Task { try await scheduler.read(key: page, priority: .foreground) {
             Issue.record("A coalesced caller started another operation")
@@ -232,13 +233,11 @@ struct HistoryInfrastructureTests {
         let tasks = (0..<24).map { _ in
             Task { try await scheduler.read(key: page, priority: .foreground) { await gate.read("same") } }
         }
+        try #require(await gate.nextStart() == "same")
         try await eventually { await scheduler.statistics(hostID: "host").waiters == 24 }
-        try await eventually { await gate.started == ["same"] }
+        #expect(await gate.activeCount == 1)
         tasks[0].cancel()
-        do {
-            _ = try await tasks[0].value
-            Issue.record("Cancelled waiter returned a result")
-        } catch { #expect(error is CancellationError) }
+        await #expect(throws: CancellationError.self) { try await tasks[0].value }
         #expect(await scheduler.statistics(hostID: "host").waiters == 23)
         await gate.release("same", data: Data([7]))
         for task in tasks.dropFirst() { #expect(try await task.value.data == Data([7])) }
@@ -250,12 +249,11 @@ struct HistoryInfrastructureTests {
         let gate = ReadGate()
         let page = key("same")
         let original = Task { try await scheduler.read(key: page, priority: .foreground) { await gate.read("old") } }
-        try await eventually { await gate.started == ["old"] }
+        try #require(await gate.nextStart() == "old")
         original.cancel()
-        do { _ = try await original.value; Issue.record("Cancellation was lost") }
-        catch { #expect(error is CancellationError) }
+        await #expect(throws: CancellationError.self) { try await original.value }
         let replacement = Task { try await scheduler.read(key: page, priority: .foreground) { await gate.read("new") } }
-        try await eventually { await gate.started == ["old", "new"] }
+        try #require(await gate.nextStart() == "new")
         await gate.release("old", data: Data([0]))
         try await eventually { await scheduler.statistics(hostID: "host").running == 1 }
         #expect(await scheduler.statistics(hostID: "host").waiters == 1)
@@ -267,12 +265,12 @@ struct HistoryInfrastructureTests {
         let scheduler = HistoryReadScheduler()
         let gate = ReadGate()
         let first = Task { try await scheduler.read(key: key("first"), priority: .prefetch) { await gate.read("first") } }
-        try await eventually { await gate.started == ["first"] }
+        try #require(await gate.nextStart() == "first")
         let pending = Task { try await scheduler.read(key: key("pending"), priority: .prefetch) { await gate.read("pending") } }
         try await eventually { await scheduler.statistics(hostID: "host").pending == 1 }
-        #expect(await gate.started == ["first"])
+        #expect(await gate.activeCount == 1)
         let promoted = Task { try await scheduler.read(key: key("pending"), priority: .foreground) { Issue.record("Duplicate operation"); return Data() } }
-        try await eventually { await gate.started == ["first", "pending"] }
+        try #require(await gate.nextStart() == "pending")
         #expect(await scheduler.statistics(hostID: "host").running == 2)
         #expect(await scheduler.statistics(hostID: "host").waiters == 3)
         await gate.release("first", data: Data([1]))
@@ -287,18 +285,18 @@ struct HistoryInfrastructureTests {
         let gate = ReadGate()
         let first = Task { try await scheduler.read(key: key("one"), priority: .foreground) { await gate.read("one") } }
         let second = Task { try await scheduler.read(key: key("two"), priority: .foreground) { await gate.read("two") } }
-        try await eventually { await gate.started.count == 2 }
+        let started = [await gate.nextStart(), await gate.nextStart()]
+        try #require(Set(started) == ["one", "two"])
         await scheduler.invalidate(hostID: "host")
         for task in [first, second] {
-            do { _ = try await task.value; Issue.record("Invalidated caller succeeded") }
-            catch { #expect(error as? HistoryReadFailure == .invalidated) }
+            await #expect(throws: HistoryReadFailure.invalidated) { try await task.value }
         }
         let third = Task { try await scheduler.read(key: key("three"), priority: .foreground) { await gate.read("three") } }
         try await eventually { await scheduler.statistics(hostID: "host").pending == 1 }
-        #expect(await gate.started.count == 2)
+        #expect(await gate.activeCount == 2)
         #expect(await scheduler.statistics(hostID: "host").running == 2)
         await gate.release("one", data: Data())
-        try await eventually { await gate.started.contains("three") }
+        try #require(await gate.nextStart() == "three")
         await gate.release("two", data: Data())
         await gate.release("three", data: Data([3]))
         #expect(try await third.value.data == Data([3]))
@@ -308,14 +306,13 @@ struct HistoryInfrastructureTests {
         let scheduler = HistoryReadScheduler()
         let gate = ReadGate()
         let first = Task { try await scheduler.read(key: key("one"), priority: .prefetch) { await gate.read("one") } }
-        try await eventually { await gate.started == ["one"] }
+        try #require(await gate.nextStart() == "one")
         let pending = Task { try await scheduler.read(key: key("cancelled"), priority: .prefetch) { Issue.record("Cancelled pending read started"); return Data() } }
         try await eventually { await scheduler.statistics(hostID: "host").pending == 1 }
         pending.cancel()
-        do { _ = try await pending.value; Issue.record("Cancellation was lost") }
-        catch { #expect(error is CancellationError) }
+        await #expect(throws: CancellationError.self) { try await pending.value }
         let otherHost = Task { try await scheduler.read(key: key("two", host: "other"), priority: .prefetch) { await gate.read("two") } }
-        try await eventually { await gate.started == ["one", "two"] }
+        try #require(await gate.nextStart() == "two")
         #expect(await scheduler.statistics(hostID: "host").pending == 0)
         #expect(await scheduler.statistics(hostID: "other").running == 1)
         await gate.release("one", data: Data([1]))
@@ -326,10 +323,9 @@ struct HistoryInfrastructureTests {
 
     @Test func failedReadDoesNotPoisonNextAttempt() async throws {
         let scheduler = HistoryReadScheduler()
-        do {
-            _ = try await scheduler.read(key: key("failure"), priority: .foreground) { throw ProbeFailure.expected }
-            Issue.record("Expected read to fail")
-        } catch { #expect(error is ProbeFailure) }
+        await #expect(throws: ProbeFailure.expected) {
+            try await scheduler.read(key: key("failure"), priority: .foreground) { throw ProbeFailure.expected }
+        }
         #expect(try await scheduler.read(key: key("failure"), priority: .foreground) { Data([1]) }.data == Data([1]))
     }
 
@@ -347,19 +343,23 @@ struct HistoryInfrastructureTests {
             return total + (try #require(attributes[.size] as? NSNumber)).intValue
         }
     }
-
-
-
 }
 
 private nonisolated enum ProbeFailure: Error { case expected }
 
 private actor ReadGate {
-    private(set) var started: [String] = []
+    private let starts = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingOldest(3))
     private var pending: [String: CheckedContinuation<Data, Never>] = [:]
 
+    var activeCount: Int { pending.count }
+
+    func nextStart() async -> String? {
+        await starts.stream.first { _ in true }
+    }
+
     func read(_ name: String) async -> Data {
-        started.append(name)
+        guard pending[name] == nil else { Issue.record("Duplicate read for \(name)"); return Data() }
+        starts.continuation.yield(name)
         return await withCheckedContinuation { pending[name] = $0 }
     }
 
