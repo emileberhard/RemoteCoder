@@ -1017,8 +1017,16 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         case .turnOutcome(let outcome):
             TurnOutcomeRow(outcome: outcome)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        case .viewedMedia(let media):
-            ViewedMediaRow(media: media)
+        case .viewedImages(_, let images):
+            ViewedImageStrip(images: images)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .viewedDocument(let media):
+            Link(destination: URL(fileURLWithPath: media.path)) {
+                Label(media.caption, systemImage: "doc")
+                    .scaledFont(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .visual(let visual):
             VisualTranscriptRow(row: visual)
@@ -1802,25 +1810,6 @@ private struct TurnOutcomeRow: View {
         case .failed: "exclamationmark.triangle"
         case .noReply: "ellipsis.bubble"
         }
-    }
-}
-
-private struct ViewedMediaRow: View {
-    let media: ViewedMedia
-
-    var body: some View {
-        let url = URL(fileURLWithPath: media.path)
-        HStack(spacing: 10) {
-            ChatImageView(url: url, alt: "Viewed \(media.caption)", presentation: .thumbnail)
-            Label(media.caption, systemImage: "eye")
-                .scaledFont(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .accessibilityHidden(true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 4)
     }
 }
 

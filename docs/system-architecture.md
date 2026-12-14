@@ -1286,8 +1286,14 @@ frames therefore cannot repeat the state transition or its side effects.
 
 `ConversationProjection` derives messages and intervening action groups from
 ordered item records, splitting after every user or assistant message and
-every image or document the agent took in (an `imageView`, or each entry of a
-tool call's `rcMedia` after its event). Canonical `contextCompaction` items also split
+each run of viewed images or individual document. Inside a turn, an
+`imageView` or tool `rcMedia` image appends to the pending run. The associated
+tool events stay together before it. Other visible events, documents and
+narrative rows finish the run. The preceding boundary identifies the group,
+while the item ID and original media index distinguish repeated paths.
+An open gallery snapshots that order independently of live projection.
+The current image determines the transition target in the strip or overview.
+Canonical `contextCompaction` items also split
 action groups and render as permanent transcript dividers: “Compacting context…”
 with a visible, energy-aware spinner, then “Context compacted”. Their canonical
 item identity and position survive completion, later messages, history paging

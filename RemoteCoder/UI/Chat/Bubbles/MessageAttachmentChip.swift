@@ -62,3 +62,52 @@ struct MessageAttachmentChip: View {
         }
     }
 }
+
+extension MessageAttachment {
+    var isPhoto: Bool {
+        switch content {
+        case .imageData, .image, .canonicalImage, .unavailableImage, .localImage: true
+        case .file(let file): Self.photoPath(file.path)
+        case .fileReference(let path): Self.photoPath(path)
+        case .text: false
+        }
+    }
+
+    private static func photoPath(_ path: String) -> Bool {
+        (path as NSString).pathExtension.lowercased() != "pdf" && HostImagePreviews.canPreview(name: path)
+    }
+}
+
+struct SentAttachmentLayout: Layout {
+    struct Photo: LayoutValueKey { static let defaultValue = false }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width, subviews: subviews, origin: nil)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        _ = arrange(width: bounds.width, subviews: subviews, origin: bounds.origin)
+    }
+
+    private func arrange(width: CGFloat?, subviews: Subviews, origin: CGPoint?) -> CGSize {
+        var extent = CGSize.zero
+        var position = CGPoint.zero
+        var previousPhoto = false
+        for item in subviews {
+            let photo = item[Photo.self]
+            let size = item.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if position.x > 0, !photo || !previousPhoto || position.x + size.width > (width ?? .infinity) {
+                position = CGPoint(x: 0, y: extent.height + (photo && previousPhoto ? 5 : 12))
+            }
+            if let origin {
+                item.place(at: CGPoint(x: origin.x + position.x, y: origin.y + position.y),
+                           anchor: .topLeading, proposal: ProposedViewSize(size))
+            }
+            extent.width = max(extent.width, position.x + size.width)
+            extent.height = max(extent.height, position.y + size.height)
+            position.x += size.width + 5
+            previousPhoto = photo
+        }
+        return extent
+    }
+}

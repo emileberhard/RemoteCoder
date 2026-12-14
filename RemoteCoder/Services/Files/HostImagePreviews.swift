@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 import OSLog
+import Synchronization
 import UniformTypeIdentifiers
 
 struct HostImagePreview: Sendable {
@@ -16,22 +17,47 @@ enum HostImagePreviewError: LocalizedError {
     var errorDescription: String? { "This image could not be decoded." }
 }
 
-@MainActor
-final class HostImagePreviews {
+actor HostImagePreviews {
     nonisolated static let maximumPixelSize = 1_600
     private static let cacheByteLimit = 48 << 20
     private static let cacheCountLimit = 24
     private nonisolated static let decodableTypes = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
 
+    private struct Key: Hashable, Sendable {
+        let reference: HostFileReference
+        let pixels: Int
+    }
+
+    private struct Cache: Sendable {
+        var images: [Key: HostImagePreview] = [:]
+        var recency: [Key] = []
+        var pixelSizes: [HostFileReference: CGSize] = [:]
+        var sizeRecency: [HostFileReference] = []
+        var generation = 0
+
+        mutating func store(_ preview: HostImagePreview, for key: Key) {
+            let reference = key.reference
+            if key.pixels == maximumPixelSize {
+                pixelSizes[reference] = preview.pixelSize
+                sizeRecency.removeAll { $0 == reference }
+                sizeRecency.append(reference)
+                if sizeRecency.count > 256 { pixelSizes.removeValue(forKey: sizeRecency.removeFirst()) }
+            }
+            images[key] = preview
+            recency.removeAll { $0 == key }
+            recency.append(key)
+            var bytes = images.values.reduce(0) { $0 + $1.byteCount }
+            while bytes > cacheByteLimit || recency.count > cacheCountLimit {
+                if let evicted = images.removeValue(forKey: recency.removeFirst()) { bytes -= evicted.byteCount }
+            }
+        }
+    }
+
     private let access: any HostFileAccess
     private let logger = AppLogger(category: "HostFiles")
-    private var cache: [HostFileReference: HostImagePreview] = [:]
-    private var recency: [HostFileReference] = []
-    private var pixelSizes: [HostFileReference: CGSize] = [:]
-    private var sizeRecency: [HostFileReference] = []
+    private let cache = Mutex(Cache())
     private var queue: Task<Void, Never>?
     private var pendingCount = 0
-    private var cacheGeneration = 0
 
     init(access: any HostFileAccess) {
         self.access = access
@@ -46,49 +72,70 @@ final class HostImagePreviews {
         return type.conforms(to: .pdf) || decodableTypes.contains(type.identifier)
     }
 
-    func cached(_ reference: HostFileReference) -> HostImagePreview? {
-        cache[reference]
+    nonisolated func cached(_ reference: HostFileReference) -> HostImagePreview? {
+        cache.withLock { $0.images[Key(reference: reference, pixels: Self.maximumPixelSize)] }
     }
 
-    func releaseReusableCaches() {
-        cacheGeneration += 1
-        cache.removeAll()
-        recency.removeAll()
+    nonisolated func releaseReusableCaches() {
+        cache.withLock {
+            $0.generation += 1
+            $0.images.removeAll()
+            $0.recency.removeAll()
+        }
     }
 
-    func pixelSize(for reference: HostFileReference) -> CGSize? {
-        guard let size = pixelSizes[reference] else { return nil }
-        sizeRecency.removeAll { $0 == reference }
-        sizeRecency.append(reference)
-        return size
+    nonisolated func pixelSize(for reference: HostFileReference) -> CGSize? {
+        cache.withLock { $0.pixelSizes[reference] }
     }
 
     func preview(_ reference: HostFileReference) async throws -> HostImagePreview {
+        try await load(Key(reference: reference, pixels: Self.maximumPixelSize))
+    }
+
+    func thumbnail(_ reference: HostFileReference, maxDimension: Int) async throws -> DecodedImage? {
+        try await load(Key(reference: reference, pixels: maxDimension)).image
+    }
+
+    func collage(_ references: [HostFileReference?]) async -> [Int: HostImagePreview] {
+        var previews: [Int: HostImagePreview] = [:]
+        for (index, reference) in references.enumerated() {
+            if Task.isCancelled { break }
+            guard let reference else { continue }
+            previews[index] = try? await load(Key(reference: reference, pixels: 768))
+        }
+        return previews
+    }
+
+    private func load(_ key: Key) async throws -> HostImagePreview {
         try Task.checkCancellation()
-        if let cached = cache[reference] { return cached }
+        let (hit, generation) = cache.withLock { ($0.images[key], $0.generation) }
+        if let hit { return hit }
         guard pendingCount < Self.cacheCountLimit else { throw HostFileError.busy }
         pendingCount += 1
-        let generation = cacheGeneration
         let previous = queue
         let work = Task {
             defer { pendingCount -= 1 }
             await previous?.value
             try Task.checkCancellation()
-            if let cached = cache[reference] { return cached }
+            if let cached = cache.withLock({ $0.images[key] }) { return cached }
             let started = ContinuousClock.now
+            let reference = key.reference
             do {
                 let lease = try await access.open(reference: reference, containingDirectory: nil) { _ in }
                 let preview: HostImagePreview
                 do {
-                    preview = try await Self.decode(lease.url)
+                    preview = try await Self.decode(lease.url, pixels: key.pixels)
                 } catch {
                     await access.release(lease)
                     throw error
                 }
                 await access.release(lease)
                 try Task.checkCancellation()
-                if generation == cacheGeneration { store(preview, for: reference) }
-                logger.notice("image preview loaded type=\(reference.diagnosticType) bytes=\(lease.metadata.bytes) pixels=\(Int(preview.pixelSize.width))x\(Int(preview.pixelSize.height)) elapsed=\(started.elapsedMilliseconds)ms cached=\(self.cache.count)")
+                let count = cache.withLock { cache in
+                    if generation == cache.generation { cache.store(preview, for: key) }
+                    return cache.images.count
+                }
+                logger.notice("image preview loaded type=\(reference.diagnosticType) bytes=\(lease.metadata.bytes) pixels=\(Int(preview.pixelSize.width))x\(Int(preview.pixelSize.height)) elapsed=\(started.elapsedMilliseconds)ms cached=\(count)")
                 return preview
             } catch {
                 if !(error is CancellationError) {
@@ -105,42 +152,11 @@ final class HostImagePreviews {
         }
     }
 
-    func thumbnail(_ reference: HostFileReference, maxDimension: Int) async throws -> DecodedImage? {
-        guard pendingCount < Self.cacheCountLimit else { throw HostFileError.busy }
-        pendingCount += 1
-        defer { pendingCount -= 1 }
-        let lease = try await access.open(reference: reference, containingDirectory: nil) { _ in }
-        let image: DecodedImage?
-        do {
-            image = try await ImagePreparation.shared.thumbnail(url: lease.url, maxDimension: maxDimension)
-        } catch {
-            await access.release(lease)
-            throw error
-        }
-        await access.release(lease)
-        try Task.checkCancellation()
-        return image
-    }
-
-    private func store(_ preview: HostImagePreview, for reference: HostFileReference) {
-        pixelSizes[reference] = preview.pixelSize
-        sizeRecency.removeAll { $0 == reference }
-        sizeRecency.append(reference)
-        if sizeRecency.count > 256 { pixelSizes.removeValue(forKey: sizeRecency.removeFirst()) }
-        cache[reference] = preview
-        recency.removeAll { $0 == reference }
-        recency.append(reference)
-        var bytes = cache.values.reduce(0) { $0 + $1.byteCount }
-        while recency.count > 1, bytes > Self.cacheByteLimit || recency.count > Self.cacheCountLimit {
-            if let evicted = cache.removeValue(forKey: recency.removeFirst()) { bytes -= evicted.byteCount }
-        }
-    }
-
     @concurrent
-    private static func decode(_ url: URL) async throws -> HostImagePreview {
+    private static func decode(_ url: URL, pixels: Int) async throws -> HostImagePreview {
         try Task.checkCancellation()
         let isPDF = UTType(filenameExtension: url.pathExtension)?.conforms(to: .pdf) == true
-        guard let image = isPDF ? firstPage(of: url) : thumbnail(of: url) else {
+        guard let image = isPDF ? firstPage(of: url, pixels: pixels) : thumbnail(of: url, pixels: pixels) else {
             throw HostImagePreviewError.undecodable
         }
         try Task.checkCancellation()
@@ -149,11 +165,11 @@ final class HostImagePreviews {
                                 byteCount: image.bytesPerRow * image.height)
     }
 
-    private nonisolated static func thumbnail(of url: URL) -> CGImage? {
+    private nonisolated static func thumbnail(of url: URL, pixels: Int) -> CGImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize,
+            kCGImageSourceThumbnailMaxPixelSize: pixels,
             kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
@@ -162,11 +178,11 @@ final class HostImagePreviews {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    private nonisolated static func firstPage(of url: URL) -> CGImage? {
+    private nonisolated static func firstPage(of url: URL, pixels: Int) -> CGImage? {
         guard let page = CGPDFDocument(url as CFURL)?.page(at: 1) else { return nil }
         let box = page.getBoxRect(.cropBox)
         let size = page.rotationAngle % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
-        let scale = CGFloat(maximumPixelSize) / max(size.width, size.height, 1)
+        let scale = CGFloat(pixels) / max(size.width, size.height, 1)
         let width = Int((size.width * scale).rounded()), height = Int((size.height * scale).rounded())
         guard width > 0, height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,

@@ -346,12 +346,38 @@ struct ConversationStateTests: ConversationHistoryFixtures {
             id: "view", path: "/tmp/chart.png", image: .init(path: "/media/abc.png", mimeType: "image/png")), ordinal: 20))
         state.apply(try event("item/started", item: tool("second", status: .completed), ordinal: 30))
         let snapshot = ConversationProjection.project(state)
-        #expect(snapshot.items.map(\.id) == ["timeline-gw-thread-turn-seg-start", "viewed-media-view-0",
+        #expect(snapshot.items.map(\.id) == ["timeline-gw-thread-turn-seg-start", "gw-thread-turn-photos-start",
                                              "timeline-gw-thread-turn-seg-viewed-media-view-0"])
-        #expect(snapshot.items[1] == .viewedMedia(ViewedMedia(itemID: "view", index: 0, path: "/media/abc.png",
-                                                              caption: "chart.png")))
+        #expect(snapshot.items[1] == .viewedImages(id: "gw-thread-turn-photos-start", images: [ViewedMedia(itemID: "view", index: 0, path: "/media/abc.png",
+                                                              caption: "chart.png")]))
         #expect(snapshot.timelines.map { $0.events.map(\.id) } == [["gw-thread-turn-first"], ["gw-thread-turn-second"]])
         #expect(snapshot.messages.isEmpty)
+    }
+
+    @Test func viewedImagesGroupAcrossCompletionsButStopAtUnrelatedActivity() async throws {
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        func shot(_ id: String) -> CodexAppServerV2.ThreadItem {
+            .mcpToolCall(id: id, server: "browser", tool: "capture", status: .completed, arguments: .object([:]),
+                         result: nil, error: nil, durationMs: nil, media: [.init(path: "/same.png", mimeType: "image/png")])
+        }
+        state.apply(try event("item/completed", item: shot("b"), ordinal: 20))
+        state.apply(try event("item/completed", item: .imageView(id: "c", path: "/same.png", image: nil), ordinal: 30))
+        let original = ConversationProjection.project(state)
+        let group = try #require(original.items.first { if case .viewedImages = $0 { true } else { false } })
+        state.apply(try event("item/completed", item: shot("a"), ordinal: 10))
+        state.apply(try event("item/completed", item: tool("separator", status: .completed), ordinal: 40))
+        state.apply(try event("item/completed", item: shot("d"), ordinal: 50))
+        let snapshot = ConversationProjection.project(state)
+        let groups = snapshot.items.compactMap { item -> [String]? in
+            guard case .viewedImages(_, let images) = item else { return nil }
+            return images.map(\.itemID)
+        }
+        #expect(groups == [["a", "b", "c"], ["d"]])
+        #expect(snapshot.timelines.map { $0.events.map(\.id) } == [
+            ["gw-thread-turn-a", "gw-thread-turn-b"], ["gw-thread-turn-separator", "gw-thread-turn-d"]
+        ])
+        let location = ConversationSearchLocation(threadId: "thread", turnId: "turn", turnsCursor: nil, itemsCursor: nil, itemId: "c")
+        #expect(await location.reveal(in: snapshot.items)?.rowID == group.id)
     }
 
     @Test func toolMediaFollowsItsToolCallAndSplitsTheActionGroup() throws {
@@ -365,11 +391,11 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         state.apply(try event("item/completed", item: screenshot, ordinal: 20))
         state.apply(try event("item/started", item: tool("second", status: .completed), ordinal: 30))
         let snapshot = ConversationProjection.project(state)
-        #expect(snapshot.items.map(\.id) == ["timeline-gw-thread-turn-seg-start", "viewed-media-shot-0", "viewed-media-shot-1",
+        #expect(snapshot.items.map(\.id) == ["timeline-gw-thread-turn-seg-start", "gw-thread-turn-photos-start", "viewed-media-shot-1",
                                              "timeline-gw-thread-turn-seg-viewed-media-shot-1"])
-        #expect(snapshot.items[1] == .viewedMedia(ViewedMedia(itemID: "shot", index: 0, path: "/s/a.png",
-                                                              caption: "take_screenshot")))
-        #expect(snapshot.items[2] == .viewedMedia(ViewedMedia(itemID: "shot", index: 1, path: "/tmp/report.pdf",
+        #expect(snapshot.items[1] == .viewedImages(id: "gw-thread-turn-photos-start", images: [ViewedMedia(itemID: "shot", index: 0, path: "/s/a.png",
+                                                              caption: "take_screenshot")]))
+        #expect(snapshot.items[2] == .viewedDocument(ViewedMedia(itemID: "shot", index: 1, path: "/tmp/report.pdf",
                                                               caption: "report.pdf")))
         #expect(snapshot.timelines.map { $0.events.map(\.id) } == [["gw-thread-turn-first", "gw-thread-turn-shot"],
                                                                     ["gw-thread-turn-second"]])

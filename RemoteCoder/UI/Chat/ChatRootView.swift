@@ -534,7 +534,7 @@ private struct ChatScreen: View {
             .modifier(ChatScreenPresentations(
                 workspace: workspace, screen: screen,
                 presentedQuestion: $presentedQuestion, showDirectoryPicker: $showDirectoryPicker))
-            .modifier(ChatScreenAlerts(screen: screen, isBlocked: isVisualViewerPresented))
+            .modifier(ChatScreenAlerts(screen: screen, isBlocked: isVisualViewerPresented || screen.gallery != nil))
             .onChange(of: screen.questionFocusRequest, initial: true) { _, request in
                 guard let request else { return }
                 screen.clearQuestionFocusRequest()
@@ -727,7 +727,7 @@ private struct ChatScreen: View {
     }
 
     private var blocksFilePresentation: Bool {
-        isHistoryCovering || showDirectoryPicker || isShowingSettingsSheet || isVoiceModePresented || isCameraPresented || presentedQuestion != nil
+        screen.gallery != nil || isHistoryCovering || showDirectoryPicker || isShowingSettingsSheet || isVoiceModePresented || isCameraPresented || presentedQuestion != nil
             || screen.target.fileImports.errorMessage != nil || screen.alert?.message != nil
     }
 
@@ -889,7 +889,7 @@ private struct ChatScreen: View {
     }
 
     private var isChatSurfaceVisible: Bool {
-        isWindowVisible && !isHistoryCovering && !isVoiceModePresented && !isCameraPresented && !isVisualViewerPresented
+        isWindowVisible && !isHistoryCovering && !isVoiceModePresented && !isCameraPresented && !isVisualViewerPresented && screen.gallery == nil
     }
 
     private func toggleHistory() {

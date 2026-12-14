@@ -23,7 +23,12 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     // gains a session id mid-turn, so the scroll view is never recreated
     // while the user is watching it.
     private(set) var transcriptIdentity: String = UUID().uuidString {
-        didSet { if oldValue != transcriptIdentity { fileOpener.invalidate() } }
+        didSet {
+            if oldValue != transcriptIdentity {
+                gallery = nil
+                fileOpener.invalidate()
+            }
+        }
     }
     private(set) var transcriptReadingPosition = TranscriptReadingPosition()
     private(set) var transcriptRowPresentations = TranscriptRowPresentations()
@@ -114,6 +119,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     @ObservationIgnored private let renderedMessages: RenderedMessageStore
     @ObservationIgnored let htmlVisualPreparation: HTMLVisualPreparation
     let viewer = VisualViewerModel()
+    var gallery: PhotoGallery? {
+        didSet { if oldValue?.id != gallery?.id { viewerCoverChanged() } }
+    }
     @ObservationIgnored let touches = VisualTouches()
     private(set) var visuals = VisualCatalog.empty
 
@@ -474,6 +482,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     var isOnScreen: Bool { presentation.presented && target.isSceneLive }
 
     private var coversTranscript: Bool {
+        if gallery != nil { return true }
         #if os(iOS)
         if viewer.presented != nil { return true }
         #endif
@@ -499,6 +508,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             dictation.refreshRecoverable()
         } else {
             cancelPendingConversationOpen()
+            gallery = nil
             closeVisual()
             ownedTasks.cancel(.searchAsk)
             historyOpenSignpost.abandon(.cancelled)
@@ -583,6 +593,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         htmlVisualPreparation.cancelDemand()
         let running = ownedTasks.cancelAll() + headerNavigation.cancel() + historyEdges.cancelReads() + dictation.retire()
             + [changeSummary?.stop()].compactMap(\.self)
+        gallery = nil
         viewer.close()
         return running
     }

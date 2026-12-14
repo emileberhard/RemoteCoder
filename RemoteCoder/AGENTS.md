@@ -599,8 +599,14 @@ entrypoint linked above.
   - The main actor publishes only snapshots matching its selected actor
     identity and revision.
 - `ConversationProjection` derives action groups between user/assistant
-  boundaries; media the agent took in (an image view or a tool call's
-  `rcMedia`) are boundary rows too.
+  boundaries. Within each turn, consecutive image views and image `rcMedia`
+  share one row after their tool activity. Documents split the run at their
+  original media index. Preserve occurrence identity by item ID and index,
+  including duplicate paths. Search resolves every member.
+  `ChatScreenModel.gallery` owns the open snapshot across row eviction and
+  clears it on a transcript change. The active surface supplies the current
+  image’s return target. `HostImagePreviews` bounds decodes and cached bytes
+  across sizes. Keep image preparation and collage packing off the main actor.
   - Do not restore mutable segment anchors, read-baseline message replacement,
     or separate live and history timeline writers.
   - Exact `clientUserMessageId`/`clientId` reconciliation preserves the local

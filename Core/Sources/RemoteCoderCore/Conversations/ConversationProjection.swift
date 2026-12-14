@@ -318,7 +318,7 @@ enum ConversationProjection {
             rows.append(Memo.Row(item: item, ordinal: record?.position))
         }
 
-        func flush(before next: Date?, terminal: Bool) {
+        func flushEvents(before next: Date?, terminal: Bool) {
             guard !events.isEmpty || (terminal && showsLiveTail && !endsWithRunningCompaction) else { return }
             let boundary = precedingBoundary?.id ?? "start"
             let id = "\(jobID)-seg-\(boundary)"
@@ -336,6 +336,30 @@ enum ConversationProjection {
             append(.timeline(timeline), from: firstEvent)
             events.removeAll(keepingCapacity: true)
             firstEvent = nil
+        }
+
+        var images: [ViewedMedia] = []
+        var firstImageOrdinal: Int64?
+        var lastImageDate: Date?
+
+        func collect(_ image: ViewedMedia, from record: ConversationState.Item) {
+            if images.isEmpty { firstImageOrdinal = record.position }
+            images.append(image)
+            lastImageDate = record.date
+        }
+
+        func flushImages() {
+            guard let last = images.last else { return }
+            flushEvents(before: lastImageDate, terminal: false)
+            let id = "\(jobID)-photos-\(precedingBoundary?.id ?? "start")"
+            rows.append(Memo.Row(item: .viewedImages(id: id, images: images), ordinal: firstImageOrdinal))
+            precedingBoundary = (last.rowID, lastImageDate ?? .distantPast)
+            images = []
+        }
+
+        func flush(before next: Date?, terminal: Bool) {
+            flushImages()
+            flushEvents(before: next, terminal: terminal)
         }
 
         for (index, id) in ids.enumerated() {
@@ -410,9 +434,7 @@ enum ConversationProjection {
             } else if case .imageView(let itemID, let path, let received) = record.value {
                 let image = ViewedMedia(itemID: itemID, index: 0, path: received?.path ?? path,
                                         caption: URL(fileURLWithPath: path).lastPathComponent)
-                flush(before: record.date, terminal: false)
-                append(.viewedMedia(image), from: record)
-                precedingBoundary = (image.rowID, record.date ?? .distantPast)
+                collect(image, from: record)
                 endsWithRunningCompaction = false
             } else if case .contextCompaction(let itemID) = record.value {
                 flush(before: record.date, terminal: false)
@@ -429,10 +451,15 @@ enum ConversationProjection {
                 endsWithRunningCompaction = !record.completed
             } else if let event = record.activity ?? ConversationItemPresentation.event(
                 jobID: jobID, sequence: index, timestamp: record.date, item: record.value, completed: record.completed) {
+                let toolMedia = record.value.toolMedia
+                let publication = record.value.publishedVisual
+                if toolMedia == nil || publication.map({ $0.marker == nil && latestPublication[Data($0.title.utf8)] == id }) == true {
+                    flushImages()
+                }
                 if events.isEmpty { firstEvent = record }
                 events.append(event)
                 endsWithRunningCompaction = false
-                if let publication = record.value.publishedVisual {
+                if let publication {
                     if latestPublication[Data(publication.title.utf8)] == id {
                         let version = VisualVersion(reference: publication.reference, itemID: id)
                         let visual = VisualRow(title: publication.title, turnID: ConversationState.isLocalTurnID(turnID) ? nil : turnID,
@@ -448,13 +475,17 @@ enum ConversationProjection {
                         }
                     }
                 }
-                if let (tool, media) = record.value.toolMedia {
-                    flush(before: record.date, terminal: false)
+                if let (tool, media) = toolMedia {
                     for (index, entry) in media.enumerated() {
                         let viewed = ViewedMedia(itemID: record.value.id, index: index, path: entry.path,
                                                  caption: entry.name ?? tool)
-                        append(.viewedMedia(viewed), from: record)
-                        precedingBoundary = (viewed.rowID, record.date ?? .distantPast)
+                        if entry.mimeType.hasPrefix("image/") {
+                            collect(viewed, from: record)
+                        } else {
+                            flush(before: record.date, terminal: false)
+                            append(.viewedDocument(viewed), from: record)
+                            precedingBoundary = (viewed.rowID, record.date ?? .distantPast)
+                        }
                     }
                 }
             }

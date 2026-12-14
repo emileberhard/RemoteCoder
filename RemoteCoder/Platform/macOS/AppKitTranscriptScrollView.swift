@@ -1397,7 +1397,7 @@ final class AppKitTranscriptContainer: NSScrollView, TranscriptReadingPositionCa
             && pinnedRows.isEmpty && !selectionTracking && !isUserScrolling && !presentation.codeExport.isPresented
             && presentation.codeExport.failure == nil
             && rowHosts.values.allSatisfy { host in
-                if case .content(.viewedMedia) = host.inputs.row.kind { return false }
+                if case .content(.viewedImages) = host.inputs.row.kind { return false }
                 if case .content(.visual) = host.inputs.row.kind { return false }
                 guard let message = host.inputs.row.message else { return true }
                 guard message.attachments.isEmpty, let rendered = renderedMessages?[message.id] else { return false }

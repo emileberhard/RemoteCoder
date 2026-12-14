@@ -38,6 +38,29 @@ struct HostFileOpenerTests {
         await access.waitForRelease(pendingLease.id)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func galleryPreservesRepeatedPositionsAndDoesNotServeThumbnailsAsOriginals() async throws {
+        let access = ControlledFileAccess()
+        let previews = HostImagePreviews(access: access)
+        let reference = try HostFileReference(hostID: UUID(), path: "/tmp/image.png")
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg=="))
+        try bytes.write(to: url)
+        let lease = HostFileLease(id: UUID(), reference: reference,
+            metadata: HostFileMetadata(path: reference.path, name: "image.png", bytes: Int64(bytes.count),
+                modifiedAt: 1, revision: "1"), url: url, downloadedAt: .now)
+        let page = Task { await previews.collage([reference, nil, reference]) }
+        await access.waitForOpen(1)
+        await access.finish(0, with: .success(lease))
+        let images = await page.value
+        #expect(images.keys.sorted() == [0, 2])
+        #expect(images[0]?.image === images[2]?.image)
+        #expect(await access.openCount == 1)
+        #expect(previews.cached(reference) == nil)
+        await access.waitForRelease(lease.id)
+    }
+
     @Test func cancelledTransferCannotPresentAndReleasesItsLateLease() async throws {
         let access = ControlledFileAccess()
         let opener = HostFileOpener(access: access, canPreview: { _ in false })

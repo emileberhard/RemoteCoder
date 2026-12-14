@@ -53,14 +53,14 @@ publication. A preview is the file's content
 when it loaded, like any opened link. Markdown documents opened in the reader
 show their images as links.
 
-Media the agent took in appears as its own row between the turn's action
-groups, previewed the same way from its absolute host path: an image it viewed
-(Codex `view_image`, or a Claude `Read` whose result is an image), a PDF a Claude
-`Read` returned (whole or a page range), and every image a tool call's result
-carried to the model (MCP image content and dynamic-tool `inputImage`, from
-either provider). A tool call's media follow its event in the action group; an
-image view replaces the tool call. A row is labeled with the file's name when
-the agent named the file, otherwise with the tool's name. Only a successful
+Consecutive images viewed by the agent share one compact strip per run
+within a turn. A tool call’s images follow the associated activity. A PDF or
+other document keeps its own row and splits an image run. Each occurrence
+retains its file or tool name for accessibility and its original media index.
+The strip uses 192-pixel thumbnails. The eye opens a sheet of up to twelve
+768-pixel previews per page. The viewer can page through the full group.
+Quick Look remains available for the original. All three preview sizes share
+the same cache and admission limit. Only a successful
 read produces an image view; a failed or text `Read` stays a tool call. Stored
 image views from before the path was kept stay unrendered.
 

@@ -58,6 +58,7 @@ struct ConversationTranscriptView: View {
                 })
                 #endif
         }
+        .background { GalleryPresentation(gallery: Bindable(screen).gallery) }
         .environment(\.openURL, openURLAction)
         .environment(\.agentConversationOpener, agentOpener)
         .htmlVisualEnvironment()
