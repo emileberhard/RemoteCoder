@@ -8,7 +8,8 @@ import Testing
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct DictationVoiceTests {
-    @Test @MainActor func everyoneSkipsRecognitionEvenWithTheAzureModel() async throws {
+    @Test(arguments: [false, true]) @MainActor
+    func everyoneSkipsRecognitionAndOnlyCompleteAudioIsEligible(interrupted: Bool) async throws {
         let recordings = try TemporaryDictationRecordings()
         defer { recordings.cleanUp() }
         let name = "EveryoneVoices.\(UUID())"
@@ -18,16 +19,19 @@ struct DictationVoiceTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let voices = DictationVoiceProfiles(defaults: defaults, directory: directory, history: { nil })
         let recorder = VoiceFixtureRecorder()
+        recorder.captureWasInterrupted = interrupted
         let controller = VoiceInputController(access: .fixture, owner: ExecutionTarget(hostID: UUID()),
             transcriber: StubTranscriber(text: "Selected provider text."), recorder: recorder, recordings: recordings.store,
             voices: voices, configuration: { .init(model: .azureMAITranscribe2, language: .english, voiceChoice: .everyone) })
         controller.markRecordingRequested()
         try await controller.startAsync()
         try await controller.stopRecording()
-        let result = try await controller.transcribe()
+        let result = try await controller.transcribe(prepareAudio: true)
         #expect(result.transcript.text == "Selected provider text.")
         #expect(result.transcript.outcome == nil)
         #expect(!recorder.recognitionWasAttached)
+        #expect(result.audioEligible == !interrupted)
+        #expect(result.preparedAudio?.mimeType == (interrupted ? nil : "audio/wav"))
     }
 
     @Test @MainActor func enablingOnlyMineReplaysOriginalsCompletedUnderEveryone() async throws {
@@ -118,6 +122,7 @@ struct DictationVoiceTests {
         try await controller.stopRecording()
         let result = try await controller.transcribe()
         #expect(result.transcript.everyone == "Selected provider text.")
+        #expect(!result.audioEligible)
         if refused {
             #expect(result.transcript.text == "Selected provider text.")
             #expect(result.transcript.outcome?.path == .failed)
@@ -185,6 +190,7 @@ struct DictationVoiceTests {
         }
         let result = try await session.resolve(DictationTranscript(text: "Selected complete words.", model: "selected/model"))
         #expect(result.transcript.removedVoices)
+        #expect(!result.audioEligible)
         #expect(result.transcript.everyone == "Selected complete words.")
         await session.cancel()
     }
@@ -207,6 +213,7 @@ struct DictationVoiceTests {
         let result = try await session.resolve(original)
         #expect(requested.withLock { $0 } == requests)
         #expect(result.transcript.outcome?.path == (requests == 1 ? .keptEveryone : .notHeard))
+        #expect(result.audioEligible)
         #expect(result.transcript.text == original.text)
         await session.cancel()
     }
@@ -232,6 +239,7 @@ struct DictationVoiceTests {
         #expect(result.transcript.text == original.text)
         #expect(result.transcript.model == original.model)
         #expect(result.transcript.outcome?.path == .failed)
+        #expect(!result.audioEligible)
         await session.cancel()
     }
 
@@ -341,6 +349,7 @@ private final class VoiceFixtureBundle: NSObject {}
 @MainActor
 private final class VoiceFixtureRecorder: VoiceInputRecording {
     private(set) var recognitionWasAttached = false
+    var captureWasInterrupted = false
     private let pcm: Data
     init(pcm: Data = Data(repeating: 0, count: 3_200)) { self.pcm = pcm }
     func ensurePermission() async throws {}
