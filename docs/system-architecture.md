@@ -1963,7 +1963,7 @@ an explicit manual refresh (pull-to-refresh or Refresh) resets it. An exhausted
 provider reopens when fresh partial coverage proves there is more. Older history
 is an explicit action: the footer's one Load Older Chats loads the next page on
 every target that has one. [Conversation search](#conversation-search) never
-pages this window; it asks each gateway's catalog. List reads never resume
+pages this window; it asks the configured search catalogs. List reads never resume
 threads or fetch transcripts. Retained exact ancestry is inherited before
 classification, and only unresolved retained headers rotate through retries.
 Selection and screen membership update protected headers synchronously. Exact
@@ -3254,40 +3254,42 @@ or the current time.
 
 ### Conversation search
 
-The iOS drawer capsule and the Mac sidebar search every connected host.
-`ChatWindowModel.search` owns the query, cancellation and result publication
-through `ConversationSearchSession` in Core. ⇧⌘F opens and focuses the Mac
-sidebar field through `ChatCommand`. The ⌘K palette stays separate.
+The iOS drawer, Mac sidebar and browser search configured catalogs. A gateway
+can advertise its persistent `hostId` and a `conversationSearchOwnerId` through
+`host/info`. Members of a mirrored fleet name the same owner, including the
+mirror itself. Independently configured gateways search themselves. Each
+distinct owner receives at most one keyword and one optional meaning request
+per settled query. An offline owner leaves its scope with local title matches.
+An empty, stale or partial reply never starts a second search against its peers.
+The search destination and the host that owns a result are separate identities.
+Keep verified origin mappings for disconnected hosts. Never infer an unknown
+or ambiguous identity from a display name.
 
-After a 200 ms debounce, the session prepares the query and local title matches
-off the main actor. The keyword request uses at most eight distinct terms and
-512 UTF-8 bytes. After 600 ms without another keystroke, hosts whose
-`host/info` advertises `conversationSearchByMeaning` start their meaning requests
-with up to 512 UTF-8 bytes of the original phrasing and a limit of 20.
-`ConversationSearchProgress` applies answers and the first-paint deadline as
-value transitions off the main actor, alongside query and card preparation.
-A superseded generation cancels its delays and requests and cannot publish a late answer.
-Closing an overlay drawer suspends the session and cancels its requests
-without publishing another snapshot. The mounted list reads the retained
-`isActive`, query and painted result snapshot, which stay frozen during
-suspension. Reopening reruns the current query only when the last run was
-interrupted. Completed results are reused. Persistent sidebars keep searching,
-and detaching the window cancels its session.
+`ChatWindowModel.search` owns the native query through `ConversationSearchSession`.
+⇧⌘F focuses the Mac sidebar field through `ChatCommand`. The ⌘K palette stays
+separate. Query preparation, result mapping and section projection run off the
+main actor. Superseding a query cancels its requests and prevents late publication.
+Closing an overlay drawer suspends the search and freezes its results. Reconnects
+can refresh a visible query but cannot restart suspended work.
 
-Titles and Messages use the first paint hold of up to 150 ms. An early meaning
-answer joins that paint. Later answers append in provider order inside By
-meaning and show the provider excerpt tinted. Rows keep their order
-within each section and deduplicate by address and session key. Unknown or
-ambiguous origin hosts and probe conversations are omitted. Sections initially
-show 4, 10 and 10 rows and retain at most 50, 100 and 100. The status stays
-searching until all requests settle. Each keyword response carries required
-`truncated` coverage through the reducer into the status. Partial hosts appear
-as “Search incomplete on …” beside unanswered and unsupported hosts while
-returned rows stay visible. A failed meaning request has its own “By meaning
-failed on …” status, independent of keyword replies. The empty-results view
-requires complete coverage from every host and tier. Further-hit labels show
-exact small counts and lower bounds capped at “9+ more”. The status reserves
-two lines and grows for combined host states. Opening a card logs only its section and rank.
+Local titles appear without waiting for a gateway. Keyword search starts after
+200 ms with up to eight distinct terms, 512 UTF-8 bytes and 50 results shared
+between titles and messages. Meaning search starts after 600 ms of quiet with
+the original phrasing up to 512 UTF-8 bytes and a limit of 20. It never delays
+keyword results. Append previously unseen gateway titles after local titles.
+Preserve provider order within a catalog. Derive sections from the current
+replies rather than the order in which hosts answer. Keep repeated entries out
+of each section and skip earlier sections' initial four titles and ten messages
+when projecting later sections. Expanding one section therefore cannot erase
+another section's rows. Scope presentation identity to section and address.
+Probe conversations stay hidden. Retain at most 50 titles, 100 messages and
+100 meaning matches. Additional-hit labels stop at “9+ more”.
+
+Keyword `truncated` indicates unfinished search work. The separate `mirrorSync`
+field describes the mirror's contact with each origin. A historical attachment
+gap alone does not imply a failed sync. Keep available results through partial
+coverage and surface failures of the meaning provider independently. Search
+logs record section and rank on opening, never the query.
 
 A result card keeps the root conversation address for its title, grouping and
 deduplication. A message hit opens the exact `agentThreadId` destination supplied

@@ -41,7 +41,8 @@ a tmpfs that cannot satisfy the catalog disk reserve.
 ## Conversation search probe
 
 `bun dev-tools/probes/conversation-search.mjs <candidate>` uses private provider
-homes and a stub meaning command. It checks split-message and diacritic search,
+homes and a stub meaning command. It checks distinct search and origin identities,
+split-message and diacritic search,
 exact Claude locate, its inclusive history cursor and validation. The owner
 stops its gateway, native daemon and provider, removing private evidence on
 success and retaining it on failure. No installed gateway is contacted.

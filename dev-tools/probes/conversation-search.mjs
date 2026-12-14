@@ -52,10 +52,14 @@ try {
   await writeFile(provider,`cat >/dev/null\nprintf '%s' '${JSON.stringify({conversations:[{sessionId:'unknown',provider:'claude',excerpt:'omit'},{sessionId:root,provider:'claude',excerpt:'Drawer reveal stutter'}]})}'\n`);
   const config=lab.path('meaning.json');
   await writeFile(config,JSON.stringify({command:'/bin/sh',args:[provider]}));
-  await lab.writeGatewayEnv(['RC_CLAUDE_ENABLED=false',`RC_CLAUDE_HOME=${home}`,`RC_CODEX_GATEWAY_CONVERSATION_SEARCH_PROVIDER_FILE=${config}`]);
+  const owner='44444444-5555-4666-8777-888888888888';
+  await lab.writeGatewayEnv([`RC_CODEX_GATEWAY_CONVERSATION_SEARCH_OWNER_ID=${owner}`,'RC_CLAUDE_ENABLED=false',`RC_CLAUDE_HOME=${home}`,`RC_CODEX_GATEWAY_CONVERSATION_SEARCH_PROVIDER_FILE=${config}`]);
   await lab.start();
   const {ws,rpc}=await lab.connect();
   const info=await rpc('host/info',{});
+  const cluster=await rpc('cluster/list',{protocol:1});
+  assert.equal(info.result.hostId,cluster.result.self.hostId);
+  assert.equal(info.result.conversationSearchOwnerId,owner);
   assert.equal(info.result.claudeItemFork,true);
   assert.equal(info.result.conversationSearch,true);
   assert.equal(info.result.conversationSearchByMeaning,true);
@@ -65,6 +69,7 @@ try {
     return result.result?.conversations?.length===1;
   },30);
   assert.equal(result.result.conversations[0].threadId,`claude_${root}`);
+  assert.equal(result.result.conversations[0].hostId,info.result.hostId);
   const hit=result.result.conversations[0].hit;
   assert.ok(hit?.excerpt.includes('flicker'));
   const located=await rpc('sessions/locate',{itemKey:hit.itemKey});
