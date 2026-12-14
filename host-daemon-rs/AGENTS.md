@@ -2788,7 +2788,7 @@ path tombstones and per-member cursor commit fence. A schema change rebuilds the
 catalog as a fresh file whose new epoch expires every cursor into one full listing;
 mirrored raw files survive it. Idle ticks are O(members),
 changed batches use indexed evidence ranges, and full listing/tree reconciliation
-is limited to first sync, cursor expiry or the 600-second background cadence.
+is limited to first sync (including a checkpoint without transfer evidence), cursor expiry or the 600-second background cadence.
 
 Inventory skips rejected native headers with bounded warnings and stale coverage;
 suffix resolution cannot prove uniqueness while native coverage is incomplete.

@@ -315,7 +315,7 @@ final class ConversationSearchSession {
                     case .failed:
                         if let id = host.gatewayID, owners.contains(id) {
                             status.ownerUnavailable = true
-                        } else if !(host.gatewayID.map(mirroredOrigins.contains) ?? false) {
+                        } else if keywordsSettled, !(host.gatewayID.map(mirroredOrigins.contains) ?? false) {
                             status.unansweredHosts.append(host.name)
                         }
                     case let .results(result) where result.truncated:

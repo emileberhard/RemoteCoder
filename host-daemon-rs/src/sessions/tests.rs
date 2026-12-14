@@ -2343,6 +2343,20 @@ async fn sessions_mirror_idle_uses_only_feed_and_defers_full_tree_reconciliation
         .execute("UPDATE mirror_state SET reconciled_at=0", [])?;
     assert!(sync_mirror(&target, call).await?.full);
     assert!(!orphan.exists());
+    target
+        .writer()?
+        .execute("DELETE FROM meta WHERE key='mirror_transfers:fixture'", [])?;
+    assert_eq!(
+        mirror::sync_state(&target, "fixture")?,
+        mirror::SyncState::Unknown
+    );
+    let restored = sync_mirror(
+        &target,
+        mirror_peer(&f, calls.clone(), Arc::new(AtomicBool::new(false))),
+    )
+    .await?;
+    assert!(restored.full);
+    assert_eq!(restored.state, mirror::SyncState::Synced);
     let plan: Vec<String> = f
         .store
         .reader()?

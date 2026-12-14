@@ -279,8 +279,13 @@ impl Gateway {
             return Ok(json!({"running":true}));
         };
         let enabled = mirror::role(&runtime.store.path)?;
-        runtime.mirror_enabled.store(enabled, Ordering::Relaxed);
+        let was_enabled = runtime.mirror_enabled.swap(enabled, Ordering::Relaxed);
         if !enabled {
+            if was_enabled {
+                let store = runtime.store.clone();
+                tokio::task::spawn_blocking(move || mirror::finish_initial_rebuild(&store))
+                    .await??;
+            }
             runtime
                 .mirror_sync
                 .write()
@@ -305,25 +310,34 @@ impl Gateway {
             .write()
             .expect("Mirror sync state poisoned")
             .retain(|membership, _| members.contains_key(membership));
-        let mut outcomes = Vec::new();
-        for (membership, host) in members {
-            let new_member = !runtime
+        let new_members: Vec<_> = {
+            let states = runtime
                 .mirror_sync
                 .read()
+                .expect("Mirror sync state poisoned");
+            members
+                .iter()
+                .filter(|(id, _)| !states.contains_key(*id))
+                .map(|(id, host)| (id.clone(), host.clone()))
+                .collect()
+        };
+        if !new_members.is_empty() {
+            let store = runtime.store.clone();
+            let initial = tokio::task::spawn_blocking(move || {
+                new_members
+                    .into_iter()
+                    .map(|(id, host)| Ok((id, mirror::sync_state(&store, &host)?)))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .await??;
+            runtime
+                .mirror_sync
+                .write()
                 .expect("Mirror sync state poisoned")
-                .contains_key(&membership);
-            if new_member {
-                let store = runtime.store.clone();
-                let origin = host.clone();
-                let initial =
-                    tokio::task::spawn_blocking(move || mirror::sync_state(&store, &origin))
-                        .await??;
-                runtime
-                    .mirror_sync
-                    .write()
-                    .expect("Mirror sync state poisoned")
-                    .insert(membership.clone(), initial);
-            }
+                .extend(initial);
+        }
+        let mut outcomes = Vec::new();
+        for (membership, host) in members {
             let member = host.clone();
             let link = link.clone();
             let callback: mirror::Call = Arc::new(move |method: &'static str, params: Value| {

@@ -239,7 +239,7 @@ rebuilding, or the deadline cut the work. Coverage staleness is reported by
 search work through this flag.
 On a mirror, the optional schema-version-1 `mirrorSync` array lists active
 remote members as `{hostId, state}`. `unknown` means the worker has no transfer
-proof, `pending` means there is no first-sync checkpoint, `failed` means the
+proof (a legacy checkpoint gets an initial full sync), `pending` means there is no first-sync checkpoint, `failed` means the
 worker encountered a sync failure, and `synced` means a full transfer succeeded
 and no later sync has failed. Skipped transfers stay failed until repaired by
 full reconciliation. Historical evidence gaps such as missing attachments

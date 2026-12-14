@@ -784,7 +784,6 @@ private struct ChatScreen: View {
     }
 
     private func drawerOpenChanged(_ open: Bool) {
-        if !open { window.search.suspend() }
         logger.notice("drawer state open=\(open) view=\(viewID) window=\(window.logID)")
         #if os(iOS)
         layoutRecorder?.drawerChanged(open)
@@ -1004,7 +1003,6 @@ private struct ChatScreen: View {
 
     private func closeHistoryDrawer() {
         guard !usesPersistentSidebar else { return }
-        window.search.suspend()
         drawerPresentation.isOpen = false
     }
 

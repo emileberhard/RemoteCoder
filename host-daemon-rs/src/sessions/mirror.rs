@@ -497,9 +497,9 @@ async fn sync_owned(
         .context("Mirror is already owned by another worker")?;
     let saved = Checkpoint::read(store, host)?;
     let now = ::time::OffsetDateTime::now_utc().unix_timestamp();
-    let mut full = saved
-        .as_ref()
-        .is_none_or(|checkpoint| now.saturating_sub(checkpoint.reconciled) >= 600);
+    let mut full = saved.as_ref().is_none_or(|checkpoint| {
+        checkpoint.transfers.is_none() || now.saturating_sub(checkpoint.reconciled) >= 600
+    });
     let mut cursor = if full {
         None
     } else {
