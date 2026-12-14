@@ -1,5 +1,5 @@
 use super::titles::early_title_question;
-use super::{Gateway, Outcome, Trace, effective_title};
+use super::{Gateway, Outcome, Trace, effective_title, opening_message_is_dictated};
 use crate::gateway::side_question::TitleTurn;
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -30,11 +30,17 @@ impl Gateway {
         {
             return Ok(());
         }
-        let previous = effective_title(header).unwrap_or_default();
+        let dictated = opening_message_is_dictated(first);
+        let previous = if dictated {
+            ""
+        } else {
+            effective_title(header).unwrap_or_default()
+        };
+        let preview = (!dictated).then(|| &header["preview"]);
         let mut trace = self.early_title_trace(thread, turn);
         trace.event(
             "header",
-            json!({"status":header["status"],"preview":header["preview"],"turnStatus":first["status"]}),
+            json!({"status":header["status"],"preview":preview,"turnStatus":first["status"]}),
         );
         match self.write_early_title(thread, turn, previous, &trace).await {
             Ok(outcome) => trace.finish(outcome.status, outcome.reason),

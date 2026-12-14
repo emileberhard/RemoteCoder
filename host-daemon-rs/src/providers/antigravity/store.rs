@@ -294,6 +294,14 @@ impl TurnKind {
 }
 
 impl TurnRecord {
+    pub(super) fn prompt_preview(&self) -> std::borrow::Cow<'_, str> {
+        if self.dictation_fingerprint.is_some() {
+            "Dictated message".into()
+        } else {
+            crate::prompt_summary::prompt_summary(&self.input)
+        }
+    }
+
     pub(super) fn open_stream(&self) -> Option<&Step> {
         self.steps
             .last()
@@ -490,10 +498,14 @@ impl ThreadRecord {
             thread_id: self.thread_id.clone(),
             title: self.title.clone(),
             renamed: self.renamed,
-            first_input: self
-                .turns
-                .first()
-                .map(|turn| turn.input.chars().take(PREVIEW_CHARS).collect()),
+            first_input: self.turns.first().map(|turn| {
+                let display = if turn.dictation_fingerprint.is_some() {
+                    "Dictated message"
+                } else {
+                    &turn.input
+                };
+                display.chars().take(PREVIEW_CHARS).collect()
+            }),
             model: self.model.clone(),
             effort: self.effort.clone(),
             route: self.route.clone(),

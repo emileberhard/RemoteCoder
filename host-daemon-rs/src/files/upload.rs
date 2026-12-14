@@ -1323,6 +1323,23 @@ fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()> {
 /// collapse, and leading dots or dashes go, so a separator, a `..`, a hidden
 /// file or a flag-shaped name can never survive. Truncation cuts the stem, not
 /// the extension, because the extension is what tells a model what the file is.
+pub(crate) fn contains_upload_path(text: &str) -> bool {
+    text.match_indices("/uploads/").any(|(start, _)| {
+        let tail = &text[start + "/uploads/".len()..];
+        tail.get(..36).and_then(crate::ids::parse_uuid).is_some()
+            && tail.as_bytes().get(36) == Some(&b'/')
+    })
+}
+
+pub(crate) fn has_upload_path(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(fields) => fields.values().any(has_upload_path),
+        serde_json::Value::Array(items) => items.iter().any(has_upload_path),
+        serde_json::Value::String(text) => contains_upload_path(text),
+        _ => false,
+    }
+}
+
 fn sanitize_file_name(raw: &str) -> Option<String> {
     let cleaned = clean_component(raw);
     if cleaned.is_empty() {

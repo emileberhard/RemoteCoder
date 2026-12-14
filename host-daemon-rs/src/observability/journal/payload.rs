@@ -80,8 +80,28 @@ pub(super) fn redact_call_details(value: &mut Value) {
                 *value = json!({"_redacted": true});
                 return;
             }
-            if map.get("type").and_then(Value::as_str) == Some("userMessage") {
+            if map.get("type").and_then(Value::as_str) == Some("userMessage")
+                && map.contains_key("rcDictationDelivery")
+            {
                 map.remove("content");
+            }
+            if matches!(
+                map.get("type").and_then(Value::as_str),
+                Some("dynamicToolCall" | "mcpToolCall" | "imageView")
+            ) && map.values().any(crate::files::upload::has_upload_path)
+            {
+                for key in [
+                    "name",
+                    "tool",
+                    "title",
+                    "arguments",
+                    "contentItems",
+                    "result",
+                    "error",
+                    "path",
+                ] {
+                    map.remove(key);
+                }
             }
             if map.get("type").and_then(Value::as_str) == Some("audio")
                 && let Some(data) = map.get_mut("data")
@@ -140,7 +160,10 @@ pub(super) fn redact_call_details(value: &mut Value) {
                 *value = Value::String(nested.to_string());
             }
         }
-        Value::String(text) if text.starts_with("data:audio/") || contains_upload_path(text) => {
+        Value::String(text)
+            if text.starts_with("data:audio/")
+                || crate::files::upload::contains_upload_path(text) =>
+        {
             *value = json!({"_redacted": true});
         }
         Value::String(text) if text.starts_with("data:image/") => {
@@ -148,14 +171,6 @@ pub(super) fn redact_call_details(value: &mut Value) {
         }
         _ => (),
     }
-}
-
-fn contains_upload_path(text: &str) -> bool {
-    text.match_indices("/uploads/").any(|(start, _)| {
-        let tail = &text[start + "/uploads/".len()..];
-        tail.get(..36).and_then(crate::ids::parse_uuid).is_some()
-            && tail.as_bytes().get(36) == Some(&b'/')
-    })
 }
 
 pub(super) fn redact_rpc_payload(payload: &mut Payload, method: Option<&str>, request: bool) {
@@ -454,6 +469,13 @@ mod dictation_privacy_tests {
             ],
             "item":{"type":"userMessage","content":[{"type":"text","text":"private alternate"}],
                     "rcDictationDelivery":[{"ordinal":0,"mode":"file"}]},
+            "steps":[
+                {"type":"dynamicToolCall","tool":"Reading clip.wav","arguments":{"Path":path},
+                 "contentItems":[{"type":"inputText","text":"private alternate"}]},
+                {"type":"dynamicToolCall","tool":"Read notes","arguments":{"Path":"/workspace/notes.md"},
+                 "contentItems":[{"type":"inputText","text":"ordinary result"}]},
+                {"type":"userMessage","content":[{"type":"text","text":"ordinary prompt"}]}
+            ],
             "arguments":format!("Open the recording with read_file: {path}"),
             "returnedAudio":"data:audio/wav;base64,riffBytes"
         });
@@ -462,6 +484,8 @@ mod dictation_privacy_tests {
         for secret in [path, "clip.wav", "private alternate", "riffBytes"] {
             assert!(!stored.contains(secret));
         }
+        assert!(stored.contains("ordinary prompt"));
+        assert!(stored.contains("ordinary result"));
         assert_eq!(
             payload.value()["item"]["rcDictationDelivery"][0]["mode"],
             "file"

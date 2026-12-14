@@ -405,6 +405,14 @@ pub(super) fn note_item_completed(
 }
 
 pub(super) fn prompt_preview(thread_id: &str, input: Option<&Value>) -> String {
+    if input.and_then(Value::as_array).is_some_and(|parts| {
+        parts.iter().any(|part| {
+            part["type"] == "rcDictation"
+                || (part["type"] == "localAudio" && part["dictation"].is_object())
+        })
+    }) {
+        return "Dictated message".to_owned();
+    }
     let prompt = input
         .and_then(Value::as_array)
         .into_iter()
