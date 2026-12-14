@@ -45,8 +45,8 @@ jobs:
           apps=$(inputs "$GATEWAY_SOURCES")
           for lane in gateway:$gateway gateway-lint:$gateway gateway-linux:$gateway swift:$(inputs '') apps-ios:$apps apps-mac:$apps; do
             name=ci-lane-${lane%%:*}-${lane#*:}
-            if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
-                --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)] | length > 0' | grep -qx true; then
+            if passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
+                --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)] | length > 0') && [[ $passed == true ]]; then
               echo "${lane%%:*} already passed on these inputs; reusing $name."
               name=reused
             fi
@@ -70,7 +70,7 @@ jobs:
           python-version: '3.14'
       - name: Install the credential-source shell
         run: |
-          sudo apt-get update
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
           sudo apt-get install --yes zsh
       - run: uv run --locked ruff check agent_calls tests
       - run: uv run --locked ty check
@@ -141,7 +141,7 @@ jobs:
           persist-credentials: false
       - name: Install native test tools
         run: |
-          sudo apt-get update
+          sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
           sudo apt-get install --yes bubblewrap conntrack iproute2 lsof nftables tmux zsh
           test ! -e /usr/sbin/policy-rc.d && test ! -L /usr/sbin/policy-rc.d
           printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d >/dev/null

@@ -9,7 +9,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from itertools import product
@@ -499,54 +498,36 @@ raise SystemExit(module.serve_worker(Path(sys.argv[2])))
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_cancelled_collector_releases_reader_without_a_cleanup_command(self):
-        for cancellation in ("terminate", "kill"):
-            with self.subTest(cancellation=cancellation):
-                self.assert_collector_cancellation(cancellation)
-
-    def assert_collector_cancellation(self, cancellation):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            worker = self.reader_worker(root)
-            bootstrap = """import importlib.util,signal,sys
-from pathlib import Path
+        for sig, expected in (
+            (signal.SIGTERM, 128 + signal.SIGTERM),
+            (signal.SIGKILL, -signal.SIGKILL),
+        ):
+            with self.subTest(signal=sig), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                worker = self.reader_worker(root)
+                bootstrap = """import importlib.util,signal,sys
 spec=importlib.util.spec_from_file_location('controller',sys.argv[1])
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 with module.collecting_worker([sys.executable,sys.argv[2]]):
- Path(sys.argv[3]).touch()
- signal.pause()
+ signal.raise_signal(int(sys.argv[3]))
 """
-            client = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    bootstrap,
-                    str(SCRIPTS / "codex-build.py"),
-                    str(worker),
-                    str(root / "collecting"),
-                ]
-            )
-            try:
-                deadline = time.monotonic() + HANG_SECONDS
-                while (
-                    not (root / "collecting").exists() and time.monotonic() < deadline
-                ):
-                    time.sleep(0.01)
-                self.assertTrue((root / "collecting").exists())
-                getattr(client, cancellation)()
-                self.assertEqual(
-                    client.wait(timeout=HANG_SECONDS),
-                    {"terminate": 128 + signal.SIGTERM, "kill": -signal.SIGKILL}[cancellation],
+                client = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        bootstrap,
+                        str(SCRIPTS / "codex-build.py"),
+                        str(worker),
+                        str(int(sig)),
+                    ],
+                    check=False,
+                    stderr=subprocess.PIPE,
+                    timeout=HANG_SECONDS,
                 )
-                deadline = time.monotonic() + HANG_SECONDS
-                while not (root / "released").exists() and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                self.assertTrue((root / "released").exists())
+                self.assertEqual(client.returncode, expected, client.stderr)
+                self.assertTrue((root / "released").exists(), client.stderr)
                 with (root / "collection.lock").open("a") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            finally:
-                if client.poll() is None:
-                    client.kill()
-                    client.wait()
 
     @staticmethod
     def reader_worker(root):
