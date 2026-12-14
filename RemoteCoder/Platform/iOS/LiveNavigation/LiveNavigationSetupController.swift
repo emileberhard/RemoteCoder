@@ -5,7 +5,7 @@ import OSLog
 
 @MainActor
 @Observable
-final class LiveNavigationSetupController {
+final class LiveNavigationSetupController: NSObject, @preconcurrency CLLocationManagerDelegate {
     struct GoogleLicenses {
         let sdkVersion: String
         let openSourceLicenses: String
@@ -22,24 +22,29 @@ final class LiveNavigationSetupController {
 
     static let setupEnabledKey = "liveNavigation.setupEnabled"
 
-    private let locationManager: CLLocationManager
+    @ObservationIgnored private let locationManager = CLLocationManager()
     private let logger = AppLogger(category: "LiveNavigationSetup")
     private var serviceSession: CLServiceSession?
     private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var registrationTokens: PushTokenSources?
 
-    private var authorizationStatus: CLAuthorizationStatus
-    private var accuracyAuthorization: CLAccuracyAuthorization
+    private var authorizationStatus: CLAuthorizationStatus?
+    private var accuracyAuthorization: CLAccuracyAuthorization?
     private(set) var progress: String?
     private(set) var errorMessage: String?
 
-    init() {
-        let locationManager = CLLocationManager()
-        self.locationManager = locationManager
-        authorizationStatus = locationManager.authorizationStatus
-        accuracyAuthorization = locationManager.accuracyAuthorization
+    override init() {
+        super.init()
+        locationManager.delegate = self
         if UserDefaults.standard.bool(forKey: Self.setupEnabledKey) {
             serviceSession = CLServiceSession(authorization: .always)
         }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        authorizationStatus = manager.authorizationStatus
+        accuracyAuthorization = manager.accuracyAuthorization
+        if let registrationTokens { refreshRegistration(pushTokens: registrationTokens) }
     }
 
     var isWorking: Bool { progress != nil }
@@ -48,10 +53,12 @@ final class LiveNavigationSetupController {
         if let progress { return progress }
         if errorMessage != nil { return "Setup incomplete" }
         guard UserDefaults.standard.bool(forKey: Self.setupEnabledKey) else { return "Not configured" }
+        guard authorizationStatus != nil else { return "Unknown" }
         return isReady ? "Ready" : "Enable Always and Precise location to finish setup."
     }
 
     var authorization: String {
+        guard let authorizationStatus else { return "Unknown" }
         switch authorizationStatus {
         case .notDetermined:
             return "Not requested"
@@ -69,7 +76,8 @@ final class LiveNavigationSetupController {
     }
 
     var accuracy: String {
-        accuracyAuthorization == .fullAccuracy ? "Precise" : "Reduced"
+        guard let accuracyAuthorization else { return "Unknown" }
+        return accuracyAuthorization == .fullAccuracy ? "Precise" : "Reduced"
     }
 
     private var isReady: Bool {
@@ -101,7 +109,6 @@ final class LiveNavigationSetupController {
             progress = "Preparing location…"
             let token = try await locationPushToken()
             try Task.checkCancellation()
-            readAuthorization()
             pushTokens.receiveLocation(credentials(token: token))
             UserDefaults.standard.set(true, forKey: Self.setupEnabledKey)
         } catch {
@@ -111,10 +118,10 @@ final class LiveNavigationSetupController {
     }
 
     func refreshRegistration(pushTokens: PushTokenSources) {
-        readAuthorization()
-        guard UserDefaults.standard.bool(forKey: Self.setupEnabledKey), isWorking == false, refreshTask == nil else {
-            return
-        }
+        registrationTokens = pushTokens
+        guard UserDefaults.standard.bool(forKey: Self.setupEnabledKey), authorizationStatus != nil, isWorking == false,
+              refreshTask == nil
+        else { return }
         refreshTask = Task { [weak self] in
             await self?.reregister(pushTokens: pushTokens)
             self?.refreshTask = nil
@@ -130,7 +137,6 @@ final class LiveNavigationSetupController {
                 logger.error("Location-push token refresh failed: \(error.localizedDescription)")
             }
         }
-        readAuthorization()
         guard let token = refreshed ?? pushTokens.location?.token else { return }
         pushTokens.receiveLocation(credentials(token: token))
     }
@@ -152,11 +158,6 @@ final class LiveNavigationSetupController {
         )
     }
 
-    private func readAuthorization() {
-        authorizationStatus = locationManager.authorizationStatus
-        accuracyAuthorization = locationManager.accuracyAuthorization
-    }
-
     private func acknowledgeGoogleTerms() async {
         let options = GMSNavigationTermsAndConditionsOptions(companyName: "RemoteCoder")
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -168,7 +169,7 @@ final class LiveNavigationSetupController {
 
     private func waitForLocationDecision() async throws {
         for _ in 0 ..< 120 {
-            let authorization = locationManager.authorizationStatus
+            let authorization = authorizationStatus
             if authorization == .authorizedAlways || authorization == .denied || authorization == .restricted {
                 return
             }

@@ -9,11 +9,16 @@ agent consumes location/guidance events through JSON-RPC or the CLI.
 1. The iPhone app performs one foreground setup: Google Navigation terms,
    then Always + Precise Core Location, and `startMonitoringLocationPushes` token
    registration; the app then registers the device, location token included,
-   with every configured host. After that, every app activation re-requests the
-   token and re-reads authorization and accuracy
+   with every configured host. After that, every app activation and every
+   authorization change re-requests the token
    (`LiveNavigationSetupController.refreshRegistration`), so an upgrade, a
    rotated or invalidated token and a permission change re-register without
-   another setup. Completed setup implies accepted Google terms, so activation
+   another setup. Authorization and accuracy come only from
+   `locationManagerDidChangeAuthorization` and stay unknown until its first
+   call: reading them from a manager that has not reported yet blocks the main
+   thread on `locationd`, and the launch watchdog killed the app for that
+   shortly after a reboot
+   ([tracker #1738](https://github.com/emileberhard/tracker/issues/1738)). Completed setup implies accepted Google terms, so activation
    never touches the Navigation SDK. A device that lost Always or Precise
    registers `setupReady: false`, and `navigation/start` names what is missing.
 
