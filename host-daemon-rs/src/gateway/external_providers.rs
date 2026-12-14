@@ -107,20 +107,99 @@ impl Gateway {
         let supports_dictation = self.codex_supports_dictation().await;
         let final_page = listing["nextCursor"].is_null();
         if let Some(models) = listing["data"].as_array_mut() {
+            for model in models.iter_mut() {
+                set_dictation_input(model, supports_dictation, Some("codex"));
+            }
             if final_page {
                 if let Some(external) = self.external_providers.as_deref() {
-                    models.extend(external.model_rows());
+                    models.extend(external.model_rows().into_iter().map(|mut model| {
+                        set_dictation_input(&mut model, supports_dictation, None);
+                        model
+                    }));
                 }
-                models.extend(claude);
-            }
-            for model in models.iter_mut().filter(|model| model.is_object()) {
-                let direct = supports_dictation
-                    && model["inputModalities"]
-                        .as_array()
-                        .is_some_and(|values| values.iter().any(|value| value == "audio"));
-                model["dictationInput"] = json!(if direct { "direct" } else { "text" });
+                models.extend(claude.into_iter().map(|mut model| {
+                    set_dictation_input(&mut model, false, None);
+                    model
+                }));
             }
         }
         Ok(listing)
+    }
+}
+
+fn set_dictation_input(model: &mut Value, matched_runtime: bool, default_harness: Option<&str>) {
+    if !model.is_object() {
+        return;
+    }
+    let harness = model
+        .get("agentProvider")
+        .map_or(default_harness, Value::as_str);
+    let direct = matched_runtime
+        && harness == Some("codex")
+        && model["inputModalities"]
+            .as_array()
+            .is_some_and(|values| values.iter().any(|value| value == "audio"));
+    model["dictationInput"] = json!(if direct { "direct" } else { "text" });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notifications::history::NotificationOrigin;
+    use crate::test_support::{FakeControl, TestGateway};
+
+    #[test]
+    fn dictation_external_rows_require_an_explicit_codex_harness() {
+        for (harness, expected) in [
+            (None, "text"),
+            (Some("claude"), "text"),
+            (Some("codex"), "direct"),
+        ] {
+            let mut row = json!({"inputModalities":["audio"]});
+            if let Some(harness) = harness {
+                row["agentProvider"] = json!(harness);
+            }
+            set_dictation_input(&mut row, true, None);
+            assert_eq!(row["dictationInput"], expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn dictation_direct_model_hint_requires_the_codex_harness_audio_and_matched_runtime() {
+        let gateway = TestGateway::new();
+        let mut control = FakeControl::attach(&gateway, 8).await;
+        let models = json!([
+            {"id":"untagged","inputModalities":["audio"]},
+            {"id":"codex","agentProvider":"codex","inputModalities":["audio"]},
+            {"id":"claude","agentProvider":"claude","inputModalities":["audio"]},
+            {"id":"text","agentProvider":"codex","inputModalities":["text"]},
+            {"id":"unknown","agentProvider":"other","inputModalities":["audio"]}
+        ]);
+        for matched in [true, false] {
+            *gateway.control_init_result.lock().await = Some(json!({"dictationAudioV1":matched}));
+            let result = tokio::spawn({
+                let gateway = gateway.clone();
+                async move { gateway.model_list(json!({})).await.unwrap() }
+            });
+            let raw = control.requests.recv().await.unwrap();
+            let request: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(request["method"], "model/list");
+            gateway
+                .handle_control_text(
+                    json!({"id":request["id"], "result":{"data":models,"nextCursor":null}})
+                        .to_string(),
+                    NotificationOrigin::Control { opened_after: 0 },
+                )
+                .await;
+            let response = result.await.unwrap();
+            let hints: Vec<_> = response["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["dictationInput"].as_str().unwrap())
+                .collect();
+            let native = if matched { "direct" } else { "text" };
+            assert_eq!(hints, [native, native, "text", "text", "text"]);
+        }
     }
 }

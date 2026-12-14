@@ -1,10 +1,13 @@
-use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 
+use super::AntigravitySettings;
+use super::acp::{GroupChild, agy_command};
 use super::store::MAX_PROMPT_BYTES;
 use crate::files::upload::UploadStore;
 use crate::providers::dictation::{
@@ -129,37 +132,110 @@ impl Dictations {
     }
 }
 
-pub(super) async fn verified_reader(binary: &Path) -> bool {
+const READER_RETRY: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+pub(super) struct DictationReader(Mutex<Option<ReaderProbe>>);
+
+enum ReaderProbe {
+    Known(bool),
+    RetryAt(Instant),
+}
+
+impl DictationReader {
+    pub(super) async fn verified(&self, settings: &AntigravitySettings, account: &str) -> bool {
+        let mut probe = self.0.lock().await;
+        match &*probe {
+            Some(ReaderProbe::Known(verified)) => return *verified,
+            Some(ReaderProbe::RetryAt(retry_at)) if Instant::now() < *retry_at => return false,
+            _ => {}
+        }
+        match probe_reader(settings, account).await {
+            Some(verified) => {
+                if !verified {
+                    tracing::warn!(
+                        "Antigravity CLI release is unverified for dictation file input; using text"
+                    );
+                }
+                *probe = Some(ReaderProbe::Known(verified));
+                verified
+            }
+            None => {
+                *probe = Some(ReaderProbe::RetryAt(Instant::now() + READER_RETRY));
+                false
+            }
+        }
+    }
+}
+
+async fn probe_reader(settings: &AntigravitySettings, account: &str) -> Option<bool> {
     tokio::time::timeout(Duration::from_secs(3), async {
-        let mut child = tokio::process::Command::new(binary)
-            .arg("--version")
-            .kill_on_drop(true)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .ok()?;
+        let mut child = GroupChild::new(
+            agy_command(settings, account)
+                .arg("--version")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .ok()?,
+        );
         let mut output = String::new();
         child
-            .stdout
-            .take()?
-            .take(4096)
+            .stdout()?
+            .take(4097)
             .read_to_string(&mut output)
             .await
             .ok()?;
-        let status = child.wait().await.ok()?;
-        Some(status.success() && output.split_whitespace().last() == Some(VERIFIED_VERSION))
+        if output.len() > 4096 || !child.wait().await.ok()?.success() {
+            return None;
+        }
+        let version = output.split_whitespace().last()?;
+        let core = version.split(['-', '+']).next()?;
+        let mut pieces = core.split('.');
+        let numeric =
+            |piece: &str| !piece.is_empty() && piece.bytes().all(|byte| byte.is_ascii_digit());
+        if (0..3).any(|_| !pieces.next().is_some_and(numeric)) || pieces.next().is_some() {
+            return None;
+        }
+        Some(version == VERIFIED_VERSION)
     })
     .await
     .ok()
     .flatten()
-    .unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::providers::dictation::store_fixture;
+
+    #[tokio::test]
+    async fn dictation_reader_reprobes_after_a_transient_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("agy");
+        std::fs::write(&binary, "#!/bin/sh\ntest -f ready || exit 1\ncat ready\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = AntigravitySettings::for_test(&binary, dir.path());
+        let probe = DictationReader::default();
+        assert!(!probe.verified(&settings, "fixture").await);
+        std::fs::write(dir.path().join("ready"), "1.5.25\n").unwrap();
+        assert!(!probe.verified(&settings, "fixture").await);
+        tokio::time::pause();
+        tokio::time::advance(READER_RETRY).await;
+        tokio::time::resume();
+        assert!(probe.verified(&settings, "fixture").await);
+
+        let unsupported = DictationReader::default();
+        std::fs::write(dir.path().join("ready"), "1.5.26\n").unwrap();
+        assert!(!unsupported.verified(&settings, "fixture").await);
+        std::fs::write(dir.path().join("ready"), "1.5.25-beta\n").unwrap();
+        assert!(
+            !DictationReader::default()
+                .verified(&settings, "fixture")
+                .await
+        );
+    }
 
     #[tokio::test]
     async fn dictation_file_prompt_preserves_order_and_excludes_the_alternate() {

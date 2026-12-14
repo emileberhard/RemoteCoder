@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::acp::{AcpError, AcpEvent, AcpProcess, PendingResponse, Permissions};
-use super::dictation::{Dictations, Projection, verified_reader};
+use super::dictation::{DictationReader, Dictations, Projection};
 use super::quota::{self, QuotaHandle};
 use super::store::{
     Header, INTERRUPTED_BY_STOP, MAX_CWD_BYTES, MAX_PROMPT_BYTES, MAX_REPLY_BYTES, MAX_STEER_BYTES,
@@ -326,7 +326,7 @@ pub(crate) struct Antigravity {
     quota: QuotaHandle,
     gemini_router: GeminiRouter,
     uploads: Option<UploadStore>,
-    dictation_reader: OnceCell<bool>,
+    dictation_reader: DictationReader,
     closing: CancellationToken,
     restarting: CancellationToken,
     admission: tokio::sync::Mutex<()>,
@@ -388,7 +388,7 @@ impl Antigravity {
             quota,
             gemini_router: GeminiRouter::new(router),
             uploads,
-            dictation_reader: OnceCell::new(),
+            dictation_reader: DictationReader::default(),
             closing,
             restarting: CancellationToken::new(),
             admission: tokio::sync::Mutex::new(()),
@@ -515,8 +515,20 @@ impl Antigravity {
 
     pub(crate) async fn model_rows(self: &Arc<Self>) -> Vec<Value> {
         self.spawn_discovery();
-        let (routed, reader) =
-            tokio::join!(self.gemini_router.auto_models(), self.dictation_reader());
+        let dictation_evidence = async {
+            let reader = self.dictation_reader().await;
+            let native_catalog = if reader {
+                self.gemini_router
+                    .native_catalog()
+                    .await
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            (reader, native_catalog)
+        };
+        let (routed, (reader, catalog_audio)) =
+            tokio::join!(self.gemini_router.auto_models(), dictation_evidence);
         let routed = routed.unwrap_or_default();
         let mut models: Models = routed
             .iter()
@@ -535,9 +547,10 @@ impl Antigravity {
                     catalog.default_model.as_deref() == Some(&id),
                 );
                 if reader
-                    && routed.get(&id).is_some_and(|model| {
-                        model.audio || (catalog.models.contains_key(&id) && model.catalog_audio)
-                    })
+                    && (routed.get(&id).is_some_and(|model| model.audio)
+                        || catalog_audio
+                            .get(&id)
+                            .is_some_and(|model| model.catalog_audio))
                 {
                     row["dictationInput"] = json!("file");
                 }
@@ -1499,9 +1512,9 @@ impl Antigravity {
 
     async fn dictation_reader(&self) -> bool {
         self.uploads.is_some()
-            && *self
+            && self
                 .dictation_reader
-                .get_or_init(|| verified_reader(&self.settings.binary))
+                .verified(&self.settings, &self.account)
                 .await
     }
 
@@ -1522,26 +1535,28 @@ impl Antigravity {
         let Some(dictations) = dictations.cloned() else {
             return Ok(Projection::default());
         };
-        let reader = *context
-            .dictation_route
-            .get_or_init(|| async {
-                if !self.dictation_reader().await {
-                    return false;
-                }
-                let route = match launch {
-                    TurnLaunch::Native => AUTO,
-                    TurnLaunch::Router { route } => route.as_str(),
-                };
-                self.gemini_router.models(route).await.is_ok_and(|models| {
-                    models
-                        .get(&context.selection.model)
-                        .is_some_and(|model| match launch {
-                            TurnLaunch::Native => model.catalog_audio,
-                            TurnLaunch::Router { .. } => model.audio,
-                        })
+        let reader = self.dictation_reader().await
+            && *context
+                .dictation_route
+                .get_or_init(|| async {
+                    let model = &context.selection.model;
+                    match launch {
+                        TurnLaunch::Native => {
+                            self.gemini_router
+                                .native_catalog()
+                                .await
+                                .is_ok_and(|models| {
+                                    models.get(model).is_some_and(|model| model.catalog_audio)
+                                })
+                        }
+                        TurnLaunch::Router { route } => {
+                            self.gemini_router.models(route).await.is_ok_and(|models| {
+                                models.get(model).is_some_and(|model| model.audio)
+                            })
+                        }
+                    }
                 })
-            })
-            .await;
+                .await;
         let uploads = self.uploads.clone();
         tokio::task::spawn_blocking(move || dictations.project(uploads.as_ref(), reader, max_text))
             .await
