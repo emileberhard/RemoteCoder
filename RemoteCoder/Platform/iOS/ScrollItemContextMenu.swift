@@ -15,6 +15,9 @@ extension View {
 @Observable @MainActor
 final class ScrollItemContextMenu<ID: Hashable>: NSObject, UIContextMenuInteractionDelegate {
     var liftedID: ID? { shown?.id }
+    var isPresenting: Bool { shown != nil || actionButton != nil }
+
+    private var actionButton: ActionButton?
 
     @ObservationIgnored weak var directPress: UIGestureRecognizer?
     private var shown: Lift?
@@ -22,6 +25,42 @@ final class ScrollItemContextMenu<ID: Hashable>: NSObject, UIContextMenuInteract
     @ObservationIgnored private lazy var interaction = UIContextMenuInteraction(delegate: self)
     @ObservationIgnored private let anchors = NSHashTable<ScrollItemMenuAnchor<ID>.AnchorView>.weakObjects()
     @ObservationIgnored fileprivate let obstructions = NSHashTable<UIView>.weakObjects()
+
+    private final class ActionButton: UIButton {
+        weak var owner: ScrollItemContextMenu?
+
+        override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
+                                             animator: (any UIContextMenuInteractionAnimating)?) {
+            super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+            if owner?.actionButton === self { owner?.actionButton = nil }
+            removeFromSuperview()
+        }
+    }
+
+    func presentActions(for anchor: ScrollItemMenuAnchor<ID>.AnchorView, at point: CGPoint) {
+        guard !isPresenting else { return }
+        let size = ControlMetrics.minimumTarget
+        let button = ActionButton(frame: CGRect(x: point.x - size / 2, y: point.y - size / 2, width: size, height: size))
+        button.owner = self
+        button.isAccessibilityElement = false
+        button.showsMenuAsPrimaryAction = true
+        button.preferredMenuElementOrder = .priority
+        button.menu = Self.actions(anchor.content.items)
+        anchor.addSubview(button)
+        actionButton = button
+        HapticService.shared.play(.iconPress)
+        button.performPrimaryAction()
+    }
+
+    func dismissActions() {
+        actionButton?.contextMenuInteraction?.dismissMenu()
+    }
+
+    private static func actions(_ items: [ContextMenuItem]) -> UIMenu {
+        UIMenu(children: items.map { item in
+            UIAction(title: item.title, image: UIImage(systemName: item.systemImage)) { _ in item.perform() }
+        })
+    }
 
     private struct Lift {
         let configuration: UIContextMenuConfiguration
@@ -46,7 +85,7 @@ final class ScrollItemContextMenu<ID: Hashable>: NSObject, UIContextMenuInteract
 
     func row(at touch: UITouch) -> ScrollItemMenuAnchor<ID>.AnchorView? {
         guard let scrollView = interaction.view as? UIScrollView,
-              !scrollView.isDragging, !scrollView.isDecelerating, shown == nil else { return nil }
+              !scrollView.isDragging, !scrollView.isDecelerating, !isPresenting else { return nil }
         return visibleItem(at: touch.location(in: scrollView), in: scrollView)?.anchor
     }
 
@@ -83,9 +122,7 @@ final class ScrollItemContextMenu<ID: Hashable>: NSObject, UIContextMenuInteract
             preview.sizingOptions = .preferredContentSize
             return preview
         } actionProvider: { _ in
-            UIMenu(children: content.items.map { item in
-                UIAction(title: item.title, image: UIImage(systemName: item.systemImage)) { _ in item.perform() }
-            })
+            Self.actions(content.items)
         }
         pending = Lift(configuration: configuration, id: content.id, anchor: anchor,
                        visibleRect: visibleRect, snapshot: snapshot, parameters: parameters)

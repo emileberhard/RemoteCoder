@@ -309,12 +309,11 @@ their previous behavior. This is modern touch-and-hold interaction, **not pressu
 sensing or a restoration of 3D Touch hardware**. Native menus own their lift
 feedback.
 
-On iOS, holding a conversation row for 280 ms opens its fixed preview and
-actions. The scroll view's long press keeps the initial touch. The menu plays
-`lift`, then one `selection` per newly highlighted action. Release uses the
-final position without another tick. Actions retain their own feedback.
-A stationary release keeps the menu open for taps. Sliding off cancels.
-Secondary clicks still use the native menu.
+On iOS, holding a conversation row for 280 ms opens a native button menu at
+the press point. Like the attachment menu it plays `.iconPress` and calls
+`performPrimaryAction()` while the finger is down. UIKit owns the highlight
+and feedback as the finger slides. Releasing without sliding keeps the menu
+open for taps. Secondary clicks retain the context preview.
 
 Working-folder headers instead use the custom hold/slide/release palette in
 [`directory-quick-switch.md`](directory-quick-switch.md). The original UIKit touch
