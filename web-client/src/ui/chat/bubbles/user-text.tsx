@@ -71,12 +71,15 @@ export function UserText({ text, hostId, cwd }: { text: string; hostId: string; 
             <span className="attachment-detail">{lineCountLabel(entry.text)}</span>
           </button>
         ))}
-      {adjacentRuns(message.filePaths, sentPhoto).map((run) => {
-        const attachments = run.items.map((path) => (
-          <HostAttachment key={path} path={path} hostId={hostId} cwd={cwd} />
+      {adjacentRuns(
+        message.filePaths.map((path, index) => ({ path, index })),
+        ({ path }) => sentPhoto(path),
+      ).map((run) => {
+        const attachments = run.items.map(({ path, index }) => (
+          <HostAttachment key={`${index}:${path}`} path={path} hostId={hostId} cwd={cwd} />
         ));
         return run.matches && run.items.length > 1 ? (
-          <div className="sent-photos" key={`photos:${run.items[0]}`}>
+          <div className="sent-photos" key={`photos:${run.items[0]?.index}`}>
             {attachments}
           </div>
         ) : (

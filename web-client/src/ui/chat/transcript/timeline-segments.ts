@@ -25,12 +25,12 @@ export function isTimelineEvent(row: Row) {
 }
 export const photoGroupAnchor = (group: PhotoGroup) => `photos-${group.id}`;
 export function segmentAnchor(segments: readonly Segment[], itemId: string) {
-  for (const segment of segments) {
-    if (segment.kind === "timeline" && segment.rows.some((row) => row.entry.item.id === itemId))
-      return segment.rows[0]?.entry.item.id;
+  for (const segment of segments)
     if (segment.kind === "photos" && segment.group.photos.some((photo) => photo.itemId === itemId))
       return photoGroupAnchor(segment.group);
-  }
+  for (const segment of segments)
+    if (segment.kind === "timeline" && segment.rows.some((row) => row.entry.item.id === itemId))
+      return segment.rows[0]?.entry.item.id;
   return itemId;
 }
 function itemMedia(row: Row): ToolMedia[] | undefined {
@@ -85,6 +85,7 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
   for (const row of rows) {
     const item = row.entry.item;
     if ((item.type === "reasoning" || item.type === "hookPrompt") && !isTimelineEvent(row)) continue;
+    if (item.type === "agentMessage" && !item.questions && !item.text.trim()) continue;
     if (run && run.turnId !== row.entry.turnId) flushRun();
     if (steers[0] && steers[0].entry.turnId !== row.entry.turnId) flushSteers();
     if (row.steer) {
@@ -98,7 +99,7 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
       continue;
     }
     const visual = publishedVisual(item);
-    if (!media || visual) flushRun();
+    if (visual || !media?.[0]?.mimeType.startsWith("image/")) flushRun();
     const last = segments.at(-1);
     if (!isTimelineEvent(row)) {
       const segment: Segment = { kind: "row", row, reply: false };

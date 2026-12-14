@@ -82,6 +82,7 @@ export function PhotoGallery({
   const viewer = useRef<ViewerHandle>(null);
   const overview = useRef<OverviewHandle>(null);
   const mounted = useRef(true);
+  const returnFocus = useRef<HTMLElement | undefined>(undefined);
   const [page, setPage] = useState(start.kind === "overview" ? start.page : undefined);
   const [viewing, setViewing] = useState<Viewing | undefined>(
     start.kind === "viewer" ? { index: start.index, origin: "strip" } : undefined,
@@ -95,10 +96,13 @@ export function PhotoGallery({
   );
   useEffect(() => {
     const element = dialog.current;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
     element?.showModal();
     return () => {
       mounted.current = false;
       element?.close();
+      const target = returnFocus.current ?? opener;
+      if (target?.isConnected) target.focus({ preventScroll: true });
     };
   }, []);
   const stripElement = useCallback(
@@ -139,7 +143,10 @@ export function PhotoGallery({
   };
   const finish = () => {
     const { page, viewing } = current.current;
-    if (page === undefined) return close();
+    if (page === undefined) {
+      if (viewing) returnFocus.current = stripElement(viewing.index);
+      return close();
+    }
     flushSync(() => setViewing(undefined));
     if (viewing) overviewElement(viewing.index)?.focus({ preventScroll: true });
   };
@@ -340,7 +347,13 @@ function PhotoOverview({
         aria-label={`${photos.length} images`}
         inert={covered}
         onPointerDown={(event) => {
-          if (busy.current || !event.isPrimary || event.button !== 0) return;
+          if (
+            busy.current ||
+            !event.isPrimary ||
+            event.button !== 0 ||
+            (event.target as Element).closest(".icon-button")
+          )
+            return;
           dragged.current = false;
           drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, t: event.timeStamp };
         }}
@@ -456,6 +469,7 @@ function PhotoViewer({
   const controls = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
   const busy = useRef(true);
+  const opening = useRef(true);
   const drag = useRef<Drag>(undefined);
   const pinch = useRef<Pinch>(undefined);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -591,7 +605,10 @@ function PhotoViewer({
     busy.current = false;
   };
   const dismiss = async (grid: boolean) => {
-    if (busy.current) return;
+    if (opening.current) {
+      opening.current = false;
+      for (const animation of layer.current?.getAnimations({ subtree: true }) ?? []) animation.finish();
+    } else if (busy.current) return;
     busy.current = true;
     const start = capture();
     const target = land(index, grid);
@@ -632,7 +649,8 @@ function PhotoViewer({
         animate(shade.current, [{ opacity: "0" }, { opacity: "1" }], 330),
         animate(controls.current, [{ opacity: "0" }, { opacity: "1" }], 380),
       ]);
-    if (!alive.current) return;
+    if (!alive.current || !opening.current) return;
+    opening.current = false;
     busy.current = false;
     motion.current.place();
   };
@@ -737,6 +755,16 @@ function PhotoViewer({
       if (pointers.current.size < 2) {
         pinch.current = undefined;
         if (zoom.current.scale < 1.05) applyZoom(unzoomed);
+        const [remaining] = [...pointers.current];
+        if (remaining && zoom.current.scale > 1)
+          drag.current = {
+            id: remaining[0],
+            x: remaining[1].x,
+            y: remaining[1].y,
+            t: event.timeStamp,
+            axis: "pan",
+            zoom: zoom.current,
+          };
       }
       return;
     }
