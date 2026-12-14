@@ -40,7 +40,11 @@ pub(crate) fn apply_codex(
 ) -> Result<()> {
     let authenticated = account["account"]["type"] == "chatgpt";
     snapshot.plan = limits
-        .and_then(|quota| quota.rate_limits["rateLimits"]["planType"].as_str())
+        .and_then(|quota| {
+            quota.rate_limits["rateLimits"]["planType"]
+                .as_str()
+                .or_else(|| quota.rate_limits["rateLimitsByLimitId"]["codex"]["planType"].as_str())
+        })
         .or_else(|| account["account"]["planType"].as_str())
         .map(str::to_owned);
     snapshot.state = if authenticated {
@@ -87,7 +91,9 @@ pub(crate) fn retain_codex_usage(
         && previous.generation == snapshot.generation
         && is_last_known(previous.observed_at, now)
     {
-        snapshot.plan = previous.plan.clone();
+        if previous.plan.is_some() {
+            snapshot.plan = previous.plan.clone();
+        }
         snapshot.windows = previous.windows.clone();
         snapshot.resets = previous.resets.clone();
         snapshot.observed_at = previous.observed_at;

@@ -1,5 +1,17 @@
 import SwiftUI
 
+extension View {
+    func accountRefresh(_ action: @escaping @MainActor @Sendable () async -> Void) -> some View {
+        #if os(macOS)
+        toolbar {
+            Button("Refresh", systemImage: "arrow.clockwise") { Task { await action() } }
+        }
+        #else
+        refreshable { await action() }
+        #endif
+    }
+}
+
 /// All subscriptions share one overview; physical hosts remain separate execution choices.
 struct AccountsOverviewView: View {
     @Bindable var workspace: ChatWorkspaceModel
@@ -114,25 +126,16 @@ struct AccountsOverviewView: View {
                     }
                 }
             }
-            if workspace.accountDirectory.hosts.contains(where: { $0.error != nil }) {
+            if workspace.accountDirectory.hasUsageFailure {
                 Section {
-                    #if os(macOS)
-                    HStack {
-                        Label("Some accounts couldn't be updated.", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Refresh") { Task { await refresh(interactive: true) } }
-                    }
-                    #else
-                    Label("Some accounts couldn't be updated. Pull to refresh.", systemImage: "exclamationmark.triangle")
+                    Label("Some accounts couldn't be updated.", systemImage: "exclamationmark.triangle")
                         .scaledFont(.footnote).foregroundStyle(.secondary)
-                    #endif
                 }
             }
         }
         .navigationTitle("Accounts & Usage")
         .inlineNavigationTitle()
-        .refreshable { await refresh(interactive: true) }
+        .accountRefresh { await refresh(interactive: true) }
         .task { await refresh(interactive: false) }
         .navigationDestination(item: $detailAccountID) { id in
             AccountUsageDetailView(workspace: workspace, accountID: id)
@@ -262,6 +265,6 @@ struct AccountUsageDetailView: View {
         }
         .navigationTitle("Account details")
         .inlineNavigationTitle()
-        .refreshable { await workspace.accountDirectory.refreshCodex(interactive: true) }
+        .accountRefresh { await workspace.accountDirectory.refreshCodex(interactive: true) }
     }
 }

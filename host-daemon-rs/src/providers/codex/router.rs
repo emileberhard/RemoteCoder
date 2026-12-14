@@ -122,10 +122,7 @@ impl Router {
     }
 
     pub(crate) async fn quota(&self, account: &str, fresh: bool) -> Result<Quota> {
-        let result = self
-            .transport
-            .post("codex/quota", json!({"account_id":account,"fresh":fresh}))
-            .await?;
+        let result = self.transport.codex_quota(account, fresh).await?;
         ensure!(
             result["account_id"] == account,
             "Codex router quota belongs to a different account"

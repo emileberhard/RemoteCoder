@@ -754,12 +754,7 @@ pub(super) async fn refresh(
     _: Authorized,
     Json(_): Json<Refresh>,
 ) -> Response {
-    response(
-        state
-            .router
-            .post("accounts/refresh", json!({"scope":"claude"}))
-            .await,
-    )
+    response(state.router.refresh_claude_accounts().await)
 }
 
 #[cfg(test)]

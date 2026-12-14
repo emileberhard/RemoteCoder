@@ -79,7 +79,7 @@ struct UsageRingButton: View {
         let route = router.state.codexRoute
         let copilot = route == "copilot" ? router.copilot : nil
         let external = route.flatMap { ($0 == "subscription" || $0 == "chatgpt") ? nil : router.routeName($0, provider: .codex) }
-        let rows = external == nil ? account?.sample.usageRows ?? [] : copilot?.usageRows(now: .now) ?? []
+        let rows = external == nil ? account?.sample.usageRows ?? [] : copilot?.usageRows(now: .now, failed: router.error != nil) ?? []
         UsageRingButtonShell(
             workspace: workspace,
             mark: copilot == nil ? .provider(.codex) : .copilot,
@@ -367,7 +367,7 @@ struct UsageDetailsView: View {
                 ProviderWarningLabel(text: reason).scaledFont(.footnote)
             }
             if let copilot {
-                UsageDetailsContent(rows: copilot.usageRows(now: .now), notice: router.error ?? copilot.notice, isLoading: router.isRefreshing)
+                UsageDetailsContent(rows: copilot.usageRows(now: .now, failed: router.error != nil), notice: router.error ?? copilot.notice, isLoading: router.isRefreshing)
             } else if external != nil {
                 UsageDetailsContent(rows: [], notice: "Usage unavailable", isLoading: router.isRefreshing)
             } else {

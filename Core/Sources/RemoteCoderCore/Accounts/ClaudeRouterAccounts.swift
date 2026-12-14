@@ -114,13 +114,13 @@ struct CopilotRouterAccount: Codable, Equatable, Sendable {
     let error: String?
     let budget: Budget?
 
-    func usageRows(now: Date) -> [CodexUsageLimitRow] {
+    func usageRows(now: Date, failed: Bool = false) -> [CodexUsageLimitRow] {
         guard let budget, let spent = budget.spentUsd, let remaining = budget.remainingUsd else { return [] }
         let window = AccountUsageWindow(id: "monthly", label: UsageWindowKind.monthly.label, durationMinutes: nil,
             usedPercent: budget.limitUsd > 0 ? min(100, spent / budget.limitUsd * 100) : 100,
             resetsAt: budget.resetsAt, model: nil)
         return [CodexUsageLimitRow(id: "copilot-monthly", title: UsageWindowKind.monthly.label,
-            usedPercent: 100 - window.remainingPercent, kind: .monthly,
+            usedPercent: 100 - window.remainingPercent, kind: .monthly, isStale: failed || error != nil,
             resetText: window.resetText(now: now, calendar: .autoupdatingCurrent),
             valueText: "\(remaining.formatted(Self.dollars)) left")]
     }

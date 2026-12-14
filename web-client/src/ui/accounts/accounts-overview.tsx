@@ -141,6 +141,12 @@ export function AccountsOverview() {
   const failed = [claude.error, codex.error].filter((error): error is string => Boolean(error));
   return (
     <>
+      <div className="account-heading">
+        <h3>Accounts &amp; Usage</h3>
+        <IconButton label="Refresh" onClick={() => refresh(true)}>
+          <RotateCw size={14} />
+        </IconButton>
+      </div>
       {claude.accounts.length > 0 && (
         <section className="settings-section account-section">
           <h3>Claude</h3>
@@ -341,9 +347,6 @@ export function AccountsOverview() {
           <span>Some accounts couldn't be updated. {failed.join(" ")}</span>
         </div>
       )}
-      <IconButton label="Refresh" onClick={() => refresh(true)}>
-        <RotateCw size={14} />
-      </IconButton>
     </>
   );
 }

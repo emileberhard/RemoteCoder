@@ -155,6 +155,13 @@ final class RouterAccountDirectory {
         }
     }
 
+    private var rankedHosts: [GatewayHostConfiguration] {
+        func rank(_ host: GatewayHostConfiguration) -> Int {
+            (isConnected(host.id) ? 2 : 0) + (host.id == respondingHostID ? 1 : 0)
+        }
+        return hosts.sorted { rank($0) > rank($1) }
+    }
+
     func requestRead() {
         guard !hosts.isEmpty, !isSelecting, task == nil else { return }
         _ = startRefresh(interactive: false)
@@ -182,7 +189,7 @@ final class RouterAccountDirectory {
             defer { finish(operationID: operationID, fence: fence) }
             var failures: Set<String> = []
             var succeeded = false
-            let candidates = hosts.filter { $0.id == respondingHostID } + hosts.filter { $0.id != respondingHostID }
+            let candidates = rankedHosts
             for host in candidates {
                 guard !Task.isCancelled, revision == fence else { return }
                 guard let client = clients[host.id] else { continue }
@@ -226,7 +233,7 @@ final class RouterAccountDirectory {
         let task = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled, revision == fence, self.operationID == operationID else { return }
             defer { finish(operationID: operationID, fence: fence) }
-            let candidates = hosts.filter { $0.id == respondingHostID } + hosts.filter { $0.id != respondingHostID }
+            let candidates = rankedHosts
             var failures: Set<String> = []
             for host in candidates {
                 guard !Task.isCancelled, revision == fence else { return }

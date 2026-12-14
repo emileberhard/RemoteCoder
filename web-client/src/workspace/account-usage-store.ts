@@ -511,16 +511,23 @@ export class AccountUsageStore {
       return account;
     });
     const codexHosts = [...this.hosts.values()];
+    const codexErrors = codexHosts
+      .filter(
+        (state) =>
+          state.error &&
+          !state.accounts.some(
+            ({ choice }) =>
+              choice.isDefault && choice.groupId && groups.get(choice.groupId)?.sample.stale === false,
+          ),
+      )
+      .map((state) => `${state.host.host.name}: ${state.error}`);
     const codexStatus = codexHosts.some((state) => state.loading)
       ? "loading"
-      : codexHosts.some((state) => state.error)
+      : codexErrors.length
         ? "failed"
         : !codexHosts.length || codexHosts.some((state) => state.catalog === undefined)
           ? "unread"
           : "ready";
-    const codexErrors = codexHosts
-      .filter((state) => state.error)
-      .map((state) => `${state.host.host.name}: ${state.error}`);
     const claudeAccounts = (this.claude?.accounts ?? []).map((sample): UsageAccount => {
       const isStale = (observedAt: number | undefined) =>
         Boolean(this.claudeError || sample.usageError) ||
@@ -587,8 +594,11 @@ export class AccountUsageStore {
         codexRoute: this.claude && activeCodexRoute(this.claude.routes),
         copilot: this.claude?.routes.copilot && {
           account: this.claude.routes.copilot,
-          rows: copilotUsageRows(this.claude.routes.copilot, Boolean(this.claudeError)),
-          notice: copilotNotice(this.claude.routes.copilot),
+          rows: copilotUsageRows(
+            this.claude.routes.copilot,
+            Boolean(this.claudeError || this.claude.routes.copilot.error),
+          ),
+          notice: this.claudeError ?? copilotNotice(this.claude.routes.copilot),
         },
         selecting: Boolean(this.claudeOperation?.selecting),
         canSelect: Boolean(this.claudeHost && !this.claudeOperation?.selecting),
@@ -633,9 +643,9 @@ export class AccountUsageStore {
         async (controller) => {
           const failures: string[] = [];
           let succeeded = false;
-          const hosts = [...this.hosts.keys()].sort(
-            (a, b) => Number(b === this.claudeHost) - Number(a === this.claudeHost),
-          );
+          const rank = (host: HostState) =>
+            Number(host.status === "connected") * 2 + Number(host === this.claudeHost);
+          const hosts = [...this.hosts.keys()].sort((a, b) => rank(b) - rank(a));
           for (const host of hosts) {
             if (controller.signal.aborted) return;
             try {

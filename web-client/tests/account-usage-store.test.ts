@@ -505,6 +505,7 @@ test("a pull during a cached read verifies a shared upgrade once", async () => {
     async (path) => {
       requests.push(path);
       if (requests.length <= 2) return cached;
+      if (path.includes("/mini/") && !path.includes("fresh=true")) throw new Error("offline");
       if (path.endsWith("accounts?fresh=true"))
         return directory(account({ plan: "pro", observedAt: now + 1, windows: [window(10080, 0)] }));
       return pending.promise;
@@ -521,6 +522,7 @@ test("a pull during a cached read verifies a shared upgrade once", async () => {
   const result = store.snapshot(now + 1, { hostId: "book" }).codex;
   expect(result.account?.plan).toBe("pro");
   expect(result.weekly?.remainingPercent).toBe(100);
+  expect(result.error).toBeUndefined();
   store.dispose();
   services.dispose();
 });

@@ -26,6 +26,10 @@ final class AccountDirectory {
 
     private(set) var hosts: [HostAccounts] = []
     private(set) var groups: [AccountGroup] = []
+    var hasUsageFailure: Bool {
+        let covered = Set(groups.filter { $0.provider == .codex && !$0.sample.stale }.flatMap { $0.hosts.map(\.host.id) })
+        return hosts.contains { $0.error != nil && !covered.contains($0.id) }
+    }
     let router: RouterAccountDirectory
     let names: AccountNameStore
     let resetRedemptions: AccountResetRedemptions
