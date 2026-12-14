@@ -107,13 +107,12 @@ private extension ChatBubble {
                 VisualContextChip(context: context)
             }
 
-            if !message.attachments.isEmpty {
+            let attachments = message.attachments.filter { message.inlineContent == nil || !isPastedText($0) }
+            if !attachments.isEmpty {
                 SentAttachmentLayout {
-                    ForEach(message.attachments) { attachment in
-                        if message.inlineContent == nil || !isPastedText(attachment) {
-                            MessageAttachmentChip(attachment: attachment) { onOpenAttachment?(attachment) }
-                                .layoutValue(key: SentAttachmentLayout.Photo.self, value: attachment.isPhoto)
-                        }
+                    ForEach(attachments) { attachment in
+                        MessageAttachmentChip(attachment: attachment) { onOpenAttachment?(attachment) }
+                            .layoutValue(key: SentAttachmentLayout.Photo.self, value: attachment.isPhoto)
                     }
                 }
             }

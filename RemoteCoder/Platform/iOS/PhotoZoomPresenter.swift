@@ -75,7 +75,7 @@ struct PhotoZoomPresenter: UIViewControllerRepresentable {
             session = gallery
             let viewer = GalleryViewer(gallery: gallery, source: request.source) { [weak self] overview in
                 self?.controller?.openOverview = overview
-                self?.controller?.dismiss(animated: true)
+                self?.controller?.dismiss(animated: !overview)
             }
             let photo = PhotoController(rootView: viewer)
             photo.modalPresentationStyle = .overFullScreen
@@ -89,7 +89,7 @@ struct PhotoZoomPresenter: UIViewControllerRepresentable {
             }
             if !request.reduceMotion, let anchors = request.anchors {
                 let options = UIViewController.Transition.ZoomOptions()
-                options.interactiveDismissShouldBegin = { _ in !gallery.zoomed }
+                options.interactiveDismissShouldBegin = { $0.willBegin && !gallery.zoomed }
                 photo.preferredTransition = .zoom(options: options) { _ in
                     anchors.source(for: gallery.images[gallery.index].rowID)
                 }

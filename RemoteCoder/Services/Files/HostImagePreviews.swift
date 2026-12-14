@@ -22,7 +22,8 @@ actor HostImagePreviews {
     nonisolated static let overviewPixels = 768
     nonisolated static let maximumPixelSize = 1_600
     private static let cacheByteLimit = 48 << 20
-    private static let cacheCountLimit = 24
+    private static let previewLimit = 24
+    private static let stripLimit = 64
     private nonisolated static let decodableTypes = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
 
     private struct Key: Hashable, Sendable {
@@ -49,7 +50,14 @@ actor HostImagePreviews {
             recency.removeAll { $0 == key }
             recency.append(key)
             var bytes = images.values.reduce(0) { $0 + $1.byteCount }
-            while bytes > cacheByteLimit || recency.count > cacheCountLimit {
+            let strip = key.pixels == stripPixels
+            let limit = strip ? stripLimit : previewLimit
+            let tier = recency.indices.filter { (recency[$0].pixels == stripPixels) == strip }
+            if tier.count > limit, let oldest = tier.first,
+               let evicted = images.removeValue(forKey: recency.remove(at: oldest)) {
+                bytes -= evicted.byteCount
+            }
+            while bytes > cacheByteLimit {
                 if let evicted = images.removeValue(forKey: recency.removeFirst()) { bytes -= evicted.byteCount }
             }
         }
@@ -119,7 +127,7 @@ actor HostImagePreviews {
         try Task.checkCancellation()
         let (hit, generation) = cache.withLock { ($0.images[key], $0.generation) }
         if let hit { return hit }
-        guard pendingCount < Self.cacheCountLimit else { throw HostFileError.busy }
+        guard pendingCount < Self.previewLimit else { throw HostFileError.busy }
         pendingCount += 1
         let previous = queue
         let work = Task {

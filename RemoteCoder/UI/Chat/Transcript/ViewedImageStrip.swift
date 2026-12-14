@@ -114,9 +114,13 @@ struct ViewedImageStrip: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: active ? references : nil) {
             guard let source, active else {
-                if visibility?.isVisible != true { thumbnails = [:] }
+                if visibility?.isVisible != true {
+                    thumbnails = [:]
+                    completed = []
+                }
                 return
             }
+            guard completed != references || thumbnails.isEmpty else { return }
             let results = await source.previews.thumbnails(references, pixels: HostImagePreviews.stripPixels)
             guard !Task.isCancelled else { return }
             var loaded: [HostFileReference: HostImagePreview] = [:]

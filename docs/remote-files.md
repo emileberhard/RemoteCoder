@@ -46,7 +46,8 @@ layout changes while the viewer is open.
 preview through that host's `HostFileStore`, one preview at a time, while the
 block is mounted and its surface is visible in an active scene. It downsamples to at most 1600 pixels off
 the main actor, releases the lease at once and keeps decoded previews in a
-memory cache bounded to 24 images and 48 MiB of decoded pixel storage. Preview
+memory cache bounded to 64 strip thumbnails and 24 larger previews, with a
+combined limit of 48 MiB of decoded pixel storage. Preview
 requests are bounded to 24 pending operations; overflow shows a failure link
 that can still open the original file. Cancellation fences both cache and view
 publication. A preview is the file's content
