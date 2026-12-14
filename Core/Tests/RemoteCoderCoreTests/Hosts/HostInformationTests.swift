@@ -66,9 +66,45 @@ struct HostInformationTests {
         await directories.retire()
     }
 
+    @Test func searchIdentitySurvivesDisconnectAndReloadAndRefreshesWithHostInfo() async throws {
+        let suite = "HostInformationTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let hostID = UUID()
+        let gatewayID = UUID()
+        let ownerID = UUID()
+        let information = try JSONDecoder().decode(GatewayClient.HostInfoResponse.self,
+            from: Data("""
+            {"homeDirectory":"/home/user","hostId":"\(gatewayID)","conversationSearchOwnerId":"\(ownerID)"}
+            """.utf8))
+        let remote = InformationRemote(information)
+        let directories = HostDirectories(gateway: remote, hostID: hostID, hostLabel: "Test", defaults: defaults)
+        _ = try await directories.resolveHomePath()
+        #expect(directories.searchGatewayID == gatewayID)
+        #expect(directories.searchOwnerID == ownerID)
+        directories.connectionChanged()
+        #expect(directories.searchGatewayID == gatewayID)
+        #expect(directories.searchOwnerID == ownerID)
+
+        let reloaded = HostDirectories(gateway: remote, hostID: hostID, hostLabel: "Test", defaults: defaults)
+        #expect(reloaded.searchGatewayID == gatewayID)
+        let replacementID = UUID()
+        await remote.replace(.init(homeDirectory: "/home/user", hostId: replacementID))
+        _ = try await directories.resolveHomePath()
+        #expect(directories.searchGatewayID == replacementID)
+        #expect(directories.searchOwnerID == nil)
+        directories.invalidateSearchIdentity()
+        directories.connectionChanged()
+        _ = try await directories.resolveHomePath()
+        let rebound = HostDirectories(gateway: remote, hostID: hostID, hostLabel: "Test", defaults: defaults)
+        #expect(rebound.searchGatewayID == nil)
+    }
+
     @Test func legacyGatewayDoesNotInventCapabilities() throws {
         let information = try JSONDecoder().decode(GatewayClient.HostInfoResponse.self,
             from: Data(#"{"homeDirectory":"/home/user"}"#.utf8))
+        #expect(information.hostId == nil)
+        #expect(information.conversationSearchOwnerId == nil)
         #expect(information.hostname == nil)
         #expect(information.automationsAuthority == nil)
         #expect(information.speechAvailable == nil)

@@ -12,7 +12,7 @@ struct ConversationSearchList: View {
             section(results.titles, title: "Titles")
             section(results.messages, title: "Messages")
             section(results.meaning, title: "By meaning")
-            if results.isPainted, results.isEmpty, results.status.isComplete { ContentUnavailableView.search }
+            if results.isEmpty, results.status.isComplete { ContentUnavailableView("No matches in indexed messages", systemImage: "magnifyingglass") }
             ConversationSearchStatusRow(status: results.status)
             Button(action: ask) { Label("Ask an agent", systemImage: "sparkle.magnifyingglass") }
                 .accessibilityIdentifier("ask-conversation-search")

@@ -28,8 +28,18 @@ struct ConversationSearchResponse: Decodable, Sendable {
     }
 
     let schemaVersion: Int
+    struct MirrorSync: Decodable, Sendable {
+        enum State: String, Decodable, Sendable {
+            case unknown, pending, failed, synced
+        }
+
+        let hostId: UUID
+        let state: State
+    }
+
     let truncated: Bool
     let conversations: [Conversation]
+    var mirrorSync: [MirrorSync]? = nil
 
     static let dateDecoding = JSONDecoder.DateDecodingStrategy.custom { decoder in
         let text = try decoder.singleValueContainer().decode(String.self)

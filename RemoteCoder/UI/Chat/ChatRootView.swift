@@ -784,8 +784,7 @@ private struct ChatScreen: View {
     }
 
     private func drawerOpenChanged(_ open: Bool) {
-        if open || usesPersistentSidebar { window.search.resume() }
-        else { window.search.suspend() }
+        if !open { window.search.suspend() }
         logger.notice("drawer state open=\(open) view=\(viewID) window=\(window.logID)")
         #if os(iOS)
         layoutRecorder?.drawerChanged(open)
@@ -811,7 +810,14 @@ private struct ChatScreen: View {
             notice: $drawerNotice,
             onSelect: { selectConversation($0, feedback: $1) },
             onSelectSearch: { row in
-                selectConversation(row.openingAddress, opening: row.itemKey.map { ConversationSearchOpening(itemKey: $0, findTerm: row.findTerm) })
+                guard workspace.connectedSearchOrigin(for: row) else {
+                    let message = row.hostName.map { "Reconnect \($0) to open this match." }
+                        ?? "Reconnect to the original host to open this match."
+                    drawerNotice = DrawerNotice(message: message)
+                    AccessibilityNotification.Announcement(message).post()
+                    return .unchanged
+                }
+                return selectConversation(row.openingAddress, opening: row.itemKey.map { ConversationSearchOpening(itemKey: $0, findTerm: row.findTerm) })
             },
             onAskSearch: {
                 let query = window.search.query

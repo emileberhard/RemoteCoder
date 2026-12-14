@@ -15,8 +15,8 @@ struct ConversationSearchList: View {
                         isFirst: results.titles.rows.isEmpty)
                 section(results.meaning, title: "By meaning", systemImage: "sparkles",
                         isFirst: results.titles.rows.isEmpty && results.messages.rows.isEmpty)
-                if results.isPainted, results.isEmpty, results.status.isComplete {
-                    ContentUnavailableView.search
+                if results.isEmpty, results.status.isComplete {
+                    ContentUnavailableView("No matches in indexed messages", systemImage: "magnifyingglass")
                         .padding(.vertical, 20)
                 }
                 ConversationSearchStatusRow(status: results.status)
