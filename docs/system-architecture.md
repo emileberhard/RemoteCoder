@@ -1586,8 +1586,7 @@ their raw-text fallback.
 The store's dictionary is unobserved and the subscript creates an entry on first
 read, so a render, insertion or eviction invalidates only that message's
 bubbles; removing an entry clears it first so its reader re-reads. The screen
-and drawer must not read the dictionary. The jump button's only UIKit reach is
-`TranscriptScrollHalt`. Its Mac arm also forwards Page Up/Down and Home/End
+and drawer must not read the dictionary. On Mac, `TranscriptScrollHalt` forwards Page Up/Down and Home/End
 from the composer to native scroll commands. The transcript cancels history
 restoration and enters reading mode first; End restores following latest.
 
@@ -1660,8 +1659,8 @@ rows and message actions retain selection and copying through their existing own
 
 On iOS a send requests the same animated bottom action as the down arrow,
 even when the user has scrolled into history. At scroll rest, it checks the
-measured gap once and smoothly closes any remainder. A drag cancels that
-check. While following, the same correction handles layout growth that
+measured gap once and smoothly closes any remainder. Touching the
+moving transcript cancels the correction before the first drag event. While following, the same correction handles layout growth that
 leaves the bottom behind. The transcript reserves no
 extra space under the sent turn. The Mac keeps its top-anchored send and
 uses `TranscriptLayout.tailPadding` to reserve the missing latest-turn height.
@@ -1669,8 +1668,9 @@ uses `TranscriptLayout.tailPadding` to reserve the missing latest-turn height.
 When an iOS drag ends at the tail, the transcript follows immediately. If
 the down arrow is visible it stays in reading mode. Between these points,
 the viewport stays put until the last row grows or a new row extends the
-tail. The existing last-row measurement ignores an unchanged row shifting
-because something above it expanded. User interaction takes priority.
+tail. The row’s bottom edge uses content coordinates, but growth uses
+`GeometryProxy.size.height`. Converting a frame to content coordinates can
+change its height by a rounding error as earlier rows push it down.
 A window with a newer edge never re-arms following on scroll alone.
 
 Row commands wait for their mounted target and a positive
@@ -1692,8 +1692,22 @@ Reading rows supply frames in the content coordinate space and the last real
 row supplies its bottom edge. The jump button appears only when that real edge
 is more than half the unobscured viewport below its reading bottom. It stays
 outside `GlassEffectContainer` and is inserted/removed, not hidden with opacity.
-The jump first uses `TranscriptScrollHalt` to cancel the UIKit pan and call
-`stopScrollingAndZooming()`, then requests the bottom sentinel by identity.
+Each iOS visit has one main-actor `TranscriptPosition`. Explicit navigation
+chooses a destination. Automatic changes must preserve the visible line or
+the bottom, and yield to native input. Only this owner writes scroll requests
+and the mounted boundary. A pending row and a pending Latest correction are
+mutually exclusive. The down arrow stops native motion before requesting
+the bottom sentinel by identity.
+
+A SwiftUI idle report can arrive during an interrupted animation or persist
+until the first drag. UIKit is already tracking then and can hold the offset
+fixed while inserted rows displace the text. A longer delay only shifts this
+race. At the point of mutation, the owner also checks `TranscriptScrollInteraction`
+for native touch and motion. The existing view task can prepare older rows
+concurrently. If blocked by a touch, it observes UI updates passively until
+rest or cancellation and recomputes from the current projection. This also
+lets a stationary touch release without a SwiftUI phase change. The check,
+anchor choice, window change and position request run without suspension.
 There are no UIKit offset writes or per-delta SwiftUI scroll corrections.
 
 On Mac `AppKitTranscriptContainer` owns the native scroll/clip/document views,

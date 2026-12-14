@@ -816,9 +816,11 @@ entrypoint linked above.
   the mechanism: identity, mounting window, scroll intent, follow mode, edge rows
   and rendering. Read it before changing layout or scrolling. This file keeps only
   what must not come back:
-  - `ChatTranscriptView` (`UI/Chat/Transcript/`) owns history and follow policy,
-    plus the iOS mounted window. Its SwiftUI scroll surface is keyed by the
-    visit's reading owner. Keep the measured status control height above it.
+  - `ChatTranscriptView` prepares history. On iOS its per-visit `TranscriptPosition`
+    alone changes the mounted window and issues scrolls. A native touch owns
+    the viewport even while SwiftUI reports idle. After waiting, plan again
+    from the current projection. Keep the measured status control height above
+    the visit's scroll surface.
     On Mac `AppKitTranscriptContainer` owns the native scroll surface and
     transient geometry keyed by transcript identity. The identity changes
     only on explicit switches (resume, fork, new chat), never when a draft gains a
@@ -841,8 +843,8 @@ entrypoint linked above.
   - Do not reintroduce per-delta SwiftUI scroll corrections, persistent pixel
     anchors or competing scroll owners. iOS retains identity-based
     `ScrollPosition`, without content-offset writes, `scrollTo(edge:)` or nested
-    scroll-target layouts. Its jump button's only UIKit reach is
-    `TranscriptScrollHalt`, which never reads or sets an offset.
+    scroll-target layouts. `TranscriptScrollInteraction` observes native motion
+    and stops it for explicit navigation. Measure tail growth in local size.
     On Mac the container alone writes clip bounds for commands, committed
     size-change follow and canonical-row restoration after layout. Its index
     and offsets remain unobserved. Composer paging uses `TranscriptScrollHalt`
@@ -850,7 +852,7 @@ entrypoint linked above.
   - On iOS, SwiftUI can report `.animating` for an interrupted programmatic
     scroll and never report `.idle`, which leaves every row "scrolling" and
     blocks HTML visual admission. `phaseChanged` ends an unanswered
-    `.animating` after `TranscriptScrollPhase.animationSettle`; keep it until
+    `.animating` after `TranscriptPosition.animationSettle`; keep it until
     [tracker #794](https://github.com/emileberhard/tracker/issues/794) is resolved.
   - Visibility has one owner per platform: one `onScrollTargetVisibilityChange`
     on iOS, and the container's bounded row index on Mac. iOS retains its four

@@ -300,6 +300,54 @@ struct TranscriptScrollRenderingTests {
         #expect(fixture.readingPosition.anchor?.rowID == ChatStreamItem.message(messages[0]).id)
     }
 
+    @Test func aTouchInterruptingLatestDoesNotRestartTheAnimation() {
+        let position = TranscriptPosition()
+        let scroll = TrackingScrollView()
+        position.interaction.scrollView = scroll
+        position.showLatest(reduceMotion: false)
+        position.changed(to: .animating, atBottom: false, items: [], reduceMotion: false)
+        let request = position.requestRevision
+
+        scroll.touchDown = true
+        position.changed(to: .idle, atBottom: false, items: [], reduceMotion: false)
+        position.tailGrew(showLatest: { Issue.record("Automatic jump during a touch") }, reduceMotion: false, hasNewer: false)
+        #expect(position.requestRevision == request)
+
+        scroll.touchDown = false
+        position.changed(to: .idle, atBottom: false, items: [], reduceMotion: false)
+        #expect(position.requestRevision == request)
+        position.tailGrew(showLatest: {}, reduceMotion: false, hasNewer: false)
+        #expect(position.requestRevision == request + 1)
+    }
+
+    @Test func aTouchBeforeTheFirstDragDefersHistoryAndDiscardsTheOldPlan() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let hosted = HostedWindow(scene: scene)
+        let controller = UIViewController()
+        let scroll = TrackingScrollView()
+        controller.view = scroll
+        hosted.show(controller)
+        defer { hosted.close() }
+
+        let position = TranscriptPosition()
+        position.interaction.scrollView = scroll
+        let rows = TranscriptRow.make([.message(ChatMessage(role: .user, text: "Older")),
+                                       .message(ChatMessage(role: .codex, text: "Latest"))])
+        position.open(at: 1, in: rows)
+        scroll.touchDown = true
+        let lift = Task { @MainActor in
+            defer { scroll.touchDown = false }
+            #expect(position.reveal == .opened(rows[1].id))
+            scroll.setNeedsLayout()
+        }
+        let result = await position.insertHistory(from: 0, floor: 0, in: rows)
+        await lift.value
+        #expect(result == .replan)
+        #expect(position.reveal == .opened(rows[1].id))
+        _ = await position.insertHistory(from: 0, floor: 0, in: rows)
+        #expect(position.reveal == .complete(firstMessageID: rows[0].id))
+    }
+
     @Test func aClosingDrawerDefersOnlyTheEarlierRowsUntilItRests() async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let hosted = HostedWindow(scene: scene)
@@ -429,6 +477,11 @@ struct TranscriptScrollRenderingTests {
     }
 
     private enum FixtureError: Error { case scrollNotMounted, didNotSettle, bubbleNotVisible }
+}
+
+private final class TrackingScrollView: UIScrollView {
+    var touchDown = false
+    override var isTracking: Bool { touchDown }
 }
 
 @MainActor

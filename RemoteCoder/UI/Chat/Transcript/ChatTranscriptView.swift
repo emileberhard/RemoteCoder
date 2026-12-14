@@ -133,24 +133,16 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     private var scrollHalt: TranscriptScrollHalt { nativePresentation.halt }
     private var rowProjection: TranscriptRowProjection { nativePresentation.rowProjection }
     #else
-    @State private var follow = TranscriptFollow(isFollowingLatest: true)
-    @State private var visibility = TranscriptVisibility()
-    @State private var scrollHalt = TranscriptScrollHalt()
+    @State private var position = TranscriptPosition()
+    private var follow: TranscriptFollow { position.follow }
+    private var visibility: TranscriptVisibility { position.visibility }
     @State private var rowProjection = TranscriptRowProjection()
-    #endif
-    #if os(iOS)
-    @State private var reveal = TranscriptReveal.opening
-    @State private var batchFloorRowID: String?
-    @State private var scrollPhase = TranscriptScrollPhase()
     @State private var animatedScrollEnd: Task<Void, Never>?
     #endif
     @Environment(\.htmlVisualSource) private var htmlVisualSource
     @State private var isNearTop = false
     @State private var isRunwayShort = false
     @State private var appliedRowRequest: UUID?
-    #if os(iOS)
-    @State private var position = TranscriptPosition()
-    #endif
     @State private var historyRead: TranscriptHistoryRead?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -272,16 +264,15 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         }
         return transcriptSurface(rows)
             #if os(iOS)
-            .modifier(TranscriptRevealTask(reveal: reveal, isRunwayShort: isRunwayShort, hasEarlierRows: start > 0,
-                                           isLoadingOlder: isLoadingOlder, phase: scrollPhase, action: revealEarlierRows))
+            .modifier(TranscriptRevealTask(position: position, isRunwayShort: isRunwayShort, hasEarlierRows: start > 0,
+                                           isLoadingOlder: isLoadingOlder, action: revealEarlierRows))
             #endif
             .onChange(of: rows.map(\.id), initial: true) { _, ids in
                 let mounted = Set(ids)
-                visibility.retainRows(mounted)
                 #if os(iOS)
-                if let target = scrollPhase.pendingTarget, !mounted.contains(target) {
-                    scrollPhase.pendingTarget = nil
-                }
+                position.didMount(mounted)
+                #else
+                visibility.retainRows(mounted)
                 #endif
             }
             #if os(iOS)
@@ -295,10 +286,10 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             }
             #if os(iOS)
             .onChange(of: TranscriptRow.exceedsFollowingBudget(rows)) { _, exceeds in
-                if exceeds { trimToLatest() }
+                if exceeds, follow.isFollowingLatest { trimHistory() }
             }
             .onChange(of: allRows.first(where: \.isMessage)?.id) { _, firstMessageID in
-                if case .complete(firstMessageID: nil) = reveal { reveal = .complete(firstMessageID: firstMessageID) }
+                position.receivedFirstMessage(firstMessageID)
             }
             #endif
             .task(id: historyRead?.id) {
@@ -372,7 +363,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                 .modifier(TranscriptDecorationAnimations(follow: follow, latestRowID: rows.last?.id, expandedTimelineIDs: expandedTimelineIDs))
                 .transcriptPerfFeature("scrollTargets") { $0.scrollTargetLayout() }
                 .background(alignment: .top) {
-                    TranscriptScrollHaltAnchor(halt: scrollHalt)
+                    TranscriptScrollInteractionAnchor(interaction: position.interaction)
                         .frame(width: 0, height: 0)
                         .accessibilityHidden(true)
                 }
@@ -417,10 +408,8 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                     visibility.updateViewport(state.viewport)
                     visibility.setReadingEdge(bottom: state.readingBottom, height: state.readingHeight)
                 }
-                .onScrollGeometryChange(for: Bool.self, of: { $0.distanceToBottom <= 1 }) { wasAtBottom, atBottom in
-                    scrollPhase.isAtBottom = atBottom
-                    follow.userScrollMoved(atBottom: atBottom)
-                    if follow.isFollowingLatest, wasAtBottom, !atBottom { alignLatest() }
+                .onScrollGeometryChange(for: Bool.self, of: { $0.distanceToBottom <= 1 }) { _, atBottom in
+                    position.measuredBottom(atBottom, reduceMotion: reduceMotion, hasNewer: items.endsAtNewerHistoryEdge)
                 }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -510,64 +499,41 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         }
         #endif
         #if os(iOS)
-        scrollPhase.changed(to: phase)
-        scrollPhase.isAtBottom = atBottom
+        position.changed(to: phase, atBottom: atBottom, items: items, reduceMotion: reduceMotion)
         htmlVisualSource?.preparation.setInteracting(phase != .idle)
         animatedScrollEnd?.cancel()
-        animatedScrollEnd = phase == .animating ? Task { [scrollPhase] in
-            try? await Task.sleep(for: TranscriptScrollPhase.animationSettle)
+        animatedScrollEnd = phase == .animating ? Task { [position] in
+            try? await Task.sleep(for: TranscriptPosition.animationSettle)
             guard !Task.isCancelled else { return }
-            phaseChanged(.idle, atBottom: scrollPhase.isAtBottom)
+            phaseChanged(.idle, atBottom: position.isAtBottom)
         } : nil
-        #endif
+        if phase == .interacting { historyRead = nil }
+        if phase == .idle {
+            if var read = historyRead, read.target == nil, let target = position.restingTarget {
+                read.target = target
+                historyRead = read
+            }
+            trimHistory()
+            visibility.captureReadingPosition()
+        }
+        #else
         visibility.setScrollPhase(phase)
         switch phase {
-        #if os(iOS)
-        case .tracking:
-            break
-        case .interacting:
-            historyRead = nil
-            follow.beginUserScroll()
-            follow.userScrollMoved(atBottom: atBottom)
-        #else
         case .tracking, .interacting:
             if historyRead != nil { historyRead = nil }
             follow.beginUserScroll()
         case .decelerating:
             follow.beginUserScroll()
-        #endif
         case .idle:
-            #if os(iOS)
-            let away: TranscriptFollowState.Rest = visibility.isFarFromLatest ? .reading : .nearby
-            #else
-            let away = TranscriptFollowState.Rest.reading
-            #endif
-            if follow.endUserScroll(at: atBottom ? .latest : away, of: items) {
-                #if os(macOS)
+            if follow.endUserScroll(at: atBottom ? .latest : .reading, of: items) {
                 native.latest(animated: false)
-                #else
-                position.scrollTo(id: TranscriptAnchor.bottom, anchor: .bottom)
-                #endif
             }
-            #if os(iOS)
-            if scrollPhase.checkBottomOnIdle { alignLatest() }
-            if var read = historyRead, read.target == nil, !follow.isFollowingLatest {
-                read.target = readingTarget()
-                historyRead = read
-            }
-            trimToLatest()
-            trimReadingRunway()
-            saveReadingPosition()
-            #endif
         default: break
         }
+        #endif
     }
 
     #if os(iOS)
-    private func saveReadingPosition() {
-        visibility.captureReadingPosition()
-    }
-
     private func transcriptRows(_ rows: [TranscriptRow], reservedBottom: CGFloat) -> some View {
         let latestRowID = rows.last?.id
         return TranscriptLayout {
@@ -613,7 +579,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     }
 
     private func mountedStart(of rows: [TranscriptRow]) -> Int {
-        switch reveal {
+        switch position.reveal {
         case .opening: TranscriptRow.openingStart(of: rows, isRendered: renderedMessages.isRendered)
         case .opened(let rowID), .revealing(let rowID): rows.lastIndex { $0.id == rowID } ?? 0
         case .complete(let firstMessageID): TranscriptRow.completeStart(firstMessageID: firstMessageID, in: rows)
@@ -621,42 +587,42 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     }
 
     private func mountedRows(from start: Int, of rows: [TranscriptRow]) -> [TranscriptRow] {
-        guard start > 0, case .complete = reveal else { return Array(rows[start...]) }
+        guard start > 0, case .complete = position.reveal else { return Array(rows[start...]) }
         return [.content(.historyEdge(HistoryEdge(kind: .older, cursor: nil)))] + rows[start...]
     }
 
     private var needsEarlierRows: Bool {
-        isRunwayShort || (batchFloorRowID != nil && !follow.isFollowingLatest)
+        isRunwayShort || (position.batchFloorRowID != nil && !follow.isFollowingLatest)
     }
 
     private func revealEarlierRows() async {
         let delay: Duration
-        switch reveal {
+        switch position.reveal {
         case .opening:
-            let rows = rowProjection.rows(for: items)
+            let rows = rowProjection.currentRows
             let start = mountedStart(of: rows)
-            reveal = start == 0 ? .complete(firstMessageID: rows.first(where: \.isMessage)?.id) : .opened(rows[start].id)
+            position.open(at: start, in: rows)
             return
         case .opened:
             delay = .milliseconds(350)
         case .revealing, .complete:
             delay = .milliseconds(16)
         }
-        guard needsEarlierRows, scrollPhase.canReveal else { return }
+        guard needsEarlierRows, position.canPrepareHistory else { return }
         do { try await Task.sleep(for: delay) } catch { return }
         var htmlWaited = false
         while !Task.isCancelled {
-            guard scrollPhase.canReveal else { return }
-            let rows = rowProjection.rows(for: items)
+            guard position.canPrepareHistory else { return }
+            let rows = rowProjection.currentRows
             let end = mountedStart(of: rows)
             let floor = max(batchFloor(before: end, in: rows), follow.isFollowingLatest ? TranscriptRow.followingStart(of: rows) : 0)
-            guard floor < end, batchFloorRowID != nil || batchIsReady(before: end, in: rows) else {
-                batchFloorRowID = nil
+            guard floor < end, position.batchFloorRowID != nil || batchIsReady(before: end, in: rows) else {
+                position.finishBatch()
                 return
             }
             let batch = rows[floor..<end].compactMap(\.message)
             if renderedMessages.hasRendered(batch) {
-                guard needsEarlierRows, scrollPhase.canReveal else { return }
+                guard needsEarlierRows, position.canPrepareHistory else { return }
                 let start = max(TranscriptRow.sliceStart(before: end, in: rows), floor)
                 if let html = htmlVisualSource, !htmlWaited {
                     let slice = renderedMessages.htmlVisualReferences(in: rows[start..<end].reversed())
@@ -667,23 +633,17 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                         continue
                     }
                 }
-                guard !Task.isCancelled else { return }
-                batchFloorRowID = start > floor ? rows[floor].id : nil
-                if follow.isFollowingLatest {
-                    revealRows(from: start, of: rows, restoring: nil)
-                } else if let target = readingTarget() {
-                    revealRows(from: start, of: rows, restoring: target)
-                } else {
-                    batchFloorRowID = nil
+                switch await position.insertHistory(from: start, floor: floor, in: rows) {
+                case .finished: return
+                case .replan: continue
                 }
-                return
             }
             await renderedMessages.prepareMounting(batch)
         }
     }
 
     private func batchFloor(before end: Int, in rows: [TranscriptRow]) -> Int {
-        if let batchFloorRowID, let floor = rows.lastIndex(where: { $0.id == batchFloorRowID }), floor < end { return floor }
+        if let batchFloorRowID = position.batchFloorRowID, let floor = rows.lastIndex(where: { $0.id == batchFloorRowID }), floor < end { return floor }
         return TranscriptRow.batchStart(before: end, in: rows)
     }
 
@@ -706,10 +666,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         let span = PerfBuild.span("chat.visibility"); defer { span.end() }
         PerfBuild.count("visibleRowsChanged")
         let appeared = visibleRows.filter { !visibility.visibleRowIDs.contains($0.id) }
-        visibility.setVisibleRowIDs(Set(visibleRows.map(\.id)))
-        if let target = scrollPhase.pendingTarget, visibility.visibleRowIDs.contains(target) {
-            scrollPhase.pendingTarget = nil
-        }
+        position.didShow(Set(visibleRows.map(\.id)))
         if animatesDecorations, !PerfBuild.isDisabled("reveal"), appeared.contains(where: { row in
             guard let message = row.message, message.role == .codex else { return false }
             return renderedMessages[message.id]?.isStreaming == true || renderedMessages.hasPendingWordHaptics(for: message.id)
@@ -724,7 +681,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
 
     private func demandNearVisuals() {
         guard let html = htmlVisualSource else { return }
-        let rows = rowProjection.rows(for: items)
+        let rows = rowProjection.currentRows
         guard let first = rows.firstIndex(where: { visibility.visibleRowIDs.contains($0.id) }),
               let last = rows.lastIndex(where: { visibility.visibleRowIDs.contains($0.id) }) else { return }
         let outward = (1...TranscriptRow.nearVisualRows).flatMap { [first - $0, last + $0] }.filter { rows.indices.contains($0) }
@@ -735,9 +692,9 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     private func demandHistory() {
         let span = PerfBuild.span("chat.history"); defer { span.end() }
         PerfBuild.count("demandHistory")
-        let rows = rowProjection.rows(for: items)
+        let rows = rowProjection.currentRows
         #if os(iOS)
-        guard scrollPhase.pendingTarget == nil else { return }
+        guard position.pendingRow == nil else { return }
         let start = mountedStart(of: rows)
         #endif
         for row in rows {
@@ -767,7 +724,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         #endif
         historyRead = nil
         #if os(iOS)
-        if let target { position.scrollTo(id: target.rowID, anchor: target.anchor) }
+        if let target { position.restore(target) }
         #endif
         demandHistory()
         #if os(iOS)
@@ -776,33 +733,15 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     }
 
     #if os(iOS)
-    private func trimToLatest() {
-        PerfBuild.count("trimToLatest")
-        guard follow.isFollowingLatest, !follow.isUserScrolling else { return }
-        let rows = rowProjection.rows(for: items)
-        let start = mountedStart(of: rows)
-        guard TranscriptRow.exceedsFollowingBudget(rows[start...]) else { return }
-        let latest = TranscriptRow.followingStart(of: rows)
-        guard latest > start else { return }
-        reveal = .opened(rows[latest].id)
-    }
-
-    private func trimReadingRunway() {
-        guard !follow.isFollowingLatest, historyRead == nil else { return }
-        let rows = rowProjection.rows(for: items)
-        let start = mountedStart(of: rows)
-        guard let firstVisible = rows.firstIndex(where: { visibility.visibleRowIDs.contains($0.id) }),
-              firstVisible > start, TranscriptRow.exceedsFollowingBudget(rows[start..<firstVisible]),
-              let target = readingTarget() else { return }
-        let retainedStart = TranscriptRow.batchStart(before: firstVisible, in: rows)
-        guard retainedStart > start, visibility.canTrimReadingPrefix(rows[retainedStart..<firstVisible]) else { return }
-        batchFloorRowID = nil
-        revealRows(from: retainedStart, of: rows, restoring: target)
+    private func trimHistory() {
+        guard historyRead == nil || follow.isFollowingLatest else { return }
+        let rows = rowProjection.currentRows
+        position.trimHistory(in: rows, start: mountedStart(of: rows))
     }
 
     private func revealRequestedRow() async {
         guard let request = scrollToRow, request.rowID != TranscriptAnchor.bottom else { return }
-        var rows = rowProjection.rows(for: items)
+        var rows = rowProjection.currentRows
         guard let index = rows.firstIndex(where: { $0.id == request.rowID }),
               index < mountedStart(of: rows) else { return }
         if let html = htmlVisualSource {
@@ -810,21 +749,11 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             if await html.preparation.awaitPresentable(revealed, documents: html.documents,
                                                        atMost: TranscriptReadingRestoration.renderReadinessTimeout) {
                 guard !Task.isCancelled, scrollToRow?.token == request.token else { return }
-                rows = rowProjection.rows(for: items)
+                rows = rowProjection.currentRows
             }
         }
-        guard let index = rows.firstIndex(where: { $0.id == request.rowID }),
-              index < mountedStart(of: rows) else { return }
-        revealRows(from: index, of: rows, restoring: nil)
+        position.revealRequestedRow(request, in: rows, before: mountedStart(of: rows))
     }
-
-    private func revealRows(from start: Int, of rows: [TranscriptRow], restoring target: TranscriptReadingTarget?) {
-        let span = PerfBuild.span("chat.reveal"); defer { span.end() }
-        PerfBuild.count("revealRows")
-        reveal = start == 0 ? .complete(firstMessageID: rows.first(where: \.isMessage)?.id) : .revealing(rows[start].id)
-        if let target { position.scrollTo(id: target.rowID, anchor: target.anchor) }
-    }
-
     #endif
 
     private func loadHistory(_ edge: HistoryEdge) {
@@ -832,14 +761,11 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         #if os(macOS)
         historyRead = TranscriptHistoryRead(edge: edge, task: task)
         #else
-        let isResting = scrollPhase.value == .idle && !follow.isFollowingLatest
-        historyRead = TranscriptHistoryRead(edge: edge, task: task, target: isResting ? readingTarget() : nil)
+        historyRead = TranscriptHistoryRead(edge: edge, task: task, target: position.restingTarget)
         #endif
     }
 
     #if os(iOS)
-    private func readingTarget() -> TranscriptReadingTarget? { visibility.readingTarget() }
-
     private func visualPlacements(in rows: [TranscriptRow]) -> [String: VisualRow.Placement] {
         Dictionary(uniqueKeysWithValues: rows.compactMap { row in
             guard case .content(.visual(let visual)) = row.kind else { return nil }
@@ -855,7 +781,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
               rows.prefix(while: { $0.id != target.rowID }).contains(where: {
                   before[$0.id] == .latest && after[$0.id] == .earlier
               }) else { return }
-        position.scrollTo(id: target.rowID, anchor: target.anchor)
+        position.restore(target)
     }
     #endif
 
@@ -867,56 +793,34 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             return
         }
         historyRead = nil
-        follow.revealRow()
         #if os(macOS)
+        follow.revealRow()
         native.scrollTo(id: request.rowID, anchor: request.anchor,
                         animated: request.motion == .animated && !reduceMotion) {
             appliedRowRequest = request.token
         }
         #else
         appliedRowRequest = request.token
-        scrollPhase.pendingTarget = visibility.visibleRowIDs.contains(request.rowID) ? nil : request.rowID
-        let animates = request.motion == .animated && !reduceMotion
-        var transaction = Transaction(animation: animates ? .smooth(duration: 0.5) : nil)
-        transaction.disablesAnimations = !animates
-        withTransaction(transaction) {
-            position.scrollTo(id: request.rowID, anchor: request.anchor)
-        }
+        position.navigate(request, reduceMotion: reduceMotion)
         #endif
     }
 
     private func scrollToBottom() {
-        scrollHalt.stop()
         historyRead = nil
+        #if os(macOS)
+        scrollHalt.stop()
         follow.followLatest()
         onShowLatest()
-        #if os(macOS)
         native.latest(animated: !reduceMotion)
         #else
-        scrollPhase.pendingTarget = nil
-        scrollPhase.checkBottomOnIdle = true
-        withAnimation(reduceMotion ? nil : .smooth) {
-            position.scrollTo(id: TranscriptAnchor.bottom, anchor: .bottom)
-        }
+        position.showLatest(reduceMotion: reduceMotion)
+        onShowLatest()
         #endif
     }
 
     #if os(iOS)
     private func tailGrew() {
-        if follow.waitsForGrowth, scrollPhase.value == .idle {
-            scrollToBottom()
-        } else if follow.isFollowingLatest, !scrollPhase.isAtBottom {
-            alignLatest()
-        }
-    }
-
-    private func alignLatest() {
-        scrollPhase.checkBottomOnIdle = scrollPhase.value != .idle
-        guard scrollPhase.value == .idle, follow.isFollowingLatest, !follow.isUserScrolling,
-              !scrollPhase.isAtBottom, !items.endsAtNewerHistoryEdge else { return }
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) {
-            position.scrollTo(id: TranscriptAnchor.bottom, anchor: .bottom)
-        }
+        position.tailGrew(showLatest: scrollToBottom, reduceMotion: reduceMotion, hasNewer: items.endsAtNewerHistoryEdge)
     }
     #endif
 
@@ -1006,13 +910,9 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                 actions.toggleTimeline(timeline.id, rowID: item.id)
             }
             #else
-            let positionRow = { [position, scrollPhase] in
-                scrollPhase.pendingTarget = nil
-                position.scrollTo(id: item.id, anchor: nil)
-            }
-            let toggle = { [read = $historyRead, follow, onToggleTimeline] in
+            let toggle = { [read = $historyRead, position, onToggleTimeline] in
                 read.wrappedValue = nil
-                if !follow.isFollowingLatest && !follow.waitsForGrowth { positionRow() }
+                position.showTimeline(item.id)
                 onToggleTimeline(timeline.id)
             }
             #endif
@@ -1142,7 +1042,7 @@ private struct TranscriptLatestEdge: View {
             .transcriptPerfFeature("latestEdge") { view in
                 view.onGeometryChange(for: TranscriptTail.self, of: { [rowID] geometry in
                     let frame = geometry.frame(in: .named(TranscriptAnchor.content))
-                    return TranscriptTail(rowID: rowID, end: frame.maxY, height: frame.height)
+                    return TranscriptTail(rowID: rowID, end: frame.maxY, height: geometry.size.height)
                 }) { _, tail in
                     if visibility.updateTail(tail) { onGrowth() }
                 }
@@ -1170,28 +1070,6 @@ private struct TranscriptViewportHeight: Equatable {
     let container: CGFloat
     let unobstructed: CGFloat
     let width: CGFloat
-}
-
-@MainActor
-@Observable
-private final class TranscriptScrollPhase {
-    static let animationSettle = Duration.milliseconds(1_500)
-    private(set) var value = ScrollPhase.idle
-    var pendingTarget: String?
-    @ObservationIgnored var isAtBottom = true
-    @ObservationIgnored var checkBottomOnIdle = false
-
-    func changed(to phase: ScrollPhase) {
-        guard phase != value else { return }
-        if phase == .interacting {
-            pendingTarget = nil
-            checkBottomOnIdle = false
-        }
-        value = phase
-    }
-
-    var canReveal: Bool { value == .idle && pendingTarget == nil }
-
 }
 #endif
 
@@ -1276,15 +1154,15 @@ private struct TranscriptSizeChangeAnchor: ViewModifier {
 #if os(iOS)
 private struct TranscriptRevealTask: ViewModifier {
     @Environment(DrawerPresentation.self) private var drawer: DrawerPresentation?
-    let reveal: TranscriptReveal
+    let position: TranscriptPosition
     let isRunwayShort: Bool
     let hasEarlierRows: Bool
     let isLoadingOlder: Bool
-    let phase: TranscriptScrollPhase
     let action: @MainActor () async -> Void
 
     func body(content: Content) -> some View {
-        let paused = reveal != .opening && (!hasEarlierRows || !phase.canReveal || drawer?.isSettledClosed == false)
+        let reveal = position.reveal
+        let paused = reveal != .opening && (!hasEarlierRows || !position.canPrepareHistory || drawer?.isSettledClosed == false)
         let step = TranscriptRevealStep(reveal: reveal, isRunwayShort: isRunwayShort, isPaused: paused,
                                         isLoadingOlder: isLoadingOlder)
         return content.task(id: step) {
@@ -1292,36 +1170,6 @@ private struct TranscriptRevealTask: ViewModifier {
         }
     }
 }
-
-#endif
-
-#if os(iOS)
-@MainActor
-@Observable
-private final class TranscriptPosition {
-    @ObservationIgnored private var value = ScrollPosition(id: TranscriptAnchor.bottom, anchor: .bottom)
-    private(set) var requestRevision = 0
-
-    var binding: Binding<ScrollPosition> {
-        Binding(get: { self.value }, set: { self.value = $0 })
-    }
-
-    func scrollTo(id: String, anchor: UnitPoint?) {
-        value.scrollTo(id: id, anchor: anchor)
-        requestRevision += 1
-    }
-}
-
-private struct TranscriptPositionBinding: ViewModifier {
-    let position: TranscriptPosition
-
-    func body(content: Content) -> some View {
-        let _ = position.requestRevision
-        PerfBuild.count("transcriptPositionBinding")
-        return content.scrollPosition(position.binding)
-    }
-}
-
 #endif
 
 enum TranscriptAnchor {
@@ -1366,8 +1214,8 @@ private struct TranscriptReadingFrame: ViewModifier {
 final class TranscriptVisibility {
     @ObservationIgnored private let readingCapture = TranscriptReadingCapture()
     @ObservationIgnored private var rowStates: [String: TranscriptRowVisibilityState] = [:]
-    @ObservationIgnored fileprivate private(set) var visibleRowIDs: Set<String> = []
-    fileprivate private(set) var isFarFromLatest = false
+    @ObservationIgnored private(set) var visibleRowIDs: Set<String> = []
+    private(set) var isFarFromLatest = false
     @ObservationIgnored private var scrollPhase = ScrollPhase.idle
     @ObservationIgnored fileprivate private(set) var hasScrolled = false
     @ObservationIgnored private var motion: MotionSignpost?
@@ -1413,11 +1261,11 @@ final class TranscriptVisibility {
 
     fileprivate func readingAnchor() -> TranscriptReadingAnchor? { readingCapture.readingTarget() }
 
-    fileprivate func readingTarget() -> TranscriptReadingTarget? {
+    func readingTarget() -> TranscriptReadingTarget? {
         readingAnchor().flatMap(TranscriptReadingTarget.init)
     }
 
-    fileprivate func canTrimReadingPrefix(_ rows: ArraySlice<TranscriptRow>) -> Bool {
+    func canTrimReadingPrefix(_ rows: ArraySlice<TranscriptRow>) -> Bool {
         guard let viewports = readingCapture.runwayViewportCount(from: rows.lazy.map(\.id)) else { return false }
         return viewports >= 2.5
     }
@@ -1733,15 +1581,15 @@ final class TranscriptRowProjection {
     private static var latestRevision: UInt64 = 0
     private var items: [ChatStreamItem] = []
     private var itemRevisions: [UInt64] = []
-    private var projected: [TranscriptRow] = []
+    private(set) var currentRows: [TranscriptRow] = []
     private var positions: [String: Int] = [:]
 
     func row(for id: String) -> TranscriptRow? {
-        positions[id].map { projected[$0] }
+        positions[id].map { currentRows[$0] }
     }
 
     func rows(for items: [ChatStreamItem]) -> [TranscriptRow] {
-        guard !items.span.isIdentical(to: self.items.span) else { return projected }
+        guard !items.span.isIdentical(to: self.items.span) else { return currentRows }
         let revisions = revisions(of: items)
         if revisions != itemRevisions {
             self.items = items
@@ -1756,15 +1604,15 @@ final class TranscriptRowProjection {
                 guard positions.updateValue(position, forKey: rows[position].id) == nil else {
                     PerfBuild.count("transcriptProjectionRejected")
                     Self.logger.error("Rejected transcript projection with duplicate row identities")
-                    return projected
+                    return currentRows
                 }
             }
-            projected = rows
+            currentRows = rows
             self.positions = positions
         } else {
             self.items = items
         }
-        return projected
+        return currentRows
     }
 
     private func revisions(of items: [ChatStreamItem]) -> [UInt64] {
@@ -1797,15 +1645,8 @@ private struct TranscriptPolicyContent<Content: View>: View {
 #endif
 
 #if os(iOS)
-private enum TranscriptReveal: Hashable {
-    case opening
-    case opened(String)
-    case revealing(String)
-    case complete(firstMessageID: String?)
-}
-
 private struct TranscriptRevealStep: Hashable {
-    let reveal: TranscriptReveal
+    let reveal: TranscriptPosition.Reveal
     let isRunwayShort: Bool
     let isPaused: Bool
     let isLoadingOlder: Bool
