@@ -11,7 +11,7 @@
 		<string>CloudKit</string>
 	</array>
 	<key>com.apple.developer.icloud-container-environment</key>
-	<string>Production</string>
+	<string>$(RC_ICLOUD_ENVIRONMENT)</string>
 	<key>com.apple.developer.aps-environment</key>
 	<string>$(RC_APNS_ENVIRONMENT)</string>
 	<key>com.apple.security.app-sandbox</key>

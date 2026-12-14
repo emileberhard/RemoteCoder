@@ -32,7 +32,7 @@ def main(mode, app, platform):
         wanted = {}
         if source is not None:
             text = (ROOT / source).read_text()
-            for name in ("RC_BUNDLE_ID", "RC_APP_GROUP", "RC_ICLOUD_CONTAINER", "RC_APNS_ENVIRONMENT"):
+            for name in ("RC_BUNDLE_ID", "RC_APP_GROUP", "RC_DICTATION_RECENT_APP_GROUP", "RC_ICLOUD_CONTAINER", "RC_APNS_ENVIRONMENT"):
                 text = text.replace("$(" + name + ")", os.environ[name])
             if "$(" in text:
                 raise SystemExit(f"Resolve unsupported build-setting substitutions in {source}.")

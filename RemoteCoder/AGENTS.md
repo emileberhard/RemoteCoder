@@ -1998,6 +1998,11 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
   no rejected label preserves the selected provider's transcript. Retain everyone's
   text and carry actual model provenance through
   `DictationTranscript`. Use existing library result kinds and parent IDs.
+  `SharedDictationLibrary.resultVersions` alone assigns `delivery`: the
+  composer's text is `.selected`, Only Mine's raw parent `.unfiltered`, written
+  after its child in one ordered write, failures carry none, and RemoteCoder
+  never writes `.retranscription`. Selection follows voice filtering and the
+  cancellation check.
   My Voice shows Unavailable only after a missing/refused Azure route; a slow
   check or learning error keeps profile status and reports its own failure.
   The composer document owns persisted restore ranges; edits outside move them,
@@ -2024,18 +2029,20 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
   archiving, and any `makePlan` error, including an absent profile, means no
   library for that dictation. RemoteCoder never creates a profile or an unverified
   plan. A capture awaiting verification is pending work for its account, never
-  held. The library journals original microphone buffers before provider resampling. Connected model/language controls edit the shared profile; composer UI contains no library status. The workspace owns and drains utility-priority original sealing and result writes independently of each other and of stop-to-text delivery, which checks the account through the store's synchronous session snapshot and never waits on the store actor. Failed result writes stay queued for the next publication pass and keep their status visible. The shared
+  held. The library journals original microphone buffers before provider resampling. Connected model/language controls edit the shared profile; composer UI contains no library status. The workspace owns and drains utility-priority original sealing and user-initiated result writes independently of each other and of stop-to-text delivery, which checks the account through the store's synchronous session snapshot and never waits on the store actor. Failed result writes stay queued for the next publication pass and keep their status visible. The shared
   library holds one `BackgroundExecution` before sealing, result archiving or
   requested publication starts and releases it only when all are idle. Expiration
   cancels publication; scene backgrounding keeps it running. RemoteCoder requests
-  one pass at launch and one after each finished capture or result; SpeechKit
+  one pass at launch and one after each finished capture or result, plus one on activation after
+  background expiry cancelled or refused a pass; SpeechKit
   retries failed passes itself, so the host has no retry timer, loop or control.
   Foreground activation refreshes the profile explicitly, and a requested pass
   refreshes only if no account session exists; SpeechKit owns interrupted-capture
   recovery. `publicationOutcomes()` is the only publication log: each outcome that
-  failed, reported capture failures or changed the held count emits one
+  failed, reported capture failures or changed the held count or recent-sharing
+  failure emits one
   `AppLogger` notice with trigger, background state, duration, pending and held
-  counts, outcome, error, next attempt and at most three capture
+  counts, outcome, error, next attempt, recent-sharing failure and at most three capture
   UUID/case/domain/code failures. Automatic outcomes also update the status.
   Empty capture finalization logs a notice without changing the status line.
   The shared capture and provider recovery recording use one UUID but separate lifetimes:
@@ -2043,8 +2050,13 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
   earlier builds or recorded before a different account was verified, stay held
   until the explicit assignment; recovery of a known other-account capture is
   fenced. The 512 MiB spool
-  never evicts unpublished originals. See `docs/unified-dictation.md` for
-  ownership, signing and delivery gates.
+  never evicts unpublished originals. On iOS the containing app alone publishes
+  recent dictations to the App Group named by `DictationRecentAppGroup`; the
+  store hands them over and starts early cloud text itself, and the Sync toggle
+  also calls `setRecentSharingEnabled`. Extensions, Mac and browser dictation
+  never join that group. `RC_ICLOUD_ENVIRONMENT` selects the CloudKit
+  environment, the recent-sharing environment and the producer spool together.
+  See `docs/unified-dictation.md` for ownership, signing and delivery gates.
 - **Dictation.** Composer dictation streams PCM16 mono to the selected realtime
   model, ElevenLabs Scribe v2 Realtime by default, through one SpeechKit
   `RealtimeDictation` per dictation. SpeechKit owns its connection, bounded

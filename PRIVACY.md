@@ -101,6 +101,18 @@ stay on the device. Library copies have
 a separate lifetime from recovery recordings; deleting a recovery copy does not
 delete a library entry.
 
+On iPhone, while that sync setting is on and the account is confirmed,
+RemoteCoder also hands its newest dictations to Mumla on the same device through
+an App Group container that only apps sharing that group can read. It holds the
+transcript RemoteCoder delivered, that version's model and parent version, the
+capture time and a copy of the original recording, never the dictionary,
+dictation plan, account identifier or a credential. Up to 32 dictations and
+64 MiB are kept for at most seven days from capture, excluded from device
+backups and readable after the device's first unlock, including while it is
+locked again. Switching sync off or a confirmed account change removes them.
+The Mac app and browser dictation do not use this container. The delivered
+transcript can reach iCloud before its original recording finishes encoding.
+
 Realtime Voice Mode sends audio directly between the client and OpenAI over
 WebRTC. Signaling and control pass through the gateway; transcripts and agent
 handoffs are recorded in conversation history and host voice logs. The newest

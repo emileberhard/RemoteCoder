@@ -22,6 +22,9 @@ final class RemoteCoderAppDelegate: UIResponder, UIApplicationDelegate, UNUserNo
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         VoiceModeDiagnostics.log("app delegate launch started")
+        #if DEBUG
+        if SyntheticDictationProbe.Request(arguments: ProcessInfo.processInfo.arguments) != nil { return true }
+        #endif
         app.start()
         UNUserNotificationCenter.current().delegate = self
 
@@ -142,6 +145,18 @@ private struct WindowRoot: View {
     let app: RemoteCoderAppModel
 
     var body: some View {
+        #if DEBUG
+        if let request = SyntheticDictationProbe.Request(arguments: ProcessInfo.processInfo.arguments) {
+            SyntheticDictationProbeView(request: request)
+        } else {
+            root
+        }
+        #else
+        root
+        #endif
+    }
+
+    private var root: some View {
         Group {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-html-visual-fixture") {
@@ -168,6 +183,19 @@ private struct WindowRoot: View {
         .background { HapticAttachment(voiceCall: app.voiceCalls.call) }
     }
 }
+
+#if DEBUG
+private struct SyntheticDictationProbeView: View {
+    let request: SyntheticDictationProbe.Request
+    @State private var receipt: SyntheticDictationProbe.Receipt?
+
+    var body: some View {
+        Text(receipt.map { "\($0.status.rawValue) \($0.captureID?.uuidString ?? "")" } ?? "running")
+            .accessibilityIdentifier("synthetic-dictation-status")
+            .task { receipt = await SyntheticDictationProbe.launch(request, background: UIKitBackgroundExecution()) }
+    }
+}
+#endif
 
 private struct SceneLifecycle: ViewModifier {
     let app: RemoteCoderAppModel

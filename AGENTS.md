@@ -20,10 +20,10 @@ to the iOS and Mac apps, never a reduced companion. A user-visible feature or
 behavior change in the native app ships in the web client in the same piece
 of work: the same capability, vocabulary and contract, adapted to the browser.
 Only surfaces the browser cannot have (Live Activities, widgets, system calls,
-haptics, the share extension, Live Navigation, Mac menu bar and Dock) are
-exempt. A gateway capability that native clients opt into, such as a provider,
-must reach the browser bridge too. When a web counterpart genuinely cannot
-land with the change, add it to [`docs/web-parity.html`](docs/web-parity.html)
+haptics, the share extension, Live Navigation, the iPhone's recent-dictation
+App Group, Mac menu bar and Dock) are exempt. A gateway capability that native
+clients opt into, such as a provider, must reach the browser bridge too. When a
+web counterpart genuinely cannot land with the change, add it to [`docs/web-parity.html`](docs/web-parity.html)
 and say so in the result; never leave it silent. That file ranks the known
 gaps: work from its top open item and update its status in the same change.
 

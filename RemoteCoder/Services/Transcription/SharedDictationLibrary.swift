@@ -21,6 +21,7 @@ final class SharedDictationLibrary {
     @ObservationIgnored private let background: any BackgroundExecution
     @ObservationIgnored private var backgroundHeld = false
     @ObservationIgnored private var backgroundExpired = false
+    @ObservationIgnored private var publicationInterrupted = false
     @ObservationIgnored private var isInBackground = false
     @ObservationIgnored private var profileRefreshTask: Task<Void, Never>?
     @ObservationIgnored private let openStore: @Sendable (URL) async throws -> DictationLibraryStore
@@ -31,19 +32,20 @@ final class SharedDictationLibrary {
     @ObservationIgnored private var accountTask: Task<Void, Never>?
     @ObservationIgnored private var outcomeTask: Task<Void, Never>?
     @ObservationIgnored private var loggedHeldCount: Int?
+    @ObservationIgnored private var loggedRecentFailure: DictationLibraryError?
     @ObservationIgnored private var profileAccount: DictationAccountSession?
     @ObservationIgnored private var archiving: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var unsavedResults: [UUID: DictationResultVersion] = [:]
+    @ObservationIgnored private var unsavedResults: [DictationResultVersion] = []
     @ObservationIgnored private let logger = AppLogger(category: "DictationLibrary")
     private var accountRevision = 0
     @ObservationIgnored private let finalize: @Sendable (DictationCaptureWriter) async throws -> Void
     @ObservationIgnored private var storeTask: Task<DictationLibraryStore, any Error>?
 
-    init(directory: URL, background: any BackgroundExecution,
-         openStore: @escaping @Sendable (URL) async throws -> DictationLibraryStore = { try await SharedDictationLibrary.open(directory: $0) },
+    init(directory: URL, background: any BackgroundExecution, recent: DictationRecentSharing? = nil,
+         openStore: (@Sendable (URL) async throws -> DictationLibraryStore)? = nil,
          finalize: @escaping @Sendable (DictationCaptureWriter) async throws -> Void = { _ = try await $0.finish() }) {
         self.background = background
-        self.openStore = openStore
+        self.openStore = openStore ?? { try await SharedDictationLibrary.open(directory: $0, recent: recent) }
         self.finalize = finalize
         self.directory = directory
     }
@@ -83,7 +85,7 @@ final class SharedDictationLibrary {
 
     func finish(_ capture: Capture) {
         guard let writer = capture.writer else { return }
-        startArchiving { [self] in
+        startArchiving(priority: .utility) { [self] in
             do {
                 try await finalize(writer)
                 requestPublication()
@@ -99,10 +101,10 @@ final class SharedDictationLibrary {
         while let task = archiving.values.first { await task.value }
     }
 
-    private func startArchiving(_ work: @escaping @MainActor () async -> Void) {
+    private func startArchiving(priority: TaskPriority, _ work: @escaping @MainActor () async -> Void) {
         let id = UUID()
         holdBackgroundExecution()
-        archiving[id] = Task(priority: .utility) { [self] in
+        archiving[id] = Task(priority: priority) { [self] in
             await work()
             archiving[id] = nil
             releaseBackgroundExecutionIfIdle()
@@ -115,6 +117,7 @@ final class SharedDictationLibrary {
         background.hold(named: "Save dictation library") { [weak self] in
             guard let self else { return }
             backgroundExpired = true
+            publicationInterrupted = publicationInterrupted || publicationTask != nil
             cancelPublication()
             background.release()
             backgroundHeld = false
@@ -132,6 +135,10 @@ final class SharedDictationLibrary {
     func applicationDidBecomeActive() {
         isInBackground = false
         backgroundExpired = false
+        if publicationInterrupted {
+            publicationInterrupted = false
+            requestPublication()
+        }
         guard profileRefreshTask == nil else { return }
         profileRefreshTask = Task { [weak self] in
             guard let self else { return }
@@ -168,30 +175,53 @@ final class SharedDictationLibrary {
         if case .ready(let snapshot) = await store.profileState() { snapshot } else { nil }
     }
 
-    private func archive(_ version: DictationResultVersion) {
-        guard version.plan.archiveEnabled else { requestPublication(); return }
-        startArchiving { [self] in
-            if await save(version) { requestPublication() }
+    func archive(_ versions: [DictationResultVersion]) {
+        guard let first = versions.first, first.plan.archiveEnabled else { requestPublication(); return }
+        startArchiving(priority: .userInitiated) { [self] in
+            if await save(inOrder: versions) { requestPublication() }
         }
     }
 
-    @discardableResult private func save(_ version: DictationResultVersion) async -> Bool {
+    private enum SaveOutcome { case saved, retained, dropped }
+
+    private func save(inOrder versions: [DictationResultVersion]) async -> Bool {
+        var saved = false
+        var blocked: Set<UUID> = []
+        for version in versions {
+            guard !blocked.contains(version.captureID) else { retain(version); continue }
+            switch await save(version) {
+            case .saved: saved = true
+            case .retained: blocked.insert(version.captureID)
+            case .dropped: break
+            }
+        }
+        return saved
+    }
+
+    private func save(_ version: DictationResultVersion) async -> SaveOutcome {
         do {
             try await store().addResult(version)
-            unsavedResults[version.id] = nil
-            return true
+            unsavedResults.removeAll { $0.id == version.id }
+            return .saved
         } catch {
             switch error {
             case DictationLibraryError.invalidCapture(_), DictationLibraryError.contentConflict(_):
-                unsavedResults[version.id] = nil
+                unsavedResults.removeAll { $0.id == version.id }
                 logger.error("dictation result cannot be saved: \(String(reflecting: error))")
+                return .dropped
             default:
-                if unsavedResults.updateValue(version, forKey: version.id) == nil {
+                if retain(version) {
                     logger.error("dictation result not saved; retained for retry: \(error.localizedDescription)")
                 }
+                return .retained
             }
         }
-        return false
+    }
+
+    @discardableResult private func retain(_ version: DictationResultVersion) -> Bool {
+        guard !unsavedResults.contains(where: { $0.id == version.id }) else { return false }
+        unsavedResults.append(version)
+        return true
     }
 
     func model(fallback: TranscriptionModel) -> TranscriptionModel {
@@ -208,10 +238,10 @@ final class SharedDictationLibrary {
     }
 
     func setArchiveEnabled(_ enabled: Bool) {
-        updateProfile { $0.archiveEnabled = enabled }
+        updateProfile(recentSharing: enabled) { $0.archiveEnabled = enabled }
     }
 
-    private func updateProfile(_ update: @escaping @Sendable (inout DictationProfile) -> Void) {
+    private func updateProfile(recentSharing: Bool? = nil, _ update: @escaping @Sendable (inout DictationProfile) -> Void) {
         guard !isSavingSettings else { return }
         guard let account = profileAccount else { return }
         isSavingSettings = true
@@ -220,6 +250,7 @@ final class SharedDictationLibrary {
             do {
                 let store = try await store()
                 try store.validateAccountSession(account)
+                if recentSharing == false { await shareRecent(false, in: store, session: account) }
                 guard let snapshot = try await store.refresh(), snapshot.accountIdentifier == account.accountIdentifier else {
                     throw DictationLibraryError.profileUnavailable
                 }
@@ -228,12 +259,18 @@ final class SharedDictationLibrary {
                 update(&value)
                 try await store.saveProfile(value, session: account)
                 try store.validateAccountSession(account)
+                if recentSharing == true { await shareRecent(true, in: store, session: account) }
                 profileAccount = account
                 profile = value
             } catch {
                 logger.error("dictation profile not saved error=\(Self.diagnostic(error))")
             }
         }
+    }
+
+    private func shareRecent(_ enabled: Bool, in store: DictationLibraryStore, session: DictationAccountSession) async {
+        do { try await store.setRecentSharingEnabled(enabled, session: session) }
+        catch { logger.error("recent dictation sharing enabled=\(enabled) not applied error=\(Self.diagnostic(error))") }
     }
 
     func plan(for id: UUID) async throws -> (plan: DictationPlan, account: DictationAccountSession?)? {
@@ -255,14 +292,27 @@ final class SharedDictationLibrary {
     }
 
     func result(_ transcript: DictationTranscript, recordingID: UUID, plan: DictationPlan) -> DictationTranscript {
-        let raw = DictationResultVersion(id: UUID(), captureID: recordingID, createdAt: .now,
-            kind: .providerOutput, text: transcript.everyone, model: transcript.everyoneModel, contextWasUsed: false, parentResultID: nil, plan: plan)
-        archive(raw)
-        if transcript.removedVoices {
-            archive(DictationResultVersion(id: UUID(), captureID: recordingID, createdAt: .now,
-                kind: .providerOutput, text: transcript.text, model: transcript.model, contextWasUsed: false, parentResultID: raw.id, plan: plan))
-        }
+        archive(Self.resultVersions(transcript, recordingID: recordingID, plan: plan, createdAt: .now))
         return transcript
+    }
+
+    static func resultVersions(_ transcript: DictationTranscript, recordingID: UUID, plan: DictationPlan, createdAt: Date) -> [DictationResultVersion] {
+        resultVersions(everyone: transcript.everyone, everyoneModel: transcript.everyoneModel,
+                       filtered: transcript.removedVoices ? (transcript.text, transcript.model) : nil,
+                       recordingID: recordingID, plan: plan, createdAt: createdAt)
+    }
+
+    static func resultVersions(everyone: String, everyoneModel: String, filtered: (text: String, model: String)?,
+                               recordingID: UUID, plan: DictationPlan, createdAt: Date) -> [DictationResultVersion] {
+        let rawID = UUID()
+        func raw(_ delivery: DictationResultDelivery) -> DictationResultVersion {
+            DictationResultVersion(id: rawID, captureID: recordingID, createdAt: createdAt, kind: .providerOutput, text: everyone,
+                model: everyoneModel, contextWasUsed: false, parentResultID: nil, plan: plan, delivery: delivery)
+        }
+        guard let filtered else { return [raw(.selected)] }
+        let selected = DictationResultVersion(id: UUID(), captureID: recordingID, createdAt: createdAt, kind: .providerOutput,
+            text: filtered.text, model: filtered.model, contextWasUsed: false, parentResultID: rawID, plan: plan, delivery: .selected)
+        return [selected, raw(.unfiltered)]
     }
 
     func publish() async {
@@ -276,9 +326,9 @@ final class SharedDictationLibrary {
     }
 
     func requestPublication() {
-        guard !backgroundExpired else { return }
+        guard !backgroundExpired else { publicationInterrupted = true; return }
         holdBackgroundExecution()
-        guard !backgroundExpired else { return }
+        guard !backgroundExpired else { publicationInterrupted = true; return }
         publicationRequested = true
         if let publicationTask, !publicationTask.isCancelled { return }
         let previous = publicationTask
@@ -301,7 +351,7 @@ final class SharedDictationLibrary {
         do {
             let store = try await store()
             if store.accountSession() == nil { try await refreshProfile(in: store) }
-            for version in unsavedResults.values { await save(version) }
+            _ = await save(inOrder: unsavedResults)
             try await store.publishPending()
         } catch {}
     }
@@ -310,14 +360,17 @@ final class SharedDictationLibrary {
         let held = outcome.status?.heldCaptureCount
         let heldChanged = held != nil && held != loggedHeldCount
         if let held { loggedHeldCount = held }
+        let recentFailure = outcome.status?.recentSharingFailure
+        let recentChanged = outcome.status != nil && recentFailure != loggedRecentFailure
+        if outcome.status != nil { loggedRecentFailure = recentFailure }
         let failures = outcome.status?.failures ?? []
-        guard outcome.error != nil || !failures.isEmpty || heldChanged else { return }
+        guard outcome.error != nil || !failures.isEmpty || heldChanged || recentChanged else { return }
         let result = outcome.error == nil ? (failures.isEmpty ? "completed" : "capture_failures") : "failed"
         let failureList = failures.prefix(3).map { "\($0.captureID.uuidString):\(Self.diagnostic($0.error))" }.joined(separator: ",")
         let pending = outcome.status.map { String($0.pendingCaptureCount) } ?? "unknown"
         let heldText = held.map(String.init) ?? "unknown"
         let next = outcome.nextAttempt.map { String(Self.milliseconds($0)) } ?? "none"
-        logger.notice("publication trigger=\(String(describing: outcome.trigger)) background=\(isInBackground) duration_ms=\(Self.milliseconds(outcome.duration)) pending=\(pending) held=\(heldText) outcome=\(result) error=\(outcome.error.map(Self.diagnostic) ?? "none") next_attempt_ms=\(next) failures=[\(failureList)]")
+        logger.notice("publication trigger=\(String(describing: outcome.trigger)) background=\(isInBackground) duration_ms=\(Self.milliseconds(outcome.duration)) pending=\(pending) held=\(heldText) outcome=\(result) error=\(outcome.error.map(Self.diagnostic) ?? "none") next_attempt_ms=\(next) recent_sharing=\(recentFailure.map(Self.diagnostic) ?? "ok") failures=[\(failureList)]")
     }
 
     private static func milliseconds(_ duration: Duration) -> Int {
@@ -339,9 +392,15 @@ final class SharedDictationLibrary {
     }
 
     func failure(recordingID: UUID, plan: DictationPlan, error: any Error) {
-        archive(DictationResultVersion(id: UUID(), captureID: recordingID, createdAt: .now,
-            kind: .failure, text: String(reflecting: type(of: error)), model: plan.effectiveModel, contextWasUsed: false, parentResultID: nil, plan: plan))
+        archive([DictationResultVersion(id: UUID(), captureID: recordingID, createdAt: .now,
+            kind: .failure, text: String(reflecting: type(of: error)), model: plan.effectiveModel, contextWasUsed: false, parentResultID: nil, plan: plan)])
     }
+
+    #if DEBUG
+    func entry(for id: UUID) async throws -> DictationArchiveEntry? {
+        try await store().entry(for: id)
+    }
+    #endif
 
     func validateAccount(_ account: DictationAccountSession) async throws {
         try await store().validateAccountSession(account)
@@ -410,13 +469,36 @@ final class SharedDictationLibrary {
 
     deinit { accountTask?.cancel(); outcomeTask?.cancel(); settingsTask?.cancel(); profileRefreshTask?.cancel() }
 
-    @concurrent private static func open(directory: URL) async throws -> DictationLibraryStore {
+    @concurrent private static func open(directory: URL, recent: DictationRecentSharing?) async throws -> DictationLibraryStore {
         guard let container = Bundle.main.object(forInfoDictionaryKey: "RemoteCoderDictationContainer") as? String,
               !container.isEmpty, !container.contains("$(") else {
             throw CocoaError(.coderValueNotFound)
         }
         return try DictationLibraryStore(directory: directory, source: "RemoteCoder",
-                                        capacityBytes: 536_870_912, containerIdentifier: container)
+                                        capacityBytes: 536_870_912, containerIdentifier: container, recent: recent)
+    }
+}
+
+struct DictationLibraryConfiguration {
+    static let production = "Production"
+    static let development = "Development"
+
+    let environment: String
+    let recent: DictationRecentSharing?
+
+    init?(info: [String: Any]) {
+        guard let environment = info["RemoteCoderCloudKitEnvironment"] as? String,
+              [Self.production, Self.development].contains(environment) else { return nil }
+        self.environment = environment
+        if let group = info["DictationRecentAppGroup"] as? String, group.hasPrefix("group."), !group.contains("$(") {
+            recent = .publisher(groupIdentifier: group, environment: environment)
+        } else {
+            recent = nil
+        }
+    }
+
+    var directoryName: String {
+        environment == Self.production ? "dictation-library" : "dictation-library-development"
     }
 }
 

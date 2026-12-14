@@ -35,7 +35,14 @@ DEVELOPMENT_TEAM = YOUR_TEAM_ID
 RC_BUNDLE_ID = com.yourcompany.YourClient
 RC_APP_GROUP = group.$(RC_BUNDLE_ID)
 RC_ICLOUD_CONTAINER = iCloud.$(RC_BUNDLE_ID)
+RC_DICTATION_RECENT_APP_GROUP = group.$(RC_BUNDLE_ID).dictations
 ```
+
+The iPhone app alone joins `RC_DICTATION_RECENT_APP_GROUP`, which hands recent
+dictations to another SpeechKit app on the same device. To pair with such an
+app, set the group both apps are provisioned for; signed releases require it
+explicitly. `RC_ICLOUD_ENVIRONMENT` defaults to `Production`; set it to
+`Development` only for an isolated signed test build.
 
 Use your own name and icon for a distributed fork. Extension identifiers and
 App Group access derive from these settings. The app uses its default Keychain

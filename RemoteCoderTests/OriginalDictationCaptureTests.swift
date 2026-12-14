@@ -38,6 +38,7 @@ struct OriginalDictationCaptureTests {
         #expect(try await recordings.listedIDs().isEmpty)
         await seal.waitUntilStarted()
         #expect(try await waitUntil { try archivedResultTexts(in: directory, capture: id) == ["Synthetic archival dictation"] })
+        #expect(try archivedResults(in: directory, capture: id).map(\.delivery) == [.selected])
         await seal.release()
         await library.finishArchiving()
         let retained = try #require(try await store.entries().first { $0.capture.id == id })
@@ -81,6 +82,8 @@ struct OriginalDictationCaptureTests {
         #expect(final.text == delivered.text)
         #expect(final.model == TranscriptionModel.azureMAITranscribe2.batchLibraryID)
         #expect(versions.allSatisfy { $0.kind == .providerOutput })
+        #expect(final.delivery == .selected)
+        #expect(raw.delivery == .unfiltered)
         await session.cancel()
     }
 

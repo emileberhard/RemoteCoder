@@ -2,6 +2,8 @@ DEVELOPMENT_TEAM =
 RC_BUNDLE_ID = com.example.RemoteCoder
 RC_APP_GROUP = group.$(RC_BUNDLE_ID)
 RC_ICLOUD_CONTAINER = iCloud.$(RC_BUNDLE_ID)
+RC_ICLOUD_ENVIRONMENT = Production
+RC_DICTATION_RECENT_APP_GROUP = group.$(RC_BUNDLE_ID).dictations
 RC_NOTIFICATION_SOUND_ORIGINS =
 
 #include? "Local.xcconfig"

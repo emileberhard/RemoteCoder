@@ -62,6 +62,8 @@
 	<string>$(RC_BUILD_ID)</string>
 	<key>RemoteCoderBuildOptimization</key>
 	<string>$(SWIFT_OPTIMIZATION_LEVEL)</string>
+	<key>RemoteCoderCloudKitEnvironment</key>
+	<string>$(RC_ICLOUD_ENVIRONMENT)</string>
 	<key>RemoteCoderDictationContainer</key>
 	<string>$(RC_ICLOUD_CONTAINER)</string>
 	<key>RemoteCoderSourceCommit</key>

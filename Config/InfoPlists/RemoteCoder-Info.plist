@@ -37,6 +37,8 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>DictationRecentAppGroup</key>
+	<string>$(RC_DICTATION_RECENT_APP_GROUP)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
@@ -75,6 +77,8 @@
 	<string>$(RC_BUILD_ID)</string>
 	<key>RemoteCoderBuildOptimization</key>
 	<string>$(SWIFT_OPTIMIZATION_LEVEL)</string>
+	<key>RemoteCoderCloudKitEnvironment</key>
+	<string>$(RC_ICLOUD_ENVIRONMENT)</string>
 	<key>RemoteCoderDictationContainer</key>
 	<string>$(RC_ICLOUD_CONTAINER)</string>
 	<key>RemoteCoderSourceCommit</key>

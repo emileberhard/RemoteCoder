@@ -78,6 +78,10 @@ final class RemoteCoderAppModel {
         let makeBackgroundExecution: @MainActor () -> any BackgroundExecution = { ForegroundOnlyBackgroundExecution() }
         let uploadContinuation: any UploadContinuation = ForegroundUploadContinuation()
         #endif
+        let dictationConfiguration = DictationLibraryConfiguration(info: Bundle.main.infoDictionary ?? [:])
+        if dictationConfiguration == nil {
+            AppLogger(category: "DictationLibrary").error("dictation library disabled: RemoteCoderCloudKitEnvironment is not configured")
+        }
         let workspace = ChatWorkspaceModel(
             settings: settings,
             defaults: defaults,
@@ -88,8 +92,10 @@ final class RemoteCoderAppModel {
             deviceTools: deviceTools,
             gatewayPolicy: PerfBuild.isHarness ? .isolated : .production,
             storage: scope.hostStorage,
-            dictationLibrary: PerfBuild.isHarness ? nil : SharedDictationLibrary(
-                directory: scope.hostStorage.directory(for: .device).appending(path: "dictation-library"), background: makeBackgroundExecution())
+            dictationLibrary: PerfBuild.isHarness ? nil : dictationConfiguration.map { configuration in
+                SharedDictationLibrary(directory: scope.hostStorage.directory(for: .device).appending(path: configuration.directoryName),
+                                       background: makeBackgroundExecution(), recent: configuration.recent)
+            }
         )
         return RemoteCoderAppModel(workspace: workspace, voiceCalls: voiceCalls, scenes: scenes,
                                    makeBackgroundExecution: makeBackgroundExecution)

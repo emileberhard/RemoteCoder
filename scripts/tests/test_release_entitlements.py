@@ -10,28 +10,63 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 spec = importlib.util.spec_from_file_location('release_entitlements', Path(__file__).resolve().parents[1] / 'verify-release-entitlements.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+RECENT = 'group.example.dictations'
 
 
 class ReleaseEntitlementsTests(unittest.TestCase):
-    def verify_cloudkit_bundle(self, platform, distribution, signed_environment, profile_environments):
+    def verify_cloudkit_bundle(self, platform, distribution, signed_environment, profile_environments, *, suffix='.app', info=None, groups=None, signed_groups=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            bundle = root / 'Fixture.app'
+            bundle = root / ('Fixture' + suffix)
             contents = bundle / 'Contents' if platform == 'mac' else bundle
             contents.mkdir(parents=True)
-            (contents / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'example.Fixture'}))
+            if info is None:
+                info = {'RemoteCoderCloudKitEnvironment': 'Production'} | ({} if platform == 'mac' or suffix != '.app' else {'DictationRecentAppGroup': RECENT})
+            if groups is None:
+                groups = [] if platform == 'mac' or suffix != '.app' else [RECENT, 'group.example.Fixture']
+            if 'group.example.Fixture' in groups and suffix == '.app':
+                info = info | {'RemoteCoderAppGroup': 'group.example.Fixture'}
+            (contents / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'example.Fixture'} | info))
             declared = root / 'Fixture.entitlements'
-            declared.write_bytes(plistlib.dumps({'com.apple.developer.icloud-services': ['CloudKit']}))
+            requested = {'com.apple.developer.icloud-services': ['CloudKit']} | ({'com.apple.security.application-groups': groups} if groups else {})
+            declared.write_bytes(plistlib.dumps(requested))
             profile = {'TeamIdentifier': ['TEAM'], 'Entitlements': {
                 'com.apple.application-identifier' if platform == 'mac' else 'application-identifier': 'TEAM.example.Fixture',
                 'com.apple.developer.icloud-services': '*',
                 'com.apple.developer.icloud-container-environment': profile_environments,
+                'com.apple.security.application-groups': [RECENT, 'group.example.Fixture'],
             }}
             signed = {'com.apple.developer.icloud-services': ['CloudKit']}
+            signed_groups = groups if signed_groups is None else signed_groups
+            if signed_groups:
+                signed['com.apple.security.application-groups'] = signed_groups
             if signed_environment is not None:
                 signed['com.apple.developer.icloud-container-environment'] = signed_environment
             with patch.object(module.subprocess, 'check_output', side_effect=[plistlib.dumps(profile), plistlib.dumps(signed)]):
-                module.verify_bundle(bundle, declared, {'DEVELOPMENT_TEAM': 'TEAM'}, platform, distribution)
+                module.verify_bundle(bundle, declared, {'DEVELOPMENT_TEAM': 'TEAM', 'RC_DICTATION_RECENT_APP_GROUP': RECENT}, platform, distribution)
+
+    def test_only_the_ios_containing_app_joins_the_recent_dictation_group(self):
+        self.verify_cloudkit_bundle('ios', 'ad-hoc', 'Production', ['Production'])
+        self.verify_cloudkit_bundle('mac', 'developer-id', 'Production', ['Production'])
+        self.verify_cloudkit_bundle('ios', 'ad-hoc', 'Production', ['Production'], suffix='.appex', groups=['group.example.Fixture'])
+        cases = [
+            ('ios', '.app', {'RemoteCoderCloudKitEnvironment': 'Production'}, None, None),
+            ('ios', '.app', {'RemoteCoderCloudKitEnvironment': 'Production', 'DictationRecentAppGroup': 'group.example.other'}, None, None),
+            ('mac', '.app', {'RemoteCoderCloudKitEnvironment': 'Production', 'DictationRecentAppGroup': RECENT}, None, None),
+            ('mac', '.app', None, [RECENT, 'group.example.Fixture'], None),
+            ('ios', '.appex', {}, ['group.example.Fixture'], [RECENT, 'group.example.Fixture']),
+        ]
+        for platform, suffix, info, groups, signed_groups in cases:
+            with self.subTest(platform=platform, suffix=suffix, info=info, groups=groups):
+                with self.assertRaisesRegex(ValueError, 'recent dictation App Group|DictationRecentAppGroup'):
+                    self.verify_cloudkit_bundle(platform, 'ad-hoc' if platform == 'ios' else 'developer-id', 'Production', ['Production'],
+                                                suffix=suffix, info=info, groups=groups, signed_groups=signed_groups)
+
+    def test_release_apps_must_report_the_production_cloudkit_environment(self):
+        for platform in ('ios', 'mac'):
+            info = {'RemoteCoderCloudKitEnvironment': 'Development'} | ({} if platform == 'mac' else {'DictationRecentAppGroup': RECENT})
+            with self.subTest(platform=platform), self.assertRaisesRegex(ValueError, 'RemoteCoderCloudKitEnvironment'):
+                self.verify_cloudkit_bundle(platform, 'ad-hoc' if platform == 'ios' else 'developer-id', 'Production', ['Production'], info=info)
 
     def test_mac_app_store_archive_may_omit_the_environment_but_cannot_use_development(self):
         self.verify_cloudkit_bundle('mac', 'app-store', None, ['Production', 'Development'])

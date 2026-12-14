@@ -76,7 +76,9 @@ environment key so distribution signing selects Production.
 - Run actual iOS/macOS app compilation and focused recording/capture tests.
 - Run the direct transcription factory with nonempty synthetic hints.
   A skipped live test does not satisfy this gate.
-- Verify App ID/container association, exact profiles and final signed entitlements.
+- Verify App ID/container association, exact profiles and final signed entitlements,
+  including the recent-dictation App Group on the iOS app only.
+- Run the synthetic handoff probe below on a Development-signed test iPhone.
 - With Mumla closed on the capture device, record in RemoteCoder, publish,
   then find/play the original in Mumla. Verify the primary service host export checksum and
   independent backup restore separately.
@@ -90,11 +92,87 @@ RemoteCoderTests/TranscriptionIntegrationTests`. It uses the app's
 The build runner carries that private file only for installation or this explicit
 live simulator test; ordinary test, macOS build and archive snapshots exclude it.
 
+## Instant handoff
+
+`SharedDictationLibrary.resultVersions` is the single place that assigns a
+result's `delivery`. The text the composer receives is `.selected`. When Only
+Mine removed speech, the filtered child is `.selected` with the raw provider
+output as its `parentResultID`, and that raw parent is `.unfiltered`. Both go
+through one ordered write per capture, child first, even when the child's text
+is empty. Failure versions carry no delivery and RemoteCoder never writes
+`.retranscription`; a saved-recording retry delivers `.selected` text for its
+capture. Selection follows voice filtering and a cancellation check, so a
+cancelled dictation never selects text. A write that fails transiently is
+retained as the same value and retried in its original order, keeping the
+result ID and bytes, and a capture whose earlier version failed holds its later
+versions until it succeeds.
+
+`addResult` persists the result and SpeechKit itself hands a selected, nonempty
+result to the recent App Group and starts its early encrypted cloud write, ahead
+of the audio publisher. Sealing adds the verified original to the group.
+RemoteCoder still requests a `publishPending()` pass at launch, after each saved
+result and each seal, and on activation when background expiry cancelled a pass
+or refused one, so the original and any `.unfiltered` parent reconcile.
+
+On iOS, the containing app alone opens its store with
+`.publisher(groupIdentifier:environment:)`. The group comes from Info.plist
+`DictationRecentAppGroup`, set from `RC_DICTATION_RECENT_APP_GROUP`; an
+unresolved value leaves recent sharing off and the ordinary store working.
+Extensions never receive that group, and the Mac app declares none, so Mac and
+browser dictation get early cloud text only. `scripts/verify-release-entitlements.py`
+enforces this in every signed export. `RC_ICLOUD_ENVIRONMENT` drives the Debug
+CloudKit environment entitlement and Info.plist `RemoteCoderCloudKitEnvironment`,
+which in turn selects the recent-sharing environment and the producer spool
+(`dictation-library`, or `dictation-library-development` so Production-account
+captures never publish to Development). Releases must report Production.
+
+Consent is the profile's `archiveEnabled`, the existing Sync Dictations Between
+Apps toggle. Switching it off calls `setRecentSharingEnabled(false)` before the
+profile round trip, which purges this account's recent copies at once; switching
+it on calls `setRecentSharingEnabled(true)` after the profile save. A failure is
+logged and never blocks the profile edit. `publicationOutcomes()` notices carry
+`recent_sharing=<case|ok>` whenever the store's recent-sharing failure changes.
+
+### Synthetic handoff probe
+
+Debug builds launched with `-dictation-synthetic-capture` skip normal app
+startup and run one synthetic capture through the real `SharedDictationLibrary`
+and store, with no microphone, gateway or ordinary spool. It refuses unless both
+Info.plist and the signed `com.apple.developer.icloud-container-environment`
+report Development and the recent group resolves; the signed value is read from
+the executable's code signature before any store opens. Its spool lives under
+Application Support `RemoteCoder/dictation-synthetic/library`.
+
+The probe appends two seconds of a 440 Hz tone, writes the selected result,
+waits `-dictation-synthetic-seal-after <seconds>` (default 0) before sealing,
+then verifies the sealed CAF's size and SHA-256. Options:
+`-dictation-synthetic-text <text>`, `-dictation-synthetic-only-mine` (selected
+child plus unfiltered parent) and `-dictation-synthetic-offline` (no explicit
+profile refresh or publication pass; it then needs a profile cached by an
+earlier online run, and SpeechKit's own early writes still need the network
+blocked). It writes `receipts/<capture>.json` and `receipts/latest.json` at
+`resultSaved`, `sealed` and `published` with capture and result IDs, deliveries,
+ISO 8601 timestamps, millisecond offsets, and the original's byte count, hash
+and whether the file matched.
+
+```sh
+# Disposable worktree: Development signing for this build only.
+python3 scripts/maintainer_config.py configure
+echo 'RC_ICLOUD_ENVIRONMENT = Development' >> Config/Local.xcconfig
+just device=<test-iphone-udid> delivery=direct install-dev
+xcrun devicectl device process launch --device <test-iphone-udid> --terminate-existing <bundle-id> \
+  -dictation-synthetic-capture -dictation-synthetic-seal-after 30
+xcrun devicectl device copy from --device <test-iphone-udid> --domain-type appDataContainer \
+  --domain-identifier <bundle-id> \
+  --source 'Library/Application Support/RemoteCoder/dictation-synthetic/receipts/latest.json' \
+  --destination receipt.json
+```
+
 ## Stop latency
 
-The workspace-owned library runs original sealing and each result write as its
-own utility-priority task and retains them until they finish, so a result never
-waits for Opus encoding. Recording stop admits that work without awaiting
+The workspace-owned library runs original sealing as a utility-priority task and
+each capture's result write as a user-initiated task, and retains them until
+they finish, so a result never waits for Opus encoding. Recording stop admits that work without awaiting
 encoding, result writes or cloud publication. Stop-to-text delivery never waits
 on the `DictationLibraryStore` actor: account checks read the store's synchronous
 session snapshot, and account monitors wake on the library's observed account
@@ -203,7 +281,7 @@ after SpeechKit's automatic passes. An empty dictation logs a notice.
 `publicationOutcomes()` is the only log source. Each outcome that failed,
 reported capture failures or changed the held count emits one `AppLogger` notice
 in category `DictationLibrary`: trigger, background state, duration, pending and
-held counts, outcome, error, next scheduled attempt and at most three capture
+held counts, outcome, error, next scheduled attempt, recent-sharing failure and at most three capture
 failures with UUID, case, domain and code. Unavailable counts stay unknown. Errors use their typed fields; account
 identifiers and transcript text never enter these notices. Both app targets use
 one producer in the main application process; extensions have no producer store,

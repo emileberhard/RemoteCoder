@@ -312,7 +312,7 @@ from pathlib import Path
 args = sys.argv[1:]
 with Path('arguments.jsonl').open('a') as output:
     output.write(json.dumps(args) + '\\n')
-settings = {'RC_BUNDLE_ID': 'example.fixture', 'RC_APP_GROUP': 'group.example.fixture', 'RC_ICLOUD_CONTAINER': 'iCloud.example.fixture'}
+settings = {'RC_BUNDLE_ID': 'example.fixture', 'RC_APP_GROUP': 'group.example.fixture', 'RC_DICTATION_RECENT_APP_GROUP': 'group.example.fixture.dictations', 'RC_ICLOUD_CONTAINER': 'iCloud.example.fixture', 'RC_ICLOUD_ENVIRONMENT': 'Production'}
 if '-showBuildSettings' in args:
     if os.environ.get('SIGNING_FIXTURE_FAILURE') == 'settingsFailed':
         sys.exit(42)

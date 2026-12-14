@@ -56,7 +56,10 @@ operation for finished entries.
 The host downloads through `files/download` and runs the native library plan,
 original archive, voice filtering, batch transcription and result archive. The
 library steps apply only when the Mac's iCloud account has a dictation profile;
-otherwise the host transcribes with its local settings. Its
+otherwise the host transcribes with its local settings. The delivered text is
+the archive's selected result, so it reaches iCloud before the original finishes
+encoding. Browsers cannot join a native App Group and the Mac app has none, so
+this path never uses the iPhone's recent-dictation group. Its
 recovery recordings are separate from composer recordings and discarded after
 the operation. The host owns the process activity and background socket
 liveness while the role is enabled and until admitted work drains after it is

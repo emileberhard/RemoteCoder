@@ -303,6 +303,7 @@ final class VoiceInputController {
                 let raw = try await live.dictation.finish()
                 let model = stopped.configuration.model.libraryID
                 let result = try await resolveVoices(DictationTranscript(text: raw, model: model), stopped: stopped)
+                try Task.checkCancellation()
                 let transcript = archiveResult(result.transcript, recordingID: stopped.recordingID, plan: stopped.archive?.plan)
                 Self.logTranscribed(stopped, route: "realtime", model: transcript.model, characters: transcript.text.count)
                 return captureResult(transcript, stopped: stopped, fileEligible: result.fileEligible)
@@ -321,6 +322,7 @@ final class VoiceInputController {
         }
         let raw = try await transcribe(recording, configuration: stopped.configuration)
         let result = try await resolveVoices(raw, stopped: stopped)
+        try Task.checkCancellation()
         let transcript = archiveResult(result.transcript, recordingID: recording.id, plan: stopped.archive?.plan)
         Self.logTranscribed(stopped, route: route, model: transcript.model, characters: transcript.text.count)
         return captureResult(transcript, stopped: stopped, fileEligible: result.fileEligible)
@@ -394,6 +396,7 @@ final class VoiceInputController {
         do {
             let result = try await withAccount(resolved?.account) { [self] in
                 let raw = try await transcribe(recording, configuration: configuration)
+                try Task.checkCancellation()
                 let result = archiveResult(raw, recordingID: recording.id, plan: resolved?.plan)
                 VoiceModeDiagnostics.log("saved recording transcribed characters=\(result.text.count)")
                 return result

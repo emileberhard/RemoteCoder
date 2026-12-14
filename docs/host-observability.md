@@ -495,9 +495,10 @@ initial choice. None of these diagnostics contain words or audio.
 
 Shared dictation publication emits one app-owned `DictationLibrary` notice per
 SpeechKit publication outcome that failed, reported capture failures or changed
-the held count, whether RemoteCoder requested the pass or SpeechKit retried it:
+the held count or recent-sharing failure, whether RemoteCoder requested the pass or SpeechKit retried it:
 trigger, background state, duration, pending and held counts, outcome, error,
-next scheduled attempt and at most three UUID/case/domain/code capture failures.
+next scheduled attempt, the recent-sharing failure case and at most three
+UUID/case/domain/code capture failures.
 These summaries use `AppLogger`, so they reach the normal app-log upload;
 SpeechKit emits no publication log. Capture identifiers are random UUIDs and summaries
 exclude account identifiers and dictation content.

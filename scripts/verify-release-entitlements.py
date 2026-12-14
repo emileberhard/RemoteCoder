@@ -10,6 +10,9 @@ from maintainer_config import load
 from xcode_settings import resolve
 
 ROOT = Path(__file__).resolve().parents[1]
+GROUPS = 'com.apple.security.application-groups'
+RECENT_GROUP_KEY = 'DictationRecentAppGroup'
+RECENT_GROUP_SETTING = 'RC_DICTATION_RECENT_APP_GROUP'
 
 
 def require_entitlements(required, actual, owner, *, profile=False):
@@ -55,6 +58,17 @@ def verify_bundle(bundle: Path, declared: Path | None, settings: dict, platform:
     for entitlement, key in [('com.apple.developer.icloud-container-identifiers', 'RemoteCoderDictationContainer'), ('com.apple.security.application-groups', 'RemoteCoderAppGroup')]:
         if bundle.suffix == '.app' and entitlement in required and info.get(key) not in required[entitlement]:
             raise ValueError(f'{bundle}: {key} differs from its requested entitlement')
+    if bundle.suffix == '.app':
+        if info.get('RemoteCoderCloudKitEnvironment') != 'Production':
+            raise ValueError(f'{bundle}: RemoteCoderCloudKitEnvironment must be Production')
+        recent = info.get(RECENT_GROUP_KEY)
+        if platform == 'mac':
+            if recent is not None or settings.get(RECENT_GROUP_SETTING) in signed.get(GROUPS, []):
+                raise ValueError(f'{bundle}: the Mac app must not join the recent dictation App Group')
+        elif not recent or recent not in required.get(GROUPS, []) or recent != settings.get(RECENT_GROUP_SETTING):
+            raise ValueError(f'{bundle}: {RECENT_GROUP_KEY} differs from its requested entitlement')
+    elif settings.get(RECENT_GROUP_SETTING) in signed.get(GROUPS, []):
+        raise ValueError(f'{bundle}: only the containing app may join the recent dictation App Group')
 
 
 def verify_app(app: Path, platform: str, distribution: str) -> None:
