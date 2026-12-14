@@ -154,6 +154,21 @@ struct VisualMessageDispatchTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func returningToACachedVisualCanOpenItBeforeTheNextSnapshot() async throws {
+        let gateway = try FakeGatewayServer()
+        await gateway.serveVisuals()
+        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
+        defer { await fixture.cleanUp(); await gateway.stop() }
+        let screen = try await prepare(fixture)
+        let row = try await present("source", title: "Gallery", digit: "a", on: screen)
+        screen.showTranscript(identity: "other", threadID: "other")
+        #expect(screen.viewer.presented == nil)
+        screen.showTranscript(identity: "source", threadID: "source")
+        screen.openVisual(row, from: row.rowID)
+        #expect(screen.viewer.presented?.source == row.rowID)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func delayedCommandResolvesTheCurrentThreadDirectory() async throws {
         let gateway = try FakeGatewayServer()
         await gateway.serveVisuals()
@@ -171,6 +186,11 @@ struct VisualMessageDispatchTests {
         await #expect(throws: VisualStateError.self) {
             _ = try await channel.run(.init(argv: ["git", "status"], cwd: nil, timeout: .seconds(2)))
         }
+        await #expect(throws: VisualStateError.self) {
+            _ = try await channel.run(.init(argv: ["git", "status"], cwd: "/explicit", timeout: .seconds(2)))
+        }
+        await #expect(throws: VisualStateError.self) { _ = try await channel.load() }
+        await #expect(throws: VisualStateError.self) { try await channel.save("{}").value }
         let missing = try ThreadFixture.basic("other", updatedAt: 100, fields: ["cwd": ""])
         screen.resumeConversation(missing)
         let other = screen.pageChannel(for: .init(conversation: try #require(screen.openAddress), title: row.title),

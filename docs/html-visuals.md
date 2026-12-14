@@ -231,6 +231,8 @@ transcript publication path.
 
 Each screen's `HTMLVisualPreparation` uses the existing bounded preparation,
 geometry and raster budgets. A preparation page is read-only and unavailable
-to the bridge. Preparation does not delay conversation opening. A visible
-page loads saved state independently and settles before refreshing its
-snapshot.
+to the bridge. Preparation does not delay conversation opening. On iPhone a newly visible inline
+page starts as soon as the row and visual are both in view before the first
+scroll. Later scroll arrivals keep the settling delay. Cached pixels cover
+startup while the live page loads its own saved state. Pages stay with their
+original surface and lose access to state and commands on a conversation switch.

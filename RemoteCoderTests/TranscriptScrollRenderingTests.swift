@@ -738,7 +738,7 @@ extension TranscriptScrollRenderingTests {
 
         let replies = (0..<24).map { longReply($0, paragraphs: paragraphs) }
         let items = replies.map(ChatStreamItem.message)
-        let opening = TranscriptRow.openingStart(of: TranscriptRow.make(items))
+        let opening = TranscriptRow.openingStart(of: TranscriptRow.make(items), isRendered: fixture.store.isRendered)
         await fixture.store.prepare(Array(replies[opening...]))
         await gate.close()
         fixture.items = items

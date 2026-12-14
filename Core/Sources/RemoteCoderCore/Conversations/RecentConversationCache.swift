@@ -5,6 +5,7 @@ struct RecentConversationCache {
     struct Presentation {
         let messages: [ChatMessage]
         let items: [ChatStreamItem]
+        let visuals: VisualCatalog
         let forkBoundaries: [UUID: ForkBoundary]
         let editBases: [UUID: MessageEditBase]
         weak var session: ConversationSession?
@@ -12,6 +13,7 @@ struct RecentConversationCache {
         init(_ snapshot: ConversationSnapshot, session: ConversationSession?) {
             messages = snapshot.messages
             items = snapshot.items
+            visuals = snapshot.visuals
             forkBoundaries = snapshot.forkBoundaries
             editBases = snapshot.editBases
             self.session = session

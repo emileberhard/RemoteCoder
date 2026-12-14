@@ -380,8 +380,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         projectedForkBoundaries = presentation.forkBoundaries
         editBases = presentation.editBases
         streamItems = presentation.items
-        closeVisual()
-        visuals = .empty
+        visuals = presentation.visuals
         renderedMessages.ensureRendered(presentation.messages)
         showsRecentPresentation = true
     }
@@ -2705,11 +2704,13 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 try await sendFromVisual(text, visual: visual, version: version)
             },
             load: { [weak self] in
-                guard self?.target.supportsVisualState == true else { throw VisualStateError.unavailable }
+                guard let self, openAddress == visual.conversation, target.supportsVisualState else { throw VisualStateError.unavailable }
                 return try await states.load(visual).json
             },
             save: { [weak self] json in
-                guard let self, target.supportsVisualState else { return Task { throw VisualStateError.unavailable } }
+                guard let self, openAddress == visual.conversation, target.supportsVisualState else {
+                    return Task { throw VisualStateError.unavailable }
+                }
                 let previous = touches.registration(for: visual)
                 let registration = Task {
                     _ = await previous?.result
@@ -2719,10 +2720,11 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 return Task { _ = try await registration.value.value() }
             },
             run: { [weak self] command in
+                guard let self, openAddress == visual.conversation else { throw VisualStateError.unavailable }
                 let cwd: String
                 if let path = command.cwd, path.hasPrefix("/") {
                     cwd = path
-                } else if let folder = self?.visualCommandDirectory(for: visual.conversation) {
+                } else if let folder = visualCommandDirectory {
                     cwd = command.cwd.map { URL(filePath: $0, relativeTo: URL(filePath: folder, directoryHint: .isDirectory)).standardizedFileURL.path }
                         ?? folder
                 } else {
@@ -2746,8 +2748,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             })
     }
 
-    private func visualCommandDirectory(for address: ConversationAddress) -> String? {
-        guard address == openAddress else { return nil }
+    private var visualCommandDirectory: String? {
         guard let activeConversation else { return workingDirectory }
         guard activeConversation.id == openThreadID, !activeConversation.cwd.isEmpty else { return nil }
         return activeConversation.cwd

@@ -78,7 +78,13 @@ struct HTMLVisualInline: View {
         return width
     }
 
-    private static let activationSettle = Duration.milliseconds(150)
+    private var needsActivationDelay: Bool {
+        #if os(iOS)
+        instance.status != .idle || !occurrenceVisible || rowVisibility?.hasScrolled != false
+        #else
+        true
+        #endif
+    }
 
     private var knownHeight: Double? {
         if instance.page != nil, instance.measured { return instance.height }
@@ -269,7 +275,7 @@ struct HTMLVisualInline: View {
         }
         .task(id: identity) {
             guard active, let reference, let key, let source else { return }
-            try? await Task.sleep(for: Self.activationSettle)
+            if needsActivationDelay { try? await Task.sleep(for: .milliseconds(150)) }
             guard !Task.isCancelled else { return }
             let presentation = rowPresentation
             let pin = blockIndex.map { _ in TranscriptRowPresentation.Pin.htmlVisual(surface) }

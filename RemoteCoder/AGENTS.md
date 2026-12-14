@@ -931,7 +931,8 @@ entrypoint linked above.
     height is known. A closed row admits no page and holds no raster. The Mac
     row estimate applies the same rule once the height is known, and native
     measurement corrects rows estimated before it.
-  - On iPhone, occurrence visibility gates first live admission only. Preserve
+  - On iPhone, occurrence visibility gates first live admission only. A new
+    occurrence in the opening viewport skips the scroll settling delay. Preserve
     near-viewport preparation and the existing lifetime of loading/live pages;
     earlier retirement can reset arbitrary JavaScript and form state.
   - A `WebPage` backs at most one `WebView`. Only the host that claimed a
