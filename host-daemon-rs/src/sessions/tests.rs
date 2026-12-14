@@ -665,6 +665,18 @@ async fn sessions_mirror_preserves_sidecars_and_refuses_over_budget() {
             .len(),
         1
     );
+    let sidecar_cached = || {
+        target
+            .reader()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM mirror_file WHERE origin_host='fixture' AND path=?1)",
+                [f.sidecar.to_string_lossy()],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(sidecar_cached());
     let previous: Option<String> = target
         .reader()
         .unwrap()
@@ -677,6 +689,7 @@ async fn sessions_mirror_preserves_sidecars_and_refuses_over_budget() {
     std::fs::remove_file(&f.sidecar).unwrap();
     scan(&f);
     let missing_sidecar = sync_mirror(&target, call.clone()).await.unwrap();
+    assert!(!sidecar_cached());
     assert!(!missing_sidecar.complete);
     assert_eq!(missing_sidecar.state, mirror::SyncState::Synced);
     let watermark: Option<String> = target
