@@ -244,12 +244,16 @@ pub(crate) struct GatewayStorage {
 }
 
 impl GatewayStorage {
-    pub(crate) fn host(paths: &crate::config::HostPaths) -> Self {
+    pub(crate) fn host(
+        paths: &crate::config::HostPaths,
+        conversation_search_owner_id: Option<String>,
+    ) -> Self {
         Self {
             directory: paths.state_directory(),
             catalog: sessions::CatalogConfig {
                 home: paths.home().to_owned(),
                 capacity: crate::sessions::storage::Capacity::Host,
+                conversation_search_owner_id,
             },
         }
     }

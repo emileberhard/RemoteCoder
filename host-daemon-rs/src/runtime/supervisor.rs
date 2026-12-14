@@ -52,7 +52,7 @@ pub(super) async fn run(sources: &ConfigSources) -> Result<()> {
         push,
         ClaudeSettings::disabled(&paths),
         journal.clone(),
-        crate::gateway::GatewayStorage::host(&paths),
+        crate::gateway::GatewayStorage::host(&paths, None),
         None,
         router_config
             .map(|config| ExternalAuth::new(codex_router, config.codex_account().to_owned())),

@@ -128,6 +128,12 @@ conversations.
   no maintainer host identities. `check-config` reports the resolved capabilities.
 - Logging: `RC_CODEX_GATEWAY_LOG` sets the gateway's filter without changing
   child configuration. Do not log credentials.
+- To route conversation search through a designated mirror, set
+  `RC_CODEX_GATEWAY_CONVERSATION_SEARCH_OWNER_ID` to that gateway's
+  `host/info.hostId` on every covered gateway, including the mirror. It accepts
+  a UUID through the process environment or `--env-file`. With it unset or
+  empty, clients search that gateway directly. Mirroring uses its separate
+  role setting. See the [sessions contract](src/sessions/README.md).
 - LAN and relay routes are optional; their contracts follow below.
 
 ### LAN TLS listener
