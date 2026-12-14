@@ -79,7 +79,7 @@ test("image views and tool media join one group after their tool events", () => 
     tool("t1", "dynamic", [png("/retained/dynamic.png")], { type: "dynamicToolCall" }),
     row("t1", "agentMessage", "answer"),
   ];
-  expect(shape(rows, false)).toEqual(["[before,mcp,dynamic]", "photos:t1:before", "answer reply"]);
+  expect(shape(rows, false)).toEqual(["[before,mcp,dynamic]", "photos:t1:start", "answer reply"]);
   expect(photos(rows)).toEqual([
     [
       "view:0=/retained.png",
@@ -120,7 +120,7 @@ test("activity, documents and turn edges split runs while repeated paths stay di
     "prompt",
     "photos:t1:prompt",
     "[cmd,tool]",
-    "photos:t1:cmd",
+    "photos:t1:b:0",
     "file:tool:1",
     "photos:t1:tool:1",
     "next",
@@ -218,4 +218,14 @@ test("an unconfirmed steer closes its own turn, before the next turn", () => {
     row("t2", "commandExecution", "tool2"),
   ];
   expect(shape(rows, false)).toEqual(["prompt", "[tool1]", "answer reply", "steer", "next", "[tool2]"]);
+});
+
+test("an earlier concurrent tool completing preserves the photo strip anchor", () => {
+  const prompt = row("t1", "userMessage", "prompt");
+  const second = tool("t1", "second", [png("/b.png")]);
+  const pending = [prompt, tool("t1", "first"), second];
+  const finished = [prompt, tool("t1", "first", [png("/a.png")]), second];
+  const anchor = (rows: Row[]) => shape(rows, true).find((key) => key.startsWith("photos:"));
+  expect(anchor(pending)).toBe("photos:t1:prompt");
+  expect(anchor(finished)).toBe(anchor(pending));
 });

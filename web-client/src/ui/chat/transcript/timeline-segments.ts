@@ -62,7 +62,9 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
   let boundary: { turnId: string; key: string } | undefined;
   let run: { id: string; turnId: string; photos: PhotoOccurrence[] } | undefined;
   const flushRun = () => {
-    if (run) segments.push({ kind: "photos", group: { id: run.id, turnId: run.turnId, photos: run.photos } });
+    if (!run) return;
+    segments.push({ kind: "photos", group: run });
+    boundary = { turnId: run.turnId, key: run.photos.at(-1)?.id ?? run.id };
     run = undefined;
   };
   const flushSteers = () => {
@@ -95,11 +97,12 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
     const media = itemMedia(row);
     if (item.type === "imageView") {
       if (media) appendMedia(row, media);
-      boundary = { turnId: row.entry.turnId, key: item.id };
       continue;
     }
     const visual = publishedVisual(item);
-    if (visual || !media?.[0]?.mimeType.startsWith("image/")) flushRun();
+    const latest = visual && latestPublications.get(row.entry.turnId)?.get(visual.title) === row;
+    const standalone = latest && !visual.marker;
+    if (standalone || !media?.[0]?.mimeType.startsWith("image/")) flushRun();
     const last = segments.at(-1);
     if (!isTimelineEvent(row)) {
       const segment: Segment = { kind: "row", row, reply: false };
@@ -117,7 +120,7 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
       segments.push(segment);
     } else if (last?.kind === "timeline") last.rows.push(row);
     else segments.push({ kind: "timeline", rows: [row], live: false });
-    if (visual && latestPublications.get(row.entry.turnId)?.get(visual.title) === row) {
+    if (visual && latest) {
       const placed = { ...visual, earlier: latestOverall.get(visual.title) !== row };
       if (visual.marker) {
         const markers = pending.get(row.entry.turnId) ?? new Map<string, PlacedVisual>();
@@ -125,8 +128,8 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
         pending.set(row.entry.turnId, markers);
       } else segments.push({ kind: "row", row, reply: false, visual: placed });
     }
+    if (standalone || !isTimelineEvent(row)) boundary = { turnId: row.entry.turnId, key: item.id };
     if (media) appendMedia(row, media);
-    boundary = { turnId: row.entry.turnId, key: item.id };
   }
   flushRun();
   const last = segments.at(-1);

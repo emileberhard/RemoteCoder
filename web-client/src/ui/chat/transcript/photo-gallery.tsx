@@ -703,6 +703,7 @@ function PhotoViewer({
   };
   const pointerDown = (event: PointerEvent<HTMLElement>) => {
     if (busy.current || event.button !== 0 || (event.target as Element).closest("button")) return;
+    if (drag.current?.axis === "x" || drag.current?.axis === "y") return;
     pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     event.currentTarget.setPointerCapture(event.pointerId);
     if (pointers.current.size === 2) return startPinch();
