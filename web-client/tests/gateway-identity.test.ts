@@ -39,7 +39,8 @@ test("search planning does not wait for a disconnected gateway's pending bootstr
     rpc: { call: () => bootstrap.promise },
   } as unknown as HostState;
   identities.configure([sleeping]);
-  const catalogs = await identities.searchCatalogs();
+  await identities.prepareSearch();
+  const catalogs = identities.searchCatalogs;
   expect(catalogs.map(({ online }) => online)).toEqual([false]);
   identities.disconnected(sleeping);
   const gatewayId = "951cf548-266d-44ee-ade4-af5a9a7939ba";

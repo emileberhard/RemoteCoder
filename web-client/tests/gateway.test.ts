@@ -1,8 +1,12 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { GatewayConnection } from "../src/gateway";
+import { Workspace } from "../src/workspace/workspace";
+import { Harness, host } from "./fixtures/workspace";
 
 const globals = new Map<string, PropertyDescriptor | undefined>();
 const connections: GatewayConnection[] = [];
+const nextEventLoop = setImmediate;
+let response: ((socket: FakeSocket, method: string, params: Record<string, unknown>) => unknown) | undefined;
 let sockets: FakeSocket[];
 let requests: string[];
 function install(name: string, value: unknown) {
@@ -28,10 +32,9 @@ class FakeSocket extends EventTarget {
     const value = JSON.parse(text);
     requests.push(value.method ?? "reply");
     if (value.id)
-      queueMicrotask(() => {
-        this.dispatchEvent(
-          new MessageEvent("message", { data: JSON.stringify({ id: value.id, result: {} }) }),
-        );
+      queueMicrotask(async () => {
+        const result = (await response?.(this, value.method, value.params)) ?? {};
+        this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ id: value.id, result }) }));
       });
   }
   close(code = 1000, reason = "") {
@@ -44,6 +47,7 @@ class FakeSocket extends EventTarget {
 beforeEach(() => {
   sockets = [];
   requests = [];
+  response = undefined;
   install("location", new URL("https://bridge.example:8762/"));
   install("WebSocket", FakeSocket);
   install("fetch", async () => {
@@ -133,4 +137,91 @@ test("an access-key deployment cannot open a socket from an unauthenticated sess
   await expect(connection.connect()).rejects.toThrow("sign in");
   expect(sockets).toHaveLength(0);
   expect(statuses.at(-1)).toMatchObject({ state: "disconnected" });
+});
+
+test("search reads host info once per connection and reruns only for an owner reconnect while visible", async () => {
+  jest.useFakeTimers();
+  const miniId = "951cf548-266d-44ee-ade4-af5a9a7939ba";
+  const linuxId = "77b2ca83-784f-4478-af98-539db1f44523";
+  const calls: string[] = [];
+  const fallback = new Harness(() => {});
+  response = async (socket, method, params) => {
+    const name = socket.url.pathname.split("/")[3];
+    calls.push(`${name}:${method}`);
+    if (method === "host/info")
+      return {
+        hostId: name === "mini" ? miniId : linuxId,
+        conversationSearchOwnerId: miniId,
+        conversationSearch: true,
+        conversationSearchByMeaning: true,
+        homeDirectory: "/home",
+      };
+    if (method.startsWith("sessions/conversations/search")) return { schemaVersion: 1, conversations: [] };
+    return fallback.call(method, params);
+  };
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  install("window", new EventTarget());
+  install("document", page);
+  const workspace = new Workspace();
+  const advance = async (ms: number) => {
+    jest.advanceTimersByTime(ms);
+    await new Promise<void>((resolve) => nextEventLoop(resolve));
+  };
+  const count = (name: string, method: string) =>
+    calls.filter((entry) => entry === `${name}:${method}`).length;
+  const keyword = "sessions/conversations/search";
+  const meaning = "sessions/conversations/searchByMeaning";
+  const socket = (host: string) =>
+    sockets.findLast((entry) => entry.url.pathname === `/api/hosts/${host}/ws`);
+  try {
+    workspace.configureHosts([host("mini"), host("linux")]);
+    await advance(0);
+    expect(count("mini", "host/info")).toBe(1);
+    expect(count("linux", "host/info")).toBe(1);
+    workspace.openDrawer();
+    workspace.setDrawerQuery("gateway");
+    await advance(600);
+    expect(count("mini", keyword)).toBe(1);
+    expect(count("mini", meaning)).toBe(1);
+
+    socket("linux")?.close(1008, "Bridge restarted");
+    await advance(1000);
+    await advance(600);
+    expect(sockets.filter((entry) => entry.url.pathname.endsWith("/linux/ws"))).toHaveLength(2);
+    expect(count("mini", keyword)).toBe(1);
+    expect(count("mini", meaning)).toBe(1);
+
+    page.visibilityState = "hidden";
+    page.dispatchEvent(new Event("visibilitychange"));
+    page.visibilityState = "visible";
+    page.dispatchEvent(new Event("visibilitychange"));
+    await advance(600);
+    expect(count("mini", keyword)).toBe(1);
+    expect(count("mini", meaning)).toBe(1);
+
+    workspace.closeDrawer();
+    socket("mini")?.close(1008, "Bridge restarted");
+    await advance(1000);
+    await advance(600);
+    expect(sockets.filter((entry) => entry.url.pathname.endsWith("/mini/ws"))).toHaveLength(2);
+    expect(count("mini", keyword)).toBe(1);
+    expect(count("mini", meaning)).toBe(1);
+
+    workspace.openDrawer();
+    await advance(600);
+    expect(count("mini", keyword)).toBe(1);
+    expect(count("mini", meaning)).toBe(1);
+
+    socket("mini")?.close(1008, "Bridge restarted");
+    await advance(600);
+    expect(count("mini", keyword)).toBe(1);
+    await advance(400);
+    await advance(600);
+    expect(count("mini", keyword)).toBe(2);
+    expect(count("mini", meaning)).toBe(2);
+    expect(count("linux", keyword)).toBe(0);
+  } finally {
+    workspace.dispose();
+    jest.useRealTimers();
+  }
 });

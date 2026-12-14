@@ -188,7 +188,7 @@ export class Workspace {
     uploadTransport: UploadTransport = bridgeUploads,
   ) {
     this.storage = storage;
-    this.gateways = new GatewayIdentities(storage);
+    this.gateways = new GatewayIdentities(storage, () => this.search.routesChanged());
     this.search = new ConversationSearch(
       () => this.hosts.snapshot.map((state) => ({ state, marks: this.sidebar.marks(state.target).marks })),
       this.gateways,
@@ -200,15 +200,10 @@ export class Workspace {
     this.hosts = new HostServices(rpcFactory, accountReader, {
       event: (target, frame) => this.event(target, frame),
       connected: (host) => {
-        if (!host.target.enrollment) this.search.refresh();
+        if (!host.target.enrollment) this.gateways.refresh(host);
       },
       disconnected: (host) => {
-        if (
-          !host.controller.signal.aborted &&
-          host.status !== "connecting" &&
-          this.gateways.disconnected(host)
-        )
-          this.search.refresh();
+        if (!host.controller.signal.aborted && host.status !== "connecting") this.gateways.disconnected(host);
         if (host.status !== "connecting") this.preferences.invalidate(host);
         this.directoryOwners.get(host.host.id)?.directories.connectionChanged();
         this.visualPages.disconnected(host.host.id);
@@ -586,7 +581,7 @@ export class Workspace {
   configureHosts(hosts: Host[]) {
     this.hosts.configure(hosts);
     this.sidebar.reconcile();
-    if (this.gateways.configure(this.hosts.snapshot)) this.search.refresh();
+    this.gateways.configure(this.hosts.snapshot);
     this.accountUsageStore.reconcile();
     this.syncAccountUsageForeground();
     this.reconcileDirectories();
@@ -627,10 +622,6 @@ export class Workspace {
   async restoreContext(target: ExecutionTarget) {
     const host = this.hosts.allContexts.get(targetKey(target));
     if (!host) return;
-    if (!target.enrollment) {
-      this.gateways.refresh(host);
-      this.search.refresh();
-    }
     const controller = host.controller;
     const read = this.hosts.beginRestore(host);
     try {
@@ -1299,7 +1290,8 @@ export class Workspace {
     const host = this.hosts.allContexts.get(targetKey(row.openingAddress));
     if (!host || (row.gatewayId && this.gateways.resolve(row.gatewayId) !== host))
       throw new Error("The origin of this search result is no longer available");
-    if (this.gateways.isOffline(host)) throw new Error(`Reconnect ${host.host.name} to open this result`);
+    if (row.gatewayId && this.gateways.isOffline(host))
+      throw new Error(`Reconnect ${host.host.name} to open this result`);
     const opening = this.selectConversation(row.openingAddress);
     const fence = this.selection;
     const current = () => fence === this.selection && this.hosts.present(host);
@@ -1315,24 +1307,22 @@ export class Workspace {
       return current();
     }
     if (!current()) return false;
-    if (location.threadId !== address.threadId) return true;
-    const target = () => {
-      const rows = this.sessions.get(address)?.snapshot.rows ?? [];
-      return location.itemId
-        ? rows.find((entry) => entry.entry.item.id === location.itemId)
-        : rows.find((entry) => entry.entry.turnId === location.turnId);
-    };
+    const { itemId, turnId } = location;
+    if (location.threadId !== address.threadId || (!itemId && !turnId)) return true;
+    const rows = () => this.sessions.get(address)?.snapshot.rows ?? [];
+    const matchingTurn = () => (turnId ? rows().find((entry) => entry.entry.turnId === turnId) : undefined);
+    const target = () => (itemId ? rows().find((entry) => entry.entry.item.id === itemId) : matchingTurn());
     for (let page = 0; !target() && page < searchRevealPageLimit; page++) {
       const conversation = this.sessions.get(address)?.snapshot;
       if (!current() || !conversation?.older) break;
       try {
         await this.sessions.get(address)?.older();
       } catch {
-        return current();
+        break;
       }
     }
     if (!current()) return false;
-    const found = target();
+    const found = target() ?? matchingTurn();
     if (!found) return true;
     this.state.reveal = {
       address,
