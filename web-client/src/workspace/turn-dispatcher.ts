@@ -603,12 +603,11 @@ export class TurnDispatcher {
       session.markResumed();
     }
     validateDraft?.();
-    const context =
-      draft.dictationClips?.length && draft.visualPins?.length
-        ? this.actions.visualPinContexts(draft.visualPins)
-        : "";
-    const { input, fallbacks } = plain
-      ? { input: [plain], fallbacks: [] }
+    const textInput =
+      plain ?? (executingChoice?.dictationInput === "text" ? this.plainInput(draft) : undefined);
+    const context = !textInput && draft.visualPins?.length ? this.actions.visualPinContexts(draft.visualPins) : "";
+    const { input, fallbacks } = textInput
+      ? { input: [textInput], fallbacks: [] }
       : buildDictatedInput(draft, context, (clip) => {
           if (clip.hostId !== host.host.id) return "The recording belongs to another host.";
           if (
@@ -772,7 +771,6 @@ export class TurnDispatcher {
         if (draft.visualPins?.length) this.actions.sentVisualPins(draft.visualPins);
       }
       if (mode === "queue") {
-        if (fallbacks.length) this.report(`Queued as text. ${fallbacks[0]?.reason ?? ""}`);
         session.removeSubmission(clientId);
         await session.refreshQueue();
       }
