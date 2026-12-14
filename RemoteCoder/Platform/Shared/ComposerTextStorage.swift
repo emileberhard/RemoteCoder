@@ -62,16 +62,20 @@ final class ComposerTextStorage: NSTextStorage {
         nonisolated(unsafe) let values = attributes
         MainActor.assumeIsolated {
             let replacement = values?[.attachment] as? any PastedTextReferencing
-            var changesPaste = false
+            var changesInlineContent = false
             storage.backing.enumerateAttribute(.attachment, in: range) { old, _, _ in
                 if let reference = old as? any PastedTextReferencing {
-                    if reference !== replacement, reference.pastedText != replacement?.pastedText { changesPaste = true }
-                } else if replacement != nil { changesPaste = true }
+                    if reference !== replacement, reference.pastedText != replacement?.pastedText { changesInlineContent = true }
+                } else if replacement != nil { changesInlineContent = true }
             }
             storage.beginEditing()
+            let recording = values?[ComposerDocument.recordingKey] as? ComposerRecordingSpan
+            storage.backing.enumerateAttribute(ComposerDocument.recordingKey, in: range) { old, _, stop in
+                if (old as? ComposerRecordingSpan) != recording { changesInlineContent = true; stop.pointee = true }
+            }
             storage.backing.setAttributes(values, range: range)
             storage.edited(.editedAttributes, range: range, changeInLength: 0)
-            if changesPaste, storage.document?.buffer === storage { storage.document?.changedPasteAttributes() }
+            if changesInlineContent, storage.document?.buffer === storage { storage.document?.changedInlineAttributes() }
             storage.endEditing()
         }
     }

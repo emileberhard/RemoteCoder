@@ -27,10 +27,12 @@ final class DictationSession {
     }
 
     private(set) var recoverable: [RecoverableDictation] = []
+    private(set) var preparingDraftID: UUID?
+    @ObservationIgnored private var captureMode: DictationInputMode?
     @ObservationIgnored private var captureDraft: ComposerDraft?
     @ObservationIgnored private var deleting: Set<UUID> = []
     @ObservationIgnored private var failures: [UUID: Int] = [:]
-    @ObservationIgnored private var dictatedDrafts: [UUID: (draft: ComposerDraft, canRetryAudio: Bool)] = [:]
+    @ObservationIgnored private var dictatedDrafts: [UUID: (draft: ComposerDraft, mode: DictationInputMode?, canRetryAudio: Bool)] = [:]
     @ObservationIgnored var currentDraft: @MainActor () -> ComposerDraft? = { nil }
     @ObservationIgnored var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     @ObservationIgnored private var isRetired = false
@@ -44,10 +46,20 @@ final class DictationSession {
         self.drafts = drafts
     }
 
-    func beginCapture(into draft: ComposerDraft?) {
+    func beginCapture(into draft: ComposerDraft?, mode: DictationInputMode?) {
         guard drafts.acceptsInput, !isRetired else { return }
         captureDraft = draft
+        captureMode = mode
         host?.voice.markRecordingRequested()
+    }
+
+    func markStopRequested(in draft: ComposerDraft?, mode: DictationInputMode?) {
+        guard let voice = host?.voice else { return }
+        if let captured = captureDraft, captured === draft {
+            captureMode = mode
+            if mode == .direct || mode == .file { preparingDraftID = captured.id }
+        }
+        voice.markStopRequested()
     }
 
     @discardableResult
@@ -64,20 +76,24 @@ final class DictationSession {
     private func finishCapture(feedback: ((HapticEvent) -> Void)?, captureInterrupted: Bool) async -> DictationArrival {
         guard let voice = host?.voice else { return .nothing }
         let draft = captureDraft
+        let mode = captureMode
         captureDraft = nil
+        captureMode = nil
+        defer {
+            if preparingDraftID == draft?.id { preparingDraftID = nil }
+        }
         do {
             try await voice.stopRecording(onCaptureEnded: { feedback?(.commit) })
             let dictation: Dictation
             do { dictation = try await voice.transcribe(prepareAudio: !captureInterrupted) }
             catch {
                 if !(error is CancellationError), let draft, let failed = voice.failedTranscription {
-                    dictatedDrafts[failed.id] = (draft, failed.canRetryAudio)
+                    dictatedDrafts[failed.id] = (draft, mode, failed.canRetryAudio)
                 }
                 throw error
             }
             guard !isRetired, let draft else { return .nothing }
-            try await receive(dictation, source: captureInterrupted ? .handoff : .capture, into: draft)
-            let spoke = !dictation.transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let spoke = try await receive(dictation, source: captureInterrupted ? .handoff : .capture, into: draft, mode: mode)
             return spoke && !draft.isDiscarded ? .spoken(into: draft) : .nothing
         } catch {
             voice.markTranscriptionEnded()
@@ -118,11 +134,11 @@ final class DictationSession {
         }
     }
 
-    func transcribe(_ id: UUID, into draft: ComposerDraft, feedback: @escaping (HapticEvent) -> Void) {
-        attempt(id, into: draft, feedback: feedback)
+    func transcribe(_ id: UUID, into draft: ComposerDraft, mode: DictationInputMode?, feedback: @escaping (HapticEvent) -> Void) {
+        attempt(id, into: draft, mode: mode, feedback: feedback)
     }
 
-    private func attempt(_ id: UUID, into draft: ComposerDraft, feedback: ((HapticEvent) -> Void)?) {
+    private func attempt(_ id: UUID, into draft: ComposerDraft, mode: DictationInputMode?, feedback: ((HapticEvent) -> Void)?) {
         guard !isRetired, drafts.acceptsInput, let index = recoverable.firstIndex(where: { $0.id == id }),
               recoverable[index].status != .transcribing else { return }
         recoverable[index].status = .transcribing
@@ -137,7 +153,7 @@ final class DictationSession {
                 guard !Task.isCancelled, !self.isRetired else { return }
                 let result = Dictation(transcript: transcript, recordingID: id, recording: recording,
                                        audioDelivery: complete ? .directOnly : .text, preparedAudio: audio)
-                try await self.receive(result, source: .retry, into: draft)
+                _ = try await self.receive(result, source: .retry, into: draft, mode: mode)
                 feedback?(.success)
             } catch {
                 guard let self, !Task.isCancelled, !self.isRetired else { return }
@@ -187,10 +203,12 @@ final class DictationSession {
         deleting.removeAll()
         failures.removeAll()
         dictatedDrafts.removeAll()
+        preparingDraftID = nil
         return ownedTasks.cancelAll()
     }
 
-    private func receive(_ dictation: Dictation, source: Source, into draft: ComposerDraft) async throws {
+    private func receive(_ dictation: Dictation, source: Source, into draft: ComposerDraft,
+                         mode: DictationInputMode?) async throws -> Bool {
         let recordingID = dictation.recordingID
         let transcript = dictation.transcript
         let clip: ComposerDictationClip?
@@ -213,24 +231,28 @@ final class DictationSession {
         }
         let status = clip?.diagnosticID ?? "none"
         logger.notice("dictation draft id=\(recordingID) draft=\(draft.id) source=\(source) clip=\(status)")
+        let empty = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let asRecording = clip != nil && (mode == .direct || (mode == .file && dictation.audioDelivery == .directAndFile))
         do {
-            let empty = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if empty, case .unavailable(let reason) = clip { throw DictationError.audioRequired(reason) }
-            let text = empty && clip != nil ? Dictation.audioOnlyLabel : transcript.text
+            let text = empty && clip != nil ? ConversationInput.audioOnlyLabel : transcript.text
             try await drafts.appendDictation(text, everyone: transcript.removedVoices ? transcript.everyone : nil,
-                                             clip: clip, recordingID: recordingID, to: draft)
+                                             clip: clip, recordingID: recordingID, to: draft, asRecording: asRecording)
         } catch {
             if !isRetired, source == .capture, dictation.audioDelivery != .text {
-                dictatedDrafts[recordingID] = (draft, true)
+                dictatedDrafts[recordingID] = (draft, mode, true)
             }
             if let id = clip?.stagedID { await drafts.releaseUnreferencedDictation(id, in: draft) }
             throw DictationError.notAddedToDraft(error)
         }
+        if preparingDraftID == draft.id { preparingDraftID = nil }
         recoverable.removeAll { $0.id == recordingID }
         forgetRetry(recordingID)
-        guard await drafts.flush() else { return }
-        if let id = clip?.stagedID { await drafts.releaseUnreferencedDictation(id, in: draft) }
-        if let recording = dictation.recording { await host?.voice.discard(recording) }
+        if await drafts.flush() {
+            if let id = clip?.stagedID { await drafts.releaseUnreferencedDictation(id, in: draft) }
+            if let recording = dictation.recording { await host?.voice.discard(recording) }
+        }
+        return !empty && (!asRecording || draft.document?.recordings.contains { $0.id == recordingID } == true)
     }
 
     private func apply(_ saved: [DictationRecording<ExecutionTarget>], voice: VoiceInputController) async {
@@ -292,7 +314,7 @@ final class DictationSession {
             guard let sleep = self?.sleep else { return }
             do { try await sleep(delay) } catch { return }
             guard let self, !Task.isCancelled, !self.isRetired, let draft = self.retryDraft(for: id) else { return }
-            self.attempt(id, into: draft, feedback: nil)
+            self.attempt(id, into: draft, mode: dictatedDrafts[id]?.mode, feedback: nil)
         }
     }
 

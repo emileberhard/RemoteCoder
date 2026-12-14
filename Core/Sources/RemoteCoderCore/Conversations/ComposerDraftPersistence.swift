@@ -22,7 +22,7 @@ struct ComposerDraftSaveReceipt: Sendable {
     let id: UUID
     let revision: Int
     let text: String
-    let releasedClips: Set<UUID>
+    var releasedClips: Set<UUID>
 }
 
 struct ComposerDraftReceipt: Equatable, Sendable {
@@ -104,6 +104,10 @@ actor ComposerDraftPersistence {
                 }
                 modelContext.insert(DictationReceipt(recordingID: id, receivedAt: receipt.receivedAt))
             }
+            if saved.contains(where: { !$0.releasedClips.isEmpty }) {
+                let live = try liveDictationClips()
+                for index in saved.indices { saved[index].releasedClips.subtract(live) }
+            }
             if modelContext.hasChanges {
                 try modelContext.save()
                 // SwiftData owns physical/WAL bytes; do not report a fabricated size.
@@ -155,7 +159,9 @@ actor ComposerDraftPersistence {
     }
 
     private static func stagedClips(in draft: ComposerDraft?) -> Set<UUID> {
-        Set(draft?.dictationRestores?.compactMap { $0.clip?.stagedID } ?? [])
+        guard let draft else { return [] }
+        return Set(draft.dictationRestores?.compactMap { $0.clip?.stagedID } ?? [])
+            .union(ComposerDraftStore.persistedContent(draft).stagedRecordingIDs)
     }
 
     @discardableResult
@@ -165,8 +171,9 @@ actor ComposerDraftPersistence {
         let clips = Self.stagedClips(in: draft)
         do {
             modelContext.delete(draft)
+            let unreferenced = clips.isEmpty ? clips : try clips.subtracting(liveDictationClips())
             try modelContext.save()
-            return clips
+            return unreferenced
         } catch {
             modelContext.rollback()
             throw error

@@ -61,6 +61,60 @@ struct ComposerDraftStoreTests {
         #expect(document.dictationRestores.isEmpty)
     }
 
+    @Test func atomicRecordingsKeepTheirReceiptAndFileUntilExplicitConversion() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let location = DictationStaging.Location(root: directory.appending(path: "clips"), hostID: UUID())
+        let store = ComposerDraftStore(directory: directory, dictationStaging: location)
+        let draft = try #require(await store.draft(for: .newChatFixture))
+        let clip = try await store.stageDictation(Data([0, 1, 2]), fileName: "dictation.wav", directOnly: true)
+        let id = try #require(clip.stagedID)
+        let file = try #require(store.stagedDictationURL(id: id, fileName: "dictation.wav"))
+        let recordingID = UUID()
+        try await store.appendDictation("Spoken", clip: clip, recordingID: recordingID, to: draft, asRecording: true)
+        try await store.appendDictation("Duplicate", clip: clip, recordingID: recordingID, to: draft, asRecording: true)
+        #expect(await store.flush())
+        #expect(await store.retire())
+
+        let reopened = ComposerDraftStore(directory: directory, dictationStaging: location)
+        let restored = try #require(await reopened.draft(for: .newChatFixture))
+        let document = reopened.document(for: restored)
+        #expect(document.recordings.map(\.id) == [recordingID])
+        #expect(try await reopened.hasSavedReceipt(for: recordingID))
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        let outgoing = try #require(reopened.beginSending(restored))
+        #expect(document.isEmpty)
+        reopened.returnToComposer(outgoing)
+        #expect(document.recordings.map(\.id) == [recordingID])
+        document.edit(.convertRecording(recordingID, toEveryone: false))
+        #expect(document.recordings.isEmpty)
+        #expect(document.content.expandedText == "Spoken")
+        #expect(await reopened.flush())
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test func queuedEditRestoresOnlyExactRecordingTextAndKeepsPasteOrder() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ComposerDraftStore(directory: directory)
+        let draft = try #require(await store.draft(for: .newChatFixture))
+        let paste = ComposerDocumentContent(runs: [.paste(.init(id: UUID(), text: "Pasted"))])
+        let content = ComposerDocumentContent(runs: [.text("Before Spoken ")] + paste.runs + [.text(" After")])
+        let reference = DictationUploadReference(uploadId: "exact-upload", sha256: String(repeating: "a", count: 64))
+        let input = ConversationInput(parts: [
+            .text(text: "Before ", textElements: []),
+            .dictation(text: "Spoken", reference: reference),
+            .text(text: " " + paste.prompt + " After", textElements: [])
+        ])
+        try await store.restoreMessage(content, input: input, pins: [], to: draft)
+        let document = store.document(for: draft)
+        let parts = document.fragment.dispatchParts()
+        #expect(parts.map(\.text) == ["Before ", "Spoken", " " + paste.prompt + " After"])
+        #expect(parts.compactMap(\.clip) == [.uploaded(reference)])
+        #expect(document.content.asDisplayText == content)
+        #expect(document.dictationRestores.isEmpty)
+    }
+
     @Test func legacyTextAttachmentsRestoreExactWhitespaceAndUsefulPasteIdentity() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

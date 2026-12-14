@@ -386,7 +386,9 @@ final class ComposerDraftStore {
 
     func releaseUnreferencedDictation(_ id: UUID, in draft: ComposerDraft) async {
         let fragments = (outgoing[draft.id] ?? []).map(\.fragment) + [document(for: draft).fragment]
-        guard !fragments.contains(where: { $0.dictations.contains { $0.clip?.stagedID == id } }) else { return }
+        guard !fragments.contains(where: { fragment in
+            fragment.content.stagedRecordingIDs.contains(id) || fragment.dictations.contains { $0.clip?.stagedID == id }
+        }) else { return }
         await releaseUnusedDictation(id)
     }
 
@@ -396,7 +398,7 @@ final class ComposerDraftStore {
     }
 
     func appendDictation(_ words: String, everyone: String? = nil, clip: ComposerDictationClip? = nil,
-                         recordingID: UUID, to draft: ComposerDraft) async throws {
+                         recordingID: UUID, to draft: ComposerDraft, asRecording: Bool = false) async throws {
         try requireActive()
         guard pendingReceipts[recordingID] == nil else { return }
         guard pendingReceipts.count + pendingDictations.count < Self.capacity else { throw DictationEditError.pendingCapacity }
@@ -412,7 +414,15 @@ final class ComposerDraftStore {
         let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let document = document(for: draft)
-        try await document.apply(.dictation(text, everyone: everyone, clip: clip)) {
+        let edit: ComposerDocument.Edit
+        if asRecording, let clip {
+            let alternative = everyone?.trimmingCharacters(in: .whitespacesAndNewlines)
+            edit = .insertRecording(.init(id: recordingID, transcript: text == ConversationInput.audioOnlyLabel ? nil : text,
+                                          everyone: alternative?.isEmpty == false ? alternative : nil, clip: clip))
+        } else {
+            edit = .dictation(text, everyone: everyone, clip: clip)
+        }
+        try await document.apply(edit) {
             guard self.state == .active || self.state == .retiring, !draft.isDiscarded else { return }
             self.pendingReceipts[recordingID] = .init(draftID: draft.id, requiredRevision: draft.revision, receivedAt: .now)
         }
@@ -423,7 +433,7 @@ final class ComposerDraftStore {
         try requireActive()
         guard !draft.isDiscarded else { throw DraftSaveError(message: "The draft was discarded.") }
         let fragment = input?.restoreDictations(in: content) ?? .init(content: content)
-        try await document(for: draft).apply(.restoreParagraph(fragment))
+        try await document(for: draft).apply(.restoreParagraph(Self.atomicRecordings(in: fragment)))
         try requireActive()
         guard !draft.isDiscarded else { throw DraftSaveError(message: "The draft was discarded.") }
         if !pins.isEmpty {
@@ -434,6 +444,23 @@ final class ComposerDraftStore {
             setAttachments(retained + pins.map { ComposerAttachment(id: UUID(), content: .visualPin($0)) }, in: draft)
         }
         guard await flush() else { throw DraftSaveError(message: errorMessage ?? "The draft could not be saved.") }
+    }
+
+    private static func atomicRecordings(in fragment: ComposerDocumentFragment) -> ComposerDocumentFragment {
+        guard !fragment.dictations.isEmpty else { return fragment }
+        let buffer = ComposerDocument.attributed(fragment.content)
+        var runs: [ComposerDocumentContent.Run] = []
+        var cursor = 0
+        for binding in fragment.dictations where binding.location >= cursor {
+            guard let clip = binding.clip else { continue }
+            runs += ComposerDocument.content(in: buffer, range: NSRange(location: cursor, length: binding.location - cursor)).runs
+            let text = ComposerDocument.content(in: buffer, range: NSRange(location: binding.location, length: binding.length)).expandedText
+            runs.append(.recording(.init(id: UUID(), transcript: text == ConversationInput.audioOnlyLabel ? nil : text,
+                                         everyone: binding.everyone, clip: clip)))
+            cursor = binding.end
+        }
+        runs += ComposerDocument.content(in: buffer, range: NSRange(location: cursor, length: buffer.length - cursor)).runs
+        return .init(content: .init(runs: runs))
     }
 
     func hasSavedReceipt(for recordingID: UUID) async throws -> Bool {

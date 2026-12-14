@@ -655,6 +655,11 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     var recoverableDictations: [RecoverableDictation] { dictation.recoverable }
 
+    var isPreparingComposerRecording: Bool {
+        guard let draft = currentDraft else { return false }
+        return dictation.preparingDraftID == draft.id
+    }
+
     var input: String {
         get { composerDocument?.content.expandedText ?? "" }
         set {
@@ -701,6 +706,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         if target.fileImports.isStaging(draftID: draft.id) || !draft.attachments.allSatisfy(\.isReadyToSend) {
             return "Finish attaching files before moving this draft."
         }
+        if dictation.preparingDraftID == draft.id { return String(localized: "Wait for the recording to finish preparing.") }
+        if hostID != self.hostID, draft.document?.recordings.isEmpty == false {
+            return String(localized: "This host cannot access the recordings attached to this draft.")
+        }
         if hostID != self.hostID, draft.attachments.contains(where: { $0.file != nil }) {
             return "This host cannot access the files attached to this draft."
         }
@@ -713,7 +722,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     func composerSendState(input: String, command: ComposerSlashCommand.Input) -> ComposerSendState {
-        if isUploadingDictationForSend || compaction?.blocksSending == true || composerDocument?.isComposing == true
+        if isPreparingComposerRecording || isUploadingDictationForSend || compaction?.blocksSending == true || composerDocument?.isComposing == true
             || composerDocument?.isPasting == true { return .blocked }
         switch command {
         case .command: return compactionUnavailableReason == nil ? .send : .blocked
@@ -738,7 +747,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     var canSendDictation: Bool {
-        guard target.acceptsWork, acceptsConversationInput, !isUploadingDictationForSend, compaction?.blocksSending != true,
+        guard target.acceptsWork, acceptsConversationInput, !isPreparingComposerRecording, !isUploadingDictationForSend, compaction?.blocksSending != true,
               composerDocument?.isComposing != true, composerDocument?.isPasting != true, !isStagingFiles else { return false }
         return blockingUnsteerableTurn(ComposerSendState(hasContent: true, isWorking: isCurrentConversationBusy,
                                                          canSteer: canSteerCurrentConversation, isBlocked: isSendBlocked)).canSend
@@ -1190,7 +1199,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     private func prepareDictations(_ resolved: ResolvedDispatchMessage, for model: ModelOption?,
                                    draft: ComposerDraft, revision: Int) async throws -> PreparedDictations? {
-        guard case .composed(let content) = resolved.content, resolved.dictations.contains(where: { $0.clip != nil }) else { return nil }
+        guard case .composed(let content) = resolved.content, (!content.recordings.isEmpty || resolved.dictations.contains(where: { $0.clip != nil })) else { return nil }
         let mode = model?.dictationInput
         let supportsAudio = try await target.gatewayClient.connectedDictationAudioSupport()
         var ownsUploadProgress = false
@@ -1242,7 +1251,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 parts.append(.dictation(text: fragment.text, reference: reference))
                 ordinals.append(ordinal)
             } else {
-                if fragment.text == Dictation.audioOnlyLabel {
+                if fragment.text == ConversationInput.audioOnlyLabel {
                     throw DictationError.audioRequired(reason ?? "Choose a model that supports audio or remove the recording.")
                 }
                 parts.append(.text(text: fragment.text, textElements: []))
@@ -1274,9 +1283,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         switch resolved.content {
         case .composed(let content):
             prompt = dictation?.input.text ?? content.prompt
-            body = content.runs.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined()
-            pasted = content.pasted.map { MessageAttachment(id: $0.id, content: .text($0.text)) }
-            inline = pasted.isEmpty ? nil : InlineMessageContent(content)
+            let display = content.asDisplayText
+            body = display.runs.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined()
+            pasted = display.pasted.map { MessageAttachment(id: $0.id, content: .text($0.text)) }
+            inline = pasted.isEmpty ? nil : InlineMessageContent(display)
         case .questionReply(let entries):
             let replies = entries.map(\.reply)
             prompt = QuestionReplyEnvelope.text(entries: entries)
@@ -1309,7 +1319,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             hasText = content.runs.contains {
                 switch $0 {
                 case .text(let text): !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                case .paste: true
+                case .paste, .recording: true
                 }
             }
         case .questionReply(let entries): hasText = !entries.isEmpty
@@ -1689,7 +1699,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     func micTapStart() {
-        dictation.beginCapture(into: currentDraft)
+        dictation.beginCapture(into: currentDraft, mode: selectedModel?.dictationInput)
     }
 
     func micTapStartAsync() async {
@@ -1704,7 +1714,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     func micTapStopImmediate() {
-        target.voice.markStopRequested()
+        dictation.markStopRequested(in: currentDraft, mode: selectedModel?.dictationInput)
     }
 
     func micTapStopAsync() async {
@@ -1720,7 +1730,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     func transcribeRecoverableDictation(_ id: UUID) {
         guard target.acceptsWork, let draft = currentDraft else { return }
-        dictation.transcribe(id, into: draft, feedback: target.feedbackForCurrentConversation())
+        dictation.transcribe(id, into: draft, mode: selectedModel?.dictationInput, feedback: target.feedbackForCurrentConversation())
     }
 
     func deleteRecoverableDictation(_ id: UUID) {

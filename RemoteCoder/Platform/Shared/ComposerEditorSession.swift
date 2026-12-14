@@ -68,7 +68,7 @@ final class ComposerEditorSession {
         pendingTypography = false
         let storage = graph.storage
         storage.beginEditing()
-        storage.addAttributes(editor.composerAttributes, range: NSRange(location: 0, length: storage.length))
+        storage.addAttributes(textAttributes(of: editor), range: NSRange(location: 0, length: storage.length))
         storage.enumerateAttribute(ComposerDocument.pastedTextKey, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
             guard let entry = (value as? any PastedTextReferencing)?.pastedText else { return }
             if let existing = storage.attribute(.attachment, at: range.location, effectiveRange: nil) as? InlinePastedTextAttachment,
@@ -85,16 +85,27 @@ final class ComposerEditorSession {
         if pendingTypography { prepareAttachments() }
     }
 
+    private func textAttributes(of editor: any ComposerNativeTextEditor) -> [NSAttributedString.Key: Any] {
+        var attributes = editor.composerAttributes
+        attributes.removeValue(forKey: ComposerDocument.recordingKey)
+        return attributes
+    }
+
     private func perform(_ request: ComposerDocument.Request) {
         guard let editor else { request.complete(.failure(CancellationError())); return }
         guard let (range, content) = document.replacement(for: request.edit) else {
             request.complete(.success(()))
             return
         }
-        let text = inlinePastedText(content, titles: [:], attributes: editor.composerAttributes,
+        let text = inlinePastedText(content, titles: [:], attributes: textAttributes(of: editor),
             fontSize: editor.composerFontSize, theme: editor.composerTheme)
         let resetsUndo: Bool
-        if case .replaceAll = request.edit { resetsUndo = true } else { resetsUndo = false }
+        switch request.edit {
+        case .replaceAll, .insertRecording, .removeRecording, .convertRecording:
+            resetsUndo = true
+        default:
+            resetsUndo = false
+        }
         editor.replaceComposerCharacters(in: range, with: text, resetsUndo: resetsUndo)
         document.didApply(request.edit, range: range, content: content)
         activate()

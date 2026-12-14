@@ -23,6 +23,9 @@ final class ComposerDocument {
         case prepend(ComposerDocumentContent)
         case appendParagraph(ComposerDocumentContent)
         case dictation(String, everyone: String? = nil, clip: ComposerDictationClip? = nil)
+        case insertRecording(ComposerRecordingSpan)
+        case removeRecording(UUID)
+        case convertRecording(UUID, toEveryone: Bool)
         case restorePrefix(ComposerDocumentFragment)
         case restoreParagraph(ComposerDocumentFragment)
         case updatePaste(UUID, String)
@@ -48,6 +51,7 @@ final class ComposerDocument {
     private(set) var errorMessage: String?
     private(set) var isRetired = false
     static let pastedTextKey = NSAttributedString.Key("NSAttachment")
+    static let recordingKey = NSAttributedString.Key("RemoteCoderComposerRecording")
     let id = UUID()
     @ObservationIgnored let undoManager: UndoManager = {
         let manager = UndoManager()
@@ -89,8 +93,35 @@ final class ComposerDocument {
     var length: Int { _ = revision; return buffer.length }
     var isComposing: Bool { _ = revision; return editors.values.contains { $0.isComposing() } }
 
+    var recordings: [ComposerRecordingSpan] {
+        _ = revision
+        var entries: [ComposerRecordingSpan] = []
+        buffer.enumerateAttribute(Self.recordingKey, in: NSRange(location: 0, length: buffer.length)) { value, _, _ in
+            if let span = value as? ComposerRecordingSpan { entries.append(span) }
+        }
+        return entries
+    }
+
+    var hasEditableContent: Bool { nonWhitespaceCount > recordings.count }
+
+    func isTextEditable(in range: NSRange) -> Bool {
+        guard range.length > 0 else { return true }
+        guard range.location >= 0, range.location <= buffer.length, range.length <= buffer.length - range.location else { return false }
+        var allowed = true
+        buffer.enumerateAttribute(Self.recordingKey, in: range) { value, _, stop in
+            if value != nil { allowed = false; stop.pointee = true }
+        }
+        return allowed
+    }
+
+    private var insertionSelection: NSRange {
+        let selection = clampedSelection
+        return isTextEditable(in: selection) ? selection : NSRange(location: NSMaxRange(selection), length: 0)
+    }
+
     var controlText: String {
         _ = revision
+        if !recordings.isEmpty { return "◉" }
         guard hasContent else { return "" }
         guard let start = firstContentLocation else { return "" }
         let length = min(buffer.length - start, 128)
@@ -110,11 +141,17 @@ final class ComposerDocument {
 
     static func content(in buffer: NSAttributedString, range: NSRange) -> ComposerDocumentContent {
         var runs: [ComposerDocumentContent.Run] = []
-        buffer.enumerateAttribute(pastedTextKey, in: range) { value, span, _ in
-            if let entry = (value as? any PastedTextReferencing)?.pastedText {
-                runs.append(.paste(entry))
-            } else if span.length > 0 {
-                runs.append(.text(buffer.attributedSubstring(from: span).string))
+        buffer.enumerateAttribute(recordingKey, in: range) { recording, range, _ in
+            if let recording = recording as? ComposerRecordingSpan {
+                runs.append(.recording(recording))
+                return
+            }
+            buffer.enumerateAttribute(pastedTextKey, in: range) { value, span, _ in
+                if let entry = (value as? any PastedTextReferencing)?.pastedText {
+                    runs.append(.paste(entry))
+                } else if span.length > 0 {
+                    runs.append(.text(buffer.attributedSubstring(from: span).string))
+                }
             }
         }
         return ComposerDocumentContent(runs: runs)
@@ -276,9 +313,10 @@ final class ComposerDocument {
             return (NSRange(location: 0, length: buffer.length), content)
         case .replace(let range, let content):
             precondition(range.location >= 0 && range.length >= 0 && NSMaxRange(range) <= buffer.length)
+            guard isTextEditable(in: range) else { return nil }
             return (range, content)
         case .insert(let content):
-            return (selection, content)
+            return (insertionSelection, content)
         case .append(let content):
             return (NSRange(location: buffer.length, length: 0), content)
         case .restorePrefix(let fragment):
@@ -294,11 +332,15 @@ final class ComposerDocument {
             guard nonWhitespaceCount > 0 else { return (NSRange(location: 0, length: buffer.length), restored) }
             return (NSRange(location: buffer.length, length: 0), .init(runs: [.text("\n\n")] + restored.runs))
         case .dictation(let text, _, _):
-            let before = selection.location > 0 ? buffer.attributedSubstring(from: NSRange(location: selection.location - 1, length: 1)).string : ""
-            let after = NSMaxRange(selection) < buffer.length ? buffer.attributedSubstring(from: NSRange(location: NSMaxRange(selection), length: 1)).string : ""
-            let insertion = dictationPrefix(before: before) + text
-                + (after.isEmpty || after.first?.isWhitespace == true ? "" : " ")
-            return (selection, .init(runs: [.text(insertion)]))
+            return dictatedInsertion(.text(text), at: insertionSelection)
+        case .insertRecording(let span):
+            return dictatedInsertion(.recording(span), at: NSRange(location: NSMaxRange(clampedSelection), length: 0))
+        case .removeRecording(let id):
+            return recording(at: id).map { ($0.range, .init(runs: [])) }
+        case .convertRecording(let id, let toEveryone):
+            guard let (range, span) = recording(at: id),
+                  let text = toEveryone ? span.everyone : span.transcript else { return nil }
+            return (range, .init(runs: [.text(text)]))
         case .updatePaste(let id, let text):
             var found: NSRange?
             buffer.enumerateAttribute(Self.pastedTextKey, in: NSRange(location: 0, length: buffer.length)) { value, range, stop in
@@ -311,6 +353,24 @@ final class ComposerDocument {
                 ? [] : [.paste(.init(id: id, text: text))]
             return (found, .init(runs: runs))
         }
+    }
+
+    private func recording(at id: UUID) -> (range: NSRange, span: ComposerRecordingSpan)? {
+        var found: (NSRange, ComposerRecordingSpan)?
+        buffer.enumerateAttribute(Self.recordingKey, in: NSRange(location: 0, length: buffer.length)) { value, range, stop in
+            guard let span = value as? ComposerRecordingSpan, span.id == id else { return }
+            found = (range, span)
+            stop.pointee = true
+        }
+        return found
+    }
+
+    private func dictatedInsertion(_ run: ComposerDocumentContent.Run, at selection: NSRange) -> (NSRange, ComposerDocumentContent) {
+        let text = buffer.string as NSString
+        let before = selection.location > 0 ? text.substring(with: NSRange(location: selection.location - 1, length: 1)) : ""
+        let after = NSMaxRange(selection) < text.length ? text.substring(with: NSRange(location: NSMaxRange(selection), length: 1)) : ""
+        let suffix = after.isEmpty || after.first?.isWhitespace == true ? "" : " "
+        return (selection, .init(runs: [.text(dictationPrefix(before: before)), run, .text(suffix)]))
     }
 
     func changedCharacters(in range: NSRange, removed: String, inserted: String) {
@@ -389,7 +449,7 @@ final class ComposerDocument {
         }
     }
 
-    func changedPasteAttributes() { changed() }
+    func changedInlineAttributes() { changed() }
 
     private func changed() {
         revision += 1
@@ -401,6 +461,8 @@ final class ComposerDocument {
         for run in content.runs {
             switch run {
             case .text(let text): result.append(NSAttributedString(string: text))
+            case .recording(let span):
+                result.append(NSAttributedString(string: "◉", attributes: [recordingKey: span]))
             case .paste(let entry):
                 result.append(NSAttributedString(string: "\u{FFFC}", attributes: [pastedTextKey: PastedTextReference(entry)]))
             }

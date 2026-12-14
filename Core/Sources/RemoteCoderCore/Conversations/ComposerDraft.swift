@@ -44,6 +44,15 @@ enum ComposerDictationClip: Codable, Equatable, Sendable {
     }
 }
 
+struct ComposerRecordingSpan: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    let transcript: String?
+    let everyone: String?
+    let clip: ComposerDictationClip
+
+    var text: String { transcript ?? ConversationInput.audioOnlyLabel }
+}
+
 struct ComposerDictationRestore: Codable, Equatable, Sendable {
     var location: Int
     let length: Int
