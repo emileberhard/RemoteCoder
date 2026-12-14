@@ -1,48 +1,50 @@
 import { expect, test } from "bun:test";
 import { GatewayIdentities } from "../src/workspace/gateway-identity";
 import type { HostState } from "../src/workspace/host-services";
+import { deferred, host } from "./fixtures/workspace";
 
-function host(cluster: () => unknown) {
+test("the shared gateway ID reader retries a failed cluster lookup and refreshes on disconnect", async () => {
+  const identities = new GatewayIdentities();
+  let gateway: string | undefined;
   const calls: string[] = [];
-  let capable = true;
-  const state = {
+  const host = {
     controller: new AbortController(),
     rpc: {
       call: async (method: string) => {
         calls.push(method);
-        if (method === "host/info")
-          return { conversationSearch: capable, conversationSearchByMeaning: false };
-        return cluster();
+        if (!gateway) throw new Error("cluster/list is unavailable");
+        return { self: { hostId: gateway }, members: [] };
       },
     },
   } as unknown as HostState;
-  return { state, calls, disable: () => (capable = false) };
-}
 
-test("capabilities come from host/info alone, so a failing cluster/list only fails the gateway id", async () => {
-  const identities = new GatewayIdentities();
-  const { state, calls } = host(() => {
-    throw new Error("cluster/list is unsupported");
-  });
-  expect(await identities.capabilities(state)).toEqual({
-    conversationSearch: true,
-    conversationSearchByMeaning: false,
-  });
-  expect(calls).toEqual(["host/info"]);
-  await expect(identities.gatewayId(state)).rejects.toThrow("cluster/list is unsupported");
+  await expect(identities.gatewayId(host)).rejects.toThrow("cluster/list is unavailable");
+  gateway = "gateway-before";
+  expect(await identities.gatewayId(host)).toBe("gateway-before");
+  gateway = "gateway-after";
+  expect(await identities.gatewayId(host)).toBe("gateway-before");
+  identities.disconnected(host);
+  expect(await identities.gatewayId(host)).toBe("gateway-after");
+  expect(calls).toEqual(["cluster/list", "cluster/list", "cluster/list"]);
 });
 
-test("invalidating a host rereads its capabilities and gateway id after reconnecting", async () => {
+test("search planning does not wait for a disconnected gateway's pending bootstrap", async () => {
   const identities = new GatewayIdentities();
-  let gateway = "uuid-before";
-  const { state, calls, disable } = host(() => ({ self: { hostId: gateway }, members: [] }));
-  expect(await identities.gatewayId(state)).toBe("uuid-before");
-  await identities.capabilities(state);
-  gateway = "uuid-after";
-  disable();
-  expect(await identities.gatewayId(state)).toBe("uuid-before");
-  identities.invalidate(state);
-  expect(await identities.gatewayId(state)).toBe("uuid-after");
-  expect((await identities.capabilities(state)).conversationSearch).toBe(false);
-  expect(calls).toEqual(["cluster/list", "host/info", "cluster/list", "host/info"]);
+  const bootstrap = deferred<unknown>();
+  const sleeping = {
+    host: host("sleeping"),
+    controller: new AbortController(),
+    connection: {},
+    status: "reconnecting",
+    rpc: { call: () => bootstrap.promise },
+  } as unknown as HostState;
+  identities.configure([sleeping]);
+  const catalogs = await identities.searchCatalogs();
+  expect(catalogs.map(({ online }) => online)).toEqual([false]);
+  identities.disconnected(sleeping);
+  const gatewayId = "951cf548-266d-44ee-ade4-af5a9a7939ba";
+  bootstrap.resolve({ hostId: gatewayId, conversationSearch: true });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(identities.resolve(gatewayId)).toBeUndefined();
 });
