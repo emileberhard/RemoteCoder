@@ -45,24 +45,24 @@
     "status": "operator-acceptance-not-published",
     "liveAcceptanceStatus": "not-published"
   },
-  "protocolSourceCommit": "b13256f3812b6259faadfc225aa05271e933e6d9",
+  "protocolSourceCommit": "2c07ac74bc0ddbdeccd139b0a2bcdb187d0e7ea8",
   "runtimeTargets": {
     "aarch64-apple-darwin": {
-      "sourceCommit": "b13256f3812b6259faadfc225aa05271e933e6d9",
-      "runtimePackageSHA256": "0abd088bd8bec341b31eb32572935c7f371d6805772b4d41bb419ca87c0c243b",
+      "sourceCommit": "2c07ac74bc0ddbdeccd139b0a2bcdb187d0e7ea8",
+      "runtimePackageSHA256": "661caec5e7adfa68a9ee64d9f86758f085d215808cb527a4bd58b156b806df13",
       "runtimeHashes": {
-        "bin/codex": "e584707ae42943b17d3580b906f40d42b50ba0dda3e0b128f8c4e2772591b377",
-        "bin/codex-code-mode-host": "4194e5fe913a6300f7bc13f809a36b811c0f602808b22d8e5fef9593d85dd1c3",
-        "bin/codex-exec-server": "9660d17a63c76f82dfb2ae86b55b43e89874917c1ba7973ee131dd21a6a5e3d5"
+        "bin/codex": "82c854088bcceb55fff61d39db6d85eeb9c8d341424baa129ad1d75e9aa73048",
+        "bin/codex-code-mode-host": "52a7f7fc0b33f96a1e44cd666db13de7aa2e9ae7079fea133e2dda48850310d0",
+        "bin/codex-exec-server": "4737bd80662be0965516ed3f042359e241f0c5eb83ed377d52d7714a5a6cf411"
       }
     },
     "x86_64-unknown-linux-musl": {
-      "sourceCommit": "b13256f3812b6259faadfc225aa05271e933e6d9",
-      "runtimePackageSHA256": "5c92993cb636d4787dedc696af15c9d1986d1e5b8c747fec189a75083a59ad01",
+      "sourceCommit": "2c07ac74bc0ddbdeccd139b0a2bcdb187d0e7ea8",
+      "runtimePackageSHA256": "c6cd5d657d1062aef389db3ce3c1e38a8a3fff6011188fbe0734754ce50e7966",
       "runtimeHashes": {
-        "bin/codex": "f3c329384fe447c5ff31b38f28b619125270f0bd8314b8e0941362b2e59ec77c",
-        "bin/codex-code-mode-host": "059e6e4593531c17b9e0d4c596727bbc88fcf912f23177fcb58d16841e9f373a",
-        "bin/codex-exec-server": "72356a5f7d00a6671806ab7f2334b1633dc987260909628f54fe8a914e360ee3"
+        "bin/codex": "7b400b983f8d1fcd80e4f10937715a4a532068ea911d9f9475000829ca92ef95",
+        "bin/codex-code-mode-host": "1142475d6bdb2aec9b127834852f18b2ab653995eb4ff8b428d1193f773af2bc",
+        "bin/codex-exec-server": "2ce9456684447dd363b2fa94b498ad8e51e9fa48b23c18ac9bc49b3a8a322181"
       }
     }
   }
