@@ -215,7 +215,7 @@ test("an ambiguous named owner never starts a search", async () => {
   expect(searchStatusSummary(workspace.getSnapshot().search.status)).toContain("Message search unavailable");
 });
 
-test("offline keeps cached titles, refreshes the visible query on reconnect and discards late results", async () => {
+test("a failed host/info retries on a subsequent query and late results stay fenced", async () => {
   jest.useFakeTimers();
   let online = false;
   const superseded = deferred<unknown>();
@@ -226,7 +226,7 @@ test("offline keeps cached titles, refreshes the visible query on reconnect and 
         return info(miniId, miniId);
       }
       if (method === keyword)
-        return params.query === "gateway" ? superseded.promise : reply([hit(String(params.query))]);
+        return params.query === "gateway again" ? superseded.promise : reply([hit(String(params.query))]);
       return undefined;
     },
     linux: (method) => {
@@ -245,23 +245,51 @@ test("offline keeps cached titles, refreshes the visible query on reconnect and 
   expect(requests("linux", keyword)).toEqual([]);
 
   online = true;
-  await workspace.restoreContext({ hostId: "mini" });
+  workspace.setDrawerQuery("gateway again");
   await advance(200);
-  expect(requests("mini", keyword)).toEqual([{ query: "gateway", limit: 50 }]);
+  expect(requests("mini", keyword)).toEqual([{ query: "gateway again", limit: 50 }]);
   workspace.setDrawerQuery("replacement");
   await advance(200);
   superseded.resolve(reply([hit("stale")]));
   await advance(0);
   expect(rows("messages").map((row) => row.address.threadId)).toEqual(["replacement"]);
+});
 
-  workspace.closeDrawer();
-  await workspace.restoreContext({ hostId: "mini" });
+test("suspending search keeps settled rows and resumes an interrupted query once", async () => {
+  jest.useFakeTimers();
+  let replace = false;
+  const pending = deferred<unknown>();
+  const { workspace, rows, requests } = fixture({
+    mini: (method, { query }) => {
+      if (method === "host/info") return info(miniId, miniId, true);
+      if (method === keyword)
+        return query === "pending" && !replace ? pending.promise : reply([hit(String(query))]);
+      if (method === meaning) return reply();
+      return undefined;
+    },
+  });
+  workspace.setDrawerQuery("initial");
   await advance(600);
-  expect(requests("mini", keyword)).toHaveLength(2);
+  workspace.closeDrawer();
+  expect(rows("messages").map((row) => row.address.threadId)).toEqual(["initial"]);
   workspace.openDrawer();
+  await advance(600);
+  expect(requests("mini", keyword)).toHaveLength(1);
+  expect(requests("mini", meaning)).toHaveLength(1);
+
+  workspace.setDrawerQuery("pending");
   await advance(200);
-  expect(requests("mini", keyword)).toHaveLength(3);
-  expect(rows("messages").map((row) => row.address.threadId)).toEqual(["replacement"]);
+  workspace.closeDrawer();
+  pending.resolve(reply([hit("interrupted")]));
+  await advance(600);
+  expect(rows("messages")).toEqual([]);
+  replace = true;
+  workspace.openDrawer();
+  await advance(600);
+  expect(requests("mini", keyword)).toEqual(
+    ["initial", "pending", "pending"].map((query) => ({ query, limit: 50 })),
+  );
+  expect(rows("messages").map((row) => row.address.threadId)).toEqual(["pending"]);
 });
 
 test("a retained origin survives reload while offline and is invalidated on removal or rebinding", async () => {
@@ -310,6 +338,7 @@ test("a retained origin survives reload while offline and is invalidated on remo
   workspace.configureHosts([host("mini"), host("linux")]);
   await advance(200);
   expect(rows("messages")).toEqual([]);
+  expect(requests("mini", keyword)).toHaveLength(1);
 });
 
 test("mirror coverage and truncated work stay separate from legacy and meaning failures", async () => {
@@ -335,7 +364,8 @@ test("mirror coverage and truncated work stay separate from legacy and meaning f
     await advance(600);
     const { status } = workspace.getSnapshot().search;
     expect(rows("messages")).toEqual([]);
-    expect(status.partialHosts).toEqual(state && state !== "synced" ? ["linux"] : []);
+    expect(status.partialHosts).toEqual(state === "failed" || state === "pending" ? ["linux"] : []);
+    expect(status.unknownMirrorHosts).toEqual(state === "unknown" ? ["linux"] : []);
     expect(isSearchComplete(status)).toBe(!state || state === "synced");
   }
   truncated = true;
@@ -389,4 +419,103 @@ test("meaning settles independently when keyword search fails", async () => {
     unansweredHosts: ["mini"],
     failedMeaningHosts: [],
   });
+});
+
+test("unresolved owners and independent outages both show, and unknown mirror coverage names its origin", async () => {
+  jest.useFakeTimers();
+  const { workspace } = fixture({
+    linux: (method) => {
+      if (method === "host/info") return info(linuxId, unknownId);
+      return undefined;
+    },
+    standalone: (method) => {
+      if (method === "host/info") return info(standaloneId);
+      if (method === keyword) return { ...reply(), mirrorSync: [{ hostId: unknownId, state: "unknown" }] };
+      return undefined;
+    },
+    mini: (method) => {
+      if (method === "host/info") throw new Error("Offline");
+      return undefined;
+    },
+  });
+  workspace.setDrawerQuery("gateway");
+  await advance(600);
+  const { status } = workspace.getSnapshot().search;
+  expect(searchStatusSummary(status)).toContain("Message search unavailable");
+  expect(searchStatusSummary(status)).toContain("Message search unavailable on mini");
+  expect(searchStatusSummary(status)).toContain(`Search coverage unknown on ${unknownId}`);
+  expect(status.partialHosts).toEqual([]);
+  expect(isSearchComplete(status)).toBe(false);
+});
+
+test("a cached local title can open while its gateway search metadata is offline", async () => {
+  jest.useFakeTimers();
+  const { workspace, rows } = fixture({
+    mini: (method) => {
+      if (method === "host/info") throw new Error("Offline");
+      if (method === "thread/list")
+        return { data: [{ ...header("cached"), name: "Gateway cached title" }], nextCursor: null };
+      return undefined;
+    },
+  });
+  await workspace.refreshHost("mini");
+  workspace.setDrawerQuery("gateway");
+  const row = rows("titles")[0];
+  if (!row) throw new Error("Missing cached title");
+  await expect(workspace.openSearchResult(row)).resolves.toBe(true);
+  expect(workspace.getSnapshot().selected).toMatchObject({ hostId: "mini", threadId: "cached" });
+});
+
+test("item opening checks older pages before falling back to a known turn and skips a location without either ID", async () => {
+  jest.useFakeTimers();
+  const entry = (id: string, turnId: string) => ({
+    turnId,
+    isComplete: true,
+    item: { type: "agentMessage", id, text: id },
+  });
+  const { workspace, rows, requests } = fixture({
+    mini: (method, params) => {
+      if (method === "host/info") return info(miniId, miniId);
+      if (method === keyword) return reply([hit("exact"), hit("fallback"), hit("unlinked")]);
+      if (method === "thread/read") return { thread: header(String(params.threadId)) };
+      if (method === "sessions/locate") {
+        if (params.itemKey === "item-exact")
+          return { threadId: "exact", itemId: "older-hit", turnId: "turn" };
+        if (params.itemKey === "item-fallback")
+          return { threadId: "fallback", itemId: "missing", turnId: "turn" };
+        return { threadId: "unlinked", itemId: null, turnId: null };
+      }
+      if (method === "thread/items/list") {
+        if (params.cursor !== "older")
+          return {
+            data: [entry("unrelated", "unrelated-turn"), entry("recent", "turn")],
+            nextCursor: "older",
+            backwardsCursor: null,
+          };
+        return { data: [entry("older-hit", "another-turn")], nextCursor: null, backwardsCursor: "tail" };
+      }
+      return undefined;
+    },
+  });
+  workspace.setDrawerQuery("gateway");
+  await advance(200);
+  for (const [thread, target] of [
+    ["exact", "older-hit"],
+    ["fallback", "recent"],
+    ["unlinked", undefined],
+  ] as const) {
+    const row = rows("messages").find(({ address }) => address.threadId === thread);
+    if (!row) throw new Error(`Missing ${thread} result`);
+    await workspace.openSearchResult(row);
+    const reveal = workspace.getSnapshot().reveal;
+    if (target) {
+      expect(reveal).toMatchObject({ address: { threadId: thread }, rowId: target });
+      if (reveal) workspace.clearReveal(reveal.id);
+    } else {
+      expect(reveal).toBeUndefined();
+      expect(
+        requests("mini", "thread/items/list")?.filter(({ threadId }) => threadId === thread),
+      ).toHaveLength(1);
+    }
+  }
 });

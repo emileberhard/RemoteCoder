@@ -31,7 +31,10 @@ export class GatewayIdentities {
   private configured = false;
   private searchGateways = new Map<HostState, SearchGateway>();
 
-  constructor(private readonly storage?: Storage) {
+  constructor(
+    private readonly storage?: Storage,
+    private readonly changed: () => void = () => {},
+  ) {
     try {
       const value: unknown = JSON.parse(storage?.getItem(storageKey) ?? "[]");
       if (!Array.isArray(value) || value.length > maximumHosts) return;
@@ -45,24 +48,23 @@ export class GatewayIdentities {
 
   configure(hosts: readonly HostState[]) {
     const previous = [...this.searchGateways.keys()];
-    if (
-      this.configured &&
-      hosts.length === previous.length &&
-      hosts.every((host, index) => host === previous[index])
-    )
-      return false;
+    const membershipChanged =
+      !this.configured || hosts.length !== previous.length || hosts.some((host) => !previous.includes(host));
+    if (!membershipChanged && hosts.every((host, index) => host === previous[index])) return;
     this.configured = true;
     this.searchGateways = new Map(
       hosts.map((host) => [host, this.searchGateways.get(host) ?? { host, online: false }]),
     );
-    for (const [id, [url]] of this.retained) {
-      if (!hosts.some(({ host }) => host.id === id && host.url === url)) this.retained.delete(id);
+    if (membershipChanged) {
+      for (const [id, [url]] of this.retained) {
+        if (!hosts.some(({ host }) => host.id === id && host.url === url)) this.retained.delete(id);
+      }
+      this.save();
+      for (const host of hosts) {
+        if (!previous.includes(host) || !host.connection || host.status === "connected") this.refresh(host);
+      }
     }
-    this.save();
-    for (const host of hosts) {
-      if (!previous.includes(host) || !host.connection || host.status === "connected") this.refresh(host);
-    }
-    return true;
+    this.changed();
   }
 
   private save() {
@@ -76,8 +78,7 @@ export class GatewayIdentities {
 
   refresh(host: HostState) {
     const entry = this.searchGateways.get(host);
-    if (!entry || host.controller.signal.aborted) return;
-    this.gatewayIdReads.delete(host);
+    if (!entry || entry.read || host.controller.signal.aborted) return;
     const read = this.readSearchInfo(host)
       .then(({ info, gatewayId }) => {
         if (
@@ -96,6 +97,12 @@ export class GatewayIdentities {
       })
       .catch(() => {
         if (entry.read === read) entry.online = false;
+      })
+      .finally(() => {
+        if (this.searchGateways.get(host) !== entry || entry.read !== read || host.controller.signal.aborted)
+          return;
+        entry.read = undefined;
+        this.changed();
       });
     entry.read = read;
   }
@@ -124,12 +131,18 @@ export class GatewayIdentities {
     };
   }
 
-  async searchCatalogs() {
-    const entries = [...this.searchGateways.values()];
+  get searchCatalogs() {
+    return [...this.searchGateways.values()];
+  }
+
+  async prepareSearch() {
     await Promise.all(
-      entries.map(({ host, read }) => (!host.connection || host.status === "connected" ? read : undefined)),
+      this.searchCatalogs.map(({ host, online, read }) => {
+        if (host.connection && host.status !== "connected") return undefined;
+        if (!online && !read) this.refresh(host);
+        return this.searchGateways.get(host)?.read;
+      }),
     );
-    return entries;
   }
 
   retainedId(host: HostState) {
@@ -163,11 +176,10 @@ export class GatewayIdentities {
   disconnected(host: HostState) {
     this.gatewayIdReads.delete(host);
     const entry = this.searchGateways.get(host);
-    if (!entry) return false;
+    if (!entry) return;
     const wasOnline = entry.online;
     entry.online = false;
     entry.read = undefined;
-    if (!wasOnline) return false;
-    return !entry.info?.ownerId || entry.info.ownerId === this.retained.get(host.host.id)?.[1];
+    if (wasOnline) this.changed();
   }
 }

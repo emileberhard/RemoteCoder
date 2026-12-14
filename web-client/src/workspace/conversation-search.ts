@@ -53,6 +53,7 @@ export type ConversationSearchStatus = Readonly<{
   unresolvedOwner: boolean;
   unsupportedHosts: readonly string[];
   partialHosts: readonly string[];
+  unknownMirrorHosts: readonly string[];
   failedMeaningHosts: readonly string[];
 }>;
 export type ConversationSearchSnapshot = Readonly<{
@@ -73,7 +74,12 @@ type SearchPlan = {
   unsupportedHosts: string[];
   unknownOfflineHosts: HostState[];
 };
-type KeywordAnswer = { rows: ConversationSearchRow[]; partialHosts: string[]; mirrorHosts: HostState[] };
+type KeywordAnswer = {
+  rows: ConversationSearchRow[];
+  partialHosts: string[];
+  unknownMirrorHosts: string[];
+  mirrorHosts: HostState[];
+};
 type SearchReply<T> = { host: HostState; answer?: T };
 type SearchRun = {
   controller: AbortController;
@@ -269,17 +275,21 @@ function keywordAnswer(
     ];
   });
   const partialHosts = new Set<string>();
+  const unknownMirrorHosts = new Set<string>();
   const mirrorHosts: HostState[] = [];
   if (response.truncated === true) partialHosts.add(owner.host.name);
   if (response.mirrorSync !== undefined) {
     for (const entry of array(response.mirrorSync)) {
       const { hostId, state } = object(entry);
-      const origin = gateways.resolve(gatewayUuid(hostId));
+      const id = gatewayUuid(hostId);
+      const origin = gateways.resolve(id);
       if (origin) mirrorHosts.push(origin);
-      if (state !== "synced") partialHosts.add(origin?.host.name ?? owner.host.name);
+      const name = origin?.host.name ?? id;
+      if (state === "pending" || state === "failed") partialHosts.add(name);
+      else if (state !== "synced") unknownMirrorHosts.add(name);
     }
   }
-  return { rows, partialHosts: [...partialHosts], mirrorHosts };
+  return { rows, partialHosts: [...partialHosts], unknownMirrorHosts: [...unknownMirrorHosts], mirrorHosts };
 }
 
 function meaningRows(
@@ -351,6 +361,7 @@ const idle: ConversationSearchSnapshot = {
     unresolvedOwner: false,
     unsupportedHosts: [],
     partialHosts: [],
+    unknownMirrorHosts: [],
     failedMeaningHosts: [],
   },
 };
@@ -361,13 +372,19 @@ export function searchStatusSummary(status: ConversationSearchStatus) {
   const parts: string[] = [];
   if (status.searching) parts.push("Searching…");
   if (status.unresolvedOwner) parts.push("Message search unavailable");
-  else if (status.unansweredHosts.length)
+  if (status.unansweredHosts.length)
     parts.push(`Message search unavailable on ${list(status.unansweredHosts)}`);
   if (status.partialHosts.length) parts.push(`Search incomplete on ${list(status.partialHosts)}`);
+  if (status.unknownMirrorHosts.length)
+    parts.push(`Search coverage unknown on ${list(status.unknownMirrorHosts)}`);
   if (status.failedMeaningHosts.length) parts.push(`By meaning failed on ${list(status.failedMeaningHosts)}`);
   if (status.unsupportedHosts.length)
     parts.push(`${list(status.unsupportedHosts)} can't search messages yet`);
   return parts.length ? parts.join(" · ") : undefined;
+}
+
+function sameOrder<T>(a: readonly T[], b: readonly T[]) {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
 export class ConversationSearch {
@@ -400,10 +417,37 @@ export class ConversationSearch {
   setVisible(visible: boolean) {
     if (this.visible === visible) return;
     this.visible = visible;
-    this.refresh();
+    if (!visible) {
+      if (this.value.status.searching) this.dispose();
+      else this.clearTimers();
+      return;
+    }
+    if (this.run) this.routesChanged();
+    else this.refresh();
   }
 
-  refresh() {
+  routesChanged() {
+    const run = this.run;
+    const previous = run?.plan;
+    if (!this.visible || !run || !previous) return;
+    const plan = this.plan();
+    if (!sameOrder(previous.keywords, plan.keywords) || !sameOrder(previous.meaning, plan.meaning)) {
+      this.refresh();
+      return;
+    }
+    if (
+      previous.unresolvedOwner !== plan.unresolvedOwner ||
+      !sameOrder(previous.unansweredHosts, plan.unansweredHosts) ||
+      !sameOrder(previous.unsupportedHosts, plan.unsupportedHosts) ||
+      !sameOrder(previous.unknownOfflineHosts, plan.unknownOfflineHosts) ||
+      this.value.sections.some(({ rows }) => rows.some((row) => !this.hasVerifiedOrigin(row)))
+    ) {
+      run.plan = plan;
+      this.commit();
+    }
+  }
+
+  private refresh() {
     this.dispose();
     const query = this.query;
     if (!this.visible || !query) {
@@ -414,31 +458,31 @@ export class ConversationSearch {
     const run: SearchRun = { controller: new AbortController(), titles: titleMatches(hosts, query) };
     this.run = run;
     this.commit();
-    let planned: Promise<SearchPlan | undefined> | undefined;
+    let planned: Promise<void> | undefined;
     const getPlan = () =>
-      (planned ??= this.plan().then((plan) => {
+      (planned ??= this.gateways.prepareSearch().then(() => {
         if (this.run !== run) return;
+        const plan = this.plan();
         run.plan = plan;
         this.commit();
-        return plan;
       }));
     this.keywordTimer = setTimeout(async () => {
-      const plan = await getPlan();
-      if (!plan || this.run !== run || !plan.keywords.length) return;
+      await getPlan();
+      if (this.run !== run || !run.plan?.keywords.length) return;
       run.keywords = await Promise.all(
-        plan.keywords.map((host) =>
+        run.plan.keywords.map((host) =>
           this.request(run, host, "sessions/conversations/search", query.text, keywordLimit, 5000, (value) =>
-            keywordAnswer(value, host, hosts, this.gateways, query),
+            keywordAnswer(value, host, this.hosts(), this.gateways, query),
           ),
         ),
       );
       if (this.run === run) this.commit();
     }, debounceMs);
     this.meaningTimer = setTimeout(async () => {
-      const plan = await getPlan();
-      if (!plan || this.run !== run || !plan.meaning.length) return;
+      await getPlan();
+      if (this.run !== run || !run.plan?.meaning.length) return;
       run.meaning = await Promise.all(
-        plan.meaning.map((host) =>
+        run.plan.meaning.map((host) =>
           this.request(
             run,
             host,
@@ -446,7 +490,7 @@ export class ConversationSearch {
             query.meaningText,
             meaningLimit,
             10000,
-            (value) => meaningRows(value, hosts, this.gateways),
+            (value) => meaningRows(value, this.hosts(), this.gateways),
           ),
         ),
       );
@@ -459,15 +503,19 @@ export class ConversationSearch {
     this.commit();
   }
 
-  dispose() {
+  private clearTimers() {
     clearTimeout(this.keywordTimer);
     clearTimeout(this.meaningTimer);
+  }
+
+  dispose() {
+    this.clearTimers();
     this.run?.controller.abort();
     this.run = undefined;
   }
 
-  private async plan(): Promise<SearchPlan> {
-    const configured = await this.gateways.searchCatalogs();
+  private plan(): SearchPlan {
+    const configured = this.gateways.searchCatalogs;
     const namedOwners = new Set(configured.flatMap(({ info }) => (info?.ownerId ? [info.ownerId] : [])));
     const destinations = new Set(
       [...namedOwners].flatMap((id) => {
@@ -516,6 +564,10 @@ export class ConversationSearch {
     }
   }
 
+  private hasVerifiedOrigin(row: ConversationSearchRow) {
+    return !row.gatewayId || this.gateways.resolve(row.gatewayId)?.host.id === row.address.hostId;
+  }
+
   private commit() {
     const run = this.run;
     if (!run) {
@@ -526,7 +578,10 @@ export class ConversationSearch {
       return;
     }
     const keywordPending = !run.plan || (run.plan.keywords.length > 0 && !run.keywords);
-    const keywordRows = run.keywords?.flatMap(({ answer }) => answer?.rows ?? []) ?? [];
+    const keywordRows =
+      run.keywords?.flatMap(
+        ({ answer }) => answer?.rows.filter((row) => this.hasVerifiedOrigin(row)) ?? [],
+      ) ?? [];
     const titles = uniqueRows(
       [...run.titles, ...keywordRows.filter((row) => row.section === "titles")],
       retainedRows.titles,
@@ -539,10 +594,12 @@ export class ConversationSearch {
     );
     const meaning = keywordPending
       ? []
-      : uniqueRows(run.meaning?.flatMap(({ answer }) => answer ?? []) ?? [], retainedRows.meaning, [
-          ...titlePreview,
-          ...messages.slice(0, visibleRows.messages),
-        ]);
+      : uniqueRows(
+          run.meaning?.flatMap(({ answer }) => answer?.filter((row) => this.hasVerifiedOrigin(row)) ?? []) ??
+            [],
+          retainedRows.meaning,
+          [...titlePreview, ...messages.slice(0, visibleRows.messages)],
+        );
     const failed = (replies?: readonly SearchReply<unknown>[]) =>
       replies?.flatMap(({ host, answer }) => (answer === undefined ? [host.host.name] : [])) ?? [];
     const mirrors = new Set(run.keywords?.flatMap(({ answer }) => answer?.mirrorHosts ?? []));
@@ -570,6 +627,9 @@ export class ConversationSearch {
         unresolvedOwner: run.plan?.unresolvedOwner ?? false,
         unsupportedHosts: run.plan?.unsupportedHosts ?? [],
         partialHosts: [...new Set(run.keywords?.flatMap(({ answer }) => answer?.partialHosts ?? []))],
+        unknownMirrorHosts: [
+          ...new Set(run.keywords?.flatMap(({ answer }) => answer?.unknownMirrorHosts ?? [])),
+        ],
         failedMeaningHosts: failed(run.meaning),
       },
     };
@@ -603,6 +663,7 @@ export function isSearchComplete(status: ConversationSearchStatus) {
     !status.unresolvedOwner &&
     !status.unsupportedHosts.length &&
     !status.partialHosts.length &&
+    !status.unknownMirrorHosts.length &&
     !status.failedMeaningHosts.length
   );
 }
