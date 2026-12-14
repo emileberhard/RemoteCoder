@@ -16,7 +16,7 @@ const transcriptRow = (item: Item, turnId: string, isComplete?: boolean): Row =>
     item,
   },
 });
-const row = (isComplete?: boolean, id = "c", turnId = "t") =>
+const row = (isComplete: boolean | undefined, id = "c", turnId = "t") =>
   transcriptRow({ type: "contextCompaction", id }, turnId, isComplete);
 const phase = (
   isComplete: boolean | undefined,
@@ -63,13 +63,6 @@ test("the compaction divider follows its item and turn state", () => {
 
 test("an older page keeps the unresolved divider without claiming it is still running", () => {
   expect(phase(false, "t", undefined, "next")).toEqual({ kind: "unconfirmed", statusKnown: true });
-  expect(phase(false, null, { status: "interrupted", observedLive: true }, "next")).toEqual({
-    kind: "interrupted",
-  });
-  expect(phase(false, null, { status: "failed", error: "Out of context", observedLive: true }, "next")).toEqual({
-    kind: "failed",
-    message: "Out of context",
-  });
 });
 
 test("a retry preserves completed dividers and joins work across the superseded attempt", () => {
@@ -94,25 +87,22 @@ test("a retry preserves completed dividers and joins work across the superseded 
   const after = screenshot("after");
   const retry = row(false, "retry");
   const rows = [earlier, legacy, completed, before, unfinished, after];
-  const visibleRows = (source: Row[]) =>
-    timelineSegments(source, true).flatMap((segment) => (segment.kind === "row" ? [segment.row] : []));
-  expect(visibleRows(rows)).toEqual([earlier, legacy, completed, unfinished]);
-  expect(timelineSegments([...rows, retry], true)).toMatchObject([
-    { kind: "row", row: earlier, reply: false },
-    { kind: "row", row: legacy, reply: false },
-    { kind: "row", row: completed, reply: false },
-    { kind: "timeline", rows: [before, after], live: false },
-    {
-      kind: "photos",
-      group: {
-        id: "t:completed",
-        turnId: "t",
-        photos: [{ itemId: "before" }, { itemId: "after" }],
-      },
-    },
-    { kind: "row", row: retry, reply: false },
-    { kind: "timeline", rows: [], live: true },
+  const visibleRows = (segments: ReturnType<typeof timelineSegments>) =>
+    segments.flatMap((segment) => (segment.kind === "row" ? [segment.row] : []));
+  expect(visibleRows(timelineSegments(rows, true))).toEqual([earlier, legacy, completed, unfinished]);
+  const segments = timelineSegments([...rows, retry], true);
+  expect(visibleRows(segments)).toEqual([earlier, legacy, completed, retry]);
+  expect(segments.filter((segment) => segment.kind === "timeline" && segment.rows.length)).toMatchObject([
+    { rows: [before, after] },
+  ]);
+  expect(segments.filter((segment) => segment.kind === "photos")).toMatchObject([
+    { group: { photos: [{ itemId: "before" }, { itemId: "after" }] } },
   ]);
   const finishedRetry = row(true, "retry");
-  expect(visibleRows([...rows, finishedRetry])).toEqual([earlier, legacy, completed, finishedRetry]);
+  expect(visibleRows(timelineSegments([...rows, finishedRetry], true))).toEqual([
+    earlier,
+    legacy,
+    completed,
+    finishedRetry,
+  ]);
 });

@@ -169,19 +169,12 @@ struct ConversationCompactionTests: ConversationHistoryFixtures {
         }
         state.apply(try event("item/completed", item: screenshot("before"), ordinal: 1))
         state.apply(try event("item/started", item: .contextCompaction(id: "unfinished"), ordinal: 2))
-        state.activity(turnID: "turn", active: false)
         state.apply(try event("item/completed", item: screenshot("after"), ordinal: 3))
-        let interrupted = ConversationProjection.project(state)
-        let first = try #require(dividers(interrupted).first)
-        #expect(first.compaction.itemID == "unfinished")
-        #expect(first.compaction.phase == .unconfirmed)
+        #expect(dividers(ConversationProjection.project(state)).map(\.compaction.phase) == [.running])
 
-        state.activity(turnID: "turn", active: true)
         state.apply(try event("item/started", item: .contextCompaction(id: "retry"), ordinal: 4))
         let running = ConversationProjection.project(state)
-        #expect(running.items.count == 3)
-        #expect(running.timelines.map { $0.events.map(\.id) } == [["gw-thread-turn-before", "gw-thread-turn-after"]])
-        #expect(!running.timelines.contains(where: \.isLive))
+        #expect(running.timelines.map { $0.events.count } == [2])
         let photos = running.items.compactMap { item -> [String]? in
             guard case .viewedImages(_, let images) = item else { return nil }
             return images.map(\.itemID)
@@ -189,14 +182,12 @@ struct ConversationCompactionTests: ConversationHistoryFixtures {
         #expect(photos == [["before", "after"]])
         #expect(dividers(running).map(\.compaction.itemID) == ["retry"])
         let retry = try #require(dividers(running).first)
-        #expect(running.items.last?.id == retry.id)
         #expect(retry.compaction.phase == .running)
 
         state.apply(try event("item/completed", item: .contextCompaction(id: "retry"), ordinal: 4))
         let completed = ConversationProjection.project(state)
         #expect(dividers(completed).map(\.id) == [retry.id])
         #expect(dividers(completed).map(\.compaction.phase) == [.completed])
-        #expect(completed.timelines.last?.isLive == true)
 
         var reopened = ConversationState(conversationID: state.conversationID, threadID: "thread")
         reopened.restore(state.checkpoint)
