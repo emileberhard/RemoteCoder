@@ -332,7 +332,12 @@ final class VoiceInputController {
         } else {
             delivery = .text
         }
-        logger.notice("dictation capture id=\(stopped.recordingID) interrupted=\(stopped.captureWasInterrupted) delivery=\(delivery) voices=\(stopped.configuration.voices.rawValue) check=\(transcript.outcome?.path.rawValue ?? "none") labels=\(transcript.outcome?.labelCount.description ?? "unknown") dropped=\(transcript.outcome?.droppedCount.description ?? "unknown")")
+        let check = transcript.outcome
+        let counts = check.flatMap { outcome -> String? in
+            guard outcome.path == .keptEveryone || outcome.path == .filtered else { return nil }
+            return " labels=\(outcome.labelCount) dropped=\(outcome.droppedCount)"
+        } ?? ""
+        logger.notice("dictation capture id=\(stopped.recordingID) interrupted=\(stopped.captureWasInterrupted) delivery=\(delivery) voices=\(stopped.configuration.voices.rawValue) check=\(check?.path.rawValue ?? "none")\(counts)")
         return .init(transcript: transcript, recordingID: stopped.recordingID, recording: stopped.audio.recording, audioDelivery: delivery)
     }
 

@@ -132,18 +132,13 @@ final class DictationSession {
             do {
                 let transcript = try await voice.transcribe(recording)
                 guard let self, !Task.isCancelled, !self.isRetired else { return }
-                do {
-                    let complete = self.dictatedDrafts[id]?.canRetryAudio == true && !recording.wasInterrupted
-                    let audio = complete ? await Dictation.prepareAudio(recording) : nil
-                    try Task.checkCancellation()
-                    guard !self.isRetired else { return }
-                    let result = Dictation(transcript: transcript, recordingID: id, recording: recording,
-                                           audioDelivery: complete ? .directOnly : .text, preparedAudio: audio)
-                    try await self.receive(result, source: .retry, into: draft)
-                    feedback?(.success)
-                } catch {
-                    self.recoveryFailed(id, error: error, feedback: feedback)
-                }
+                let complete = self.dictatedDrafts[id]?.canRetryAudio == true && !recording.wasInterrupted
+                let audio = complete ? await Dictation.prepareAudio(recording) : nil
+                guard !Task.isCancelled, !self.isRetired else { return }
+                let result = Dictation(transcript: transcript, recordingID: id, recording: recording,
+                                       audioDelivery: complete ? .directOnly : .text, preparedAudio: audio)
+                try await self.receive(result, source: .retry, into: draft)
+                feedback?(.success)
             } catch {
                 guard let self, !Task.isCancelled, !self.isRetired else { return }
                 self.recoveryFailed(id, error: error, feedback: feedback)
@@ -212,12 +207,11 @@ final class DictationSession {
         } else {
             clip = .unavailable("The recording could not be prepared for sending.")
         }
-        let status: String
-        switch clip {
-        case .unavailable(let reason): status = reason
-        case .some(let clip): status = clip.diagnosticID
-        case nil: status = "none"
+        guard !isRetired, !Task.isCancelled else {
+            if let id = clip?.stagedID { await drafts.releaseUnusedDictation(id) }
+            throw CancellationError()
         }
+        let status = clip?.diagnosticID ?? "none"
         logger.notice("dictation draft id=\(recordingID) draft=\(draft.id) source=\(source) clip=\(status)")
         do {
             let empty = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -226,6 +220,9 @@ final class DictationSession {
             try await drafts.appendDictation(text, everyone: transcript.removedVoices ? transcript.everyone : nil,
                                              clip: clip, recordingID: recordingID, to: draft)
         } catch {
+            if !isRetired, source == .capture, dictation.audioDelivery != .text {
+                dictatedDrafts[recordingID] = (draft, true)
+            }
             if let id = clip?.stagedID { await drafts.releaseUnreferencedDictation(id, in: draft) }
             throw DictationError.notAddedToDraft(error)
         }
@@ -256,6 +253,9 @@ final class DictationSession {
             logger.error("dictation receipts could not be read: \(error.localizedDescription)")
             return
         }
+        for item in recoverable where !pending.contains(where: { $0.id == item.id }) {
+            forgetRetry(item.id)
+        }
         recoverable = pending
         if let failure = voice.failedTranscription, failures[failure.id] == nil,
            let item = pending.first(where: { $0.id == failure.id }), case .failed = item.status {
@@ -281,12 +281,12 @@ final class DictationSession {
     }
 
     private func scheduleRetry(_ id: UUID, after error: any Error) {
-        guard Self.retryCanFix(error) else {
-            forgetRetry(id)
-            return
-        }
         let count = (failures[id] ?? 0) + 1
         failures[id] = count
+        guard Self.retryCanFix(error) else {
+            ownedTasks.cancel(.retry(id))
+            return
+        }
         guard let delay = DictationRetrySchedule.delay(afterFailures: count) else { return }
         ownedTasks.start(.retry(id)) { [weak self] in
             guard let sleep = self?.sleep else { return }

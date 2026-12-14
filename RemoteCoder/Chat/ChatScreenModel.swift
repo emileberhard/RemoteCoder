@@ -1224,6 +1224,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                     throw CancellationError()
                 } catch {
                     try Task.checkCancellation()
+                    logger.error("dictation upload clip=\(id) error=\(type(of: error)) code=\((error as NSError).code)")
                     reference = nil
                     reason = "The recording upload did not finish."
                 }

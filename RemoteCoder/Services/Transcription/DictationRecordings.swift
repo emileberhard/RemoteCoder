@@ -48,7 +48,14 @@ struct Dictation: Sendable {
     var preparedAudio: TranscriptionAudio?
 
     static func prepareAudio(_ recording: DictationRecording<ExecutionTarget>) async -> TranscriptionAudio? {
-        try? await recording.transcriptionAudio(maximumByteCount: 50 * 1024 * 1024)
+        do {
+            return try await recording.transcriptionAudio(maximumByteCount: 50 * 1024 * 1024)
+        } catch {
+            if !Task.isCancelled {
+                AppLogger(category: "VoiceInput").error("dictation export id=\(recording.id) error=\(type(of: error)) code=\((error as NSError).code)")
+            }
+            return nil
+        }
     }
 }
 
