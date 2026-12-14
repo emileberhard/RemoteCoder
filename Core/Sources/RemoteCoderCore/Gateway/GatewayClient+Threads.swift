@@ -247,7 +247,7 @@ extension GatewayClient {
     func startTurn(
         threadID: String,
         clientUserMessageID: String,
-        input: String,
+        input: ConversationInput,
         model: String,
         cyberAccessProgram: CodexAppServerV2.CyberAccessProgram?,
         effort: String?,
@@ -257,7 +257,7 @@ extension GatewayClient {
     ) async throws -> String {
         try await connectIfNeeded()
 
-        let userInput = try buildUserInput(text: input)
+        let userInput = try buildUserInput(input)
 
         let params = CodexAppServerV2.TurnStartParams(
             threadId: threadID,
@@ -285,12 +285,12 @@ extension GatewayClient {
         threadID: String,
         expectedTurnID: String,
         clientUserMessageID: String,
-        input: String,
+        input: ConversationInput,
         additionalContext: [String: CodexAppServerV2.AdditionalContextEntry]? = nil
     ) async throws -> String {
         guard !expectedTurnID.isEmpty else { throw ClientError.invalidMessage }
 
-        let userInput = try buildUserInput(text: input)
+        let userInput = try buildUserInput(input)
 
         let params = CodexAppServerV2.TurnSteerParams(
             threadId: threadID,
@@ -310,9 +310,9 @@ extension GatewayClient {
     func queueMessage(
         threadID: String,
         clientUserMessageID: String,
-        input: String
+        input: ConversationInput
     ) async throws -> CodexAppServerV2.QueuedSubmission {
-        let userInput = try buildUserInput(text: input)
+        let userInput = try buildUserInput(input)
         let params = CodexAppServerV2.ThreadQueueAddParams(
             threadId: threadID, input: userInput, clientUserMessageId: clientUserMessageID)
         let response: CodexAppServerV2.ThreadQueueAddResponse = try await callDecodable(
@@ -394,10 +394,9 @@ extension GatewayClient {
         )
     }
 
-    private func buildUserInput(text: String) throws -> [CodexAppServerV2.UserInput] {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw ClientError.invalidMessage }
-        return [.text(text: trimmed, textElements: [])]
+    private func buildUserInput(_ input: ConversationInput) throws -> [CodexAppServerV2.UserInput] {
+        guard !input.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ClientError.invalidMessage }
+        return input.wireInput(supportsAudio: supportsDictationAudio)
     }
 }
 

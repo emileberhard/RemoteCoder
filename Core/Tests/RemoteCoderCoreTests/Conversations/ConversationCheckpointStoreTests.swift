@@ -440,7 +440,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let message = ChatMessage(id: ChatMessage.deterministicID(for: "canonical-sidecar-message"), role: .user,
             text: input, attachments: [.inline(image)], date: Date(timeIntervalSince1970: 1))
         var state = ConversationState(conversationID: id, threadID: "thread")
-        state.submit(message, input: input)
+        state.submit(message, input: ConversationInput(input))
         let store = ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 64 * 1_024)
         let record = ConversationCheckpointStore.SubmissionRecord(revision: state.persistenceRevision, threadID: "thread",
             submission: try #require(state.submissions[message.id]))
@@ -1734,7 +1734,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         let unknown = ChatMessage(role: .user, text: "Original unknown submission")
         let readable = ChatMessage(role: .user, text: "Readable pending submission")
         for message in [unknown, readable] {
-            state.submitToQueue(message, input: message.text)
+            state.submitToQueue(message, input: ConversationInput(message.text))
             try await source.saveSubmission(.init(revision: state.persistenceRevision, threadID: "thread",
                 submission: try #require(state.submissions[message.id])), conversationID: id, generation: generation)
         }

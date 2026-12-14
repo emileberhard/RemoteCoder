@@ -15,7 +15,7 @@ struct LiveConversationTitleTests {
         let notifications = await client.notifications()
         let cwd = FileManager.default.temporaryDirectory.path
         let thread = try await client.startOrResumeThread(threadID: nil, model: model, cwd: cwd, serviceTier: nil, provider: provider)
-        _ = try await client.startTurn(threadID: thread.id, clientUserMessageID: UUID().uuidString, input: Self.prompt,
+        _ = try await client.startTurn(threadID: thread.id, clientUserMessageID: UUID().uuidString, input: ConversationInput(Self.prompt),
                                        model: model, cyberAccessProgram: nil, effort: "low", cwd: cwd, serviceTier: nil)
 
         let trace = try await journal.reviewTrace(of: thread.id, trigger: "turnCompleted")
@@ -53,7 +53,7 @@ struct LiveConversationTitleTests {
         let notifications = await client.notifications()
         let cwd = FileManager.default.temporaryDirectory.path
         let thread = try await client.startOrResumeThread(threadID: nil, model: model, cwd: cwd, serviceTier: nil, provider: provider)
-        _ = try await client.startTurn(threadID: thread.id, clientUserMessageID: UUID().uuidString, input: Self.slowPrompt,
+        _ = try await client.startTurn(threadID: thread.id, clientUserMessageID: UUID().uuidString, input: ConversationInput(Self.slowPrompt),
                                        model: model, cyberAccessProgram: nil, effort: "low", cwd: cwd, serviceTier: nil)
 
         let early = try await journal.reviewTrace(of: thread.id, trigger: "earlyTitle")

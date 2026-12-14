@@ -23,6 +23,7 @@ extension CodexAppServerV2 {
     }
 
     enum UserInput: Sendable, Equatable {
+        case dictation(text: String, reference: DictationUploadReference)
         case text(text: String, textElements: [TextElement])
         case image(ImageReference)
         case localImage(path: String)
@@ -31,7 +32,7 @@ extension CodexAppServerV2 {
     }
 
     enum ThreadItem: Sendable, Equatable {
-        case userMessage(id: String, content: [UserInput], clientId: String? = nil, mergedClientIds: [String]? = nil)
+        case userMessage(id: String, content: [UserInput], clientId: String? = nil, mergedClientIds: [String]? = nil, dictationDelivery: [DictationDelivery]? = nil)
         case hookPrompt(id: String, fragments: [HookPromptFragment])
         case agentMessage(
             id: String,
@@ -244,6 +245,8 @@ extension CodexAppServerV2.UserInput: Codable {
         case type
         case text
         case textElements
+        case uploadId
+        case sha256
         case url
         case fileId
         case path
@@ -264,6 +267,9 @@ extension CodexAppServerV2.UserInput: Codable {
             } else {
                 self = .image(.file(id: try container.decode(String.self, forKey: .fileId)))
             }
+        case "rcDictation":
+            self = .dictation(text: try container.decode(String.self, forKey: .text), reference: .init(
+                uploadId: try container.decode(String.self, forKey: .uploadId), sha256: try container.decode(String.self, forKey: .sha256)))
         case "localImage":
             self = .localImage(path: try container.decode(String.self, forKey: .path))
         case "skill":
@@ -290,6 +296,11 @@ extension CodexAppServerV2.UserInput: Codable {
             if !textElements.isEmpty {
                 try container.encode(textElements, forKey: .textElements)
             }
+        case .dictation(let text, let reference):
+            try container.encode("rcDictation", forKey: .type)
+            try container.encode(text, forKey: .text)
+            try container.encode(reference.uploadId, forKey: .uploadId)
+            try container.encode(reference.sha256, forKey: .sha256)
         case .image(.inline(let url)):
             try container.encode("image", forKey: .type)
             try container.encode(url, forKey: .url)
@@ -372,6 +383,7 @@ private enum ThreadItemPayload {
         let content: [V2.UserInput]
         let clientId: String?
         let mergedClientIds: [String]?
+        let rcDictationDelivery: [DictationDelivery]?
     }
 
     struct HookPrompt: Codable {
@@ -490,7 +502,7 @@ extension CodexAppServerV2.ThreadItem: Codable {
         switch header.type {
         case "userMessage":
             let payload = try Payload.UserMessage(from: decoder)
-            self = .userMessage(id: id, content: payload.content, clientId: payload.clientId, mergedClientIds: payload.mergedClientIds)
+            self = .userMessage(id: id, content: payload.content, clientId: payload.clientId, mergedClientIds: payload.mergedClientIds, dictationDelivery: payload.rcDictationDelivery)
         case "hookPrompt":
             self = .hookPrompt(id: id, fragments: try Payload.HookPrompt(from: decoder).fragments)
         case "agentMessage":
@@ -560,8 +572,8 @@ extension CodexAppServerV2.ThreadItem: Codable {
             try Payload.Tagged(type: type, id: id, fields: fields).encode(to: encoder)
         }
         switch self {
-        case .userMessage(let id, let content, let clientId, let mergedClientIds):
-            try write("userMessage", id, Payload.UserMessage(content: content, clientId: clientId, mergedClientIds: mergedClientIds))
+        case .userMessage(let id, let content, let clientId, let mergedClientIds, let dictationDelivery):
+            try write("userMessage", id, Payload.UserMessage(content: content, clientId: clientId, mergedClientIds: mergedClientIds, rcDictationDelivery: dictationDelivery))
         case .hookPrompt(let id, let fragments):
             try write("hookPrompt", id, Payload.HookPrompt(fragments: fragments))
         case .agentMessage(let id, let text, let phase, let delivery, let questions):
@@ -646,19 +658,19 @@ extension CodexAppServerV2.ThreadItem {
     }
 
     var userSendIDs: [UUID] {
-        guard case .userMessage(_, _, let primary, let merged) = self else { return [] }
+        guard case .userMessage(_, _, let primary, let merged, _) = self else { return [] }
         let id = primary.flatMap(UUID.init(uuidString:))
         return (id.map { [$0] } ?? []) + (merged?.compactMap(UUID.init(uuidString:)) ?? [])
     }
 
     var carriesMergedSends: Bool {
-        guard case .userMessage(_, _, _, let merged) = self else { return false }
+        guard case .userMessage(_, _, _, let merged, _) = self else { return false }
         return merged?.isEmpty == false
     }
 
     var id: String {
         switch self {
-        case .userMessage(let id, _, _, _), .hookPrompt(let id, _), .agentMessage(let id, _, _, _, _),
+        case .userMessage(let id, _, _, _, _), .hookPrompt(let id, _), .agentMessage(let id, _, _, _, _),
              .plan(let id, _), .imageView(let id, _, _), .enteredReviewMode(let id, _),
              .exitedReviewMode(let id, _), .contextCompaction(let id): id
         case .reasoning(let id, _, _), .fileChange(let id, _, _),

@@ -27,6 +27,29 @@ struct QueuedMessageEditTests {
         await fixture.close()
     }
 
+    @Test func editingAnAcknowledgedDictationPersistsItsBindingAheadOfQueueReceiptRemoval() async throws {
+        let fixture = try await StopFixture.open()
+        fixture.drafts.setText("Typed", in: fixture.draft)
+        let reference = DictationUploadReference(uploadId: "11111111-1111-4111-8111-111111111111",
+                                                 sha256: String(repeating: "a", count: 64))
+        let message = ChatMessage(role: .user, text: "Later")
+        let input = ConversationInput(parts: [.dictation(text: "Later", reference: reference)])
+        _ = try await fixture.session.submitToQueue(message, input: input)
+        try await fixture.session.persistSubmission(message.id)
+        await fixture.session.queued(message.id, submission: .init(id: "queued", clientUserMessageId: message.id.uuidString, input: input.parts))
+
+        fixture.dispatcher.editQueued(messageID: message.id, conversationID: fixture.conversationID, threadID: fixture.turn.threadID,
+                                      content: try #require(message.restorableComposerContent), pins: [], into: fixture.draft)
+        await fixture.dispatcher.drain()
+
+        let saved = try await ComposerDraftPersistence.open(directory: fixture.temporary.storage.root.appending(path: "drafts"))
+            .load(destination: ComposerDraftStore.Destination.thread(fixture.turn.threadID).key)
+        #expect(saved?.snapshot.content.expandedText == "Typed\n\nLater")
+        #expect(saved?.snapshot.dictationRestores == [.init(location: 7, length: 5, clip: .uploaded(reference))])
+        #expect(try await coldCheckpoint(fixture)?.submissions[message.id] == nil)
+        await fixture.close()
+    }
+
     @Test func anEntryThatAlreadyStartedLeavesTheComposerAndReconcilesTheQueue() async throws {
         let fixture = try await StopFixture.open()
         fixture.drafts.setContent(.init(runs: [.text("Typed")]), in: fixture.draft)
@@ -83,7 +106,7 @@ struct QueuedMessageEditTests {
 
     private func queue(_ text: String, in fixture: StopFixture) async throws -> ChatMessage {
         let message = ChatMessage(role: .user, text: text)
-        _ = try await fixture.session.submitToQueue(message, input: text)
+        _ = try await fixture.session.submitToQueue(message, input: ConversationInput(text))
         try await fixture.session.persistSubmission(message.id)
         await fixture.session.queued(message.id, submission: .init(id: "queued-\(message.id)", clientUserMessageId: message.id.uuidString))
         return message

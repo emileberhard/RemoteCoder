@@ -4,16 +4,36 @@ import SwiftData
 enum ComposerDictationDelivery: Sendable {
     case unfiltered(String)
     case filtered(String, everyone: String)
+    case recorded(String, ComposerDictationClip)
 
     var text: String {
-        switch self { case .unfiltered(let text), .filtered(let text, _): text }
+        switch self { case .unfiltered(let text), .filtered(let text, _), .recorded(let text, _): text }
+    }
+}
+
+enum ComposerDictationClip: Codable, Equatable, Sendable {
+    case staged(id: UUID, fileName: String, sha256: String)
+    case uploaded(DictationUploadReference)
+    case unavailable(String)
+
+    var stagedID: UUID? {
+        if case .staged(let id, _, _) = self { id } else { nil }
     }
 }
 
 struct ComposerDictationRestore: Codable, Equatable, Sendable {
     var location: Int
     let length: Int
-    let everyone: String
+    var everyone: String?
+    var clip: ComposerDictationClip?
+
+    var end: Int { location + length }
+
+    func shifted(by distance: Int) -> Self {
+        var shifted = self
+        shifted.location += distance
+        return shifted
+    }
 }
 
 @Model

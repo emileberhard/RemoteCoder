@@ -49,6 +49,7 @@ enum ServerNotification: Sendable {
         let antigravity: Bool
         let conversationRoutes: Bool
         let dictationEveryone: Bool
+        var dictationAudioV1 = false
         let providerHealth: ProviderHealth?
         let antigravityStatus: AntigravityStatus?
     }
@@ -200,6 +201,7 @@ extension ServerNotification {
             let cancelRequest: Bool?
             let antigravity: Bool?
             let dictationEveryone: Bool?
+            let dictationAudioV1: Bool?
         }
     }
 
@@ -293,7 +295,8 @@ extension ServerNotification {
                 cancelRequest: payload.capabilities?.cancelRequest == true,
                 antigravity: payload.capabilities?.antigravity == true,
                 conversationRoutes: payload.capabilities?.conversationRoutes == true,
-                dictationEveryone: payload.capabilities?.dictationEveryone == true, providerHealth: payload.providers,
+                dictationEveryone: payload.capabilities?.dictationEveryone == true,
+                dictationAudioV1: payload.capabilities?.dictationAudioV1 == true, providerHealth: payload.providers,
                 antigravityStatus: payload.antigravity))
         case "calls/changed":
             return .callChanged(try params(CallChanged.self, in: frame))

@@ -1259,23 +1259,24 @@ actor ConversationCheckpointStore {
             return try submissionMatches(original, stored: stored) ? .absorbed : .conflicting
         }
         for item in checkpoint.turns.values.lazy.flatMap(\.items.values) {
-            guard case .userMessage(_, let content, _, _) = item.value,
+            guard case .userMessage(_, let content, _, _, _) = item.value,
                   item.value.userSendIDs.contains(original.message.id) else { continue }
             if !item.isLocal, item.value.carriesMergedSends { return .absorbed }
             guard !item.isLocal, isInitialAdmission(original), let stored = item.localMessage else { return .conflicting }
-            let texts = content.compactMap { input -> String? in
-                if case .text(let text, _) = input { text } else { nil }
-            }
+            let texts = content.compactMap(\.displayText)
             var message = original.message
             message.useCanonicalImages(content)
             message.canonicalTurnID = stored.canonicalTurnID
             message.canonicalItemID = stored.canonicalItemID
             message.wasSteered = stored.wasSteered
-            let input = original.input.trimmingCharacters(in: .whitespacesAndNewlines)
+            let input = original.input.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let dispatchedTexts = input.isEmpty ? [] : [input]
+            let matches = original.input.hasDictation
+                ? texts.joined().trimmingCharacters(in: .whitespacesAndNewlines) == input
+                : texts == dispatchedTexts
             let encoder = JSONEncoder()
             encoder.outputFormatting = .sortedKeys
-            return try texts == dispatchedTexts && encoder.encode(message) == encoder.encode(stored) ? .absorbed : .conflicting
+            return try matches && encoder.encode(message) == encoder.encode(stored) ? .absorbed : .conflicting
         }
         return .missing
     }

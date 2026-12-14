@@ -49,6 +49,24 @@ extension CodexAppServerV2 {
     struct QueuedSubmission: Decodable, Sendable, Equatable {
         let id: String
         let clientUserMessageId: String
+        var input: [UserInput]? = nil
+
+        private enum CodingKeys: String, CodingKey {
+            case id, clientUserMessageId, input
+        }
+
+        init(id: String, clientUserMessageId: String, input: [UserInput]? = nil) {
+            self.id = id
+            self.clientUserMessageId = clientUserMessageId
+            self.input = input
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            id = try fields.decode(String.self, forKey: .id)
+            clientUserMessageId = try fields.decode(String.self, forKey: .clientUserMessageId)
+            input = try? fields.decode([UserInput].self, forKey: .input)
+        }
     }
 
     struct ThreadQueueAddParams: Encodable, Sendable {

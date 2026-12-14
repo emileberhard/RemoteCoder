@@ -84,7 +84,7 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         let item = CodexAppServerV2.ThreadItem.userMessage(id: "handoff", content: [.text(text: envelope, textElements: [])])
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.apply(try event("item/completed", item: item, ordinal: 1))
-        if case .userMessage(_, let content, _, _) = state.turns["turn"]?.items["handoff"]?.value,
+        if case .userMessage(_, let content, _, _, _) = state.turns["turn"]?.items["handoff"]?.value,
            case .text(let stored, _) = content.first {
             #expect(stored == envelope)
         } else { Issue.record("The canonical handoff must remain intact") }
@@ -726,7 +726,10 @@ struct ConversationStateTests: ConversationHistoryFixtures {
             ChatMessage(role: .user, text: text, attachments: attachments, wasSteered: true, canonicalTurnID: "turn",
                         visualContexts: visualContexts)
         }
-        let taken = steer("Taken"), first = steer("wait lower volume!", attachments: [pasted], visualContexts: [visualContext])
+        let clip = DictationUploadReference(uploadId: "11111111-1111-4111-8111-111111111111", sha256: visualContext.version)
+        let taken = steer("Taken")
+        var first = steer("wait lower volume!", attachments: [pasted], visualContexts: [visualContext])
+        first.dictationOrdinals = [0]
         let otherContexts = (1...4).map { number in
             VisualContext(title: "Screen \(number)", version: visualContext.version,
                           open: true, sent: false, pins: [], errors: [])
@@ -737,7 +740,17 @@ struct ConversationStateTests: ConversationHistoryFixtures {
             let annotated = (["prompt: \(message.text)"] + message.visualContexts.compactMap(InlinePastedText.visualContext))
                 .joined(separator: "\n\n")
             let input = AttachedFilesPromptBlock.append(to: annotated, paths: message.id == first.id ? ["/tmp/speaker.txt"] : [])
-            state.submit(message, input: input)
+            if message.id == first.id {
+                let prefix = "prompt: "
+                let suffix = String(input.dropFirst(prefix.count + message.text.count))
+                state.submit(message, input: .init(parts: [
+                    .text(text: prefix, textElements: []),
+                    .dictation(text: message.text, reference: clip),
+                    .text(text: suffix, textElements: []),
+                ]))
+            } else {
+                state.submit(message, input: ConversationInput(input))
+            }
         }
         for message in [taken, first, second] { state.accepted(message.id, turnID: "turn") }
         let takenID = taken.id.uuidString
@@ -748,8 +761,10 @@ struct ConversationStateTests: ConversationHistoryFixtures {
 
         let continuation = state.takeDiscardedSteers(of: "turn")
         let merged = try #require(continuation)
-        let dispatched = try #require(AttachedFilesPromptBlock.parse(merged.input))
+        let dispatched = try #require(AttachedFilesPromptBlock.parse(merged.input.text))
         #expect(dispatched.paths == ["/tmp/speaker.txt"])
+        #expect(merged.input.parts.contains(.dictation(text: first.text, reference: clip)))
+        #expect(merged.message.dictationOrdinals == [0])
         #expect(InlinePastedText.parse(dispatched.body)?.content.summary == "prompt: wait lower volume!\nprompt: on TV")
         #expect(InlinePastedText.parse(dispatched.body)?.visualContexts == otherContexts)
         #expect(merged.message.text == "wait lower volume!\non TV")
@@ -944,7 +959,7 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         state.merge(history(items: [.userMessage(id: "u", content: [.text(text: "Start", textElements: [])]), question]))
         let replies = [QuestionReply(question: "Which one?", answer: "A")]
         let local = ChatMessage(role: .user, text: QuestionReply.displayText(replies), questionReplies: replies)
-        state.submit(local, input: QuestionReplyEnvelope.text(itemID: "call_q", replies: replies))
+        state.submit(local, input: ConversationInput(QuestionReplyEnvelope.text(itemID: "call_q", replies: replies)))
         let snapshot = ConversationProjection.project(state)
         #expect(snapshot.pendingQuestion == nil)
         #expect(snapshot.messages.last?.text == "A")

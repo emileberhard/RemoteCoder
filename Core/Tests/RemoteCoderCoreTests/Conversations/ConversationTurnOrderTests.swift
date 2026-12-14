@@ -67,7 +67,7 @@ struct ConversationTurnOrderTests: ConversationHistoryFixtures {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         try replay(&state, 10...19)
         let message = ChatMessage(role: .user, text: "Later")
-        state.submitToQueue(message, input: message.text)
+        state.submitToQueue(message, input: ConversationInput(message.text))
         try replay(&state, 0...9)
 
         #expect(state.order == ["t1", "t2", ConversationState.localTurnID(message.id)])

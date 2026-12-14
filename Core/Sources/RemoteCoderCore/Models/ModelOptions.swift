@@ -106,6 +106,7 @@ struct ModelOption: Identifiable, Hashable, Sendable {
     let modelProvider: CodexAppServerV2.ModelProvider?
     let isListed: Bool
     var supportsUltrafast = false
+    var dictationInput: DictationInputMode? = nil
 
     func supportsSpeed(_ speed: ConversationSpeed) -> Bool {
         switch speed {

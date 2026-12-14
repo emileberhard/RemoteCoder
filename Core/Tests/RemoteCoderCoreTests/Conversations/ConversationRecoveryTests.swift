@@ -122,7 +122,7 @@ struct ConversationRecoveryTests {
         let id = UUID()
         let session = await ConversationSession.make(conversationID: id, threadID: "thread", checkpoints: store)
         let message = ChatMessage(role: .user, text: "Later")
-        _ = try await session.submitToQueue(message, input: message.text)
+        _ = try await session.submitToQueue(message, input: ConversationInput(message.text))
         try await session.persistSubmission(message.id)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
         await session.queued(message.id, submission: CodexAppServerV2.QueuedSubmission(id: "q1", clientUserMessageId: message.id.uuidString))

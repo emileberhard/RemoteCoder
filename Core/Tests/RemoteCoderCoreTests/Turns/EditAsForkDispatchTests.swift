@@ -104,7 +104,7 @@ struct EditAsForkDispatchTests {
         _ = try await session.submitDurably(message, input: text)
         fixture.drafts.submitted(outgoing, conversationID: conversationID)
         return EditDraft(conversationID: conversationID, draft: draft, session: session,
-                         submission: .init(draft: draft, conversationID: conversationID, userMessageID: message.id, input: text,
+                         submission: .init(draft: draft, conversationID: conversationID, userMessageID: message.id, input: ConversationInput(text),
                                            interactionMode: .text, settings: fixture.settings))
     }
 }

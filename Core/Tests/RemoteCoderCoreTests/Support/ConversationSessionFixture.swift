@@ -11,7 +11,7 @@ extension ConversationSession {
     @discardableResult
     func submitDurably(_ message: ChatMessage, input: String? = nil,
                        expectedQuestionVersion: QuestionVersion? = nil) async throws -> ConversationSnapshot {
-        let snapshot = try await submit(message, input: input, expectedQuestionVersion: expectedQuestionVersion)
+        let snapshot = try await submit(message, input: input.map { ConversationInput($0) }, expectedQuestionVersion: expectedQuestionVersion)
         try await persistSubmission(message.id)
         return snapshot
     }

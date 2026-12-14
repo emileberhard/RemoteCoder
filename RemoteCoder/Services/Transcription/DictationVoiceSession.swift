@@ -15,6 +15,12 @@ nonisolated final class DictationVoiceSession: Sendable {
         let check: Result<VoiceCheckResult, any Error>?
         let upload: Duration?
         let wait: Duration
+
+        var audioEligible: Bool {
+            guard case .success(let result) = check else { return false }
+            let outcome = result.outcome
+            return outcome.path == .notHeard || (outcome.path == .keptEveryone && outcome.labelCount == 1 && outcome.droppedCount == 0)
+        }
     }
 
     private let state: Mutex<State>

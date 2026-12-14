@@ -24,6 +24,9 @@ final class ComposerDocument {
         case appendParagraph(ComposerDocumentContent)
         case dictation(String)
         case filteredDictation(String, everyone: String)
+        case recordedDictation(String, ComposerDictationClip)
+        case restorePrefix(ComposerDocumentFragment)
+        case restoreParagraph(ComposerDocumentFragment)
         case updatePaste(UUID, String)
     }
 
@@ -168,13 +171,13 @@ final class ComposerDocument {
         })
     }
 
-    func restore(_ content: ComposerDocumentContent, then restored: @escaping (Bool) -> Void) {
+    func restore(_ fragment: ComposerDocumentFragment, then restored: @escaping (Bool) -> Void) {
         guard !isRetired else {
             errorMessage = ComposerDraftPersistence.Failure.retired.localizedDescription
             restored(false)
             return
         }
-        perform(Request(id: UUID(), edit: .prepend(content)) { [weak self] result in
+        perform(Request(id: UUID(), edit: .restorePrefix(fragment)) { [weak self] result in
             switch result {
             case .success: self?.errorMessage = nil; restored(true)
             case .failure(let error): self?.errorMessage = error.localizedDescription; restored(false)
@@ -182,13 +185,16 @@ final class ComposerDocument {
         })
     }
 
-    func apply(_ edit: Edit) async throws {
+    func apply(_ edit: Edit, applied: @escaping () -> Void = {}) async throws {
         try Task.checkCancellation()
         guard !isRetired else { throw ComposerDraftPersistence.Failure.retired }
         let id = UUID()
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                perform(Request(id: id, edit: edit, complete: { continuation.resume(with: $0) }))
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                perform(Request(id: id, edit: edit) { result in
+                    if case .success = result { applied() }
+                    continuation.resume(with: result)
+                })
             }
         } onCancel: {
             Task { @MainActor [weak self] in
@@ -277,6 +283,10 @@ final class ComposerDocument {
             return (selection, content)
         case .append(let content):
             return (NSRange(location: buffer.length, length: 0), content)
+        case .restorePrefix(let fragment):
+            return replacement(for: .prepend(fragment.content))
+        case .restoreParagraph(let fragment):
+            return replacement(for: .appendParagraph(fragment.content))
         case .prepend(let content):
             guard !content.runs.isEmpty else { return nil }
             return (NSRange(location: 0, length: 0), .init(runs: content.runs + (buffer.length == 0 ? [] : [.text("\n")])))
@@ -285,10 +295,10 @@ final class ComposerDocument {
             guard !restored.runs.isEmpty else { return nil }
             guard nonWhitespaceCount > 0 else { return (NSRange(location: 0, length: buffer.length), restored) }
             return (NSRange(location: buffer.length, length: 0), .init(runs: [.text("\n\n")] + restored.runs))
-        case .dictation(let text), .filteredDictation(let text, _):
+        case .dictation(let text), .filteredDictation(let text, _), .recordedDictation(let text, _):
             let before = selection.location > 0 ? buffer.attributedSubstring(from: NSRange(location: selection.location - 1, length: 1)).string : ""
             let after = NSMaxRange(selection) < buffer.length ? buffer.attributedSubstring(from: NSRange(location: NSMaxRange(selection), length: 1)).string : ""
-            let insertion = (before.isEmpty || before.last?.isWhitespace == true ? "" : " ") + text
+            let insertion = dictationPrefix(before: before) + text
                 + (after.isEmpty || after.first?.isWhitespace == true ? "" : " ")
             return (selection, .init(runs: [.text(insertion)]))
         case .updatePaste(let id, let text):
@@ -326,21 +336,46 @@ final class ComposerDocument {
     }
 
     func didApply(_ edit: Edit, range: NSRange, content: ComposerDocumentContent) {
-        guard case .filteredDictation(let text, let everyone) = edit else { return }
-        let insertion = content.expandedText as NSString
-        let span = insertion.range(of: text)
-        guard span.location != NSNotFound else { return }
-        dictationRestores.append(ComposerDictationRestore(location: range.location + span.location, length: span.length, everyone: everyone.trimmingCharacters(in: .whitespacesAndNewlines)))
+        let restores: [ComposerDictationRestore]
+        switch edit {
+        case .restorePrefix(let fragment):
+            restores = fragment.dictations.map { $0.shifted(by: range.location) }
+        case .restoreParagraph(let fragment):
+            let prefixLength = content.editorLength - fragment.content.editorLength
+            restores = fragment.dictations.map { $0.shifted(by: range.location + prefixLength) }
+        case .filteredDictation(let text, let everyone):
+            restores = [dictationRange(text, range: range, everyone: everyone.trimmingCharacters(in: .whitespacesAndNewlines))]
+        case .recordedDictation(let text, let clip):
+            restores = [dictationRange(text, range: range, clip: clip)]
+        default: return
+        }
+        guard !restores.isEmpty else { return }
+        dictationRestores.append(contentsOf: restores)
         changed()
+    }
+
+    private func dictationRange(_ text: String, range: NSRange, everyone: String? = nil,
+                                clip: ComposerDictationClip? = nil) -> ComposerDictationRestore {
+        let before = range.location > 0 ? (buffer.string as NSString).substring(with: NSRange(location: range.location - 1, length: 1)) : ""
+        let location = range.location + dictationPrefix(before: before).utf16.count
+        return ComposerDictationRestore(location: location, length: text.utf16.count, everyone: everyone, clip: clip)
+    }
+
+    private func dictationPrefix(before: String) -> String {
+        before.isEmpty || before.last?.isWhitespace == true ? "" : " "
     }
 
     func restoreEveryone() {
         guard !isRetired, !isComposing else { return }
-        let restores = dictationRestores.sorted { $0.location > $1.location }
-        dictationRestores = []
-        for restore in restores where restore.location >= 0 && restore.location + restore.length <= buffer.length {
-            edit(.replace(NSRange(location: restore.location, length: restore.length), .init(runs: [.text(restore.everyone)])))
+        let restores = dictationRestores.filter { $0.everyone != nil }.sorted { $0.location > $1.location }
+        for restore in restores where restore.location >= 0 && restore.end <= buffer.length {
+            guard let everyone = restore.everyone else { continue }
+            edit(.replace(NSRange(location: restore.location, length: restore.length), .init(runs: [.text(everyone)])))
         }
+    }
+
+    var fragment: ComposerDocumentFragment {
+        .init(content: content, dictations: dictationRestores)
     }
 
     private func updateFirstContent(in range: NSRange, inserted: String) {

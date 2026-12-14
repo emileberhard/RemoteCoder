@@ -41,6 +41,8 @@ struct Dictation: Sendable {
     let transcript: DictationTranscript
     let recordingID: UUID
     let recording: DictationRecording<ExecutionTarget>?
+    var audioEligible = false
+    var preparedAudio: TranscriptionAudio? = nil
 }
 
 enum DictationError: LocalizedError {

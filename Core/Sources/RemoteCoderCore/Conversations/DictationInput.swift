@@ -1,0 +1,134 @@
+import Foundation
+
+enum DictationInputMode: String, Codable, Hashable, Sendable {
+    case direct, file, text
+}
+
+struct DictationUploadReference: Codable, Equatable, Sendable {
+    let uploadId: String
+    let sha256: String
+}
+
+struct DictationDelivery: Codable, Equatable, Sendable {
+    enum Mode: String, Codable, Sendable {
+        case audio, file, text
+    }
+
+    let ordinal: Int
+    let mode: Mode
+    let reason: String?
+}
+
+struct ConversationInput: Codable, Equatable, Sendable, ExpressibleByStringLiteral {
+    let parts: [CodexAppServerV2.UserInput]
+
+    init(parts: [CodexAppServerV2.UserInput]) { self.parts = parts }
+    init(_ text: String) { parts = [.text(text: text, textElements: [])] }
+    init(stringLiteral value: String) { self.init(value) }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if let text = try? value.decode(String.self) { self.init(text) }
+        else { self.init(parts: try value.decode([CodexAppServerV2.UserInput].self)) }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        if parts.count == 1, case .text(let text, let elements) = parts[0], elements.isEmpty {
+            try value.encode(text)
+        } else {
+            try value.encode(parts)
+        }
+    }
+
+    var text: String { parts.compactMap(\.displayText).joined() }
+
+    var hasDictation: Bool { parts.contains { if case .dictation = $0 { true } else { false } } }
+
+    func wireInput(supportsAudio: Bool) -> [CodexAppServerV2.UserInput] {
+        if supportsAudio, hasDictation { return parts }
+        return [.text(text: text.trimmingCharacters(in: .whitespacesAndNewlines), textElements: [])]
+    }
+
+    func retainingDictation(in updatedText: String, removing removed: [Range<String.Index>]) -> ConversationInput {
+        let original = text
+        var position = original.utf8.startIndex
+        var cursor = updatedText.utf8.startIndex
+        var retained: [CodexAppServerV2.UserInput] = []
+        for part in parts {
+            guard let fragment = part.displayText else { continue }
+            let end = original.utf8.index(position, offsetBy: fragment.utf8.count)
+            defer { position = end }
+            guard case .dictation = part, removed.allSatisfy({ !$0.overlaps(position..<end) }) else { continue }
+            let preceding = original.utf8.distance(from: original.startIndex, to: position)
+            let trimmed = removed.filter { $0.upperBound <= position }.reduce(0) { count, range in
+                count + original.utf8.distance(from: range.lowerBound, to: range.upperBound)
+            }
+            guard let start = updatedText.utf8.index(updatedText.utf8.startIndex, offsetBy: preceding - trimmed, limitedBy: updatedText.utf8.endIndex),
+                  let finish = updatedText.utf8.index(start, offsetBy: fragment.utf8.count, limitedBy: updatedText.utf8.endIndex),
+                  updatedText.utf8[start..<finish].elementsEqual(fragment.utf8) else { continue }
+            if cursor < start { retained.append(.text(text: String(decoding: updatedText.utf8[cursor..<start], as: UTF8.self), textElements: [])) }
+            retained.append(part)
+            cursor = finish
+        }
+        if cursor < updatedText.utf8.endIndex {
+            retained.append(.text(text: String(decoding: updatedText.utf8[cursor...], as: UTF8.self), textElements: []))
+        }
+        return .init(parts: retained)
+    }
+}
+
+extension CodexAppServerV2.UserInput {
+    var displayText: String? {
+        switch self {
+        case .text(let text, _), .dictation(let text, _): text
+        default: nil
+        }
+    }
+}
+
+struct ComposerDocumentFragment: Sendable {
+    let content: ComposerDocumentContent
+    var dictations: [ComposerDictationRestore] = []
+
+    func dispatchParts() -> [(text: String, clip: ComposerDictationClip?)] {
+        let clips = dictations.filter { $0.clip != nil }.sorted { $0.location < $1.location }
+        guard !clips.isEmpty else { return [(content.prompt, nil)] }
+        var result: [(String, ComposerDictationClip?)] = []
+        var cursor = 0
+        for range in clips where range.location >= cursor && range.end <= content.editorLength && range.length > 0 {
+            if range.location > cursor {
+                result.append((content.prompt(in: cursor..<range.location), nil))
+            }
+            result.append((content.prompt(in: range.location..<range.end), range.clip))
+            cursor = range.end
+        }
+        if cursor < content.editorLength { result.append((content.prompt(in: cursor..<content.editorLength), nil)) }
+        return result
+    }
+}
+
+extension ConversationInput {
+    func restoreDictations(in content: ComposerDocumentContent) -> ComposerDocumentFragment {
+        var prefix = ""
+        var ranges: [ComposerDictationRestore] = []
+        for part in parts {
+            guard let text = part.displayText else { continue }
+            if case .dictation(_, let reference) = part {
+                let location = Self.decodeDraftText(prefix).editorLength
+                let decoded = Self.decodeDraftText(text)
+                let end = location + decoded.editorLength
+                if decoded.pasted.isEmpty, decoded.editorLength > 0, end <= content.editorLength,
+                   Self.decodeDraftText(content.prompt(in: location..<end)) == decoded {
+                    ranges.append(.init(location: location, length: decoded.editorLength, clip: .uploaded(reference)))
+                }
+            }
+            prefix += text
+        }
+        return .init(content: content, dictations: ranges)
+    }
+
+    private static func decodeDraftText(_ text: String) -> ComposerDocumentContent {
+        InlinePastedText.parse(text)?.content ?? .init(runs: [.text(text)])
+    }
+}

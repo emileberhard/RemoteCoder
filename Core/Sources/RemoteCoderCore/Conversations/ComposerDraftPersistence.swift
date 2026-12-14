@@ -22,6 +22,7 @@ struct ComposerDraftSaveReceipt: Sendable {
     let id: UUID
     let revision: Int
     let text: String
+    let releasedClips: Set<UUID>
 }
 
 struct ComposerDraftReceipt: Equatable, Sendable {
@@ -66,10 +67,12 @@ actor ComposerDraftPersistence {
             var saved: [ComposerDraftSaveReceipt] = []
             var deleted: Set<UUID> = []
             for value in drafts {
+                let prior = try existing(id: value.id)
+                let priorClips = Self.stagedClips(in: prior)
                 if value.isBlankNewChat {
-                    if let existing = try existing(id: value.id) { modelContext.delete(existing) }
+                    if let prior { modelContext.delete(prior) }
                     deleted.insert(value.id)
-                    saved.append(.init(id: value.id, revision: value.revision, text: ""))
+                    saved.append(.init(id: value.id, revision: value.revision, text: "", releasedClips: priorClips))
                     continue
                 }
                 // Never let SwiftData's uniqueness upsert overwrite another draft.
@@ -77,7 +80,7 @@ actor ComposerDraftPersistence {
                     throw Failure.occupiedDestination
                 }
                 let draft: ComposerDraft
-                if let existing = try existing(id: value.id) { draft = existing }
+                if let prior { draft = prior }
                 else {
                     draft = ComposerDraft(destination: value.destination)
                     draft.id = value.id
@@ -92,7 +95,7 @@ actor ComposerDraftPersistence {
                 draft.modifiedAt = value.modifiedAt
                 draft.newChat = value.newChat
                 draft.dictationRestores = value.dictationRestores
-                saved.append(.init(id: value.id, revision: value.revision, text: text))
+                saved.append(.init(id: value.id, revision: value.revision, text: text, releasedClips: priorClips.subtracting(Self.stagedClips(in: draft))))
             }
             for (id, receipt) in receipts where try modelContext.fetchCount(receiptDescriptor(id)) == 0 {
                 if !deleted.contains(receipt.draftID) {
@@ -146,12 +149,24 @@ actor ComposerDraftPersistence {
         .sorted(by: UnsentDraftSummary.newestFirst)
     }
 
-    func delete(destination: String) throws {
+    func liveDictationClips() throws -> Set<UUID> {
         try requireActive()
-        guard let draft = try existing(destination: destination) else { return }
+        return Set(try modelContext.fetch(FetchDescriptor<ComposerDraft>()).flatMap { Self.stagedClips(in: $0) })
+    }
+
+    private static func stagedClips(in draft: ComposerDraft?) -> Set<UUID> {
+        Set(draft?.dictationRestores?.compactMap { $0.clip?.stagedID } ?? [])
+    }
+
+    @discardableResult
+    func delete(destination: String) throws -> Set<UUID> {
+        try requireActive()
+        guard let draft = try existing(destination: destination) else { return [] }
+        let clips = Self.stagedClips(in: draft)
         do {
             modelContext.delete(draft)
             try modelContext.save()
+            return clips
         } catch {
             modelContext.rollback()
             throw error
