@@ -609,6 +609,14 @@ async fn sync_owned(
                 );
                 retained.insert(target.clone());
             }
+            let cached: Option<String> = store
+                .reader()?
+                .query_row(
+                    "SELECT identity FROM mirror_file WHERE origin_host=?1 AND path=?2",
+                    params![host, entry.path.to_string_lossy()],
+                    |r| r.get(0),
+                )
+                .optional()?;
             if !entry.present {
                 ensure!(
                     changed.len() < 100_000 || changed.contains(&target),
@@ -618,10 +626,12 @@ async fn sync_owned(
                 if target.is_file() {
                     storage.mutate(&[&target], 0, || Ok(std::fs::remove_file(&target)?))?;
                 }
-                store.writer()?.execute(
-                    "DELETE FROM mirror_file WHERE origin_host=?1 AND path=?2",
-                    params![host, entry.path.to_string_lossy()],
-                )?;
+                if cached.is_some() {
+                    store.writer()?.execute(
+                        "DELETE FROM mirror_file WHERE origin_host=?1 AND path=?2",
+                        params![host, entry.path.to_string_lossy()],
+                    )?;
+                }
                 return Ok(());
             }
             let temporary = target.with_extension(format!(
@@ -634,14 +644,6 @@ async fn sync_owned(
             crate::storage::private_state::ensure_private_directory(
                 target.parent().context("Mirror target parent")?,
             )?;
-            let cached: Option<String> = store
-                .reader()?
-                .query_row(
-                    "SELECT identity FROM mirror_file WHERE origin_host=?1 AND path=?2",
-                    params![host, entry.path.to_string_lossy()],
-                    |r| r.get(0),
-                )
-                .optional()?;
             if cached.as_deref() == Some(&entry.revision) && target.exists() {
                 total_files += 1;
                 return Ok(());
