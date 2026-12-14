@@ -43,7 +43,8 @@ struct Dictation: Sendable {
     let transcript: DictationTranscript
     let recordingID: UUID
     let recording: DictationRecording<ExecutionTarget>?
-    var audioEligible = false
+    enum AudioDelivery { case text, directOnly, directAndFile }
+    let audioDelivery: AudioDelivery
     var preparedAudio: TranscriptionAudio? = nil
 }
 

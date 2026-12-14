@@ -119,8 +119,8 @@ struct GatewayHostStorageTests {
         let removed = DictationStaging.Location(root: root, hostID: first.id)
         let retained = DictationStaging.Location(root: root, hostID: second.id)
         let staging = DictationStaging.shared
-        let firstClip = try await staging.adopt(Data([1]), fileName: "dictation.wav", in: removed)
-        let secondClip = try await staging.adopt(Data([2]), fileName: "dictation.wav", in: retained)
+        let firstClip = try await staging.adopt(Data([1]), fileName: "dictation.wav", directOnly: false, in: removed)
+        let secondClip = try await staging.adopt(Data([2]), fileName: "dictation.wav", directOnly: false, in: retained)
         let firstID = try #require(firstClip.stagedID)
         let secondID = try #require(secondClip.stagedID)
         let removedFile = removed.staging.dictationURL(id: firstID, fileName: "dictation.wav")
@@ -139,13 +139,13 @@ struct GatewayHostStorageTests {
         #expect(!FileManager.default.fileExists(atPath: removed.staging.directory.path))
         #expect(FileManager.default.fileExists(atPath: retainedFile.path))
         await #expect(throws: DictationStaging.Failure.hostDeleted) {
-            try await staging.adopt(Data([3]), fileName: "dictation.wav", in: removed)
+            try await staging.adopt(Data([3]), fileName: "dictation.wav", directOnly: false, in: removed)
         }
         #expect(!FileManager.default.fileExists(atPath: removed.staging.directory.path))
 
         #expect(store.upsert(changed))
         await store.synchronize()
-        _ = try await staging.adopt(Data([4]), fileName: "dictation.wav", in: removed)
+        _ = try await staging.adopt(Data([4]), fileName: "dictation.wav", directOnly: false, in: removed)
         #expect(FileManager.default.fileExists(atPath: removed.staging.directory.path))
     }
 

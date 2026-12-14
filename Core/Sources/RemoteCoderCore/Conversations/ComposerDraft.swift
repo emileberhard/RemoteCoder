@@ -1,18 +1,8 @@
 import Foundation
 import SwiftData
 
-enum ComposerDictationDelivery: Sendable {
-    case unfiltered(String)
-    case filtered(String, everyone: String)
-    case recorded(String, ComposerDictationClip)
-
-    var text: String {
-        switch self { case .unfiltered(let text), .filtered(let text, _), .recorded(let text, _): text }
-    }
-}
-
 enum ComposerDictationClip: Codable, Equatable, Sendable {
-    case staged(id: UUID, fileName: String, sha256: String)
+    case staged(id: UUID, fileName: String, sha256: String, directOnly: Bool?)
     case uploaded(DictationUploadReference)
     case unavailable(String)
 
@@ -26,13 +16,15 @@ enum ComposerDictationClip: Codable, Equatable, Sendable {
         switch self {
         case .unavailable(let reason):
             .transcript(reason: reason)
+        case .staged(_, _, _, true) where mode == .file:
+            .transcript(reason: nil)
         case _ where mode == .text:
             .transcript(reason: nil)
         case _ where limitReached:
             .transcript(reason: ConversationInput.dictationLimitReason)
         case _ where !gatewaySupportsAudio || (mode != .direct && mode != .file):
             .transcript(reason: "Audio input is unavailable for this destination.")
-        case .staged(let id, let name, let digest):
+        case .staged(let id, let name, let digest, _):
             .upload(id: id, fileName: name, sha256: digest)
         case .uploaded(let reference):
             .attach(reference)
@@ -40,7 +32,7 @@ enum ComposerDictationClip: Codable, Equatable, Sendable {
     }
 
     var stagedID: UUID? {
-        if case .staged(let id, _, _) = self { id } else { nil }
+        if case .staged(let id, _, _, _) = self { id } else { nil }
     }
 }
 

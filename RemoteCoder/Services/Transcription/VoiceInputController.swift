@@ -265,7 +265,7 @@ final class VoiceInputController {
         defer { preparation?.cancel() }
         do {
             var result = try await withAccount(stopped.archive?.account) { [self] in try await transcribe(stopped) }
-            if result.audioEligible, let preparation {
+            if let preparation {
                 result.preparedAudio = await withTaskCancellationHandler {
                     await preparation.value
                 } onCancel: { preparation.cancel() }
@@ -306,7 +306,7 @@ final class VoiceInputController {
                 let result = try await resolveVoices(DictationTranscript(text: raw, model: model), stopped: stopped)
                 let transcript = archiveResult(result.transcript, recordingID: stopped.recordingID, plan: stopped.archive?.plan)
                 Self.logTranscribed(stopped, route: "realtime", model: transcript.model, characters: transcript.text.count)
-                return captureResult(transcript, stopped: stopped, voiceEligible: result.eligible)
+                return captureResult(transcript, stopped: stopped, fileEligible: result.fileEligible)
             } catch let error as RealtimeDictationError {
                 try await access.refreshIfUnauthorized(error)
                 let explained = access.explain(error, provider: live.provider)
@@ -324,37 +324,35 @@ final class VoiceInputController {
         let result = try await resolveVoices(raw, stopped: stopped)
         let transcript = archiveResult(result.transcript, recordingID: recording.id, plan: stopped.archive?.plan)
         Self.logTranscribed(stopped, route: route, model: transcript.model, characters: transcript.text.count)
-        return captureResult(transcript, stopped: stopped, voiceEligible: result.eligible)
+        return captureResult(transcript, stopped: stopped, fileEligible: result.fileEligible)
     }
 
-    private func captureResult(_ transcript: DictationTranscript, stopped: StoppedDictation, voiceEligible: Bool) -> Dictation {
-        let eligible: Bool
-        if case .complete(let recording) = stopped.audio {
-            eligible = !recording.wasInterrupted && !stopped.captureWasInterrupted
-                && (stopped.configuration.voices != .onlyMine || voiceEligible)
-                && !transcript.removedVoices
+    private func captureResult(_ transcript: DictationTranscript, stopped: StoppedDictation, fileEligible: Bool) -> Dictation {
+        let delivery: Dictation.AudioDelivery
+        if case .complete(let recording) = stopped.audio, !recording.wasInterrupted, !stopped.captureWasInterrupted {
+            delivery = stopped.configuration.voices == .onlyMine && !fileEligible ? .directOnly : .directAndFile
         } else {
-            eligible = false
+            delivery = .text
         }
-        return .init(transcript: transcript, recordingID: stopped.recordingID, recording: stopped.audio.recording, audioEligible: eligible)
+        return .init(transcript: transcript, recordingID: stopped.recordingID, recording: stopped.audio.recording, audioDelivery: delivery)
     }
 
-    private func resolveVoices(_ original: DictationTranscript, stopped: StoppedDictation) async throws -> (transcript: DictationTranscript, eligible: Bool) {
+    private func resolveVoices(_ original: DictationTranscript, stopped: StoppedDictation) async throws -> (transcript: DictationTranscript, fileEligible: Bool) {
         let recognition = stopped.recognition
         do {
             let result = try await recognition.resolve(original)
             switch result.check {
             case .success(let check): voices.checked(check, hostID: owner.hostID)
             case .failure(let error): voices.failed(error, stage: .filter, hostID: owner.hostID)
-            case nil: return (result.transcript, result.audioEligible)
+            case nil: return (result.transcript, result.fileEligible)
             }
             let upload = result.upload.map { String(Self.milliseconds($0)) } ?? "unknown"
             let check = try? result.check?.get()
             let completion = check?.labelledReplyTime.map { String(Self.milliseconds($0)) } ?? "unknown"
             let trigger = check?.labelRequest?.rawValue ?? "none"
-            VoiceModeDiagnostics.log("dictation voice check outcome=\(result.transcript.outcome?.path.rawValue ?? "unknown") labels_trigger=\(trigger) upload_ms=\(upload) labelled_reply_ms=\(completion) added_wait_ms=\(Self.milliseconds(result.wait))")
+            VoiceModeDiagnostics.log("dictation voice check outcome=\(result.transcript.outcome?.path.rawValue ?? "unknown") labels=\(result.transcript.outcome?.labelCount.description ?? "unknown") labels_trigger=\(trigger) upload_ms=\(upload) labelled_reply_ms=\(completion) added_wait_ms=\(Self.milliseconds(result.wait))")
             await recognition.cancel()
-            return (result.transcript, result.audioEligible)
+            return (result.transcript, result.fileEligible)
         } catch is CancellationError where !Task.isCancelled {
             await recognition.cancel()
             return (original, false)

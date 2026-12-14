@@ -125,7 +125,7 @@ struct ChatWorkspaceLifecycleTests {
         let conflictingID = UUID()
         try await writeConflictingDraft(id: conflictingID, destination: draft.destination, directory: directory)
         screen.input = "Save this draft through the second quit"
-        try await screen.target.drafts.appendDictation(.unfiltered("and dictation"), recordingID: recordingID, to: draft)
+        try await screen.target.drafts.appendDictation("and dictation", recordingID: recordingID, to: draft)
         var changed = fixture.mini
         changed.port = 3
         #expect(workspace.settings.upsert(changed))
@@ -184,7 +184,7 @@ struct ChatWorkspaceLifecycleTests {
         let conflictingID = UUID()
         try await writeConflictingDraft(id: conflictingID, destination: draft.destination, directory: directory)
         screen.input = "Retain this draft on quit"
-        try await screen.target.drafts.appendDictation(.unfiltered("and dictation"), recordingID: recordingID, to: draft)
+        try await screen.target.drafts.appendDictation("and dictation", recordingID: recordingID, to: draft)
         var changed = fixture.mini
         changed.port = 3
         #expect(workspace.settings.upsert(changed))

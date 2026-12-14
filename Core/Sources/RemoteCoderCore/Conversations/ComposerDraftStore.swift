@@ -374,10 +374,10 @@ final class ComposerDraftStore {
         document.edit(.dictation(text))
     }
 
-    func stageDictation(_ data: Data, fileName: String) async throws -> ComposerDictationClip {
+    func stageDictation(_ data: Data, fileName: String, directOnly: Bool) async throws -> ComposerDictationClip {
         _ = try await open()
         guard let dictationStaging else { throw ComposerDraftPersistence.Failure.retired }
-        return try await DictationStaging.shared.adopt(data, fileName: fileName, in: dictationStaging)
+        return try await DictationStaging.shared.adopt(data, fileName: fileName, directOnly: directOnly, in: dictationStaging)
     }
 
     func stagedDictationURL(id: UUID, fileName: String) -> URL? {
@@ -395,7 +395,8 @@ final class ComposerDraftStore {
         await DictationStaging.shared.release([id], in: dictationStaging)
     }
 
-    func appendDictation(_ delivery: ComposerDictationDelivery, recordingID: UUID, to draft: ComposerDraft) async throws {
+    func appendDictation(_ words: String, everyone: String? = nil, clip: ComposerDictationClip? = nil,
+                         recordingID: UUID, to draft: ComposerDraft) async throws {
         try requireActive()
         guard pendingReceipts[recordingID] == nil else { return }
         guard pendingReceipts.count + pendingDictations.count < Self.capacity else { throw DictationEditError.pendingCapacity }
@@ -408,16 +409,10 @@ final class ComposerDraftStore {
         try requireActive()
         guard try await !backing.hasSavedReceipt(recordingID) else { return }
         try requireActive()
-        let text = delivery.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let document = document(for: draft)
-        let edit: ComposerDocument.Edit
-        switch delivery {
-        case .unfiltered: edit = .dictation(text)
-        case .filtered(_, let everyone): edit = .filteredDictation(text, everyone: everyone)
-        case .recorded(_, let clip): edit = .recordedDictation(text, clip)
-        }
-        try await document.apply(edit) {
+        try await document.apply(.dictation(text, everyone: everyone, clip: clip)) {
             guard self.state == .active || self.state == .retiring, !draft.isDiscarded else { return }
             self.pendingReceipts[recordingID] = .init(draftID: draft.id, requiredRevision: draft.revision, receivedAt: .now)
         }

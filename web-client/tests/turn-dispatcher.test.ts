@@ -1114,6 +1114,32 @@ test.each([true, false])(
   },
 );
 
+test.each(["direct", "file"])(
+  "Only Mine keeps the original recording for direct audio on %s",
+  async (mode) => {
+    const { workspace, harness } = await setup(["mini"], new MemoryStorage());
+    harness.handler = (method) =>
+      method === "model/list" ? { data: [{ ...model, dictationInput: mode }], nextCursor: null } : undefined;
+    harness.emit("daemon/ready", { capabilities: { dictationAudioV1: true } });
+    await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+    await workspace.refreshModelCatalog();
+    const audio = { uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c", sha256: "2".repeat(64) };
+    workspace.applyDictation(workspace.draftKey, "Mine", "Mine and theirs", {
+      ...audio,
+      hostId: "mini",
+      directOnly: true,
+    });
+    expect(workspace.draft.dictationRestores?.[0]?.everyone).toBe("Mine and theirs");
+    await workspace.send();
+    const request = harness.calls.find(({ method }) => method === "turn/start");
+    expect(request?.params.input).toEqual(
+      mode === "direct"
+        ? [{ type: "rcDictation", text: "Mine", ...audio }]
+        : [{ type: "text", text: "Mine", text_elements: [] }],
+    );
+  },
+);
+
 test("a recording without words stays in the draft when the route cannot take audio", async () => {
   const { workspace, harness } = await setup(["mini"], new MemoryStorage());
   await workspace.selectConversation({ hostId: "mini", threadId: "shared" });

@@ -123,7 +123,7 @@ actor DictationStaging {
         }
     }
 
-    func adopt(_ data: Data, fileName: String, in location: Location) throws -> ComposerDictationClip {
+    func adopt(_ data: Data, fileName: String, directOnly: Bool, in location: Location) throws -> ComposerDictationClip {
         guard deletedHosts[location.root]?.contains(location.hostID) != true else { throw Failure.hostDeleted }
         let manager = FileManager.default
         var used = 0
@@ -146,7 +146,7 @@ actor DictationStaging {
         let id = UUID()
         let staged = try location.staging.putDictation(data, fileName: fileName, id: id)
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        return .staged(id: id, fileName: staged.fileName, sha256: digest)
+        return .staged(id: id, fileName: staged.fileName, sha256: digest, directOnly: directOnly)
     }
 
     func discardDeletedHosts(_ ids: Set<UUID>, in root: URL) throws {

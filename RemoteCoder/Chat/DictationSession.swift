@@ -73,9 +73,9 @@ final class DictationSession {
             }
             guard !isRetired, let draft else { return .nothing }
             var clip: ComposerDictationClip?
-            if dictation.audioEligible, !captureInterrupted {
+            if dictation.audioDelivery != .text, !captureInterrupted {
                 if let audio = dictation.preparedAudio {
-                    do { clip = try await drafts.stageDictation(audio.data, fileName: audio.fileName) }
+                    do { clip = try await drafts.stageDictation(audio.data, fileName: audio.fileName, directOnly: dictation.audioDelivery == .directOnly) }
                     catch DictationStaging.Failure.full { clip = .unavailable("Dictation audio storage is full.") }
                     catch { clip = .unavailable("The recording could not be saved for sending.") }
                 } else {
@@ -198,15 +198,11 @@ final class DictationSession {
     private func receive(_ transcript: DictationTranscript, recordingID: UUID, recording: DictationRecording<ExecutionTarget>?,
                          clip: ComposerDictationClip? = nil, into draft: ComposerDraft) async throws {
         do {
-            let delivery: ComposerDictationDelivery
-            if transcript.removedVoices { delivery = .filtered(transcript.text, everyone: transcript.everyone) }
-            else if let clip {
-                let empty = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                if empty, case .unavailable(let reason) = clip { throw DictationError.audioRequired(reason) }
-                delivery = .recorded(empty ? Dictation.audioOnlyLabel : transcript.text, clip)
-            }
-            else { delivery = .unfiltered(transcript.text) }
-            try await drafts.appendDictation(delivery, recordingID: recordingID, to: draft)
+            let empty = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if empty, case .unavailable(let reason) = clip { throw DictationError.audioRequired(reason) }
+            let text = empty && clip != nil ? Dictation.audioOnlyLabel : transcript.text
+            try await drafts.appendDictation(text, everyone: transcript.removedVoices ? transcript.everyone : nil,
+                                             clip: clip, recordingID: recordingID, to: draft)
         } catch {
             if let id = clip?.stagedID { await drafts.releaseUnreferencedDictation(id, in: draft) }
             throw DictationError.notAddedToDraft(error)

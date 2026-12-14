@@ -14,7 +14,7 @@ import {
   preferenceDocument,
 } from "../preferences";
 import { providerForThread, providerNames } from "../protocol/agent-provider";
-import type { DictationReference, QueuedSubmission } from "../protocol/boundary";
+import type { QueuedSubmission } from "../protocol/boundary";
 import {
   type Address,
   addressKey,
@@ -43,7 +43,7 @@ import { type AntigravityFeature, geminiUsage, supportsFeature } from "./antigra
 import { AttachmentUploads, bridgeUploads, type UploadTransport } from "./attachment-uploads";
 import { hostCoverage } from "./cluster-coverage";
 import { type ClusterHost, ClusterModel, type ClusterSnapshot } from "./cluster-model";
-import type { TextEdit } from "./composer-draft-store";
+import type { DraftRecording, TextEdit } from "./composer-draft-store";
 import {
   blank,
   ComposerDraftStore,
@@ -911,12 +911,7 @@ export class Workspace {
     const host = target ? this.hosts.allContexts.get(targetKey(target)) : undefined;
     return host?.dictationAudioV1 === true;
   }
-  applyDictation(
-    key: string,
-    text: string,
-    everyone?: string,
-    audio?: DictationReference & { hostId: string },
-  ) {
+  applyDictation(key: string, text: string, everyone?: string, audio?: DraftRecording) {
     if (this.disposed) throw new Error("The workspace closed; the recording was retained for recovery.");
     this.drafts.applyDictation(key, text, everyone, audio);
   }

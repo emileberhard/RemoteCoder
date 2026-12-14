@@ -9,9 +9,9 @@ falls back to the browser's existing relay using the original recording. A
 failed relay leaves the saved recording available for Retry. A nonempty
 transcript is inserted and durably flushed as one draft operation; a failed
 flush restores the previous draft and retains the recording. A successful host
-result is authoritative even when its filtered text is empty: the browser
-inserts nothing and never falls back to the relay, which would restore other
-voices. When voice filtering removed speakers, the result also carries
+result is authoritative even when its filtered text is empty. The browser
+never retries it through the relay. A complete recording without visible words
+uses the audio-only placeholder and requires manual sending. When voice filtering removed speakers, the result also carries
 `everyone`, the selected provider's unfiltered text. The browser keeps it with
 the inserted span in the draft, as native `ComposerDictationRestore` does: edits
 before the span shift it, edits inside it drop it, and Restore Everyone
@@ -21,9 +21,10 @@ when nothing was removed, and the Mac sends it only to a gateway whose
 gateways refuse unknown result fields.
 
 On a gateway advertising `capabilities.dictationAudioV1`, the serving Mac
-includes `audioEligible` in its result. Only explicit success on a complete
-capture lets the browser keep the verified WAV upload ID and SHA-256 with
-that draft range. An absent `everyone` field is insufficient. Relay-only
+includes `audioEligible` in its result. The browser owns capture completeness.
+For a complete local capture with a successful host result, a boolean value
+retains the verified WAV for direct audio. Only true also permits file delivery.
+An absent field leaves the draft text-only. Relay-only
 transcription and interrupted captures contribute text. See
 [Dictated messages](system-architecture.md#dictated-messages).
 

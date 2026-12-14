@@ -9,7 +9,8 @@ export type Attachment = {
 } & ({ bytes: number; type: string; sha256: string } | { bytes?: never; type?: never; sha256?: never });
 type DictationRange = Readonly<{ location: number; length: number }>;
 export type DictationRestore = DictationRange & Readonly<{ everyone: string }>;
-export type DictationClip = DictationRange & DictationReference & Readonly<{ hostId: string }>;
+export type DraftRecording = DictationReference & Readonly<{ hostId: string; directOnly?: true }>;
+export type DictationClip = DictationRange & DraftRecording;
 export type TextEdit = Readonly<{ start: number; end: number }>;
 export type Draft = {
   revision: number;
@@ -118,7 +119,13 @@ export function restorableClips(value: unknown, draft: Pick<Draft, "text" | "pas
     const limit = entry.location + entry.length;
     if (coordinates.raw(limit) - start !== entry.length) continue;
     end = limit;
-    clips.push({ ...reference, hostId: entry.hostId, location: entry.location, length: entry.length });
+    clips.push({
+      ...reference,
+      hostId: entry.hostId,
+      location: entry.location,
+      length: entry.length,
+      ...(entry.directOnly === true ? { directOnly: true } : {}),
+    });
   }
   return clips.length ? clips : undefined;
 }
@@ -289,12 +296,7 @@ export class ComposerDraftStore {
     this.persistence = setTimeout(() => this.persist(), 1000);
     return updated;
   }
-  applyDictation(
-    key: string,
-    text: string,
-    everyone?: string,
-    audio?: DictationReference & { hostId: string },
-  ) {
+  applyDictation(key: string, text: string, everyone?: string, audio?: DraftRecording) {
     const draft = this.drafts.get(key);
     if (!draft) throw new Error("The original dictation draft is unavailable; the recording was retained.");
     const kept = draft.text.trimEnd();
@@ -317,7 +319,7 @@ export class ComposerDraftStore {
               ? restores
               : undefined,
         dictationClips:
-          audio && (!restored || restored === text) && text.trim() && clipStart !== undefined
+          audio && text.trim() && clipStart !== undefined
             ? [...clips, { ...audio, location: clipStart + (kept ? 1 : 0), length: text.length }]
             : clips.length
               ? clips

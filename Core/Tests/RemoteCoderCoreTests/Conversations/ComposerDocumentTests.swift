@@ -6,8 +6,8 @@ import Testing
 struct ComposerDocumentTests {
     @Test func everyFilteredDictationCanBeRestoredAfterUnrelatedEdits() {
         let document = ComposerDocument(content: .init(runs: []), onChange: {})
-        document.edit(.filteredDictation("First.", everyone: "First. Background one."))
-        document.edit(.filteredDictation("Second.", everyone: "Second. Background two."))
+        document.edit(.dictation("First.", everyone: "First. Background one."))
+        document.edit(.dictation("Second.", everyone: "Second. Background two."))
         document.edit(.replace(NSRange(location: 0, length: 0), .init(runs: [.text("Prefix ")])))
         #expect(document.dictationRestores.count == 2)
         document.restoreEveryone()
@@ -17,7 +17,7 @@ struct ComposerDocumentTests {
 
     @Test func replacingFilteredWordsRemovesTheirRestoreAction() {
         let document = ComposerDocument(content: .init(runs: []), onChange: {})
-        document.edit(.filteredDictation("Mine.", everyone: "Mine. Background."))
+        document.edit(.dictation("Mine.", everyone: "Mine. Background."))
         document.edit(.replaceAll(.init(runs: [.text("Replacement")])) )
         #expect(document.dictationRestores.isEmpty)
         document.restoreEveryone()
@@ -38,11 +38,11 @@ struct ComposerDocumentTests {
         }, select: { _ in }, isComposing: { false }, onRetire: {}))
         defer { document.unmount(editor) }
         document.select(NSRange(location: storage.length, length: 0), in: editor)
-        document.edit(.filteredDictation("Mine.", everyone: " \nMine. Background. \n"))
+        document.edit(.dictation("Mine.", everyone: " \nMine. Background. \n"))
         document.restoreEveryone()
         #expect(storage.string == "Prefix Mine. Background.")
         document.select(NSRange(location: storage.length, length: 0), in: editor)
-        document.edit(.filteredDictation("More.", everyone: "More. Other."))
+        document.edit(.dictation("More.", everyone: "More. Other."))
         let range = try #require(document.dictationRestores.first)
         let typed = NSRange(location: range.location + 1, length: 0)
         storage.replaceCharacters(in: typed, with: "x")
@@ -192,9 +192,9 @@ struct ComposerDictationAudioTests {
         let paste = PastedTextPromptBlock.Entry(id: UUID(), text: "literal pasted code")
         let doc = ComposerDocument(content: .init(runs: [.text("🪄 lead"), .paste(paste), .text("tail")])) {}
         doc.selection = NSRange(location: 8, length: 0)
-        doc.edit(.recordedDictation("First.", .uploaded(first)))
+        doc.edit(.dictation("First.", clip: .uploaded(first)))
         doc.selection = NSRange(location: doc.length, length: 0)
-        doc.edit(.recordedDictation("Second.", .uploaded(second)))
+        doc.edit(.dictation("Second.", clip: .uploaded(second)))
         doc.edit(.replace(NSRange(location: 0, length: 0), .init(runs: [.text("é")])))
 
         let firstSpan = (doc.buffer.string as NSString).range(of: "First.")
@@ -214,7 +214,7 @@ struct ComposerDictationAudioTests {
     @Test func queueReceiptRestoresTheBindingAndLegacyStringsStillDecode() throws {
         let draft = ComposerDocument(content: .init(runs: [.text("Typed")])) {}
         draft.selection = NSRange(location: draft.length, length: 0)
-        draft.edit(.recordedDictation("spoken", .uploaded(first)))
+        draft.edit(.dictation("spoken", clip: .uploaded(first)))
         let input = ConversationInput(parts: [.text(text: "Typed ", textElements: []), .dictation(text: "spoken", reference: first)])
         let decoded = try JSONDecoder().decode(ConversationInput.self, from: JSONEncoder().encode(input))
         #expect(decoded == input)
@@ -256,8 +256,8 @@ struct ComposerDictationAudioTests {
 
     @Test func restoringFilteredTextLeavesIndependentAudioInPlace() {
         let doc = ComposerDocument(content: .init(runs: [])) {}
-        doc.edit(.filteredDictation("Kept", everyone: "Kept both"))
-        doc.edit(.recordedDictation("Clip", .uploaded(first)))
+        doc.edit(.dictation("Kept", everyone: "Kept both"))
+        doc.edit(.dictation("Clip", clip: .uploaded(first)))
         doc.restoreEveryone()
         #expect(doc.content.expandedText == "Kept both Clip")
         #expect(doc.fragment.dispatchParts().compactMap(\.clip) == [.uploaded(first)])

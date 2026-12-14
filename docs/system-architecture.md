@@ -1014,9 +1014,11 @@ Receipts expire only by age, after the recordings' own 7-day retention.
 ### Dictated messages
 
 The composer retains a recording only for a complete, unedited passage.
-Everyone permits the whole clip. Only Mine requires a completed unflagged
-check or one speaker label and zero dropped voices. Filtered speech, Restore
-Everyone, uncertain checks, interrupted captures and old drafts stay text.
+Direct audio includes every speaker, even when Only Mine filters the displayed
+transcript. A range can carry both the original clip and the words for Restore
+Everyone. File delivery still requires Everyone, an unflagged check or one
+speaker label and zero dropped voices. Interrupted captures and drafts without
+clips stay text. Restore Everyone replaces the range with text.
 An insertion at either edge stays outside the range. Editing its interior
 invalidates the entire passage even if the words are restored. Paste chips
 count as one UTF-16 editor position. Copy and recall carry only visible words.

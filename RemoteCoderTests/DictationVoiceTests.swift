@@ -30,7 +30,7 @@ struct DictationVoiceTests {
         #expect(result.transcript.text == text)
         #expect(result.transcript.outcome == nil)
         #expect(!recorder.recognitionWasAttached)
-        #expect(result.audioEligible == !interrupted)
+        #expect(result.audioDelivery == (interrupted ? .text : .directAndFile))
         #expect(result.preparedAudio?.mimeType == (interrupted ? nil : "audio/wav"))
     }
 
@@ -120,9 +120,12 @@ struct DictationVoiceTests {
         controller.markRecordingRequested()
         try await controller.startAsync()
         try await controller.stopRecording()
-        let result = try await controller.transcribe()
+        let result = try await controller.transcribe(prepareAudio: true)
         #expect(result.transcript.everyone == "Selected provider text.")
-        #expect(!result.audioEligible)
+        #expect(result.audioDelivery == .directOnly)
+        let recording = try #require(result.recording)
+        let original = try await recording.transcriptionAudio(maximumByteCount: 50 * 1024 * 1024)
+        #expect(result.preparedAudio?.data == original.data)
         if refused {
             #expect(result.transcript.text == "Selected provider text.")
             #expect(result.transcript.outcome?.path == .failed)
@@ -190,7 +193,7 @@ struct DictationVoiceTests {
         }
         let result = try await session.resolve(DictationTranscript(text: "Selected complete words.", model: "selected/model"))
         #expect(result.transcript.removedVoices)
-        #expect(!result.audioEligible)
+        #expect(!result.fileEligible)
         #expect(result.transcript.everyone == "Selected complete words.")
         await session.cancel()
     }
@@ -213,7 +216,7 @@ struct DictationVoiceTests {
         let result = try await session.resolve(original)
         #expect(requested.withLock { $0 } == requests)
         #expect(result.transcript.outcome?.path == (requests == 1 ? .keptEveryone : .notHeard))
-        #expect(result.audioEligible)
+        #expect(result.fileEligible)
         #expect(result.transcript.text == original.text)
         await session.cancel()
     }
@@ -239,7 +242,7 @@ struct DictationVoiceTests {
         #expect(result.transcript.text == original.text)
         #expect(result.transcript.model == original.model)
         #expect(result.transcript.outcome?.path == .failed)
-        #expect(!result.audioEligible)
+        #expect(!result.fileEligible)
         await session.cancel()
     }
 

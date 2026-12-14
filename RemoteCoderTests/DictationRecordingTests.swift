@@ -195,7 +195,7 @@ struct DictationRecordingTests {
         let received = try await recordings.save(owner: model.executionTarget)
         let pending = try await recordings.save(owner: model.executionTarget)
         let otherHost = try await recordings.save(owner: ExecutionTarget(hostID: fixture.book.id))
-        try await model.drafts.appendDictation(.unfiltered("already received"), recordingID: received.id, to: try #require(model.currentDraft))
+        try await model.drafts.appendDictation("already received", recordingID: received.id, to: try #require(model.currentDraft))
         #expect(await model.drafts.flush())
 
         model.dictation.refreshRecoverable()
@@ -222,7 +222,7 @@ struct DictationRecordingTests {
                                            transcriber: StubTranscriber(text: "never saved"),
                                            recorder: StubVoiceRecorder(), recordings: recordings.store, voices: recordings.voiceProfiles)
         let recording = try await recordings.save(owner: model.executionTarget)
-        try await model.drafts.appendDictation(.unfiltered("never saved"), recordingID: recording.id, to: try #require(model.currentDraft))
+        try await model.drafts.appendDictation("never saved", recordingID: recording.id, to: try #require(model.currentDraft))
 
         model.dictation.refreshRecoverable()
         #expect(await waitUntil { model.recoverableDictations.map(\.id) == [recording.id] })

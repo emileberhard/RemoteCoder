@@ -22,9 +22,7 @@ final class ComposerDocument {
         case append(ComposerDocumentContent)
         case prepend(ComposerDocumentContent)
         case appendParagraph(ComposerDocumentContent)
-        case dictation(String)
-        case filteredDictation(String, everyone: String)
-        case recordedDictation(String, ComposerDictationClip)
+        case dictation(String, everyone: String? = nil, clip: ComposerDictationClip? = nil)
         case restorePrefix(ComposerDocumentFragment)
         case restoreParagraph(ComposerDocumentFragment)
         case updatePaste(UUID, String)
@@ -295,7 +293,7 @@ final class ComposerDocument {
             guard !restored.runs.isEmpty else { return nil }
             guard nonWhitespaceCount > 0 else { return (NSRange(location: 0, length: buffer.length), restored) }
             return (NSRange(location: buffer.length, length: 0), .init(runs: [.text("\n\n")] + restored.runs))
-        case .dictation(let text), .filteredDictation(let text, _), .recordedDictation(let text, _):
+        case .dictation(let text, _, _):
             let before = selection.location > 0 ? buffer.attributedSubstring(from: NSRange(location: selection.location - 1, length: 1)).string : ""
             let after = NSMaxRange(selection) < buffer.length ? buffer.attributedSubstring(from: NSRange(location: NSMaxRange(selection), length: 1)).string : ""
             let insertion = dictationPrefix(before: before) + text
@@ -343,10 +341,9 @@ final class ComposerDocument {
         case .restoreParagraph(let fragment):
             let prefixLength = content.editorLength - fragment.content.editorLength
             restores = fragment.dictations.map { $0.shifted(by: range.location + prefixLength) }
-        case .filteredDictation(let text, let everyone):
-            restores = [dictationRange(text, range: range, everyone: everyone.trimmingCharacters(in: .whitespacesAndNewlines))]
-        case .recordedDictation(let text, let clip):
-            restores = [dictationRange(text, range: range, clip: clip)]
+        case .dictation(let text, let everyone, let clip):
+            guard everyone != nil || clip != nil else { return }
+            restores = [dictationRange(text, range: range, everyone: everyone?.trimmingCharacters(in: .whitespacesAndNewlines), clip: clip)]
         default: return
         }
         guard !restores.isEmpty else { return }
@@ -354,8 +351,8 @@ final class ComposerDocument {
         changed()
     }
 
-    private func dictationRange(_ text: String, range: NSRange, everyone: String? = nil,
-                                clip: ComposerDictationClip? = nil) -> ComposerDictationRestore {
+    private func dictationRange(_ text: String, range: NSRange, everyone: String?,
+                                clip: ComposerDictationClip?) -> ComposerDictationRestore {
         let before = range.location > 0 ? (buffer.string as NSString).substring(with: NSRange(location: range.location - 1, length: 1)) : ""
         let location = range.location + dictationPrefix(before: before).utf16.count
         return ComposerDictationRestore(location: location, length: text.utf16.count, everyone: everyone, clip: clip)

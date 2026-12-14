@@ -38,6 +38,8 @@ type Capture = {
   stopping: boolean;
 };
 
+type CapturedAudio = DictationReference & { directOnly?: true };
+
 export class BrowserDictation {
   private generation = 0;
   private capture?: Capture;
@@ -54,7 +56,7 @@ export class BrowserDictation {
     private readonly onTranscript: (
       text: string,
       everyone?: string,
-      audio?: DictationReference,
+      audio?: CapturedAudio,
     ) => void | Promise<void>,
     private readonly settings: () => TranscriptionSettings,
     private readonly options: DictationOptions = {},
@@ -217,7 +219,7 @@ export class BrowserDictation {
     this.publish({ status: "transcribing" });
     try {
       let text: string;
-      let audio: DictationReference | undefined;
+      let audio: CapturedAudio | undefined;
       let everyone: string | undefined;
       try {
         if (!this.options.request) throw new Error("No host transport");
@@ -251,10 +253,12 @@ export class BrowserDictation {
         everyone = typeof reply.everyone === "string" ? reply.everyone : undefined;
         if (
           recording.interrupted === false &&
-          reply.audioEligible === true &&
+          typeof reply.audioEligible === "boolean" &&
           this.options.supportsDictationAudio?.()
-        )
-          audio = dictationReference(uploaded);
+        ) {
+          const reference = dictationReference(uploaded);
+          if (reference) audio = reply.audioEligible ? reference : { ...reference, directOnly: true };
+        }
       } catch (error) {
         if (controller.signal.aborted) throw error;
         text = await transcribeRecording(
@@ -266,8 +270,7 @@ export class BrowserDictation {
         );
       }
       if (generation !== this.generation || this.retired) return false;
-      if (audio && !text.trim() && everyone === undefined)
-        await this.onTranscript(audioOnlyLabel, undefined, audio);
+      if (audio && !text.trim()) await this.onTranscript(audioOnlyLabel, everyone, audio);
       else if (text || everyone) await this.onTranscript(text, everyone, audio);
       if (generation !== this.generation || this.retired) return Boolean(text);
       await this.store.remove(recording.id);

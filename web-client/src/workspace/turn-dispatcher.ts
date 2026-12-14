@@ -606,7 +606,8 @@ export class TurnDispatcher {
           if (clip.hostId !== host.host.id) return "The recording belongs to another host.";
           if (
             !host.dictationAudioV1 ||
-            (executingChoice?.dictationInput !== "direct" && executingChoice?.dictationInput !== "file")
+            (executingChoice?.dictationInput !== "direct" &&
+              (clip.directOnly || executingChoice?.dictationInput !== "file"))
           )
             return "The selected model route does not support dictation audio.";
         });

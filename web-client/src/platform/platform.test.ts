@@ -387,11 +387,13 @@ describe("browser speech service ownership", () => {
 
   test.each([
     { approve: true, negotiate: true, interrupted: false, receivesAudio: true },
+    { approve: false, negotiate: true, interrupted: false, receivesAudio: true },
+    { approve: false, negotiate: true, interrupted: true, receivesAudio: false },
     { approve: undefined, negotiate: true, interrupted: false, receivesAudio: false },
     { approve: true, negotiate: false, interrupted: false, receivesAudio: false },
     { approve: true, negotiate: true, interrupted: true, receivesAudio: false },
   ])(
-    "retains a clip only after explicit negotiated approval of complete capture %#",
+    "retains a complete host clip for direct audio independently of file eligibility %#",
     async ({ approve, negotiate, interrupted, receivesAudio }) => {
       const reference = { uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c", sha256: "2".repeat(64) };
       const transcripts: unknown[] = [];
@@ -414,7 +416,8 @@ describe("browser speech service ownership", () => {
       );
       await service.start();
       await (interrupted ? service.interrupt() : service.finish());
-      expect(transcripts).toEqual([{ text: "Display words", audio: receivesAudio ? reference : undefined }]);
+      const audio = approve ? reference : { ...reference, directOnly: true };
+      expect(transcripts).toEqual([{ text: "Display words", audio: receivesAudio ? audio : undefined }]);
       expect(await service.recoveries()).toEqual([]);
       service.dispose();
     },
