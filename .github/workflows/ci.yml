@@ -229,7 +229,7 @@ jobs:
         with:
           version: '0.13.6'
       - run: python3 scripts/core-test.py
-      - run: uv run --project dev-tools --locked python -m unittest discover -s scripts/tests
+      - run: just scripts-test-local
       - *write-pass
       - *publish-pass
 
