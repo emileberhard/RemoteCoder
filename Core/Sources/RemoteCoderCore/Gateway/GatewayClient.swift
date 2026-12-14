@@ -162,7 +162,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     private var connectionInFlight: Task<Void, Error>?
     private var reconnect = GatewayReconnectPolicy()
     private var lastConnectionFailure: (any Error)?
-    private var reconnectWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    private var reconnectWaiters: Set<Task<Void, Error>> = []
     private var expeditedBy: ReconnectTrigger?
     private var initializeInFlight: Task<Void, Error>?
     private var contentSubscriptionRevision: UInt64 = 0
@@ -316,31 +316,22 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
             guard !isRetired else { throw ClientError.retired }
             try Task.checkCancellation()
         }
-        if didInitialize, webSocket?.state == .running {
-            try await synchronizeContentSubscriptions()
-            return
+        if !didInitialize || webSocket?.state != .running {
+            if let connectionInFlight {
+                try await connectionInFlight.value
+            } else {
+                let trigger = expeditedBy ?? (reconnect.failures > 0 ? .backoff : .demand)
+                expeditedBy = nil
+                let task = Task(name: "Gateway connection") { [self] in
+                    try await establishConnection(trigger: trigger)
+                }
+                connectionInFlight = task
+                let result = await task.result
+                if connectionInFlight == task { connectionInFlight = nil }
+                try result.get()
+            }
         }
-
-        if let connectionInFlight {
-            try await connectionInFlight.value
-            try await synchronizeContentSubscriptions()
-            return
-        }
-
-        let trigger = expeditedBy ?? (reconnect.failures > 0 ? .backoff : .demand)
-        expeditedBy = nil
-        let task = Task(name: "Gateway connection") { [self] in
-            try await establishConnection(trigger: trigger)
-        }
-        connectionInFlight = task
-        do {
-            try await task.value
-            if connectionInFlight == task { connectionInFlight = nil }
-            try await synchronizeContentSubscriptions()
-        } catch {
-            if connectionInFlight == task { connectionInFlight = nil }
-            throw error
-        }
+        try await synchronizeContentSubscriptions()
     }
 
     private func establishConnection(trigger: ReconnectTrigger) async throws {
@@ -392,27 +383,18 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     }
 
     private func waitForReconnect(until deadline: ContinuousClock.Instant) async {
-        let id = UUID()
-        let timer = Task { [weak self] in
-            guard (try? await Task.sleep(until: deadline)) != nil else { return }
-            await self?.wakeReconnectWaiter(id)
-        }
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { reconnectWaiters[id] = $0 }
+        let timer = Task { try await Task.sleep(until: deadline) }
+        reconnectWaiters.insert(timer)
+        defer { reconnectWaiters.remove(timer) }
+        await withTaskCancellationHandler { @Sendable in
+            _ = await timer.result
         } onCancel: {
-            Task { [weak self] in await self?.wakeReconnectWaiter(id) }
+            timer.cancel()
         }
-        timer.cancel()
-    }
-
-    private func wakeReconnectWaiter(_ id: UUID) {
-        reconnectWaiters.removeValue(forKey: id)?.resume()
     }
 
     private func wakeReconnectWaiters() {
-        let waiters = reconnectWaiters.values
-        reconnectWaiters.removeAll()
-        for waiter in waiters { waiter.resume() }
+        for timer in reconnectWaiters { timer.cancel() }
     }
 
     private func expediteReconnect(_ trigger: ReconnectTrigger) {

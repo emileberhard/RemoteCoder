@@ -533,7 +533,15 @@ entrypoint linked above.
     within its own deadline or fails fast with the last attempt's error; the
     pump waits until cancelled. Foregrounding or a network path change
     expedites one attempt at most every 5 s. Each attempt logs its trigger,
-    step, routes and outcome.
+    step, routes and outcome. A reconnect waiter awaits its timer task from a
+    `@Sendable` operation, which is load-bearing: Swift 6.4.2 `-O`, the
+    `.xcode-version` pin, drops the return hop from a caller-isolated closure
+    whose last suspension is a continuation. That left `connect` running off
+    the actor and crashed 4.64.1 and 4.65.1
+    ([tracker #387](https://github.com/emileberhard/tracker/issues/387)).
+    Debug builds and the Core suite cannot show it. Until the pin moves to a
+    compiler with the fix (Swift 6.4.4 has it), keep continuations out of
+    closures that isolated code passes to `withTaskCancellationHandler`.
   - Active turns are inferred from lifecycle notifications and the pushed
     activity snapshot, so history spinners and timelines stay live after a
     force-quit and relaunch.

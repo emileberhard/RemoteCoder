@@ -206,17 +206,22 @@ struct GatewayLivenessTests {
         await peer.stop()
     }
 
-    @Test func aGatewayThatClosesBeforeItsFirstFrameFailsAsNotReady() async throws {
+    @Test func aCloseBeforeReadyReportsNotReadyAndCallersShareTheRetry() async throws {
         let peer = try DeviceToolSocketFixture(declarationReply: .accepted)
         await peer.closeBeforeReady()
         let port = try await peer.start()
         let client = try client(port: port)
+        defer { await client.retire(); await peer.stop() }
         let failure = await #expect(throws: GatewayClient.ClientError.self) { try await client.connectIfNeeded() }
         #expect({ if case .gatewayNotReady = failure { true } else { false } }())
         #expect(failure?.localizedDescription.hasPrefix("Cellular fixture closed the connection: ") == true)
         #expect(failure?.localizedDescription.localizedStandardContains("restarting") == false)
-        await client.retire()
-        await peer.stop()
+        await peer.admitConnections()
+        async let registration: Void = client.connectIfNeeded()
+        async let pump: Void = client.connectWhenPermitted()
+        _ = try await (registration, pump)
+        #expect(await client.isConnected)
+        #expect(await peer.acceptedConnections == 2)
     }
 
     @Test func aFailedHandoverFallsBackToAnOrdinaryDisconnect() async throws {
