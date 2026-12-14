@@ -353,7 +353,6 @@ async fn antigravity_rpc(
                 .thread_queue_rpc(rpc_method, client.id, params)
                 .await
         }
-        AntigravityMethod::QueueUnsupported => Err(RpcError::queue_unsupported()),
         AntigravityMethod::ChangesSummary => {
             gateway.changes_rpc("changes/summary", params.clone()).await
         }

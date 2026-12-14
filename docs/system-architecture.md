@@ -1046,6 +1046,11 @@ Other providers receive text. The optional user item field
 mode (`audio`, `file` or `text`) and optional reason. A file reference alone
 does not establish that the model heard the recording.
 
+The text-only completion judge receives display text without audio. Its
+request and response bodies stay out of diagnostics for dictated messages.
+The title writer uses the original conversation context for a dictated goal
+without injecting the alternate transcript into the audio conversation.
+
 ### File attachments
 
 Every attachment except pasted text is a file on the host. The Photos library

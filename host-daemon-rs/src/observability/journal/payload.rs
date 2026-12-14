@@ -160,11 +160,11 @@ pub(super) fn redact_call_details(value: &mut Value) {
                 *value = Value::String(nested.to_string());
             }
         }
-        Value::String(text)
-            if text.starts_with("data:audio/")
-                || crate::files::upload::contains_upload_path(text) =>
-        {
+        Value::String(text) if text.starts_with("data:audio/") => {
             *value = json!({"_redacted": true});
+        }
+        Value::String(text) if text.contains("/uploads/") => {
+            crate::files::upload::redact_upload_paths(text)
         }
         Value::String(text) if text.starts_with("data:image/") => {
             *value = json!({"imageCount": 1, "imageBytes": text.split_once(',').map_or(0, |(_, data)| data.len())});
@@ -477,10 +477,15 @@ mod dictation_privacy_tests {
                 {"type":"userMessage","content":[{"type":"text","text":"ordinary prompt"}]}
             ],
             "arguments":format!("Open the recording with read_file: {path}"),
+            "command":format!("cmp '{path}' '{path}' && echo done"),
             "returnedAudio":"data:audio/wav;base64,riffBytes"
         });
         let payload = parse_and_elide(&raw.to_string());
         let stored = payload.value().to_string();
+        assert_eq!(
+            payload.value()["command"],
+            "cmp '[uploaded file]' '[uploaded file]' && echo done"
+        );
         for secret in [path, "clip.wav", "private alternate", "riffBytes"] {
             assert!(!stored.contains(secret));
         }

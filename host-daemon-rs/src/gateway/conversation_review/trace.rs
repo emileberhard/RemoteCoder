@@ -3,7 +3,7 @@ use crate::observability::journal::Journal;
 use serde_json::{Value, json};
 use std::sync::{
     Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Instant;
 
@@ -14,6 +14,7 @@ pub(super) struct Trace {
     sequence: AtomicU64,
     requests: AtomicU64,
     secrets: Mutex<Option<String>>,
+    private_dialogue: AtomicBool,
     last_event: Mutex<&'static str>,
     consumers: Mutex<serde_json::Map<String, Value>>,
     started: Instant,
@@ -32,6 +33,7 @@ impl Trace {
             sequence: AtomicU64::new(0),
             requests: AtomicU64::new(0),
             secrets: Mutex::new(None),
+            private_dialogue: AtomicBool::new(false),
             last_event: Mutex::new("started"),
             consumers: Mutex::new(serde_json::Map::new()),
             started: Instant::now(),
@@ -54,6 +56,10 @@ impl Trace {
         )
     }
 
+    pub(super) fn protect_dialogue(&self) {
+        self.private_dialogue.store(true, Ordering::Relaxed);
+    }
+
     pub(super) fn protect_secret(&self, secret: &str) {
         if secret.is_empty() {
             return;
@@ -68,6 +74,13 @@ impl Trace {
         let Some(object) = fields.as_object_mut() else {
             return;
         };
+        if self.private_dialogue.load(Ordering::Relaxed) && matches!(event, "request" | "response")
+        {
+            object.remove("body");
+            object.remove("responseBody");
+            object.insert("payloadComplete".into(), json!(false));
+            object.insert("redacted".into(), json!(true));
+        }
         if let Some(identity) = self.identity.as_object() {
             object.extend(identity.clone());
         }

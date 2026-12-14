@@ -496,7 +496,7 @@ Provider failures must leave any retained reading visibly stale.
     Codex the per-thread native-mutation marker also applies, so a second
     change is refused while one is unverified. `thread/queue/list` passes
     through on Codex and is a gateway query on Claude.
-  - Update and reorder are not served: on a `claude_` thread they are refused
+  - Only registered queue methods are served. Update and reorder are refused
     before routing with `-32601`, `data.kind` `queueUnsupported` and
     `retryable: false`.
   - The gateway leases the messages it queues: `queued_submissions` in the turn

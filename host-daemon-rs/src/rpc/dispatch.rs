@@ -951,7 +951,6 @@ pub(crate) enum AntigravityMethod {
     ChangesCheckouts,
     ChangesTurn,
     Queue,
-    QueueUnsupported,
     VoiceStart,
     Agents,
     TurnInspect,
@@ -1031,16 +1030,6 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
     (
         "thread/queue/delete",
         AntigravityMethod::Queue,
-        RequestLifetime::Command,
-    ),
-    (
-        "thread/queue/update",
-        AntigravityMethod::QueueUnsupported,
-        RequestLifetime::Command,
-    ),
-    (
-        "thread/queue/reorder",
-        AntigravityMethod::QueueUnsupported,
         RequestLifetime::Command,
     ),
     (
@@ -1241,16 +1230,6 @@ fn owned_request(method: &str, object: &Map<String, Value>) -> Option<OwnedReque
     })
 }
 
-fn is_claude_queue_request(method: &str, object: &Map<String, Value>) -> bool {
-    method.starts_with("thread/queue/")
-        && method_spec(method).claude.is_none()
-        && object
-            .get("params")
-            .and_then(|params| params.get("threadId"))
-            .and_then(Value::as_str)
-            .is_some_and(crate::providers::claude::is_claude_thread_id)
-}
-
 pub(crate) fn starts_new_work(method: &str) -> bool {
     method_spec(method).new_work
 }
@@ -1314,6 +1293,14 @@ impl DispatchPlan {
         if method == GUARDED_CODEX_COMPACTION {
             return Self::refuse(id, RpcCode::MethodNotFound, "Method not found");
         }
+        if method.starts_with("thread/queue/")
+            && !matches!(method_spec(&method).method, MethodMatch::Exact(name) if method == name)
+        {
+            return Self::Refuse {
+                id,
+                error: RpcError::queue_unsupported(),
+            };
+        }
         match antigravity_route(&method, &object) {
             Some(Err(error)) => return Self::Refuse { id, error },
             Some(Ok(_)) if id.is_null() => {
@@ -1332,12 +1319,6 @@ impl DispatchPlan {
                 });
             }
             None => {}
-        }
-        if is_claude_queue_request(&method, &object) {
-            return Self::Refuse {
-                id,
-                error: RpcError::queue_unsupported(),
-            };
         }
         let owned = owned_request(&method, &object);
         if id.is_null() && owned.is_some() {
@@ -1490,8 +1471,6 @@ mod tests {
             ("thread/queue/list", AntigravityMethod::Queue),
             ("thread/queue/start", AntigravityMethod::Queue),
             ("thread/queue/delete", AntigravityMethod::Queue),
-            ("thread/queue/update", AntigravityMethod::QueueUnsupported),
-            ("thread/queue/reorder", AntigravityMethod::QueueUnsupported),
             ("conversation/agents/list", AntigravityMethod::Agents),
             ("conversation/agents/read", AntigravityMethod::Agents),
             ("conversation/agents/action", AntigravityMethod::Agents),
@@ -1622,25 +1601,17 @@ mod tests {
                 })
             ));
         }
-        for method in [
-            "thread/queue/list",
-            "thread/queue/update",
-            "thread/queue/reorder",
-        ] {
-            let raw = json!({"id": 1, "method": method, "params": {"threadId": "0199-codex"}})
-                .to_string();
-            let request = request(DispatchPlan::parse(&raw));
-            let spec = method_spec(method);
-            assert!(request.owned.is_none(), "{method}");
-            assert!(
-                !spec.new_work && !spec.admission && !spec.identity,
-                "{method}"
-            );
-        }
+        let method = "thread/queue/list";
+        let raw =
+            json!({"id": 1, "method": method, "params": {"threadId": "0199-codex"}}).to_string();
+        let request = request(DispatchPlan::parse(&raw));
+        let spec = method_spec(method);
+        assert!(request.owned.is_none());
+        assert!(!spec.new_work && !spec.admission && !spec.identity);
     }
 
     #[test]
-    fn claude_queue_methods_route_to_their_handlers_and_unserved_ones_are_refused() {
+    fn claude_queue_methods_route_to_their_handlers() {
         let route = |method: &str| {
             let raw =
                 json!({"id": 7, "method": method, "params": {"threadId": "claude_a"}}).to_string();
@@ -1664,12 +1635,18 @@ mod tests {
             route("thread/queue/list"),
             Some(OwnedTarget::Claude(ClaudeMethod::QueueList))
         ));
-        for method in ["thread/queue/update", "thread/queue/reorder"] {
-            let raw =
-                json!({"id": 7, "method": method, "params": {"threadId": "claude_a"}}).to_string();
-            let (id, error) = refusal(DispatchPlan::parse(&raw));
-            assert_eq!(id, json!(7), "{method}");
-            assert_eq!(error, RpcError::queue_unsupported(), "{method}");
+    }
+
+    #[test]
+    fn ungoverned_queue_mutations_are_refused_before_provider_dispatch() {
+        for thread in ["0199-codex", "claude_a", "antigravity_a"] {
+            for method in ["thread/queue/update", "thread/queue/reorder"] {
+                let raw = json!({"id":7,"method":method,"params":{"threadId":thread,
+                    "input":[{"type":"localAudio","path":"/tmp/clip.wav","dictation":{"text":"alternate"}}]}}).to_string();
+                let (id, error) = refusal(DispatchPlan::parse(&raw));
+                assert_eq!(id, json!(7));
+                assert_eq!(error, RpcError::queue_unsupported(), "{thread} {method}");
+            }
         }
     }
 

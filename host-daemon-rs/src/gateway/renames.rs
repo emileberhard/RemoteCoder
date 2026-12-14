@@ -226,18 +226,8 @@ impl Gateway {
                     );
                     let previous = super::conversation_review::effective_title(header)
                         .filter(|title| !title.trim().is_empty())
-                        .context("the conversation has nothing to name yet")?;
-                    let previous = if header["name"]
-                        .as_str()
-                        .is_none_or(|name| name.trim().is_empty())
-                        && super::conversation_review::opening_message_is_dictated(
-                            &gateway.review_turns(&thread, "asc", 1).await?["data"][0],
-                        ) {
-                        "Dictated message"
-                    } else {
-                        previous
-                    }
-                    .to_owned();
+                        .context("the conversation has nothing to name yet")?
+                        .to_owned();
                     anyhow::ensure!(
                         state.generation.load(Ordering::Acquire) == generation,
                         "a newer rename superseded regeneration"

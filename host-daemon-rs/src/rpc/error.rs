@@ -274,7 +274,7 @@ impl RpcError {
     pub(crate) fn queue_unsupported() -> Self {
         Self::new(
             RpcCode::MethodNotFound,
-            "Queued messages are not supported in Claude conversations",
+            "This queue operation is not supported",
         )
         .with_data(RpcData::Kind(ErrorKind::QueueUnsupported))
     }
@@ -523,7 +523,7 @@ mod tests {
             RpcError::queue_unsupported().response(&json!(26)),
             json!({"id": 26, "error": {
                 "code": -32601,
-                "message": "Queued messages are not supported in Claude conversations",
+                "message": "This queue operation is not supported",
                 "data": {"kind": "queueUnsupported", "retryable": false}
             }})
         );

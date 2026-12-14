@@ -22,17 +22,17 @@ fn turn(id: &str, text: &str) -> Value {
 }
 
 #[test]
-fn dictation_review_context_omits_the_alternate_and_audio_read_location() {
+fn text_judge_reads_display_text_and_never_the_audio_location() {
     let mut speech = user("this display transcript is deliberately wrong");
     speech["rcDictationDelivery"] = json!([{"ordinal":0,"mode":"file"}]);
     let path = "/home/user/.remote-coder/uploads/e845c974-bd89-4d35-9184-5081a022dff5/clip.wav";
     let read = json!({"type":"dynamicToolCall","tool":"Read clip.wav","arguments":{"path":path}});
     let opening = json!({"items":[speech,read]});
-    assert!(opening_message_is_dictated(&opening));
+    assert!(is_dictation_message(&opening["items"][0]));
     assert_eq!(
         conversation_message(&opening["items"][0]),
         Some(json!({
-            "role":"user","text":"Dictated message"
+            "role":"user","text":"this display transcript is deliberately wrong"
         }))
     );
     assert_eq!(
@@ -629,7 +629,10 @@ async fn codex_snapshot_rejects_a_newer_turn_and_preserves_initial_goal() {
         .unwrap()
         .unwrap();
     assert_eq!(snapshot.title, "Code help");
-    assert_eq!(snapshot.latest_user_goal.as_deref(), Some("Run the tests"));
+    assert_eq!(
+        snapshot.latest_user_goal,
+        Some(TitleGoal::Written("Run the tests".into()))
+    );
     assert_eq!(snapshot.state["titleTooLong"], false);
     assert_eq!(
         snapshot.state["messages"][0]["text"],
@@ -641,6 +644,36 @@ async fn codex_snapshot_rejects_a_newer_turn_and_preserves_initial_goal() {
     );
     assert_eq!(snapshot.state["messages"][6]["text"], "Run the tests");
     assert_eq!(snapshot.state["middleTruncated"], false);
+    control.abort();
+}
+
+#[tokio::test]
+async fn dictated_goal_is_eligible_for_a_title_without_copying_speech_into_traces() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = crate::observability::journal::Journal::open_in(dir.path().to_owned(), 30);
+    let mut trace = Trace::new(journal.clone(), json!({}));
+    let gateway = TestGateway::new();
+    let alternate = "wrong display transcript";
+    let mut latest = turn("latest", alternate);
+    latest["items"][0]["rcDictationDelivery"] = json!([{"ordinal":0,"mode":"audio"}]);
+    let control = fake_pages(gateway.clone(), "Dictated message", latest).await;
+    let snapshot = gateway
+        .review_snapshot("11111111-2222-4333-8444-555555555555", "latest", &trace)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(titles::eligible(&snapshot));
+    assert_eq!(snapshot.latest_user_goal, Some(TitleGoal::Dictated));
+    assert_eq!(snapshot.state["messages"][6]["text"], alternate);
+    trace.event("request", json!({"body":{"state":snapshot.state}}));
+    trace.event(
+        "response",
+        json!({"responseBody":alternate,"body":alternate}),
+    );
+    trace.finish("reviewed", "test");
+    let records = trace_records(journal, dir.path()).await;
+    assert!(records.iter().any(|entry| entry["redacted"] == true));
+    assert!(!json!(records).to_string().contains(alternate));
     control.abort();
 }
 
@@ -664,21 +697,12 @@ async fn latest_user_goal_survives_trimming_and_image_only_input_stays_unknown()
         .unwrap()
         .unwrap();
     assert_eq!(snapshot.state["middleTruncated"], true);
-    assert!(
-        snapshot
-            .latest_user_goal
-            .as_ref()
-            .unwrap()
-            .starts_with("Repair the Mac mini Recovery boot files")
-    );
-    assert!(
-        snapshot
-            .latest_user_goal
-            .as_ref()
-            .unwrap()
-            .ends_with("Keep the WD Black data intact")
-    );
-    assert!(snapshot.latest_user_goal.as_ref().unwrap().len() <= MAX_USER_GOAL_BYTES);
+    let Some(TitleGoal::Written(goal_text)) = &snapshot.latest_user_goal else {
+        panic!("written goal missing");
+    };
+    assert!(goal_text.starts_with("Repair the Mac mini Recovery boot files"));
+    assert!(goal_text.ends_with("Keep the WD Black data intact"));
+    assert!(goal_text.len() <= MAX_USER_GOAL_BYTES);
     assert!(
         snapshot.state["messages"]
             .as_array()
@@ -746,7 +770,10 @@ async fn conversation_pages_keep_middle_messages_despite_unrelated_activity() {
             .unwrap();
         let context = context.unwrap();
         assert!(!context.middle_truncated);
-        assert_eq!(context.latest_user_goal.as_deref(), Some("Latest task"));
+        assert_eq!(
+            context.latest_user_goal,
+            Some(TitleGoal::Written("Latest task".into()))
+        );
         assert_eq!(
             context
                 .messages

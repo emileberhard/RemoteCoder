@@ -1,4 +1,4 @@
-use super::{Gateway, Outcome, Snapshot, Trace, bounded};
+use super::{Gateway, Outcome, Snapshot, TitleGoal, Trace, bounded};
 use crate::gateway::renames::Candidate;
 use crate::gateway::side_question::TitleTurn;
 use anyhow::{Context, Result, ensure};
@@ -30,7 +30,7 @@ impl Gateway {
     ) -> Result<Outcome> {
         let latest_user_goal = snapshot
             .latest_user_goal
-            .as_deref()
+            .as_ref()
             .context("title goal unavailable")?;
         let question = title_question(&snapshot.title, latest_user_goal);
         let mut title = self
@@ -229,7 +229,10 @@ impl Gateway {
         }
     }
 }
-fn title_question(current: &str, latest_user_goal: &str) -> String {
+fn title_question(current: &str, goal: &TitleGoal) -> String {
+    let TitleGoal::Written(latest_user_goal) = goal else {
+        return early_title_question();
+    };
     format!(
         "Suggest a better title for this conversation; the current one, “{}”, no longer fits. \
          Reply with only the title: one line, at most {TARGET_TITLE_CHARACTERS} characters, naming \
@@ -266,7 +269,7 @@ fn requested_title_repair_question(current: &str) -> String {
     )
 }
 
-fn title_repair_question(current: &str, latest_user_goal: &str) -> String {
+fn title_repair_question(current: &str, latest_user_goal: &TitleGoal) -> String {
     format!(
         "{}\nYour first answer repeated the rejected title. Return a different title that names the latest user task; repeating the old title is not a repair.",
         title_question(current, latest_user_goal)

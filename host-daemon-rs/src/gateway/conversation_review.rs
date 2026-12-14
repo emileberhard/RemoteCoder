@@ -162,20 +162,26 @@ impl Runtime {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum TitleGoal {
+    Written(String),
+    Dictated,
+}
+
 #[derive(PartialEq)]
 struct Snapshot {
     title: String,
     state: Value,
-    latest_user_goal: Option<String>,
+    latest_user_goal: Option<TitleGoal>,
     has_user_turn: bool,
     completed_at: Option<i64>,
 }
 
 struct Conversation {
-    opening_dictation: bool,
+    has_dictation: bool,
     messages: Vec<Value>,
     middle_truncated: bool,
-    latest_user_goal: Option<String>,
+    latest_user_goal: Option<TitleGoal>,
 }
 
 struct Outcome {
@@ -452,7 +458,7 @@ impl Gateway {
         let mut bytes = 0;
         let mut truncated = false;
         let mut latest_user_goal = None;
-        let mut opening_dictation = None;
+        let mut has_dictation = false;
         for _ in 0..MAX_HISTORY_PAGES {
             let params =
                 json!({"threadId":thread,"sortDirection":"asc","limit":50,"cursor":cursor});
@@ -485,13 +491,18 @@ impl Gateway {
                 .context("review items unavailable")?;
             for entry in entries {
                 if entry["item"]["type"] == "userMessage" {
-                    opening_dictation.get_or_insert_with(|| is_dictation_message(&entry["item"]));
                     latest_user_goal = None;
                 }
                 if let Some(message) = conversation_message(&entry["item"]) {
                     if message["role"] == "user" {
-                        latest_user_goal = trimmed_message_text(&message, MAX_USER_GOAL_BYTES)?
-                            .or_else(|| message["text"].as_str().map(str::to_owned));
+                        latest_user_goal = if is_dictation_message(&entry["item"]) {
+                            has_dictation = true;
+                            Some(TitleGoal::Dictated)
+                        } else {
+                            trimmed_message_text(&message, MAX_USER_GOAL_BYTES)?
+                                .or_else(|| message["text"].as_str().map(str::to_owned))
+                                .map(TitleGoal::Written)
+                        };
                     }
                     bytes = match message_bytes_at_most(
                         &message,
@@ -513,7 +524,7 @@ impl Gateway {
             if next.is_none() {
                 truncated |= trim_middle(&mut messages, MAX_CONTEXT_BYTES)?;
                 return Ok(Some(Conversation {
-                    opening_dictation: opening_dictation.unwrap_or(false),
+                    has_dictation,
                     messages,
                     middle_truncated: truncated,
                     latest_user_goal,
@@ -588,16 +599,14 @@ impl Gateway {
         let Some(conversation) = self.review_conversation(thread).await? else {
             return Ok(rejected("gatewayDrainingDuringHistoryRead"));
         };
-        let title = if conversation.opening_dictation {
-            header["name"].as_str().unwrap_or_default()
-        } else {
-            effective_title(header).unwrap_or_default()
-        };
-        let preview = (!conversation.opening_dictation).then(|| &header["preview"]);
+        if conversation.has_dictation {
+            trace.protect_dialogue();
+        }
+        let title = effective_title(header).unwrap_or_default();
         trace.event(
             "header",
             json!({"observedThreadId":header["id"],"status":header["status"],
-            "ephemeral":header["ephemeral"],"nativeTitle":header["name"],"preview":preview}),
+            "ephemeral":header["ephemeral"],"nativeTitle":header["name"],"preview":header["preview"]}),
         );
         if conversation.messages.is_empty() {
             return Ok(rejected("emptyDialogue"));
@@ -625,15 +634,6 @@ fn bounded(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
-pub(super) fn opening_message_is_dictated(turn: &Value) -> bool {
-    turn["items"].as_array().is_some_and(|items| {
-        items
-            .iter()
-            .find(|item| item["type"] == "userMessage")
-            .is_some_and(is_dictation_message)
-    })
-}
-
 fn is_dictation_message(item: &Value) -> bool {
     item["type"] == "userMessage"
         && item["rcDictationDelivery"]
@@ -643,9 +643,6 @@ fn is_dictation_message(item: &Value) -> bool {
 
 fn conversation_message(item: &Value) -> Option<Value> {
     match item["type"].as_str()? {
-        "userMessage" if is_dictation_message(item) => {
-            Some(json!({"role":"user","text":"Dictated message"}))
-        }
         "userMessage" => {
             let text = item["content"]
                 .as_array()?

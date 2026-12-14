@@ -64,8 +64,9 @@ does not require the maintainer's MDM or hosting.
 
 Before reversing to a runtime without `dictationAudioV1`, fence admission
 and finish or remove queued dictated messages on the supporting runtime.
-Resolve accepted turns there before switching. Check each configured SQLite
-home, including a custom `sqlite_home`. An older queue reader cannot dispatch
+Resolve accepted turns there before switching. The rollback guard checks
+the managed home and `CODEX_SQLITE_HOME`. Check any separate `sqlite_home`
+in Codex configuration manually. An older queue reader cannot dispatch
 `DictatedUserInput` safely. Never rewrite queue rows to force a downgrade.
 
 Linux deployment uses service-free `runtime activate-prepared` and
