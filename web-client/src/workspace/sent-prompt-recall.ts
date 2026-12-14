@@ -1,4 +1,4 @@
-import type { UserInput } from "../protocol/generated/v2/UserInput";
+import type { InputPart } from "../protocol/boundary";
 import type { Row } from "./conversation-session";
 import { expandedText, type InlineRun, isBlank } from "./inline-pasted-text";
 import { type UserMessageText, userMessageText } from "./user-message-text";
@@ -6,8 +6,10 @@ import type { VisualPin } from "./visual-context";
 
 const questionReplyStart = "<send_user_message_question_reply>";
 
-export function userInputText(input: readonly UserInput[]) {
-  return input.flatMap((value) => (value.type === "text" ? [value.text] : [])).join("\n\n");
+export function userInputText(input: readonly InputPart[]) {
+  return input
+    .flatMap((value) => (value.type === "text" || value.type === "rcDictation" ? [value.text] : []))
+    .join(input.some((value) => value.type === "rcDictation") ? "" : "\n\n");
 }
 
 export function composerRuns(message: UserMessageText): InlineRun[] | undefined {
@@ -26,7 +28,7 @@ export function composerRuns(message: UserMessageText): InlineRun[] | undefined 
 }
 
 export function restorableComposerRuns(
-  input: readonly UserInput[],
+  input: readonly InputPart[],
 ): { runs: InlineRun[]; visualPins: VisualPin[] } | undefined {
   if (input.some((value) => value.type !== "text")) return undefined;
   const message = userMessageText(userInputText(input));
@@ -49,7 +51,7 @@ export function sentPrompts(rows: readonly Row[]): InlineRun[][] {
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const item = rows[index]?.entry.item;
     if (item?.type !== "userMessage") continue;
-    const runs = composerRuns(userMessageText(userInputText(item.content as UserInput[])));
+    const runs = composerRuns(userMessageText(userInputText(item.content)));
     if (!runs) continue;
     const expanded = expandedText(runs);
     if (expanded !== previous) prompts.push(runs);

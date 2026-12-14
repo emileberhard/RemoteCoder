@@ -385,6 +385,41 @@ describe("browser speech service ownership", () => {
     service.dispose();
   });
 
+  test.each([
+    { approve: true, negotiate: true, interrupted: false, receivesAudio: true },
+    { approve: undefined, negotiate: true, interrupted: false, receivesAudio: false },
+    { approve: true, negotiate: false, interrupted: false, receivesAudio: false },
+    { approve: true, negotiate: true, interrupted: true, receivesAudio: false },
+  ])(
+    "retains a clip only after explicit negotiated approval of complete capture %#",
+    async ({ approve, negotiate, interrupted, receivesAudio }) => {
+      const reference = { uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c", sha256: "2".repeat(64) };
+      const transcripts: unknown[] = [];
+      const service = new BrowserDictation(
+        "host-1",
+        () => undefined,
+        (text, _everyone, audio) => {
+          transcripts.push({ text, audio });
+        },
+        scribe,
+        {
+          store: new MemoryRecordings(),
+          capture: async () => mediaStream().stream,
+          recorder,
+          decode: async () => new Float32Array(16_000),
+          uploadDictation: async (file) => ({ path: "/upload.wav", bytes: file.size, ...reference }),
+          request: async () => ({ text: "Display words", audioEligible: approve }),
+          supportsDictationAudio: () => negotiate,
+        },
+      );
+      await service.start();
+      await (interrupted ? service.interrupt() : service.finish());
+      expect(transcripts).toEqual([{ text: "Display words", audio: receivesAudio ? reference : undefined }]);
+      expect(await service.recoveries()).toEqual([]);
+      service.dispose();
+    },
+  );
+
   test("finish reports only the user's own words while filtered results still reach the draft", async () => {
     const delivered: [string, string | undefined][] = [];
     const dictation = (reply: Record<string, unknown>) =>

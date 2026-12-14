@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import type { QueuedSubmission } from "../src/protocol/generated/v2/QueuedSubmission";
+import type { QueuedSubmission } from "../src/protocol/boundary";
 import { restorableComposerRuns } from "../src/workspace/sent-prompt-recall";
-import { activity, cleanupWorkspaces, setup } from "./fixtures/workspace";
+import { activity, cleanupWorkspaces, MemoryStorage, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
 
@@ -12,7 +12,8 @@ const queued = (id: string, text: string): QueuedSubmission => ({
 });
 
 async function withQueue(entries: QueuedSubmission[], running = false) {
-  const result = await setup();
+  const storage = new MemoryStorage();
+  const result = await setup(["mini"], storage);
   let queue = entries;
   let deleted = true;
   result.harness.handler = (method, params) => {
@@ -30,7 +31,7 @@ async function withQueue(entries: QueuedSubmission[], running = false) {
     return undefined;
   };
   await result.workspace.selectConversation({ hostId: "mini", threadId: "shared" });
-  return { ...result, alreadyGone: () => (deleted = false) };
+  return { ...result, storage, alreadyGone: () => (deleted = false) };
 }
 
 test("Send Now starts the exact queued submission and admits its turn", async () => {
@@ -82,4 +83,41 @@ test("queued messages with uploaded files are not restorable into the composer",
     runs: [{ type: "text", text: "Plain" }],
     visualPins: [],
   });
+});
+
+test("queue Edit persists an ordered dictation reference before removing the gateway entry", async () => {
+  const submission: QueuedSubmission = {
+    id: "q1",
+    clientUserMessageId: "c1",
+    input: [
+      { type: "text", text: "👋 ", text_elements: [] },
+      {
+        type: "rcDictation",
+        text: "Keep it",
+        uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c",
+        sha256: "2".repeat(64),
+      },
+      {
+        type: "text",
+        text: " next\n\nAttached files (uploaded to this host; use these absolute paths):\n- /tmp/uploads/a.png",
+        text_elements: [],
+      },
+    ],
+  };
+  const { workspace, harness, storage } = await withQueue([submission]);
+  const handler = harness.handler;
+  harness.handler = (method, params) => {
+    if (method === "thread/queue/delete") {
+      const saved = storage.getItem("remotecoder.web.drafts.v1");
+      expect(saved).toContain(JSON.stringify("Typed\n👋 Keep it next"));
+      expect(saved).toContain("dd781352-e9ce-478a-a8bc-4b46393eb41c");
+    }
+    return handler?.(method, params);
+  };
+  workspace.updateDraft({ text: "Typed" });
+  await workspace.editQueued(submission);
+  expect(workspace.draft.text).toBe("Typed\n👋 Keep it next");
+  expect(workspace.draft.dictationClips?.[0]).toMatchObject({ location: 9, length: 7, hostId: "mini" });
+  expect(workspace.draft.uncertain).toBeUndefined();
+  expect(workspace.draft.attachments[0]).toMatchObject({ name: "a.png", path: "/tmp/uploads/a.png" });
 });

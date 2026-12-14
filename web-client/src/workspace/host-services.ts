@@ -10,16 +10,17 @@ import { providerForThread, providerTraits } from "../protocol/agent-provider";
 import {
   type Address,
   array,
+  type DictationSupport,
   type Frame,
   type Host,
   identifier,
+  type Model,
   models,
   object,
   optionalString,
   type Provider,
 } from "../protocol/boundary";
 import claudeCatalog from "../protocol/claude-models.json";
-import type { Model } from "../protocol/generated/v2/Model";
 import { AccountUsageStore } from "./account-usage-store";
 import { type AntigravityStatus, antigravityStatus, replacesAntigravityStatus } from "./antigravity-status";
 import { ConversationAgentClassifier } from "./conversation-agent-classifier";
@@ -41,6 +42,7 @@ export type ModelChoice = {
   modelProvider?: string;
   summary?: string;
   daybreakBlue?: boolean;
+  dictationInput?: DictationSupport;
 };
 type HostContext = {
   preferences: Load<PreferenceDocument>;
@@ -67,6 +69,7 @@ type HostContext = {
   catalogRefreshing: boolean;
   antigravity?: AntigravityStatus;
   conversationRoutes?: boolean;
+  dictationAudioV1?: boolean;
   providerHealth?: ProviderHealth;
   version: Load<GatewayVersion>;
   rpc: Rpc;
@@ -193,6 +196,7 @@ export class HostServices {
     const context = this.mutable(host);
     const gained = status?.enabled === true && !context.antigravity?.enabled;
     context.antigravity = status;
+    context.dictationAudioV1 = capabilities.dictationAudioV1 === true;
     context.conversationRoutes = capabilities.conversationRoutes === true;
     context.providerHealth = providerHealth(params.providers);
     if (gained && context.history !== "unread") void this.refresh(host.target);
@@ -337,6 +341,7 @@ export class HostServices {
         (status, error) => {
           if (state.status === "connected" && status !== "connected") state.lastSeen = Date.now();
           if (state.status !== "connected" && status === "connected") state.observedSince = Date.now();
+          if (state.status === "connected" && status !== "connected") state.dictationAudioV1 = undefined;
           state.status = status;
           state.error = error;
           if (status !== "connected") {
@@ -547,6 +552,7 @@ export class HostServices {
                 agentProvider(model) === "codex" &&
                 (model.serviceTiers?.some((tier) => tier.id === "ultrafast") ?? false),
               images: model.inputModalities?.includes("image") ?? false,
+              dictationInput: model.dictationInput,
               daybreakBlue: model.availableAccessPrograms?.cyber.includes("daybreakBlue") === true,
             })),
           ...(catalog.some((model) => runsOnClaude(model) && !external(model)) ? [] : claudeCatalog),

@@ -14,6 +14,7 @@ import {
   preferenceDocument,
 } from "../preferences";
 import { providerForThread, providerNames } from "../protocol/agent-provider";
+import type { DictationReference, QueuedSubmission } from "../protocol/boundary";
 import {
   type Address,
   addressKey,
@@ -29,7 +30,6 @@ import {
   questionEnvelope,
   string,
 } from "../protocol/boundary";
-import type { QueuedSubmission } from "../protocol/generated/v2/QueuedSubmission";
 import type { MarkdownBlocks } from "../rendering";
 import { type ResetOffer, type ResetRedemption, ResetRedemptions } from "./account-resets";
 import {
@@ -43,6 +43,7 @@ import { type AntigravityFeature, geminiUsage, supportsFeature } from "./antigra
 import { AttachmentUploads, bridgeUploads, type UploadTransport } from "./attachment-uploads";
 import { hostCoverage } from "./cluster-coverage";
 import { type ClusterHost, ClusterModel, type ClusterSnapshot } from "./cluster-model";
+import type { TextEdit } from "./composer-draft-store";
 import {
   blank,
   ComposerDraftStore,
@@ -897,17 +898,27 @@ export class Workspace {
   async newer() {
     await (this.state.selected ? this.sessions.get(this.state.selected)?.newer() : undefined);
   }
-  updateDraft(change: Partial<Draft>, key = this.draftKey) {
+  updateDraft(change: Partial<Draft>, key = this.draftKey, edit?: TextEdit) {
     this.drafts.update(
       change.fast !== undefined && !("serviceTier" in change)
         ? { ...change, serviceTier: change.fast ? "fast" : null }
         : change,
       key,
+      edit,
     );
   }
-  applyDictation(key: string, text: string, everyone?: string) {
+  supportsDictationAudio(target: ExecutionTarget | undefined) {
+    const host = target ? this.hosts.allContexts.get(targetKey(target)) : undefined;
+    return host?.dictationAudioV1 === true;
+  }
+  applyDictation(
+    key: string,
+    text: string,
+    everyone?: string,
+    audio?: DictationReference & { hostId: string },
+  ) {
     if (this.disposed) throw new Error("The workspace closed; the recording was retained for recovery.");
-    this.drafts.applyDictation(key, text, everyone);
+    this.drafts.applyDictation(key, text, everyone, audio);
   }
   restoreEveryone() {
     this.drafts.restoreEveryone();

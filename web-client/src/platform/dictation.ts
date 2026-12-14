@@ -1,3 +1,4 @@
+import { type DictationReference, dictationReference } from "../protocol/boundary";
 import type { TranscriptionSettings } from "../transcription-settings";
 import { canceled, errorMessage, type FeatureTransport, isCanceled, record } from "./contracts";
 import { dictationSampleRate, maximumRecordingMilliseconds } from "./dictation-limits";
@@ -15,7 +16,13 @@ export type DictationOptions = TranscriptionOptions & {
   capture?: () => Promise<MediaStream>;
   recorder?: (stream: MediaStream, options: MediaRecorderOptions) => MediaRecorder;
   request?: FeatureTransport["request"];
-  uploadDictation?: BrowserUploadService["uploadDictation"];
+  uploadDictation?: (
+    file: File,
+    options: { signal?: AbortSignal },
+  ) => Promise<
+    Omit<Awaited<ReturnType<BrowserUploadService["uploadDictation"]>>, "uploadId"> & { uploadId?: string }
+  >;
+  supportsDictationAudio?: () => boolean;
 };
 
 const maximumRecordingBytes = 32 * 1024 * 1024;
@@ -28,6 +35,7 @@ type Capture = {
   limit: ReturnType<typeof setTimeout>;
   startedAt: number;
   interrupted: boolean;
+  stopping: boolean;
 };
 
 export class BrowserDictation {
@@ -43,7 +51,11 @@ export class BrowserDictation {
   constructor(
     readonly hostId: string,
     private readonly onState: (state: DictationState) => void,
-    private readonly onTranscript: (text: string, everyone?: string) => void | Promise<void>,
+    private readonly onTranscript: (
+      text: string,
+      everyone?: string,
+      audio?: DictationReference,
+    ) => void | Promise<void>,
     private readonly settings: () => TranscriptionSettings,
     private readonly options: DictationOptions = {},
   ) {
@@ -94,7 +106,7 @@ export class BrowserDictation {
       );
       const chunks: Blob[] = [];
       let bytes = 0;
-      const stopAtLimit = () => void this.finish().catch(() => undefined);
+      const stopAtLimit = () => void this.interrupt().catch(() => undefined);
       const result = new Promise<Blob>((resolve, reject) => {
         recorder.ondataavailable = (event) => {
           if (!event.data.size) return;
@@ -104,6 +116,7 @@ export class BrowserDictation {
         };
         recorder.onerror = () => reject(new Error("The browser could not record microphone audio"));
         recorder.onstop = () => {
+          if (!capture.stopping) capture.interrupted = true;
           for (const track of stream.getTracks()) track.stop();
           resolve(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }));
         };
@@ -118,6 +131,7 @@ export class BrowserDictation {
         limit,
         startedAt: Date.now(),
         interrupted: false,
+        stopping: false,
       };
       this.capture = capture;
       for (const track of stream.getAudioTracks())
@@ -167,6 +181,7 @@ export class BrowserDictation {
     this.publish({ status: "transcribing" });
     try {
       clearTimeout(capture.limit);
+      capture.stopping = true;
       if (capture.recorder.state !== "inactive") capture.recorder.stop();
       const blob = await capture.result;
       if (this.capture === capture) this.capture = undefined;
@@ -177,7 +192,7 @@ export class BrowserDictation {
         hostId: this.hostId,
         createdAt: Date.now(),
         durationMs: Date.now() - capture.startedAt,
-        ...(capture.interrupted ? { interrupted: true } : {}),
+        interrupted: capture.interrupted,
         blob,
       };
       this.unsaved = recording;
@@ -202,6 +217,7 @@ export class BrowserDictation {
     this.publish({ status: "transcribing" });
     try {
       let text: string;
+      let audio: DictationReference | undefined;
       let everyone: string | undefined;
       try {
         if (!this.options.request) throw new Error("No host transport");
@@ -214,16 +230,16 @@ export class BrowserDictation {
           type: "audio/wav",
         });
         const uploader = new BrowserUploadService(this.hostId);
-        let path: string;
+        let uploaded: Awaited<ReturnType<NonNullable<DictationOptions["uploadDictation"]>>>;
         try {
           const upload = this.options.uploadDictation ?? uploader.uploadDictation.bind(uploader);
-          ({ path } = await upload(file, { signal: controller.signal }));
+          uploaded = await upload(file, { signal: controller.signal });
         } finally {
           uploader.dispose();
         }
         const result = await this.options.request(
           "dictation/transcribe",
-          { path, durationMs },
+          { path: uploaded.path, durationMs },
           {
             signal: controller.signal,
             timeout: durationMs + 125_000,
@@ -233,6 +249,12 @@ export class BrowserDictation {
         if (typeof reply.text !== "string") throw new Error("Missing dictation transcript");
         text = reply.text;
         everyone = typeof reply.everyone === "string" ? reply.everyone : undefined;
+        if (
+          recording.interrupted === false &&
+          reply.audioEligible === true &&
+          this.options.supportsDictationAudio?.()
+        )
+          audio = dictationReference(uploaded);
       } catch (error) {
         if (controller.signal.aborted) throw error;
         text = await transcribeRecording(
@@ -244,7 +266,7 @@ export class BrowserDictation {
         );
       }
       if (generation !== this.generation || this.retired) return false;
-      if (text || everyone) await this.onTranscript(text, everyone);
+      if (text || everyone) await this.onTranscript(text, everyone, audio);
       if (generation !== this.generation || this.retired) return Boolean(text);
       await this.store.remove(recording.id);
       if (this.unsaved?.id === recording.id) this.unsaved = undefined;

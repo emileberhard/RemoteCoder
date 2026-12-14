@@ -1020,3 +1020,62 @@ test("a full transcript window keeps an older recovered steer available for expl
   reloaded.workspace.restoreSteer(address, clientId);
   expect(reloaded.workspace.draft.text).toBe("Do not lose this unconfirmed input");
 });
+
+test.each([true, false])(
+  "preserves edited dictation, Unicode and pastes with audio support %s",
+  async (supported) => {
+    const storage = new MemoryStorage();
+    const { workspace, harness } = await setup(["mini"], storage);
+    harness.handler = (method) =>
+      method === "model/list"
+        ? { data: [{ ...model, dictationInput: "direct" }], nextCursor: null }
+        : undefined;
+    harness.emit("daemon/ready", { capabilities: supported ? { dictationAudioV1: true } : {} });
+    await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+    await workspace.refreshModelCatalog();
+    const first = {
+      hostId: "mini",
+      uploadId: "9ba7c22e-ceac-46a9-820f-278926020ba1",
+      sha256: "1".repeat(64),
+    };
+    const last = { hostId: "mini", uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c", sha256: "2".repeat(64) };
+    const paste = { id: "c4474452-c096-4ac4-a08d-3c4043175450", token: 1, text: "let x = 1;" };
+    workspace.updateDraft({ text: "👋 [Pasted text #1]", pastes: [paste] });
+    workspace.applyDictation(workspace.draftKey, "First pass", undefined, first);
+    workspace.applyDictation(workspace.draftKey, "Kör nästa", undefined, last);
+    const start = workspace.draft.text.indexOf("pass");
+    workspace.updateDraft({ text: workspace.draft.text.replace("pass", "edit") }, workspace.draftKey, {
+      start,
+      end: start + 4,
+    });
+    workspace.updateDraft({ text: `${workspace.draft.text}!` }, workspace.draftKey, {
+      start: workspace.draft.text.length,
+      end: workspace.draft.text.length,
+    });
+    expect(workspace.draft.dictationClips).toEqual([{ ...last, location: 16, length: 9 }]);
+    await workspace.send();
+    const request = harness.calls.find(({ method }) => method === "turn/start");
+    const prefix =
+      '👋 <remotecoder_pasted_text_v2 id="C4474452-C096-4AC4-A08D-3C4043175450" bytes="10">\nlet x = 1;\n</remotecoder_pasted_text_v2>\nFirst edit\n';
+    expect(request?.params.input).toEqual(
+      supported
+        ? [
+            { type: "text", text: prefix, text_elements: [] },
+            { type: "rcDictation", text: "Kör nästa", uploadId: last.uploadId, sha256: last.sha256 },
+            { type: "text", text: "!", text_elements: [] },
+          ]
+        : [{ type: "text", text: `${prefix}Kör nästa!`, text_elements: [] }],
+    );
+  },
+);
+
+test("an identical replacement invalidates the touched clip permanently", async () => {
+  const { workspace } = await setup(["mini"], new MemoryStorage());
+  workspace.updateDraft({ text: "Leading" });
+  const audio = { hostId: "mini", uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c", sha256: "2".repeat(64) };
+  workspace.applyDictation(workspace.draftKey, "same", undefined, audio);
+  const draft = workspace.draft;
+  workspace.updateDraft({ text: draft.text }, workspace.draftKey, { start: 9, end: 10 });
+  expect(workspace.draft.dictationClips).toBeUndefined();
+  expect(workspace.draft.text).toBe(draft.text);
+});

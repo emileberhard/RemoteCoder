@@ -99,16 +99,19 @@ export function DictationProvider({ children }: { children: ReactNode }) {
         if (next.status === "failed" || next.status === "idle")
           void refresh(dictation).catch((error) => workspace.report(error));
       },
-      (text, everyone) => {
+      (text, everyone, audio) => {
         const key = capturedOwner.key;
         if (!key) throw new Error("The original dictation draft is unavailable; the recording was retained.");
-        workspace.applyDictation(key, text, everyone);
+        workspace.applyDictation(key, text, everyone, audio ? { ...audio, hostId } : undefined);
       },
       () => ({
         model: workspace.preference("transcription.model") ?? defaultTranscriptionModel,
         language: workspace.preference("transcription.language") ?? "automatic",
       }),
-      { request: workspace.featureTransport(selectedTarget).request },
+      {
+        request: workspace.featureTransport(selectedTarget).request,
+        supportsDictationAudio: () => workspace.supportsDictationAudio(selectedTarget),
+      },
     );
     service.current = dictation;
     void refresh(dictation).catch((error) => workspace.report(error));

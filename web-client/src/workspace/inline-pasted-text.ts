@@ -64,14 +64,22 @@ export function pastedTextTitle(text: string) {
   return prefix ? (prefix.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/)[0] ?? prefix) : "Pasted text";
 }
 
+export const needsInlineEscape = (text: string) => literalTriggers.some((trigger) => text.includes(trigger));
+
+export function encodeInlineText(text: string, escapeLiteral = needsInlineEscape(text)) {
+  return text && escapeLiteral
+    ? `${literalStart}${utf8Length(text)}">
+${text}${literalEnd}`
+    : text;
+}
+
 export function encodeInlinePrompt(runs: readonly InlineRun[]) {
   return normalizeRuns(runs)
     .map((run) =>
       run.type === "text"
-        ? literalTriggers.some((trigger) => run.text.includes(trigger))
-          ? `${literalStart}${utf8Length(run.text)}">\n${run.text}${literalEnd}`
-          : run.text
-        : `${pasteStart}${run.entry.id.toUpperCase()}" bytes="${utf8Length(run.entry.text)}">\n${run.entry.text}${pasteEnd}`,
+        ? encodeInlineText(run.text)
+        : `${pasteStart}${run.entry.id.toUpperCase()}" bytes="${utf8Length(run.entry.text)}">
+${run.entry.text}${pasteEnd}`,
     )
     .join("");
 }
