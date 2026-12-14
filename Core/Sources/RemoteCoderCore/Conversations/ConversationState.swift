@@ -671,10 +671,23 @@ struct ConversationState: Sendable {
         let body = ordered.compactMap(\.displayText).joined()
         let full = AttachedFilesPromptBlock.append(to: body, paths: parts.flatMap(\.paths))
         if full != body { ordered.append(.text(text: String(full.dropFirst(body.count)), textElements: [])) }
-        let input = ConversationInput(parts: ordered)
+        let orderedInput = ConversationInput(parts: ordered)
+        let input = orderedInput.hasDictation ? orderedInput : ConversationInput(full)
+        var dictationCount = 0
+        var dictationOrdinals: [Int] = []
+        var dictationDelivery: [DictationDelivery] = []
+        for steer in steers {
+            let committed = steer.message.dictationOrdinals ?? []
+            let fallbacks = steer.message.dictationDelivery ?? []
+            dictationOrdinals += committed.map { $0 + dictationCount }
+            dictationDelivery += fallbacks.map { .init(ordinal: $0.ordinal + dictationCount, mode: $0.mode, reason: $0.reason) }
+            dictationCount += committed.count + fallbacks.count
+        }
         let message = ChatMessage(role: .user, text: steers.map(\.message.text).joined(separator: "\n"),
                                   attachments: steers.flatMap(\.message.attachments),
-                                  visualContexts: Array(visualContexts.suffix(VisualContext.maximumPerMessage)))
+                                  visualContexts: Array(visualContexts.suffix(VisualContext.maximumPerMessage)),
+                                  dictationDelivery: dictationDelivery.isEmpty ? nil : dictationDelivery,
+                                  dictationOrdinals: dictationOrdinals.isEmpty ? nil : dictationOrdinals)
         for steer in steers { submissionNotDispatched(steer.message.id) }
         submit(message, input: input)
         return submissions[message.id]
