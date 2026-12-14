@@ -109,12 +109,7 @@ impl Gateway {
                     .handle_daemon_replay_notifications(out, Some(id), Some(params))
                     .await;
             }
-            OwnedRoute::HostInfo => host_info(
-                self.claude_settings.router.is_some(),
-                self.serves_claude_queue(),
-                self.conversation_search_provider.is_some(),
-                self.visual_state.is_some(),
-            ),
+            OwnedRoute::HostInfo => host_info(self).await,
             OwnedRoute::ModelList => {
                 async {
                     let mut listing = self.model_list(params).await?;
@@ -2014,12 +2009,11 @@ pub(super) fn claude_history_error(
     }
 }
 
-fn host_info(
-    speech_available: bool,
-    claude_queue: bool,
-    conversation_search_by_meaning: bool,
-    visual_state: bool,
-) -> RpcResult {
+async fn host_info(gateway: &Gateway) -> RpcResult {
+    let identity = gateway
+        .host_identity()
+        .await
+        .map_err(|error| RpcError::new(RpcCode::Unavailable, format!("{error:#}")))?;
     let paths = crate::config::HostPaths::from_env()
         .map_err(|error| RpcError::new(RpcCode::Internal, format!("{error:#}")))?;
     let home_directory = paths
@@ -2038,16 +2032,18 @@ fn host_info(
         .ok_or_else(|| RpcError::new(RpcCode::Unavailable, "Physical hostname is unavailable"))?
         .to_ascii_lowercase();
     Ok(json!(HostInfoResponse {
+        host_id: Some(identity.host_id),
+        conversation_search_owner_id: gateway.session_catalog.conversation_search_owner_id.clone(),
         home_directory,
         hostname,
         automations_authority,
-        speech_available,
+        speech_available: gateway.claude_settings.router.is_some(),
         fleet_live_activity: true,
         conversation_search: true,
-        conversation_search_by_meaning,
-        claude_queue,
+        conversation_search_by_meaning: gateway.conversation_search_provider.is_some(),
+        claude_queue: gateway.serves_claude_queue(),
         claude_item_fork: true,
-        visual_state,
+        visual_state: gateway.visual_state.is_some(),
         codex_item_fork: true,
         internal_battery: crate::platform::battery::internal_battery(),
     }))

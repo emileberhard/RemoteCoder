@@ -175,8 +175,13 @@ rescan history to recover it. The role remains off by default.
 
 `sessions/conversations/search {query, limit}` is a gateway-owned, Query-lifetime
 read of this host's catalog, including every mirrored origin. It never contacts
-cluster members. `host/info.conversationSearch` advertises support. The existing
-`sessions/search` retains its literal, pageable, newest-ingested-item contract.
+cluster members. `host/info.conversationSearch` advertises support.
+`host/info.hostId` is the gateway's stable UUID. An operator can assign the
+same `conversationSearchOwnerId` to the mirror and each covered gateway so
+clients query the selected gateway once. An omitted assignment selects direct
+search. The gateway still serves its own catalog and locate operations.
+The existing `sessions/search` retains its literal, pageable,
+newest-ingested-item contract.
 The debug CLI is `remote-coder-codex-gateway sessions conversations QUERY --limit 30`;
 `--database PATH` and `--local` read that catalog directly.
 
@@ -232,6 +237,17 @@ count. Candidate, member and hit windows are ordinary result bounds.
 rebuilding, or the deadline cut the work. Coverage staleness is reported by
 `sessions/sql`. The app can show finished results while indicating unfinished
 search work through this flag.
+On a mirror, the optional schema-version-1 `mirrorSync` array lists active
+remote members as `{hostId, state}`. `unknown` means the worker has no transfer
+proof, `pending` means there is no first-sync checkpoint, `failed` means the
+worker encountered a sync failure, and `synced` means a full transfer succeeded
+and no later sync has failed. Skipped transfers stay failed until repaired by
+full reconciliation. Historical evidence gaps such as missing attachments
+stay in diagnostics. A synced mirror can still lag fresh messages. Search reads
+the worker's in-memory status and cached membership. While membership loads,
+the reply marks search coverage unfinished with `truncated`. Standalone
+gateways omit `mirrorSync`; older gateways also omit it.
+
 Two dedicated reader permits isolate typing from the 16 inventory/mirror readers.
 The one-second deadline includes FIFO, admission and execution. Completed
 snapshots survive timeout with `truncated: true`, including when publishing the

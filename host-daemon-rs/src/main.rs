@@ -430,7 +430,10 @@ async fn run(
         apns,
         settings.claude.clone(),
         journal.clone(),
-        gateway::GatewayStorage::host(&settings.host_paths),
+        gateway::GatewayStorage::host(
+            &settings.host_paths,
+            settings.conversation_search_owner_id.clone(),
+        ),
         if recovery_only {
             None
         } else {

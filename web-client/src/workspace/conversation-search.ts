@@ -5,7 +5,7 @@ import type { ConversationHeader } from "./conversation-header";
 import { isDelegatedAgent } from "./conversation-header";
 import type { ConversationMarks } from "./conversation-marks";
 import { conversationTitle } from "./conversation-sidebar-projection";
-import type { GatewayCapabilities, GatewayIdentities } from "./gateway-identity";
+import { type GatewayIdentities, gatewayUuid } from "./gateway-identity";
 import type { HostState } from "./host-services";
 import { failure } from "./load-state";
 
@@ -17,7 +17,6 @@ const keywordLimit = 50;
 const meaningLimit = 20;
 const debounceMs = 200;
 const meaningDebounceMs = 600;
-const firstPaintHoldMs = 150;
 const visibleRows = { titles: 4, messages: 10, meaning: 10 } as const;
 const retainedRows = { titles: 50, messages: 100, meaning: 100 } as const;
 
@@ -30,6 +29,7 @@ export type ConversationSearchRow = Readonly<{
   section: SearchSectionKind;
   itemKey?: string;
   sessionKey?: string;
+  gatewayId?: string;
   headline:
     | Readonly<{ kind: "title"; text: string }>
     | Readonly<{ kind: "excerpt"; segments: readonly SearchTextSegment[] }>
@@ -50,13 +50,13 @@ export type ConversationSearchSection = Readonly<{
 export type ConversationSearchStatus = Readonly<{
   searching: boolean;
   unansweredHosts: readonly string[];
+  unresolvedOwner: boolean;
   unsupportedHosts: readonly string[];
   partialHosts: readonly string[];
   failedMeaningHosts: readonly string[];
 }>;
 export type ConversationSearchSnapshot = Readonly<{
   active: boolean;
-  painted: boolean;
   sections: readonly ConversationSearchSection[];
   status: ConversationSearchStatus;
 }>;
@@ -65,13 +65,22 @@ export type ConversationSearchHost = Readonly<{
   marks: ConversationMarks | undefined;
 }>;
 export type SearchQuery = Readonly<{ terms: readonly string[]; text: string; meaningText: string }>;
-type Candidate = Readonly<{ row: ConversationSearchRow; titleMatch: boolean; recency?: number }>;
-type MutableStatus = {
-  searching: boolean;
+type SearchPlan = {
+  keywords: HostState[];
+  meaning: HostState[];
   unansweredHosts: string[];
+  unresolvedOwner: boolean;
   unsupportedHosts: string[];
-  partialHosts: string[];
-  failedMeaningHosts: string[];
+  unknownOfflineHosts: HostState[];
+};
+type KeywordAnswer = { rows: ConversationSearchRow[]; partialHosts: string[]; mirrorHosts: HostState[] };
+type SearchReply<T> = { host: HostState; answer?: T };
+type SearchRun = {
+  controller: AbortController;
+  titles: ConversationSearchRow[];
+  plan?: SearchPlan;
+  keywords?: SearchReply<KeywordAnswer>[];
+  meaning?: SearchReply<ConversationSearchRow[]>[];
 };
 
 const encoder = new TextEncoder();
@@ -166,73 +175,56 @@ function headerRecency(header: ConversationHeader) {
   return header.recencyAt ?? header.updatedAt ?? header.createdAt ?? undefined;
 }
 
-function newestFirst(candidates: readonly Candidate[]) {
-  return candidates
-    .map((candidate, index) => ({ candidate, index }))
-    .sort((left, right) => {
-      const a = left.candidate.recency;
-      const b = right.candidate.recency;
-      if (a !== undefined && b !== undefined && a !== b) return b - a;
-      if (a !== undefined && b === undefined) return -1;
-      if (a === undefined && b !== undefined) return 1;
-      return left.index - right.index;
-    })
-    .map(({ candidate }) => candidate);
+function rowId(kind: SearchSectionKind, address: Address) {
+  return `${kind}:${addressKey(address)}`;
 }
 
-export function titleMatches(hosts: readonly ConversationSearchHost[], query: SearchQuery): Candidate[] {
+function titleMatches(hosts: readonly ConversationSearchHost[], query: SearchQuery) {
   const showsHost = hosts.length > 1;
-  const matches: Candidate[] = [];
+  const matches: ConversationSearchRow[] = [];
   for (const { state, marks } of hosts)
     for (const header of state.threads) {
       if (isDelegatedAgent(header) || marks?.threads[header.id]?.purpose === "probe") continue;
       const title = conversationTitle(header, marks?.threads[header.id]?.pinName);
       if (!titleContainsEveryTerm(query, title)) continue;
       const address = conversationAddress(state.target, header.id);
-      const recency = headerRecency(header);
       matches.push({
-        row: {
-          id: addressKey(address),
-          address,
-          openingAddress: address,
-          section: "titles",
-          headline: { kind: "title", text: title },
-          recency,
-          provider: providerForThread(header.id),
-          folder: folder(header.cwd),
-          hostName: showsHost ? state.host.name : undefined,
-          additionalHitCount: 0,
-        },
-        titleMatch: true,
-        recency,
+        id: rowId("titles", address),
+        address,
+        openingAddress: address,
+        section: "titles",
+        headline: { kind: "title", text: title },
+        recency: headerRecency(header),
+        provider: providerForThread(header.id),
+        folder: folder(header.cwd),
+        hostName: showsHost ? state.host.name : undefined,
+        additionalHitCount: 0,
       });
     }
-  return newestFirst(matches).slice(0, retainedRows.titles);
+  return matches
+    .sort((a, b) => (b.recency ?? -Infinity) - (a.recency ?? -Infinity))
+    .slice(0, retainedRows.titles);
 }
 
-function resolveHost(
-  hostId: string,
-  hosts: readonly ConversationSearchHost[],
-  identities: ReadonlyMap<string, string>,
-) {
-  const matches = hosts.filter(
-    ({ state }) => state.host.id === hostId || identities.get(state.host.id) === hostId,
-  );
-  return matches.length === 1 ? matches[0] : undefined;
+function resolveOrigin(gateways: GatewayIdentities, hosts: readonly ConversationSearchHost[], id: string) {
+  const state = gateways.resolve(id);
+  return hosts.find((host) => host.state === state);
 }
 
-export function keywordCandidates(
+function keywordAnswer(
   value: unknown,
+  owner: HostState,
   hosts: readonly ConversationSearchHost[],
-  identities: ReadonlyMap<string, string>,
+  gateways: GatewayIdentities,
   query: SearchQuery,
-): { candidates: Candidate[]; truncated: boolean } {
+): KeywordAnswer {
   const response = object(value);
   if (response.schemaVersion !== 1) throw new Error("Unsupported conversation search response");
   const showsHost = hosts.length > 1;
-  const candidates = array(response.conversations, keywordLimit).flatMap((value): Candidate[] => {
+  const rows = array(response.conversations, keywordLimit).flatMap((value): ConversationSearchRow[] => {
     const conversation = object(value);
-    const host = resolveHost(identifier(conversation.hostId), hosts, identities);
+    const gatewayId = gatewayUuid(conversation.hostId);
+    const host = resolveOrigin(gateways, hosts, gatewayId);
     const threadId = identifier(conversation.threadId);
     if (!host || host.marks?.threads[threadId]?.purpose === "probe") return [];
     const hit = conversation.hit == null ? undefined : object(conversation.hit);
@@ -246,6 +238,7 @@ export function keywordCandidates(
           ? conversationTitle(header, host.marks?.threads[threadId]?.pinName)
           : undefined;
     const titleMatch = conversation.titleMatch === true;
+    const section = titleMatch ? "titles" : "messages";
     const agentThreadId =
       !titleMatch && hit && typeof hit.agentThreadId === "string" ? hit.agentThreadId : undefined;
     const address = conversationAddress(host.state.target, threadId);
@@ -253,118 +246,113 @@ export function keywordCandidates(
     const hitCount = typeof conversation.hitCount === "number" ? conversation.hitCount : 0;
     return [
       {
-        row: {
-          id: addressKey(address),
-          address,
-          openingAddress: agentThreadId ? conversationAddress(host.state.target, agentThreadId) : address,
-          section: titleMatch ? "titles" : "messages",
-          itemKey: !titleMatch && hit && typeof hit.itemKey === "string" ? hit.itemKey : undefined,
-          sessionKey: typeof conversation.sessionKey === "string" ? conversation.sessionKey : undefined,
-          headline:
-            knownTitle !== undefined
-              ? { kind: "title", text: knownTitle }
-              : excerpt
-                ? { kind: "excerpt", segments: excerpt }
-                : { kind: "untitled" },
-          excerpt: knownTitle === undefined ? undefined : excerpt,
-          recency,
-          provider: providerForThread(threadId),
-          folder: folder(typeof conversation.cwd === "string" ? conversation.cwd : undefined),
-          hostName: showsHost ? host.state.host.name : undefined,
-          additionalHitCount: Math.max(0, hitCount - (excerpt ? 1 : 0)),
-        },
-        titleMatch,
+        id: rowId(section, address),
+        gatewayId,
+        address,
+        openingAddress: agentThreadId ? conversationAddress(host.state.target, agentThreadId) : address,
+        section,
+        itemKey: !titleMatch && hit && typeof hit.itemKey === "string" ? hit.itemKey : undefined,
+        sessionKey: typeof conversation.sessionKey === "string" ? conversation.sessionKey : undefined,
+        headline:
+          knownTitle !== undefined
+            ? { kind: "title", text: knownTitle }
+            : excerpt
+              ? { kind: "excerpt", segments: excerpt }
+              : { kind: "untitled" },
+        excerpt: knownTitle === undefined ? undefined : excerpt,
         recency,
+        provider: providerForThread(threadId),
+        folder: folder(typeof conversation.cwd === "string" ? conversation.cwd : undefined),
+        hostName: showsHost ? host.state.host.name : undefined,
+        additionalHitCount: Math.max(0, hitCount - (excerpt ? 1 : 0)),
       },
     ];
   });
-  return { candidates, truncated: response.truncated === true };
+  const partialHosts = new Set<string>();
+  const mirrorHosts: HostState[] = [];
+  if (response.truncated === true) partialHosts.add(owner.host.name);
+  if (response.mirrorSync !== undefined) {
+    for (const entry of array(response.mirrorSync)) {
+      const { hostId, state } = object(entry);
+      const origin = gateways.resolve(gatewayUuid(hostId));
+      if (origin) mirrorHosts.push(origin);
+      if (state !== "synced") partialHosts.add(origin?.host.name ?? owner.host.name);
+    }
+  }
+  return { rows, partialHosts: [...partialHosts], mirrorHosts };
 }
 
-export function meaningCandidates(
+function meaningRows(
   value: unknown,
   hosts: readonly ConversationSearchHost[],
-  identities: ReadonlyMap<string, string>,
-): Candidate[] {
+  gateways: GatewayIdentities,
+): ConversationSearchRow[] {
   const response = object(value);
   if (response.schemaVersion !== 1) throw new Error("Unsupported conversation search response");
   const showsHost = hosts.length > 1;
-  return array(response.conversations, meaningLimit).flatMap((value): Candidate[] => {
+  return array(response.conversations, meaningLimit).flatMap((value): ConversationSearchRow[] => {
     const conversation = object(value);
-    const host = resolveHost(identifier(conversation.hostId), hosts, identities);
+    const gatewayId = gatewayUuid(conversation.hostId);
+    const host = resolveOrigin(gateways, hosts, gatewayId);
     const threadId = identifier(conversation.threadId);
     if (!host || host.marks?.threads[threadId]?.purpose === "probe") return [];
     const address = conversationAddress(host.state.target, threadId);
     const recency = timestamp(conversation.lastAt);
     return [
       {
-        row: {
-          id: addressKey(address),
-          address,
-          openingAddress: address,
-          section: "meaning",
-          sessionKey: typeof conversation.sessionKey === "string" ? conversation.sessionKey : undefined,
-          headline:
-            typeof conversation.title === "string"
-              ? { kind: "title", text: conversation.title }
-              : { kind: "untitled" },
-          excerpt: [
-            { text: typeof conversation.excerpt === "string" ? conversation.excerpt : "", strong: false },
-          ],
-          recency,
-          provider: providerForThread(threadId),
-          folder: folder(typeof conversation.cwd === "string" ? conversation.cwd : undefined),
-          hostName: showsHost ? host.state.host.name : undefined,
-          additionalHitCount: 0,
-        },
-        titleMatch: false,
+        id: rowId("meaning", address),
+        gatewayId,
+        address,
+        openingAddress: address,
+        section: "meaning",
+        sessionKey: typeof conversation.sessionKey === "string" ? conversation.sessionKey : undefined,
+        headline:
+          typeof conversation.title === "string"
+            ? { kind: "title", text: conversation.title }
+            : { kind: "untitled" },
+        excerpt: [
+          { text: typeof conversation.excerpt === "string" ? conversation.excerpt : "", strong: false },
+        ],
         recency,
+        provider: providerForThread(threadId),
+        folder: folder(typeof conversation.cwd === "string" ? conversation.cwd : undefined),
+        hostName: showsHost ? host.state.host.name : undefined,
+        additionalHitCount: 0,
       },
     ];
   });
 }
 
-class Results {
-  readonly rows: Record<SearchSectionKind, ConversationSearchRow[]> = {
-    titles: [],
-    messages: [],
-    meaning: [],
-  };
-  private readonly listed = new Set<string>();
-  private readonly sessionKeys = new Set<string>();
-  admit(row: ConversationSearchRow) {
-    if (this.listed.has(row.id) || (row.sessionKey !== undefined && this.sessionKeys.has(row.sessionKey)))
-      return;
-    this.listed.add(row.id);
-    if (row.sessionKey !== undefined) this.sessionKeys.add(row.sessionKey);
-    const rows = this.rows[row.section];
-    if (rows.length < retainedRows[row.section]) rows.push(row);
+function uniqueRows(
+  rows: readonly ConversationSearchRow[],
+  limit: number,
+  excluded: readonly ConversationSearchRow[] = [],
+) {
+  const addresses = new Set(excluded.map((row) => addressKey(row.address)));
+  const sessions = new Set(excluded.map((row) => row.sessionKey));
+  const result: ConversationSearchRow[] = [];
+  for (const row of rows) {
+    const address = addressKey(row.address);
+    if (addresses.has(address) || (row.sessionKey !== undefined && sessions.has(row.sessionKey))) continue;
+    addresses.add(address);
+    sessions.add(row.sessionKey);
+    result.push(row);
+    if (result.length === limit) break;
   }
+  return result;
 }
 
-export function firstPaint(titles: readonly Candidate[], answer: readonly Candidate[]) {
-  const results = new Results();
-  const answered = answer.filter((candidate) => candidate.titleMatch);
-  const ids = new Set(answered.map((candidate) => candidate.row.id));
-  for (const candidate of newestFirst([...answered, ...titles.filter((title) => !ids.has(title.row.id))]))
-    results.admit(candidate.row);
-  for (const section of ["messages", "meaning"] as const)
-    for (const candidate of answer) if (candidate.row.section === section) results.admit(candidate.row);
-  return results;
-}
-
-const emptyStatus = (): MutableStatus => ({
-  searching: false,
-  unansweredHosts: [],
-  unsupportedHosts: [],
-  partialHosts: [],
-  failedMeaningHosts: [],
-});
 const idle: ConversationSearchSnapshot = {
   active: false,
-  painted: false,
   sections: [],
-  status: emptyStatus(),
+  status: {
+    searching: false,
+    unansweredHosts: [],
+    unresolvedOwner: false,
+    unsupportedHosts: [],
+    partialHosts: [],
+    failedMeaningHosts: [],
+  },
 };
 
 export function searchStatusSummary(status: ConversationSearchStatus) {
@@ -372,193 +360,220 @@ export function searchStatusSummary(status: ConversationSearchStatus) {
     new Intl.ListFormat(undefined, { type: "conjunction" }).format(names);
   const parts: string[] = [];
   if (status.searching) parts.push("Searching…");
+  if (status.unresolvedOwner) parts.push("Message search unavailable");
+  else if (status.unansweredHosts.length)
+    parts.push(`Message search unavailable on ${list(status.unansweredHosts)}`);
   if (status.partialHosts.length) parts.push(`Search incomplete on ${list(status.partialHosts)}`);
   if (status.failedMeaningHosts.length) parts.push(`By meaning failed on ${list(status.failedMeaningHosts)}`);
-  if (status.unansweredHosts.length) parts.push(`No answer from ${list(status.unansweredHosts)}`);
   if (status.unsupportedHosts.length)
     parts.push(`${list(status.unsupportedHosts)} can't search messages yet`);
   return parts.length ? parts.join(" · ") : undefined;
 }
 
 export class ConversationSearch {
-  private generation = 0;
-  private controller?: AbortController;
-  private timer?: ReturnType<typeof setTimeout>;
+  private query?: SearchQuery;
+  private visible = false;
+  private run?: SearchRun;
+  private keywordTimer?: ReturnType<typeof setTimeout>;
+  private meaningTimer?: ReturnType<typeof setTimeout>;
   private readonly revealed = new Set<SearchSectionKind>();
-  private results?: Results;
-  private status: MutableStatus = emptyStatus();
-  private active = false;
   private value: ConversationSearchSnapshot = idle;
+
   constructor(
     private readonly hosts: () => readonly ConversationSearchHost[],
     private readonly gateways: GatewayIdentities,
     private readonly publish: () => void,
   ) {}
+
   get snapshot() {
     return this.value;
   }
+
   setQuery(typed: string) {
-    this.cancel();
-    this.revealed.clear();
-    this.results = undefined;
-    this.status = emptyStatus();
     const query = searchQuery(typed);
-    this.active = query !== undefined;
-    if (!query) {
+    if (this.query?.text === query?.text && this.query?.meaningText === query?.meaningText) return;
+    this.query = query;
+    this.revealed.clear();
+    this.refresh();
+  }
+
+  setVisible(visible: boolean) {
+    if (this.visible === visible) return;
+    this.visible = visible;
+    this.refresh();
+  }
+
+  refresh() {
+    this.dispose();
+    const query = this.query;
+    if (!this.visible || !query) {
       this.commit();
       return;
     }
-    this.status.searching = true;
+    const hosts = this.hosts();
+    const run: SearchRun = { controller: new AbortController(), titles: titleMatches(hosts, query) };
+    this.run = run;
     this.commit();
-    const generation = this.generation;
-    const controller = new AbortController();
-    this.controller = controller;
-    this.timer = setTimeout(() => {
-      void this.collect(query, generation, controller.signal);
+    let planned: Promise<SearchPlan | undefined> | undefined;
+    const getPlan = () =>
+      (planned ??= this.plan().then((plan) => {
+        if (this.run !== run) return;
+        run.plan = plan;
+        this.commit();
+        return plan;
+      }));
+    this.keywordTimer = setTimeout(async () => {
+      const plan = await getPlan();
+      if (!plan || this.run !== run || !plan.keywords.length) return;
+      run.keywords = await Promise.all(
+        plan.keywords.map((host) =>
+          this.request(run, host, "sessions/conversations/search", query.text, keywordLimit, 5000, (value) =>
+            keywordAnswer(value, host, hosts, this.gateways, query),
+          ),
+        ),
+      );
+      if (this.run === run) this.commit();
     }, debounceMs);
+    this.meaningTimer = setTimeout(async () => {
+      const plan = await getPlan();
+      if (!plan || this.run !== run || !plan.meaning.length) return;
+      run.meaning = await Promise.all(
+        plan.meaning.map((host) =>
+          this.request(
+            run,
+            host,
+            "sessions/conversations/searchByMeaning",
+            query.meaningText,
+            meaningLimit,
+            10000,
+            (value) => meaningRows(value, hosts, this.gateways),
+          ),
+        ),
+      );
+      if (this.run === run) this.commit();
+    }, meaningDebounceMs);
   }
+
   reveal(kind: SearchSectionKind) {
     this.revealed.add(kind);
     this.commit();
   }
+
   dispose() {
-    this.cancel();
+    clearTimeout(this.keywordTimer);
+    clearTimeout(this.meaningTimer);
+    this.run?.controller.abort();
+    this.run = undefined;
   }
-  private cancel() {
-    this.generation++;
-    clearTimeout(this.timer);
-    this.controller?.abort();
-    this.controller = undefined;
+
+  private async plan(): Promise<SearchPlan> {
+    const configured = await this.gateways.searchCatalogs();
+    const namedOwners = new Set(configured.flatMap(({ info }) => (info?.ownerId ? [info.ownerId] : [])));
+    const destinations = new Set(
+      [...namedOwners].flatMap((id) => {
+        const owner = this.gateways.resolve(id);
+        return owner ? [owner] : [];
+      }),
+    );
+    const plan: SearchPlan = {
+      keywords: [],
+      meaning: [],
+      unansweredHosts: [],
+      unresolvedOwner: namedOwners.size !== destinations.size,
+      unsupportedHosts: [],
+      unknownOfflineHosts: [],
+    };
+    for (const { host, online, info } of configured) {
+      const ownId = this.gateways.retainedId(host);
+      if (!destinations.has(host) && (info?.ownerId || (ownId && namedOwners.has(ownId)))) continue;
+      if (!online || !info) {
+        if (!info && !destinations.has(host)) plan.unknownOfflineHosts.push(host);
+        else plan.unansweredHosts.push(host.host.name);
+        continue;
+      }
+      if (info.keyword) plan.keywords.push(host);
+      else plan.unsupportedHosts.push(host.host.name);
+      if (info.meaning) plan.meaning.push(host);
+    }
+    return plan;
   }
-  private current(generation: number) {
-    return generation === this.generation;
+
+  private async request<T>(
+    run: SearchRun,
+    host: HostState,
+    method: string,
+    query: string,
+    limit: number,
+    timeout: number,
+    decode: (value: unknown) => T,
+  ): Promise<SearchReply<T>> {
+    const signal = AbortSignal.any([run.controller.signal, host.controller.signal]);
+    try {
+      const value = await host.rpc.call(method, { query, limit }, { signal, timeout });
+      return { host, answer: signal.aborted ? undefined : decode(value) };
+    } catch {
+      return { host };
+    }
   }
+
   private commit() {
-    const results = this.results;
+    const run = this.run;
+    if (!run) {
+      if (this.value !== idle) {
+        this.value = idle;
+        this.publish();
+      }
+      return;
+    }
+    const keywordPending = !run.plan || (run.plan.keywords.length > 0 && !run.keywords);
+    const keywordRows = run.keywords?.flatMap(({ answer }) => answer?.rows ?? []) ?? [];
+    const titles = uniqueRows(
+      [...run.titles, ...keywordRows.filter((row) => row.section === "titles")],
+      retainedRows.titles,
+    );
+    const titlePreview = titles.slice(0, visibleRows.titles);
+    const messages = uniqueRows(
+      keywordRows.filter((row) => row.section === "messages"),
+      retainedRows.messages,
+      titlePreview,
+    );
+    const meaning = keywordPending
+      ? []
+      : uniqueRows(run.meaning?.flatMap(({ answer }) => answer ?? []) ?? [], retainedRows.meaning, [
+          ...titlePreview,
+          ...messages.slice(0, visibleRows.messages),
+        ]);
+    const failed = (replies?: readonly SearchReply<unknown>[]) =>
+      replies?.flatMap(({ host, answer }) => (answer === undefined ? [host.host.name] : [])) ?? [];
+    const mirrors = new Set(run.keywords?.flatMap(({ answer }) => answer?.mirrorHosts ?? []));
+    const uncovered = keywordPending
+      ? []
+      : (run.plan?.unknownOfflineHosts.filter((host) => !mirrors.has(host)).map((host) => host.host.name) ??
+        []);
     this.value = {
-      active: this.active,
-      painted: results !== undefined,
-      sections: results
-        ? (["titles", "messages", "meaning"] as const).map((kind) => {
-            const rows = results.rows[kind];
-            const visible = this.revealed.has(kind) ? rows : rows.slice(0, visibleRows[kind]);
-            return { kind, rows, visibleRows: visible, hiddenRowCount: rows.length - visible.length };
-          })
-        : [],
+      active: true,
+      sections: (
+        [
+          ["titles", titles],
+          ["messages", messages],
+          ["meaning", meaning],
+        ] as const
+      ).map(([kind, rows]) => {
+        const visible = this.revealed.has(kind) ? rows : rows.slice(0, visibleRows[kind]);
+        return { kind, rows, visibleRows: visible, hiddenRowCount: rows.length - visible.length };
+      }),
       status: {
-        ...this.status,
-        unansweredHosts: [...this.status.unansweredHosts],
-        unsupportedHosts: [...this.status.unsupportedHosts],
-        partialHosts: [...this.status.partialHosts],
-        failedMeaningHosts: [...this.status.failedMeaningHosts],
+        searching: keywordPending || (!!run.plan?.meaning.length && !run.meaning),
+        unansweredHosts: [
+          ...new Set([...(run.plan?.unansweredHosts ?? []), ...failed(run.keywords), ...uncovered]),
+        ],
+        unresolvedOwner: run.plan?.unresolvedOwner ?? false,
+        unsupportedHosts: run.plan?.unsupportedHosts ?? [],
+        partialHosts: [...new Set(run.keywords?.flatMap(({ answer }) => answer?.partialHosts ?? []))],
+        failedMeaningHosts: failed(run.meaning),
       },
     };
     this.publish();
-  }
-  private async collect(query: SearchQuery, generation: number, signal: AbortSignal) {
-    const hosts = this.hosts();
-    const titles = titleMatches(hosts, query);
-    const identities = new Map<string, string>();
-    const pending = new Set<string>();
-    let held: Candidate[] = [];
-    const add = (list: string[], name: string) => {
-      if (!list.includes(name)) list.push(name);
-    };
-    const settle = (request: string, answer?: readonly Candidate[], meaning = false) => {
-      if (!this.current(generation)) return;
-      pending.delete(request);
-      this.status.searching = pending.size > 0;
-      if (this.results) {
-        for (const candidate of answer ?? []) this.results.admit(candidate.row);
-      } else if (meaning && answer) held = [...held, ...answer];
-      else if (answer || pending.size === 0) {
-        this.results = firstPaint(titles, [...(answer ?? []), ...held]);
-        held = [];
-      }
-      this.commit();
-    };
-    const requests: Promise<void>[] = [];
-    for (const host of hosts) {
-      const name = host.state.host.name;
-      const keyword = `${host.state.host.id}:keyword`;
-      const meaning = `${host.state.host.id}:meaning`;
-      pending.add(keyword);
-      pending.add(meaning);
-      requests.push(
-        (async () => {
-          let identity: GatewayCapabilities;
-          const gatewayId = this.gateways.gatewayId(host.state).catch(() => undefined);
-          try {
-            identity = await this.gateways.capabilities(host.state);
-          } catch {
-            if (!this.current(generation)) return;
-            add(this.status.unansweredHosts, name);
-            pending.delete(meaning);
-            settle(keyword);
-            return;
-          }
-          const resolved = await gatewayId;
-          if (!this.current(generation)) return;
-          if (resolved) identities.set(host.state.host.id, resolved);
-          if (!identity.conversationSearchByMeaning) pending.delete(meaning);
-          await Promise.all([
-            (async () => {
-              if (!identity.conversationSearch) {
-                add(this.status.unsupportedHosts, name);
-                settle(keyword);
-                return;
-              }
-              try {
-                const value = await host.state.rpc.call(
-                  "sessions/conversations/search",
-                  { query: query.text, limit: keywordLimit },
-                  { signal: AbortSignal.any([signal, host.state.controller.signal]), timeout: 5000 },
-                );
-                if (!this.current(generation)) return;
-                const answer = keywordCandidates(value, hosts, identities, query);
-                if (answer.truncated) add(this.status.partialHosts, name);
-                settle(keyword, answer.candidates);
-              } catch {
-                if (!this.current(generation)) return;
-                add(this.status.unansweredHosts, name);
-                settle(keyword);
-              }
-            })(),
-            (async () => {
-              if (!identity.conversationSearchByMeaning) return;
-              await new Promise((resolve) => setTimeout(resolve, meaningDebounceMs - debounceMs));
-              if (!this.current(generation)) return;
-              try {
-                const value = await host.state.rpc.call(
-                  "sessions/conversations/searchByMeaning",
-                  { query: query.meaningText, limit: meaningLimit },
-                  { signal: AbortSignal.any([signal, host.state.controller.signal]), timeout: 10000 },
-                );
-                if (!this.current(generation)) return;
-                settle(meaning, meaningCandidates(value, hosts, identities), true);
-              } catch {
-                if (!this.current(generation)) return;
-                add(this.status.failedMeaningHosts, name);
-                settle(meaning, undefined, true);
-              }
-            })(),
-          ]);
-        })(),
-      );
-    }
-    if (!pending.size) {
-      this.results = firstPaint(titles, []);
-      this.status.searching = false;
-      this.commit();
-      return;
-    }
-    setTimeout(() => {
-      if (!this.current(generation) || this.results) return;
-      this.results = firstPaint(titles, held);
-      held = [];
-      this.commit();
-    }, firstPaintHoldMs);
-    await Promise.allSettled(requests);
   }
 }
 
@@ -585,6 +600,7 @@ export function isSearchComplete(status: ConversationSearchStatus) {
   return (
     !status.searching &&
     !status.unansweredHosts.length &&
+    !status.unresolvedOwner &&
     !status.unsupportedHosts.length &&
     !status.partialHosts.length &&
     !status.failedMeaningHosts.length

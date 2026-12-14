@@ -203,6 +203,19 @@ impl Members {
         }).await?
     }
 
+    pub(crate) fn cached_active_members(&self) -> Option<Vec<(String, String)>> {
+        let snapshot = self.snapshot.get()?.lock().ok()?.clone();
+        Some(
+            snapshot
+                .document
+                .records
+                .values()
+                .filter(|member| member.state == MemberState::Active)
+                .map(|member| (member.host.clone(), member.membership.clone()))
+                .collect(),
+        )
+    }
+
     pub(crate) async fn all(&self) -> Result<Vec<MemberRecord>> {
         let snapshot = self.snapshot().await?;
         Ok(snapshot.document.records.values().cloned().collect())

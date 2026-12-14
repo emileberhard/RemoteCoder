@@ -656,18 +656,8 @@ async fn sessions_mirror_preserves_sidecars_and_refuses_over_budget() {
         }
         .boxed()
     });
-    assert_eq!(
-        mirror::sync(
-            &target,
-            "fixture",
-            call.clone(),
-            tokio_util::sync::CancellationToken::new(),
-            Arc::default()
-        )
-        .await
-        .unwrap()["complete"],
-        true
-    );
+    let first = sync_mirror(&target, call.clone()).await.unwrap();
+    assert!(first.complete);
     assert_eq!(
         search(&target, "sidecarmiddle")["hits"]
             .as_array()
@@ -686,18 +676,9 @@ async fn sessions_mirror_preserves_sidecars_and_refuses_over_budget() {
         .unwrap();
     std::fs::remove_file(&f.sidecar).unwrap();
     scan(&f);
-    assert_eq!(
-        mirror::sync(
-            &target,
-            "fixture",
-            call.clone(),
-            tokio_util::sync::CancellationToken::new(),
-            Arc::default()
-        )
-        .await
-        .unwrap()["complete"],
-        false
-    );
+    let missing_sidecar = sync_mirror(&target, call.clone()).await.unwrap();
+    assert!(!missing_sidecar.complete);
+    assert_eq!(missing_sidecar.state, mirror::SyncState::Synced);
     let watermark: Option<String> = target
         .reader()
         .unwrap()
@@ -2305,7 +2286,7 @@ fn mirror_peer(
     })
 }
 
-async fn sync_mirror(target: &Store, call: mirror::Call) -> Result<Value> {
+async fn sync_mirror(target: &Store, call: mirror::Call) -> Result<mirror::SyncOutcome> {
     mirror::sync(
         target,
         "fixture",
@@ -2337,7 +2318,7 @@ async fn sessions_mirror_idle_uses_only_feed_and_defers_full_tree_reconciliation
     let _worker = start_worker(&target, &[]);
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
     let call = mirror_peer(&f, calls.clone(), Arc::new(AtomicBool::new(false)));
-    assert_eq!(sync_mirror(&target, call.clone()).await?["full"], true);
+    assert!(sync_mirror(&target, call.clone()).await?.full);
     calls.lock().unwrap().clear();
     let origin_reader = f.store.reader()?;
     let target_reader = target.reader()?;
@@ -2350,8 +2331,7 @@ async fn sessions_mirror_idle_uses_only_feed_and_defers_full_tree_reconciliation
     std::fs::write(&orphan, b"orphan")?;
     let cursor = mirror_cursor(&target);
     let idle = sync_mirror(&target, call.clone()).await?;
-    assert_eq!(idle["files"], 0);
-    assert_eq!(idle["full"], false);
+    assert!(!idle.full);
     assert_eq!(*calls.lock().unwrap(), vec!["sessions/mirror/changes"]);
     assert_eq!(mirror_cursor(&target), cursor);
     assert_eq!(target.path.metadata()?.modified()?, before);
@@ -2361,7 +2341,7 @@ async fn sessions_mirror_idle_uses_only_feed_and_defers_full_tree_reconciliation
     target
         .writer()?
         .execute("UPDATE mirror_state SET reconciled_at=0", [])?;
-    assert_eq!(sync_mirror(&target, call).await?["full"], true);
+    assert!(sync_mirror(&target, call).await?.full);
     assert!(!orphan.exists());
     let plan: Vec<String> = f
         .store
@@ -2389,7 +2369,17 @@ async fn sessions_mirror_skips_failed_transfers_until_full_reconciliation_and_pr
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
     let fail = Arc::new(AtomicBool::new(false));
     let call = mirror_peer(&f, calls.clone(), fail.clone());
-    sync_mirror(&target, call.clone()).await?;
+    assert_eq!(
+        mirror::sync_state(&target, "fixture")?,
+        mirror::SyncState::Pending
+    );
+    f.store.writer()?.execute(
+        "UPDATE coverage SET stale_reason='incomplete_evidence' WHERE origin_host='fixture'",
+        [],
+    )?;
+    let initial = sync_mirror(&target, call.clone()).await?;
+    assert!(!initial.complete);
+    assert_eq!(initial.state, mirror::SyncState::Synced);
     let cursor = mirror_cursor(&target);
     let new = f.codex.with_file_name("delta-new.jsonl");
     write(
@@ -2402,11 +2392,18 @@ async fn sessions_mirror_skips_failed_transfers_until_full_reconciliation_and_pr
     scan(&f);
     fail.store(true, std::sync::atomic::Ordering::Release);
     let skipped = sync_mirror(&target, call.clone()).await?;
-    assert_eq!(skipped["complete"], false);
+    assert!(!skipped.complete);
+    assert_eq!(skipped.state, mirror::SyncState::Failed);
     assert_ne!(mirror_cursor(&target), cursor);
     let cursor = mirror_cursor(&target);
     fail.store(false, std::sync::atomic::Ordering::Release);
-    assert_eq!(sync_mirror(&target, call.clone()).await?["complete"], false);
+    let idle = sync_mirror(&target, call.clone()).await?;
+    assert!(!idle.complete);
+    assert_eq!(idle.state, mirror::SyncState::Failed);
+    assert_eq!(
+        mirror::sync_state(&target, "fixture")?,
+        mirror::SyncState::Failed
+    );
     target
         .writer()?
         .execute("UPDATE mirror_state SET reconciled_at=0", [])?;
@@ -2428,7 +2425,9 @@ async fn sessions_mirror_skips_failed_transfers_until_full_reconciliation_and_pr
     );
     std::fs::rename(&unavailable, f.origins[0].path())?;
     calls.lock().unwrap().clear();
-    assert_eq!(sync_mirror(&target, call.clone()).await?["full"], true);
+    let repaired = sync_mirror(&target, call.clone()).await?;
+    assert!(repaired.full);
+    assert_eq!(repaired.state, mirror::SyncState::Synced);
     assert_eq!(
         search(&target, "deltauniquetext")["hits"]
             .as_array()
@@ -2448,7 +2447,7 @@ async fn sessions_mirror_skips_failed_transfers_until_full_reconciliation_and_pr
     target
         .writer()?
         .execute("UPDATE mirror_state SET cursor='1:expired:0'", [])?;
-    assert_eq!(sync_mirror(&target, call).await?["full"], true);
+    assert!(sync_mirror(&target, call).await?.full);
     Ok(())
 }
 
@@ -2559,7 +2558,7 @@ async fn sessions_mirror_skips_outside_entries_without_reclaiming() -> Result<()
         .boxed()
     });
     let page = sync_mirror(&target, call).await?;
-    assert_eq!(page["complete"], false);
+    assert!(!page.complete);
     assert!(orphan.is_file());
     assert_eq!(
         query::inventory(&target.reader()?, None, 1000)?

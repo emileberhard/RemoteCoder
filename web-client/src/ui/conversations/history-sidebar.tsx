@@ -169,10 +169,11 @@ export function HistorySidebar({
         {searching ? (
           <ConversationSearchList
             search={snapshot.search}
-            open={(row) => {
-              onNavigate();
-              run(() => workspace.openSearchResult(row));
-            }}
+            open={(row) =>
+              run(async () => {
+                if (await workspace.openSearchResult(row)) onNavigate();
+              })
+            }
             ask={() => {
               onNavigate();
               run(() => workspace.askAgentToSearch(arrangement.query));

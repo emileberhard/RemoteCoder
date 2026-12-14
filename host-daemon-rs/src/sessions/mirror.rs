@@ -36,8 +36,9 @@ pub(crate) fn role(database: &Path) -> Result<bool> {
         .map(|role| role.unwrap_or(false))
 }
 
-pub(crate) fn mark_initial_rebuild(store: &Store) -> Result<()> {
-    if role(&store.path)? {
+pub(crate) fn mark_initial_rebuild(store: &Store) -> Result<bool> {
+    let enabled = role(&store.path)?;
+    if enabled {
         store.writer()?.execute(
             "INSERT OR IGNORE INTO meta SELECT 'mirror_rebuilding','1' WHERE NOT EXISTS(SELECT 1 FROM mirror_state)",
             [],
@@ -45,7 +46,7 @@ pub(crate) fn mark_initial_rebuild(store: &Store) -> Result<()> {
     } else {
         finish_initial_rebuild(store)?;
     }
-    Ok(())
+    Ok(enabled)
 }
 
 pub(crate) fn finish_initial_rebuild(store: &Store) -> Result<()> {
@@ -398,13 +399,78 @@ impl Projection {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SyncState {
+    #[default]
+    Unknown,
+    Pending,
+    Failed,
+    Synced,
+}
+
+impl SyncState {
+    fn record(self) -> Option<&'static str> {
+        match self {
+            Self::Synced => Some("synced"),
+            Self::Failed => Some("failed"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SyncOutcome {
+    files: usize,
+    pub(crate) complete: bool,
+    pub(crate) full: bool,
+    #[serde(skip)]
+    pub(crate) state: SyncState,
+}
+
+struct Checkpoint {
+    cursor: String,
+    reconciled: i64,
+    projected: bool,
+    transfers: Option<String>,
+}
+
+impl Checkpoint {
+    fn read(store: &Store, host: &str) -> Result<Option<Self>> {
+        Ok(store.reader()?.query_row(
+            "SELECT cursor,reconciled_at,projected_complete,(SELECT value FROM meta WHERE key='mirror_transfers:'||?1) FROM mirror_state WHERE origin_host=?1",
+            [host],
+            |row| Ok(Self {
+                cursor: row.get(0)?,
+                reconciled: row.get(1)?,
+                projected: row.get(2)?,
+                transfers: row.get(3)?,
+            }),
+        ).optional()?)
+    }
+
+    fn state(&self) -> SyncState {
+        match self.transfers.as_deref() {
+            Some("failed") => SyncState::Failed,
+            Some("synced") => SyncState::Synced,
+            _ => SyncState::Unknown,
+        }
+    }
+}
+
+pub(crate) fn sync_state(store: &Store, host: &str) -> Result<SyncState> {
+    Ok(Checkpoint::read(store, host)?
+        .as_ref()
+        .map_or(SyncState::Pending, Checkpoint::state))
+}
+
 pub(crate) async fn sync(
     store: &Store,
     host: &str,
     call: Call,
     stop: tokio_util::sync::CancellationToken,
     failures: std::sync::Arc<Failures>,
-) -> Result<Value> {
+) -> Result<SyncOutcome> {
     let store = store.clone();
     let host = host.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -420,7 +486,7 @@ async fn sync_owned(
     call: Call,
     stop: tokio_util::sync::CancellationToken,
     failures: std::sync::Arc<Failures>,
-) -> Result<Value> {
+) -> Result<SyncOutcome> {
     let root = store.path.parent().context("Mirror root")?.join("mirror");
     if !root.is_dir() {
         crate::storage::private_state::ensure_private_directory(&root)?;
@@ -429,22 +495,15 @@ async fn sync_owned(
     let lock = crate::storage::lock_file::open(&root.join(".lock"))?;
     let _mirror_lease = super::storage::Lease::acquire(lock)
         .context("Mirror is already owned by another worker")?;
-    let saved: Option<(String, i64, bool)> = store
-        .reader()?
-        .query_row(
-            "SELECT cursor,reconciled_at,projected_complete FROM mirror_state WHERE origin_host=?1",
-            [host],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
+    let saved = Checkpoint::read(store, host)?;
     let now = ::time::OffsetDateTime::now_utc().unix_timestamp();
     let mut full = saved
         .as_ref()
-        .is_none_or(|(_, at, _)| now.saturating_sub(*at) >= 600);
+        .is_none_or(|checkpoint| now.saturating_sub(checkpoint.reconciled) >= 600);
     let mut cursor = if full {
         None
     } else {
-        saved.as_ref().map(|(cursor, _, _)| cursor.clone())
+        saved.as_ref().map(|checkpoint| checkpoint.cursor.clone())
     };
     let mut snapshot_cursor = None;
     let mut metadata = BTreeMap::new();
@@ -454,6 +513,7 @@ async fn sync_owned(
     let mut retained = std::collections::BTreeSet::new();
     let mut complete = true;
     let mut total_files = 0;
+    let mut transfer_failed = false;
     let mut through: Option<String> = None;
     loop {
         if full && snapshot_cursor.is_none() {
@@ -684,6 +744,7 @@ async fn sync_owned(
             failures.observe(host, &entry.path, result.as_ref().err());
             if result.is_err() {
                 complete = false;
+                transfer_failed = true;
             }
         }
         cursor = page["cursor"].as_str().map(str::to_owned);
@@ -718,10 +779,16 @@ async fn sync_owned(
             .project_mirror(projection)
             .await?
     } else {
-        saved.as_ref().is_some_and(|(_, _, projected)| *projected)
+        saved
+            .as_ref()
+            .is_some_and(|checkpoint| checkpoint.projected)
     };
-    let projected =
-        projected && complete && (full || saved.as_ref().is_some_and(|(_, _, prior)| *prior));
+    let projected = projected
+        && complete
+        && (full
+            || saved
+                .as_ref()
+                .is_some_and(|checkpoint| checkpoint.projected));
     let cursor =
         if full { snapshot_cursor } else { cursor }.context("Mirror returned no change cursor")?;
     let complete = complete && projected;
@@ -742,11 +809,28 @@ async fn sync_owned(
     let reconciled = if full {
         ::time::OffsetDateTime::now_utc().unix_timestamp()
     } else {
-        saved.as_ref().context("Delta mirror has no prior state")?.1
+        saved
+            .as_ref()
+            .context("Delta mirror has no prior state")?
+            .reconciled
     };
-    let state_changed = saved
-        .as_ref()
-        .is_none_or(|(old, at, prior)| old != &cursor || *at != reconciled || *prior != projected);
+    let state = if transfer_failed {
+        SyncState::Failed
+    } else if full {
+        SyncState::Synced
+    } else {
+        saved
+            .as_ref()
+            .context("Delta mirror has no prior state")?
+            .state()
+    };
+    let transfers = state.record();
+    let state_changed = saved.as_ref().is_none_or(|checkpoint| {
+        checkpoint.cursor != cursor
+            || checkpoint.reconciled != reconciled
+            || checkpoint.projected != projected
+            || checkpoint.transfers.as_deref() != transfers
+    });
     let coverage_changed = previous
         .as_ref()
         .is_none_or(|(prior, stale)| prior != &complete_through || stale.as_deref() != reason);
@@ -754,12 +838,23 @@ async fn sync_owned(
         let mut db = store.writer()?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("INSERT INTO mirror_state(origin_host,cursor,reconciled_at,projected_complete) VALUES(?1,?2,?3,?4) ON CONFLICT(origin_host) DO UPDATE SET cursor=excluded.cursor,reconciled_at=excluded.reconciled_at,projected_complete=excluded.projected_complete",params![host,cursor,reconciled,projected])?;
+        if let Some(transfers) = transfers {
+            tx.execute(
+                "INSERT INTO meta(key,value) VALUES('mirror_transfers:'||?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE meta.value<>excluded.value",
+                params![host, transfers],
+            )?;
+        }
         if coverage_changed {
             tx.execute("INSERT INTO coverage(origin_host,mode,indexed_through,complete_through,stale_reason) VALUES(?1,'mirror',?2,?3,?4) ON CONFLICT(origin_host) DO UPDATE SET mode='mirror',indexed_through=excluded.indexed_through,complete_through=excluded.complete_through,stale_reason=excluded.stale_reason",params![host,super::now(),complete_through,reason])?;
         }
         tx.commit()?;
     }
-    Ok(json!({"files":total_files,"complete":complete,"full":full}))
+    Ok(SyncOutcome {
+        files: total_files,
+        complete,
+        full,
+        state,
+    })
 }
 
 use rusqlite::OptionalExtension;

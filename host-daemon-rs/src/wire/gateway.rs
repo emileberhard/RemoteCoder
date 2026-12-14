@@ -193,6 +193,10 @@ pub(crate) struct EmptyResponse {}
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HostInfoResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_search_owner_id: Option<String>,
     pub home_directory: String,
     pub hostname: String,
     pub automations_authority: Option<String>,

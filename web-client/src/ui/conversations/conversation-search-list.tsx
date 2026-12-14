@@ -68,7 +68,7 @@ export function ConversationSearchList({
 }) {
   const workspace = useWorkspace();
   const summary = searchStatusSummary(search.status);
-  const empty = search.painted && search.sections.every((section) => !section.rows.length);
+  const empty = search.active && search.sections.every((section) => !section.rows.length);
   return (
     <>
       {search.sections.map(
@@ -94,7 +94,7 @@ export function ConversationSearchList({
       {empty && isSearchComplete(search.status) && (
         <div className="empty-card">
           <SearchX size={22} />
-          <strong>No Results</strong>
+          <strong>No matches in indexed messages</strong>
         </div>
       )}
       <p className="search-status" role="status">

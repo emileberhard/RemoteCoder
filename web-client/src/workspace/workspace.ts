@@ -165,12 +165,8 @@ export class Workspace {
   private readonly dispatcher: TurnDispatcher;
   private readonly sidebar: ConversationSidebarModel;
   private readonly alerts = new ForegroundAlerts(() => this.publish());
-  private readonly gateways = new GatewayIdentities();
-  private readonly search = new ConversationSearch(
-    () => this.hosts.snapshot.map((state) => ({ state, marks: this.sidebar.marks(state.target).marks })),
-    this.gateways,
-    () => this.publish(),
-  );
+  private readonly gateways: GatewayIdentities;
+  private readonly search: ConversationSearch;
   private readonly drawerPreferences: ConversationDrawerPreferences;
   private readonly accountUsageStore: AccountUsageStore;
   private namedUsage?: { usage: AccountUsageSnapshot; key: string; value: AccountUsageSnapshot };
@@ -192,13 +188,27 @@ export class Workspace {
     uploadTransport: UploadTransport = bridgeUploads,
   ) {
     this.storage = storage;
+    this.gateways = new GatewayIdentities(storage);
+    this.search = new ConversationSearch(
+      () => this.hosts.snapshot.map((state) => ({ state, marks: this.sidebar.marks(state.target).marks })),
+      this.gateways,
+      () => this.publish(),
+    );
     this.cluster = new ClusterModel(storage, () => this.publish());
     this.shortcuts = new KeyboardShortcuts(storage, () => this.publish());
     this.tokenUsage = new TokenUsageRecords(storage);
     this.hosts = new HostServices(rpcFactory, accountReader, {
       event: (target, frame) => this.event(target, frame),
+      connected: (host) => {
+        if (!host.target.enrollment) this.search.refresh();
+      },
       disconnected: (host) => {
-        this.gateways.invalidate(host);
+        if (
+          !host.controller.signal.aborted &&
+          host.status !== "connecting" &&
+          this.gateways.disconnected(host)
+        )
+          this.search.refresh();
         if (host.status !== "connecting") this.preferences.invalidate(host);
         this.directoryOwners.get(host.host.id)?.directories.connectionChanged();
         this.visualPages.disconnected(host.host.id);
@@ -348,9 +358,14 @@ export class Workspace {
     }
     this.snapshot = this.project();
     if (typeof window !== "undefined" && typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", () => this.syncAccountUsageForeground(), {
-        signal: this.lifecycle.signal,
-      });
+      document.addEventListener(
+        "visibilitychange",
+        () => {
+          this.syncAccountUsageForeground();
+          this.search.setVisible(this.sidebar.isOpen && document.visibilityState === "visible");
+        },
+        { signal: this.lifecycle.signal },
+      );
       window.addEventListener("pageshow", () => this.syncAccountUsageForeground(), {
         signal: this.lifecycle.signal,
       });
@@ -571,6 +586,7 @@ export class Workspace {
   configureHosts(hosts: Host[]) {
     this.hosts.configure(hosts);
     this.sidebar.reconcile();
+    if (this.gateways.configure(this.hosts.snapshot)) this.search.refresh();
     this.accountUsageStore.reconcile();
     this.syncAccountUsageForeground();
     this.reconcileDirectories();
@@ -611,6 +627,10 @@ export class Workspace {
   async restoreContext(target: ExecutionTarget) {
     const host = this.hosts.allContexts.get(targetKey(target));
     if (!host) return;
+    if (!target.enrollment) {
+      this.gateways.refresh(host);
+      this.search.refresh();
+    }
     const controller = host.controller;
     const read = this.hosts.beginRestore(host);
     try {
@@ -1256,9 +1276,11 @@ export class Workspace {
   openDrawer() {
     if (!this.sidebar.isOpen) this.drawerPreferences.resetReveals();
     this.sidebar.open(this.sessions.snapshot, this.homePath, Math.floor(Date.now() / 1000));
+    this.search.setVisible(typeof document === "undefined" || document.visibilityState === "visible");
   }
   closeDrawer() {
     this.sidebar.close();
+    this.search.setVisible(false);
   }
   setDrawerMode(mode: ConversationDrawerMode) {
     this.setPreference("conversationDrawer.mode", mode);
@@ -1274,44 +1296,51 @@ export class Workspace {
     this.search.reveal(kind);
   }
   async openSearchResult(row: ConversationSearchRow) {
-    await this.selectConversation(row.openingAddress);
+    const host = this.hosts.allContexts.get(targetKey(row.openingAddress));
+    if (!host || (row.gatewayId && this.gateways.resolve(row.gatewayId) !== host))
+      throw new Error("The origin of this search result is no longer available");
+    if (this.gateways.isOffline(host)) throw new Error(`Reconnect ${host.host.name} to open this result`);
+    const opening = this.selectConversation(row.openingAddress);
     const fence = this.selection;
+    const current = () => fence === this.selection && this.hosts.present(host);
+    await opening;
+    if (!current()) return false;
     const address = this.state.selected;
-    if (!row.itemKey || !address || addressKey(address) !== addressKey(row.openingAddress)) return;
-    const host = this.hosts.allContexts.get(targetKey(address));
-    if (!host) return;
+    if (!address || addressKey(address) !== addressKey(row.openingAddress)) return false;
+    if (!row.itemKey) return true;
     let location: Awaited<ReturnType<typeof locateSearchItem>>;
     try {
       location = await locateSearchItem(host, row.itemKey);
     } catch {
-      return;
+      return current();
     }
-    if (fence !== this.selection || location.threadId !== address.threadId) return;
+    if (!current()) return false;
+    if (location.threadId !== address.threadId) return true;
     const target = () => {
       const rows = this.sessions.get(address)?.snapshot.rows ?? [];
-      return (
-        (location.itemId && rows.find((entry) => entry.entry.item.id === location.itemId)) ||
-        (location.turnId && rows.find((entry) => entry.entry.turnId === location.turnId)) ||
-        undefined
-      );
+      return location.itemId
+        ? rows.find((entry) => entry.entry.item.id === location.itemId)
+        : rows.find((entry) => entry.entry.turnId === location.turnId);
     };
     for (let page = 0; !target() && page < searchRevealPageLimit; page++) {
       const conversation = this.sessions.get(address)?.snapshot;
-      if (fence !== this.selection || !conversation?.older) break;
+      if (!current() || !conversation?.older) break;
       try {
         await this.sessions.get(address)?.older();
       } catch {
-        return;
+        return current();
       }
     }
+    if (!current()) return false;
     const found = target();
-    if (!found || fence !== this.selection) return;
+    if (!found) return true;
     this.state.reveal = {
       address,
       rowId: found.entry.item.id,
       id: (this.state.reveal?.id ?? 0) + 1,
     };
     this.publish();
+    return true;
   }
   clearReveal(id: number) {
     if (this.state.reveal?.id !== id) return;

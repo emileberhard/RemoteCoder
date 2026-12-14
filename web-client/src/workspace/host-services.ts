@@ -118,6 +118,7 @@ export class HostServices {
     private readonly actions: {
       event(target: ExecutionTarget, frame: Frame): void;
       disconnected(host: HostState): void;
+      connected?(host: HostState): void;
       restore(target: ExecutionTarget): Promise<void>;
       retiring(host: HostState): void;
       canRetire(target: ExecutionTarget): boolean;
@@ -337,6 +338,8 @@ export class HostServices {
             state.antigravity = undefined;
             state.providerHealth = undefined;
             this.actions.disconnected(state);
+          } else {
+            this.actions.connected?.(state);
           }
           this.actions.publish();
         },

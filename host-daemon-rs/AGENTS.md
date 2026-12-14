@@ -566,8 +566,12 @@ blocks startup or provider journal retirement.
   completed stages survive timeout and outbound waiting with `truncated`, and no completed stage uses
   typed `requestTimedOut`. A request-owned drop guard signals the SQLite progress
   handler on cancellation, disconnect or deadline. Two dedicated reader permits
-  isolate it from inventory/mirror reads. `src/sessions/README.md` owns its wire
-  contract and measured bounds. The existing `sessions/search` stays unchanged.
+  isolate it from inventory/mirror reads. Keyword replies describe active remote
+  members using cached membership and worker outcomes. Keep transfer proof with
+  the mirror cursor and keep historical evidence gaps in catalog diagnostics.
+  Keyword reads never contact peers or load mirror status from disk.
+  `src/sessions/README.md` owns the wire contract and measured bounds.
+  The existing `sessions/search` stays unchanged.
 - `sessions/locate` shares the `conversationSearch` capability and a one-second
   Query lifetime. Claude uses the existing projection, including exact native
   child-to-Agent links in the parent. Codex uses read-only occurrences and exact
@@ -580,8 +584,11 @@ blocks startup or provider journal retirement.
   eight-second deadline, 1 MiB stdout bound and two provider permits. Resolution
   uses exact present catalog identities and persisted roots, preserving provider
   rank. The sessions README owns the provider and result shapes.
-- `host/info` returns the gateway process's `homeDirectory`, physical `hostname`,
-  `automationsAuthority`, `speechAvailable`, `fleetLiveActivity`, `claudeQueue`,
+- `host/info` returns the stable gateway UUID as `hostId` and publishes
+  `conversationSearchOwnerId` only when the operator assigns a search owner.
+  An omitted assignment selects direct search. Search and locate capabilities
+  remain independent of routing. The method also returns the gateway process's
+  `homeDirectory`, physical `hostname`, `automationsAuthority`, `speechAvailable`, `fleetLiveActivity`, `claudeQueue`,
   `claudeItemFork`, `codexItemFork`, `conversationSearch`, `conversationSearchByMeaning` and `visualState` capabilities, and
   `internalBattery` from the macOS power source list or Linux `power_supply` batteries
   outside scope `Device`; a failed read omits it. These are the

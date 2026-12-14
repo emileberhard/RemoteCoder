@@ -12,12 +12,15 @@ use anyhow::{Context, Result};
 use futures_util::FutureExt;
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use tokio::sync::{Mutex, Semaphore};
 
 pub(super) struct CatalogConfig {
     pub(super) home: std::path::PathBuf,
     pub(super) capacity: crate::sessions::storage::Capacity,
+    pub(super) conversation_search_owner_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -28,6 +31,7 @@ impl CatalogConfig {
             capacity: crate::sessions::storage::Capacity::Fixed {
                 free_bytes: 1 << 40,
             },
+            conversation_search_owner_id: None,
         }
     }
 }
@@ -113,6 +117,8 @@ pub(super) struct Runtime {
     native_locates: Arc<Semaphore>,
     locate_tasks: crate::tasks::owned_tasks::OwnedTasks,
     mirror_lock: Mutex<()>,
+    mirror_enabled: AtomicBool,
+    mirror_sync: RwLock<BTreeMap<String, mirror::SyncState>>,
     mirror_failures: Arc<mirror::Failures>,
     mirror_stop: tokio_util::sync::CancellationToken,
     mirror_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -155,7 +161,7 @@ impl Gateway {
                 let capacity = self.session_catalog.capacity;
                 tokio::task::spawn_blocking(move || -> Result<Arc<Runtime>> {
                     let store = Store::open(root.join("catalog.sqlite3"), capacity)?;
-                    mirror::mark_initial_rebuild(&store)?;
+                    let mirror_enabled = mirror::mark_initial_rebuild(&store)?;
                     let worker = Arc::new(Worker::start(
                         store.clone(),
                         origins.clone(),
@@ -171,6 +177,8 @@ impl Gateway {
                         native_locates: Arc::new(Semaphore::new(2)),
                         locate_tasks: Default::default(),
                         mirror_lock: Mutex::new(()),
+                        mirror_enabled: AtomicBool::new(mirror_enabled),
+                        mirror_sync: RwLock::default(),
                         mirror_failures: Arc::default(),
                         mirror_stop: tokio_util::sync::CancellationToken::new(),
                         mirror_task: Mutex::new(None),
@@ -267,21 +275,55 @@ impl Gateway {
 
     async fn sync_session_mirror(&self) -> Result<Value> {
         let runtime = self.sessions_runtime().await?;
-        if !mirror::role(&runtime.store.path)? {
-            return Ok(json!({"enabled":false}));
-        }
         let Some(_guard) = runtime.mirror_lock.try_lock().ok() else {
             return Ok(json!({"running":true}));
         };
+        let enabled = mirror::role(&runtime.store.path)?;
+        runtime.mirror_enabled.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            runtime
+                .mirror_sync
+                .write()
+                .expect("Mirror sync state poisoned")
+                .clear();
+            return Ok(json!({"enabled":false}));
+        }
         let link = self.cluster_link().await?;
         let members = link
-            .members()
+            .store
+            .all()
             .await?
             .into_iter()
-            .filter(|member| member.state == crate::wire::cluster::MemberState::Active);
+            .filter(|member| {
+                member.state == crate::wire::cluster::MemberState::Active
+                    && member.host != runtime.origins[0].host
+            })
+            .map(|member| (member.membership, member.host))
+            .collect::<BTreeMap<_, _>>();
+        runtime
+            .mirror_sync
+            .write()
+            .expect("Mirror sync state poisoned")
+            .retain(|membership, _| members.contains_key(membership));
         let mut outcomes = Vec::new();
-        for member in members {
-            let host = member.host;
+        for (membership, host) in members {
+            let new_member = !runtime
+                .mirror_sync
+                .read()
+                .expect("Mirror sync state poisoned")
+                .contains_key(&membership);
+            if new_member {
+                let store = runtime.store.clone();
+                let origin = host.clone();
+                let initial =
+                    tokio::task::spawn_blocking(move || mirror::sync_state(&store, &origin))
+                        .await??;
+                runtime
+                    .mirror_sync
+                    .write()
+                    .expect("Mirror sync state poisoned")
+                    .insert(membership.clone(), initial);
+            }
             let member = host.clone();
             let link = link.clone();
             let callback: mirror::Call = Arc::new(move |method: &'static str, params: Value| {
@@ -289,15 +331,23 @@ impl Gateway {
                 let member = member.clone();
                 async move { link.call(&member, method, params).await.map_err(Into::into) }.boxed()
             });
-            match mirror::sync(
+            let result = mirror::sync(
                 &runtime.store,
                 &host,
                 callback,
                 runtime.mirror_stop.clone(),
                 runtime.mirror_failures.clone(),
             )
-            .await
-            {
+            .await;
+            let state = result
+                .as_ref()
+                .map_or(mirror::SyncState::Failed, |outcome| outcome.state);
+            runtime
+                .mirror_sync
+                .write()
+                .expect("Mirror sync state poisoned")
+                .insert(membership, state);
+            match result {
                 Ok(value) => outcomes.push(json!({"host":host,"result":value})),
                 Err(error) => {
                     let message = format!("{error:#}");
@@ -381,7 +431,7 @@ impl Gateway {
                 CatalogMethod::Locate => self.locate_session(grant, params, &read).await,
             }
         };
-        match tokio::time::timeout_at(deadline, work).await {
+        let mut result = match tokio::time::timeout_at(deadline, work).await {
             Ok(Ok(result)) if method.returns_partial() || !read.control.stopped() => Ok(result),
             Ok(Err(error)) if !read.control.stopped() => Err(error),
             Ok(_) | Err(_) => conversations::partial(&completed)
@@ -389,7 +439,38 @@ impl Gateway {
                     serde_json::to_value(response).map_err(|error| session_error(error.into()))
                 })
                 .unwrap_or_else(|| Err(RpcError::request_timed_out(method.deadline()))),
+        }?;
+        if matches!(method, CatalogMethod::Search)
+            && let Some(runtime) = self.session_runtime.get()
+            && runtime.mirror_enabled.load(Ordering::Relaxed)
+        {
+            if let Some(members) = self
+                .cluster_link
+                .get()
+                .and_then(|link| link.store.cached_active_members())
+            {
+                let states = runtime
+                    .mirror_sync
+                    .read()
+                    .expect("Mirror sync state poisoned");
+                result["mirrorSync"] = Value::Array(
+                    members
+                        .into_iter()
+                        .filter(|(host, _)| host != &runtime.origins[0].host)
+                        .map(|(host, membership)| {
+                            json!({
+                                "hostId": host,
+                                "state": states.get(&membership).copied().unwrap_or_default(),
+                            })
+                        })
+                        .collect(),
+                );
+            } else {
+                result["mirrorSync"] = json!([]);
+                result["truncated"] = json!(true);
+            }
         }
+        Ok(result)
     }
 
     async fn conversation_search_by_meaning(&self, params: Value, read: &CatalogRead) -> RpcResult {
@@ -633,6 +714,8 @@ mod tests {
                 native_locates: Arc::new(Semaphore::new(2)),
                 locate_tasks: Default::default(),
                 mirror_lock: Mutex::new(()),
+                mirror_enabled: AtomicBool::new(false),
+                mirror_sync: RwLock::default(),
                 mirror_failures: Arc::default(),
                 mirror_stop: tokio_util::sync::CancellationToken::new(),
                 mirror_task: Mutex::new(None),
@@ -690,6 +773,36 @@ mod tests {
         assert_eq!(
             response["conversations"][0]["sessionKey"],
             crate::sessions::session_key(&origin, root)
+        );
+        assert_eq!(response["conversations"][0]["hit"]["agentThreadId"], child);
+        assert!(response.get("mirrorSync").is_none());
+        let runtime = gateway.session_runtime.get().unwrap();
+        runtime.mirror_enabled.store(true, Ordering::Relaxed);
+        let link = gateway.cluster_link().await.unwrap();
+        let remote_host = "231539c9-f59c-4eb6-879c-f932ddacc098";
+        let membership = "7264721c-bd16-46e9-a241-d69810f457e2";
+        link.store
+            .issue(crate::wire::cluster::IssueParams {
+                protocol: crate::wire::cluster::PROTOCOL,
+                r#for: remote_host.into(),
+                membership: membership.into(),
+                name: "search-fixture".into(),
+            })
+            .await
+            .unwrap();
+        let response = gateway
+            .sessions_rpc(
+                &grant,
+                CatalogMethod::Search,
+                json!({"query":"ownershipneedle","limit":30}),
+                tokio::time::Instant::now() + conversations::DEADLINE,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response["schemaVersion"], 1);
+        assert_eq!(
+            response["mirrorSync"],
+            json!([{"hostId":remote_host,"state":"unknown"}])
         );
         assert_eq!(response["conversations"][0]["hit"]["agentThreadId"], child);
         jobs.set_parent_for_test("search-child".into(), None, Recipient::None)

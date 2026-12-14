@@ -15,6 +15,7 @@ use clap::{Parser, Subcommand};
 use crate::providers::claude::settings::ClaudeSettings;
 
 const GATEWAY_LOG_FILTER_ENV_KEY: &str = "RC_CODEX_GATEWAY_LOG";
+const CONVERSATION_SEARCH_OWNER_ENV_KEY: &str = "RC_CODEX_GATEWAY_CONVERSATION_SEARCH_OWNER_ID";
 const LAN_PORT_ENV_KEY: &str = "RC_CODEX_GATEWAY_LAN_PORT";
 pub(crate) const DEFAULT_LOG_RETENTION_DAYS: u64 = 30;
 pub(crate) const REQUIRED_CODEX_TARGET: &str = env!("RC_REQUIRED_CODEX_TARGET");
@@ -191,6 +192,7 @@ pub(crate) struct Settings {
     pub antigravity: Option<crate::providers::antigravity::AntigravitySettings>,
     pub router: Option<crate::providers::router::RouterConfig>,
     pub dictation_access: Option<crate::http::dictation::DictationAccess>,
+    pub conversation_search_owner_id: Option<String>,
     pub conversation_search_provider: Option<std::sync::Arc<crate::sessions::meaning::Provider>>,
     pub external_providers: Vec<crate::providers::external::ExternalProvider>,
     pub speech_clients: crate::voice::speech::SpeechClients,
@@ -306,6 +308,7 @@ impl Settings {
             )?,
             router,
             external_providers,
+            conversation_search_owner_id: conversation_search_owner(sources)?,
             conversation_search_provider: crate::sessions::meaning::Provider::load(sources)?,
         })
     }
@@ -320,6 +323,19 @@ pub(crate) fn codex_home(child_env: &HashMap<String, String>) -> Result<PathBuf>
         return Ok(home);
     }
     Ok(HostPaths::from_env()?.home().join(".codex"))
+}
+
+fn conversation_search_owner(sources: &ConfigSources) -> Result<Option<String>> {
+    sources
+        .optional_string(CONVERSATION_SEARCH_OWNER_ENV_KEY)
+        .map(|value| {
+            crate::ids::parse_uuid(&value)
+                .map(crate::ids::format_uuid)
+                .with_context(|| {
+                    format!("{CONVERSATION_SEARCH_OWNER_ENV_KEY} must be a gateway UUID")
+                })
+        })
+        .transpose()
 }
 
 fn user_name(sources: &ConfigSources) -> Result<Option<String>> {
@@ -772,6 +788,30 @@ fn normalize_env_value(raw: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn conversation_search_owner_accepts_only_gateway_uuids() {
+        let sources = |value: &str| {
+            ConfigSources::from_file_vars(HashMap::from([(
+                CONVERSATION_SEARCH_OWNER_ENV_KEY.into(),
+                value.into(),
+            )]))
+        };
+        assert_eq!(conversation_search_owner(&sources("")).unwrap(), None);
+        let id = "46d12327-f27c-4c75-bd9a-22ed23095547";
+        assert_eq!(
+            conversation_search_owner(&sources(&id.to_uppercase()))
+                .unwrap()
+                .as_deref(),
+            Some(id)
+        );
+        assert!(
+            conversation_search_owner(&sources("mac-mini"))
+                .unwrap_err()
+                .to_string()
+                .contains(CONVERSATION_SEARCH_OWNER_ENV_KEY)
+        );
+    }
 
     #[test]
     fn operator_user_name_is_optional_bounded_and_rejects_invalid_configuration() {
