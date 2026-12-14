@@ -187,12 +187,17 @@ final class SharedDictationLibrary {
     private func save(inOrder versions: [DictationResultVersion]) async -> Bool {
         var saved = false
         var blocked: Set<UUID> = []
+        var dropped: Set<UUID> = []
         for version in versions {
+            if dropped.contains(version.captureID) {
+                unsavedResults.removeAll { $0.id == version.id }
+                continue
+            }
             guard !blocked.contains(version.captureID) else { retain(version); continue }
             switch await save(version) {
             case .saved: saved = true
             case .retained: blocked.insert(version.captureID)
-            case .dropped: break
+            case .dropped: dropped.insert(version.captureID)
             }
         }
         return saved
@@ -310,7 +315,7 @@ final class SharedDictationLibrary {
                 model: everyoneModel, contextWasUsed: false, parentResultID: nil, plan: plan, delivery: delivery)
         }
         guard let filtered else { return [raw(.selected)] }
-        let selected = DictationResultVersion(id: UUID(), captureID: recordingID, createdAt: createdAt, kind: .providerOutput,
+        let selected = DictationResultVersion(id: UUID(), captureID: recordingID, createdAt: createdAt.addingTimeInterval(0.001), kind: .providerOutput,
             text: filtered.text, model: filtered.model, contextWasUsed: false, parentResultID: rawID, plan: plan, delivery: .selected)
         return [selected, raw(.unfiltered)]
     }

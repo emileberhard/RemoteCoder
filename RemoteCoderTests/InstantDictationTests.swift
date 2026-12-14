@@ -38,6 +38,7 @@ import Testing
         let pair = SharedDictationLibrary.resultVersions(everyone: "Everyone and another voice", everyoneModel: "provider",
             filtered: ("", "filter"), recordingID: capture, plan: plan, createdAt: .now)
         #expect(pair.map(\.delivery) == [.selected, .unfiltered])
+        #expect(pair[0].createdAt > pair[1].createdAt)
         #expect(pair[0].text.isEmpty)
         #expect(pair[0].model == "filter")
         #expect(pair[0].parentResultID == pair[1].id)
