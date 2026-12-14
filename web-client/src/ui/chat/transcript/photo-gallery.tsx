@@ -659,6 +659,7 @@ function PhotoViewer({
   useLayoutEffect(() => {
     void motion.current.open();
     const element = layer.current;
+    element?.focus({ preventScroll: true });
     const resize = new ResizeObserver(() => setResized((value) => value + 1));
     const wheel = (event: WheelEvent) => motion.current.wheel(event);
     if (element) {
@@ -762,6 +763,7 @@ function PhotoViewer({
   return (
     <section
       ref={layer}
+      tabIndex={-1}
       className="photo-viewer"
       aria-roledescription="image viewer"
       aria-label={photo ? `${photoName(photo)}, ${index + 1} of ${count}` : undefined}
