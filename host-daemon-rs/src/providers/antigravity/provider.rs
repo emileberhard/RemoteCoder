@@ -1288,11 +1288,7 @@ impl Antigravity {
                     process: None,
                     commands,
                     started_at_ms: turn.started_at_ms,
-                    prompt_preview: if turn.dictation_fingerprint.is_some() {
-                        "Dictated message".to_owned()
-                    } else {
-                        crate::prompt_summary::prompt_summary(&turn.input).into_owned()
-                    },
+                    prompt_preview: turn.prompt_preview().into_owned(),
                     stop,
                     record: Arc::clone(&context.record),
                     finished: finished_rx,
@@ -2799,7 +2795,7 @@ impl Antigravity {
                         thread_id: context.thread_id.clone(),
                         turn_id: turn.id.clone(),
                         status: turn.status.wire(),
-                        prompt: crate::prompt_summary::prompt_summary(&turn.input).into(),
+                        prompt: turn.prompt_preview().into_owned(),
                         reply: latest_message,
                         cwd: context.cwd.to_string_lossy().into(),
                     })

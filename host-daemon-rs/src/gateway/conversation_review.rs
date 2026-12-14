@@ -172,6 +172,7 @@ struct Snapshot {
 }
 
 struct Conversation {
+    opening_dictation: bool,
     messages: Vec<Value>,
     middle_truncated: bool,
     latest_user_goal: Option<String>,
@@ -451,6 +452,7 @@ impl Gateway {
         let mut bytes = 0;
         let mut truncated = false;
         let mut latest_user_goal = None;
+        let mut opening_dictation = None;
         for _ in 0..MAX_HISTORY_PAGES {
             let params =
                 json!({"threadId":thread,"sortDirection":"asc","limit":50,"cursor":cursor});
@@ -483,6 +485,7 @@ impl Gateway {
                 .context("review items unavailable")?;
             for entry in entries {
                 if entry["item"]["type"] == "userMessage" {
+                    opening_dictation.get_or_insert_with(|| is_dictation_message(&entry["item"]));
                     latest_user_goal = None;
                 }
                 if let Some(message) = conversation_message(&entry["item"]) {
@@ -510,6 +513,7 @@ impl Gateway {
             if next.is_none() {
                 truncated |= trim_middle(&mut messages, MAX_CONTEXT_BYTES)?;
                 return Ok(Some(Conversation {
+                    opening_dictation: opening_dictation.unwrap_or(false),
                     messages,
                     middle_truncated: truncated,
                     latest_user_goal,
@@ -549,8 +553,6 @@ impl Gateway {
             None
         };
         let header = &header["thread"];
-        trace.event("header", json!({"observedThreadId":header["id"],"status":header["status"],
-            "ephemeral":header["ephemeral"],"nativeTitle":header["name"],"preview":header["preview"]}));
         if header["id"].as_str() != Some(thread)
             || header["ephemeral"].as_bool() != Some(false)
             || !matches!(
@@ -560,7 +562,6 @@ impl Gateway {
         {
             return Ok(rejected("threadUnavailableOrActive"));
         }
-        let title = effective_title(header).unwrap_or_default();
         let latest = self.review_turns(thread, "desc", 1).await?;
         let Some(latest) = latest["data"].as_array().and_then(|data| data.first()) else {
             return Ok(rejected("turnUnavailable"));
@@ -587,6 +588,17 @@ impl Gateway {
         let Some(conversation) = self.review_conversation(thread).await? else {
             return Ok(rejected("gatewayDrainingDuringHistoryRead"));
         };
+        let title = if conversation.opening_dictation {
+            header["name"].as_str().unwrap_or_default()
+        } else {
+            effective_title(header).unwrap_or_default()
+        };
+        let preview = (!conversation.opening_dictation).then(|| &header["preview"]);
+        trace.event(
+            "header",
+            json!({"observedThreadId":header["id"],"status":header["status"],
+            "ephemeral":header["ephemeral"],"nativeTitle":header["name"],"preview":preview}),
+        );
         if conversation.messages.is_empty() {
             return Ok(rejected("emptyDialogue"));
         }
@@ -613,8 +625,27 @@ fn bounded(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
+pub(super) fn opening_message_is_dictated(turn: &Value) -> bool {
+    turn["items"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .find(|item| item["type"] == "userMessage")
+            .is_some_and(is_dictation_message)
+    })
+}
+
+fn is_dictation_message(item: &Value) -> bool {
+    item["type"] == "userMessage"
+        && item["rcDictationDelivery"]
+            .as_array()
+            .is_some_and(|delivery| !delivery.is_empty())
+}
+
 fn conversation_message(item: &Value) -> Option<Value> {
     match item["type"].as_str()? {
+        "userMessage" if is_dictation_message(item) => {
+            Some(json!({"role":"user","text":"Dictated message"}))
+        }
         "userMessage" => {
             let text = item["content"]
                 .as_array()?
@@ -631,9 +662,15 @@ fn conversation_message(item: &Value) -> Option<Value> {
         "commandExecution" | "mcpToolCall" | "dynamicToolCall" | "fileChange" | "webSearch" => {
             // Keep the tool event, with a short name where available. Arguments,
             // command output and patches do not crowd out the actual dialogue.
-            Some(
-                json!({"role":"tool","type":item["type"],"name":item["tool"].as_str().or_else(|| item["name"].as_str()).map(|name| bounded(name,80))}),
-            )
+            let name = if crate::files::upload::has_upload_path(item) {
+                Some("Read uploaded file".to_owned())
+            } else {
+                item["tool"]
+                    .as_str()
+                    .or_else(|| item["name"].as_str())
+                    .map(|name| bounded(name, 80))
+            };
+            Some(json!({"role":"tool","type":item["type"],"name":name}))
         }
         _ => None,
     }

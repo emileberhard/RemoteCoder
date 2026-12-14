@@ -22,6 +22,34 @@ fn turn(id: &str, text: &str) -> Value {
 }
 
 #[test]
+fn dictation_review_context_omits_the_alternate_and_audio_read_location() {
+    let mut speech = user("this display transcript is deliberately wrong");
+    speech["rcDictationDelivery"] = json!([{"ordinal":0,"mode":"file"}]);
+    let path = "/home/user/.remote-coder/uploads/e845c974-bd89-4d35-9184-5081a022dff5/clip.wav";
+    let read = json!({"type":"dynamicToolCall","tool":"Read clip.wav","arguments":{"path":path}});
+    let opening = json!({"items":[speech,read]});
+    assert!(opening_message_is_dictated(&opening));
+    assert_eq!(
+        conversation_message(&opening["items"][0]),
+        Some(json!({
+            "role":"user","text":"Dictated message"
+        }))
+    );
+    assert_eq!(
+        conversation_message(&opening["items"][1]),
+        Some(json!({
+            "role":"tool","type":"dynamicToolCall","name":"Read uploaded file"
+        }))
+    );
+    assert_eq!(
+        conversation_message(&user("Typed instruction")),
+        Some(json!({
+            "role":"user","text":"Typed instruction"
+        }))
+    );
+}
+
+#[test]
 fn context_keeps_full_dialogue_and_compacts_tools() {
     let turns = [
         turn("initial", "Fix automatic conversation naming"),
