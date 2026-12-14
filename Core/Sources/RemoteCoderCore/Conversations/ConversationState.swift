@@ -671,18 +671,24 @@ struct ConversationState: Sendable {
         let body = ordered.compactMap(\.displayText).joined()
         let full = AttachedFilesPromptBlock.append(to: body, paths: parts.flatMap(\.paths))
         if full != body { ordered.append(.text(text: String(full.dropFirst(body.count)), textElements: [])) }
-        let orderedInput = ConversationInput(parts: ordered)
-        let input = orderedInput.hasDictation ? orderedInput : ConversationInput(full)
+        let bounded = ConversationInput.compacting(ordered)
+        let input = bounded.input.hasDictation ? bounded.input : ConversationInput(full)
         var dictationCount = 0
         var dictationOrdinals: [Int] = []
         var dictationDelivery: [DictationDelivery] = []
         for steer in steers {
-            let committed = steer.message.dictationOrdinals ?? []
+            let sent = steer.input.parts.count { if case .dictation = $0 { true } else { false } }
+            let committed = steer.message.dictationOrdinals ?? Array(0..<sent)
             let fallbacks = steer.message.dictationDelivery ?? []
             dictationOrdinals += committed.map { $0 + dictationCount }
             dictationDelivery += fallbacks.map { .init(ordinal: $0.ordinal + dictationCount, mode: $0.mode, reason: $0.reason) }
             dictationCount += committed.count + fallbacks.count
         }
+        for discarded in bounded.overflow {
+            let ordinal = dictationOrdinals[discarded]
+            dictationDelivery.append(.init(ordinal: ordinal, mode: .text, reason: ConversationInput.dictationLimitReason))
+        }
+        dictationOrdinals = Array(dictationOrdinals.prefix(ConversationInput.maximumDictationClips))
         let message = ChatMessage(role: .user, text: steers.map(\.message.text).joined(separator: "\n"),
                                   attachments: steers.flatMap(\.message.attachments),
                                   visualContexts: Array(visualContexts.suffix(VisualContext.maximumPerMessage)),

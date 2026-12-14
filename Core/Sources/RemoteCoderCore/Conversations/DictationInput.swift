@@ -20,6 +20,9 @@ struct DictationDelivery: Codable, Equatable, Sendable {
 }
 
 struct ConversationInput: Codable, Equatable, Sendable, ExpressibleByStringLiteral {
+    static let maximumDictationClips = 63
+    static let dictationLimitReason = "Too many recordings in one message."
+
     let parts: [CodexAppServerV2.UserInput]
 
     init(parts: [CodexAppServerV2.UserInput]) { self.parts = parts }
@@ -48,6 +51,41 @@ struct ConversationInput: Codable, Equatable, Sendable, ExpressibleByStringLiter
     func wireInput(supportsAudio: Bool) -> [CodexAppServerV2.UserInput] {
         if supportsAudio, hasDictation { return parts }
         return [.text(text: text.trimmingCharacters(in: .whitespacesAndNewlines), textElements: [])]
+    }
+
+    static func compacting(_ parts: [CodexAppServerV2.UserInput]) -> (input: Self, overflow: [Int]) {
+        var kept: [CodexAppServerV2.UserInput] = []
+        var text: [String] = []
+        var overflow: [Int] = []
+        var ordinal = 0
+
+        func flushText() {
+            if !text.isEmpty {
+                kept.append(.text(text: text.joined(), textElements: []))
+                text.removeAll(keepingCapacity: true)
+            }
+        }
+
+        for part in parts {
+            switch part {
+            case .text(let fragment, let elements) where elements.isEmpty:
+                if !fragment.isEmpty { text.append(fragment) }
+            case .dictation(let fragment, _):
+                if ordinal < maximumDictationClips {
+                    flushText()
+                    kept.append(part)
+                } else {
+                    text.append(fragment)
+                    overflow.append(ordinal)
+                }
+                ordinal += 1
+            default:
+                flushText()
+                kept.append(part)
+            }
+        }
+        flushText()
+        return (.init(parts: kept), overflow)
     }
 
     func retainingDictation(in updatedText: String, removing removed: [Range<String.Index>]) -> ConversationInput {

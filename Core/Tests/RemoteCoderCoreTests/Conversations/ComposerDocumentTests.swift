@@ -231,6 +231,17 @@ struct ComposerDictationAudioTests {
         #expect(try JSONDecoder().decode(String.self, from: JSONEncoder().encode(legacy)) == "Legacy prompt")
     }
 
+    @Test func tooManyRecordingsBecomeTextWithinTheSharedPartLimit() {
+        let parts = (0..<65).flatMap { ordinal -> [CodexAppServerV2.UserInput] in
+            [.text(text: " typed ", textElements: []), .dictation(text: "clip \(ordinal)", reference: first)]
+        } + [.text(text: " footer", textElements: [])]
+        let compacted = ConversationInput.compacting(parts)
+        #expect(compacted.overflow == [63, 64])
+        #expect(compacted.input.parts.count == 127)
+        #expect(compacted.input.text == parts.compactMap(\.displayText).joined())
+        #expect(compacted.input.parts.last == .text(text: " typed clip 63 typed clip 64 footer", textElements: []))
+    }
+
     @Test func restoringFilteredTextLeavesIndependentAudioInPlace() {
         let doc = ComposerDocument(content: .init(runs: [])) {}
         doc.edit(.filteredDictation("Kept", everyone: "Kept both"))
