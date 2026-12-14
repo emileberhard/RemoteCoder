@@ -714,8 +714,11 @@ button.primary:hover:not(:disabled) {
 .delivery-action:hover {
   text-decoration: underline;
 }
-.agent-row {
+.agent-row,
+.photo-strip {
   margin: 16px 0;
+}
+.agent-row {
   font-size: 15px;
   line-height: 1.6;
 }
@@ -1271,7 +1274,6 @@ button.primary:hover:not(:disabled) {
   object-fit: contain;
 }
 .photo-strip {
-  margin: 4px 0;
   min-width: 0;
 }
 .photo-group {

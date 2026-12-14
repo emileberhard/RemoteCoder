@@ -16,7 +16,7 @@ struct ChatBubble: View {
     let deliveryActions: MessageDeliveryActions?
     var onSelectText: ((String) -> Void)? = nil
     var onOpenAttachment: ((MessageAttachment) -> Void)? = nil
-    static let messageVerticalInset: CGFloat = 8
+    nonisolated static let messageVerticalInset: CGFloat = 8
     private static let sendingRevealDelay: Duration = .milliseconds(500)
 
     init(message: ChatMessage, renderedMessages: RenderedMessageStore,

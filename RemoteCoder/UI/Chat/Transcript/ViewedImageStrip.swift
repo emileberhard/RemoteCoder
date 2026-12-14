@@ -9,6 +9,7 @@ struct PhotoStripMetrics: Equatable {
     let inset: CGFloat
     let action: CGFloat
     let height: CGFloat
+    var rowHeight: CGFloat { height + 2 * ChatBubble.messageVerticalInset }
     let width: CGFloat
 
     init(count: Int, width: CGFloat, scale: CGFloat) {
@@ -34,6 +35,7 @@ struct PhotoStripMetrics: Equatable {
 
 struct ViewedImageStrip: View {
     let images: [ViewedMedia]
+    @Environment(AppThemeStore.self) private var themeStore
     @Environment(\.interfaceScale) private var scale
     @Environment(\.chatImageSource) private var source
     @Environment(\.surfaceVisibility) private var surface
@@ -45,6 +47,7 @@ struct ViewedImageStrip: View {
     @State private var completed: [HostFileReference?] = []
 
     var body: some View {
+        let accent = themeStore.theme.colors.accentTint
         let metrics = PhotoStripMetrics(count: images.count, width: width, scale: scale)
         let active = visibility?.isVisible == true && surface.isVisible && scenePhase == .active
         let shown = Array(images.prefix(metrics.visible))
@@ -95,7 +98,7 @@ struct ViewedImageStrip: View {
                     Image(systemName: "eye.fill").scaledFont(.body)
                     if images.count > 1 { Image(systemName: "chevron.forward").scaledFont(.caption2.weight(.semibold)) }
                 }
-                .foregroundStyle(.tint)
+                .foregroundStyle(accent)
                 .frame(width: metrics.action, height: max(44, metrics.edge))
                 .contentShape(.rect)
             }
@@ -107,10 +110,11 @@ struct ViewedImageStrip: View {
         .padding(.vertical, metrics.inset)
         .background {
             PhotoBrackets(scale: scale)
-                .stroke(.tint, style: StrokeStyle(lineWidth: 1.5 * scale, lineCap: .round))
+                .stroke(accent, style: StrokeStyle(lineWidth: 1.5 * scale, lineCap: .round))
                 .padding(.trailing, metrics.action * 0.6)
                 .flipsForRightToLeftLayoutDirection(true)
         }
+        .padding(.vertical, ChatBubble.messageVerticalInset)
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: active ? references : nil) {
             guard let source, active else {
