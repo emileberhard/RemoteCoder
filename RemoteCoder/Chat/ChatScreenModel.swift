@@ -1677,7 +1677,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     func finishHeldDictation() async -> HeldDictationOutcome {
         let sends = composerSends
         guard case .spoken(let draft) = await dictation.finish(feedback: target.feedbackForCurrentConversation()),
-              draft === currentDraft, sends == composerSends, !target.voice.isRecording else { return .unsent }
+              !Task.isCancelled, draft === currentDraft, sends == composerSends, !target.voice.isRecording else { return .unsent }
         return .readyToSend
     }
 

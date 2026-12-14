@@ -34,7 +34,11 @@ struct ConversationInput: Codable, Equatable, Sendable, ExpressibleByStringLiter
 
     func encode(to encoder: Encoder) throws {
         var value = encoder.singleValueContainer()
-        try value.encode(parts)
+        if parts.count == 1, case .text(let text, let elements) = parts[0], elements.isEmpty {
+            try value.encode(text)
+        } else {
+            try value.encode(parts)
+        }
     }
 
     var text: String { parts.compactMap(\.displayText).joined() }

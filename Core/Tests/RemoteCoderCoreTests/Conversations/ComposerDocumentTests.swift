@@ -218,12 +218,17 @@ struct ComposerDictationAudioTests {
         let input = ConversationInput(parts: [.text(text: "Typed ", textElements: []), .dictation(text: "spoken", reference: first)])
         let decoded = try JSONDecoder().decode(ConversationInput.self, from: JSONEncoder().encode(input))
         #expect(decoded == input)
-        #expect(decoded.wireInput(supportsAudio: true) == input.parts)
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded.wireInput(supportsAudio: true))) as? [[String: String]]
+        #expect(sent == [
+            ["type": "text", "text": "Typed "],
+            ["type": "rcDictation", "text": "spoken", "uploadId": first.uploadId, "sha256": first.sha256],
+        ])
         #expect(decoded.wireInput(supportsAudio: false) == [.text(text: "Typed spoken", textElements: [])])
         let recovered = decoded.restoreDictations(in: draft.content)
         #expect(recovered.dictations == draft.dictationRestores)
         let legacy = try JSONDecoder().decode(ConversationInput.self, from: Data(#""Legacy prompt""#.utf8))
         #expect(legacy.parts == [.text(text: "Legacy prompt", textElements: [])])
+        #expect(try JSONDecoder().decode(String.self, from: JSONEncoder().encode(legacy)) == "Legacy prompt")
     }
 
     @Test func restoringFilteredTextLeavesIndependentAudioInPlace() {
