@@ -708,13 +708,21 @@ mod tests {
                 .await
                 .unwrap();
             let reply = tokio::time::timeout(Duration::from_secs(5), async {
-                while let Some(Ok(Message::Text(text))) = socket.next().await {
-                    let value: Value = serde_json::from_str(&text).unwrap();
-                    if value["id"] == id {
-                        return value;
+                while let Some(frame) = socket.next().await {
+                    match frame.unwrap() {
+                        Message::Text(text) => {
+                            let value: Value = serde_json::from_str(&text).unwrap();
+                            if value["id"] == id {
+                                return value;
+                            }
+                        }
+                        Message::Close(frame) => {
+                            panic!("socket closed before playback response: {frame:?}")
+                        }
+                        _ => {}
                     }
                 }
-                panic!("no playback response");
+                panic!("socket ended before playback response");
             })
             .await
             .unwrap();
