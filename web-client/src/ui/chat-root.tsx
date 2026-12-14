@@ -14,10 +14,11 @@ import { hasDroppedFiles } from "../platform/dropped-files";
 import { browserVisuals } from "../platform/visuals";
 import { addressKey } from "../protocol/boundary";
 import { acceptsDirectInput } from "../workspace/conversation-header";
+import { chatNavigationTarget } from "../workspace/conversation-sidebar-navigation";
 import { isHostUnavailable } from "../workspace/host-presentation";
 import { SubagentControls } from "./agents/subagent-controls";
 import { ChangesReview } from "./chat/changes/changes-review";
-import { useCommandShortcuts } from "./chat/chat-commands";
+import { isChatNavigationKey, useCommandShortcuts } from "./chat/chat-commands";
 import { ChatHeader } from "./chat/chat-header";
 import { type ChatWindow, useChatWindowActions } from "./chat/chat-window-actions";
 import { CommandPalette } from "./chat/command-palette";
@@ -103,13 +104,6 @@ export function ChatRoot() {
       browserDiagrams.dispose();
     };
   }, [workspace]);
-  useEffect(() => {
-    const listener = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !document.querySelector("dialog[open], :popover-open")) setDrawer(false);
-    };
-    window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
-  }, []);
   const conversation = workspace.selectedConversation;
   const host = workspace.selectedHost;
   const composer = useRef<ComposerHandle>(null);
@@ -129,6 +123,36 @@ export function ChatRoot() {
     return () => cancelAnimationFrame(frame);
   });
   const sidebarOpen = compact ? drawer : !sidebarHidden;
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !document.querySelector("dialog[open], :popover-open")) setDrawer(false);
+      if (
+        session !== "ready" ||
+        !isChatNavigationKey(event) ||
+        modal ||
+        (sidebarOpen && snapshot.search.active) ||
+        document.querySelector("dialog[open], :popover-open")
+      )
+        return;
+      event.preventDefault();
+      const target = chatNavigationTarget(event.key, snapshot.selected, snapshot.sidebar.sections);
+      if (target) {
+        setDrawer(false);
+        run(() => workspace.selectConversation(target));
+      }
+    };
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, [
+    modal,
+    run,
+    session,
+    sidebarOpen,
+    snapshot.search.active,
+    snapshot.selected,
+    snapshot.sidebar.sections,
+    workspace,
+  ]);
   const chatWindow = useMemo<ChatWindow>(
     () => ({
       sidebarOpen,

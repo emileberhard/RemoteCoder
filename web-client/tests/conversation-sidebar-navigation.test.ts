@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import { conversationAddress, type ExecutionTarget } from "../src/execution-context";
 import { addressKey } from "../src/protocol/boundary";
-import { neighbor, nextNeedingAttention } from "../src/workspace/conversation-sidebar-navigation";
+import {
+  chatNavigationTarget,
+  neighbor,
+  nextNeedingAttention,
+} from "../src/workspace/conversation-sidebar-navigation";
 import type { ConversationSidebarRow } from "../src/workspace/conversation-sidebar-projection";
 
 const mini = { hostId: "mini" };
@@ -35,6 +39,21 @@ function row(threadId: string, changes: Partial<ConversationSidebarRow> = {}): C
     ...changes,
   };
 }
+
+test("digits skip pins, automations and settled rows while arrows follow expanded rows", () => {
+  const sections = [
+    { kind: "pinned", rows: [row("pin")] },
+    { kind: "automations", rows: [] },
+    { kind: "chats", rows: [row("first"), row("second")] },
+    { kind: "settled", rows: [row("done")] },
+  ] as const;
+  expect(chatNavigationTarget("2", undefined, sections)).toEqual(address("second"));
+  expect(chatNavigationTarget("3", undefined, sections)).toBeUndefined();
+  expect(chatNavigationTarget("ArrowDown", address("pin"), sections)).toEqual(address("first"));
+  const expanded = [{ kind: "automations", rows: [row("job")] }, ...sections.slice(2)] as const;
+  expect(chatNavigationTarget("1", undefined, expanded)).toEqual(address("first"));
+  expect(chatNavigationTarget("ArrowUp", address("first"), expanded)).toEqual(address("job"));
+});
 
 test("neighbors follow sidebar order and stop at either end", () => {
   const rows = [row("a"), row("b"), row("c")];

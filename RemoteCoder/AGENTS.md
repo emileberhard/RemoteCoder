@@ -1156,7 +1156,7 @@ entrypoint linked above.
     a long press (click and hold on the Mac) offers Steer and Queue. Queue keeps
     the keyboard up and is also a named accessibility action.
     Shift- or Option-Return inserts a newline, and Return never sends while IME
-    text is marked. Up Arrow in an empty field inserts the conversation's last
+    text is marked. In Mac Quick Entry, Up Arrow in an empty field inserts the conversation's last
     sent prompt for editing (`SentPromptRecall`: nothing when that prompt is
     not loaded or contained only image/file attachments). `ChatMessage.composerContent`
     is the one message-to-composer conversion, and `restorableComposerContent`
@@ -1480,15 +1480,20 @@ entrypoint linked above.
   labels read that same owner. Settings → Keyboard records, clears and restores
   bindings. Left and right sidebars default to ⌘B and ⌥⌘B. Recording is confined
   to its focused native button and bypasses `AppKeyMonitor` while it has focus.
+  Plain 1–9 count only visible Chats rows (project rows in Projects mode).
+  Plain Up/Down follow every visible conversation row. Drafts are separate.
+  `ChatNavigationKeys` routes hardware keys by window. A focused composer
+  keeps them whenever its native buffer is nonempty or has marked text.
   Go-menu order comes from
   `ConversationSidebarNavigation` over the sidebar projection, resolved only
   when a command runs. Positions and Previous/Next follow the visible rows;
   ⌘K and Next Needing Attention read the projection with every fold open. Find in Conversation (`TranscriptFind`) matches loaded
   message text with `TranscriptSearch` off the main actor, only when the query
   or transcript identity changes, and jumps with `revealTranscriptRow(_:)`.
-- `ConversationHistoryView` owns the snapshot observation, the captured layout
-  (held by `ChatScreen` as `drawerLayout`, so window commands can walk the
-  displayed order). The `ConversationHistoryList` seam
+- `ConversationHistoryView` owns snapshot observation and the captured layout.
+  `ChatScreen` holds both bindings. Plain keys read the displayed snapshot
+  while open, including held order during interaction, and project live rows
+  on demand while closed. The `ConversationHistoryList` seam
   presents it: the iOS arm uses inset dividers between rows and a filled
   selection. Trailing chevrons on section headers fold Pinned, each project,
   Automations and Settled. The

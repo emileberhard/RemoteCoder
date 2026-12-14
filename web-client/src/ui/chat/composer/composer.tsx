@@ -21,14 +21,7 @@ import { providerNames } from "../../../protocol/agent-provider";
 import type { Provider } from "../../../protocol/boundary";
 import { supportsFeature } from "../../../workspace/antigravity-status";
 import { draftHasContent, type TextEdit } from "../../../workspace/composer-draft-store";
-import {
-  type DraftContent,
-  draftContent,
-  isChipPaste,
-  nextPasteToken,
-  pasteToken,
-  retainedPastes,
-} from "../../../workspace/composer-pastes";
+import { isChipPaste, nextPasteToken, pasteToken, retainedPastes } from "../../../workspace/composer-pastes";
 import { dispatchBlockLabel } from "../../../workspace/conversation-activity";
 import {
   compactionBlocksSending,
@@ -36,7 +29,7 @@ import {
   slashCommandSuggestions,
 } from "../../../workspace/conversation-compaction";
 import type { Conversation } from "../../../workspace/conversation-session";
-import { sentPrompts, userInputText } from "../../../workspace/sent-prompt-recall";
+import { userInputText } from "../../../workspace/sent-prompt-recall";
 import { restorableSubmission } from "../../../workspace/submission-input";
 import { ActivityIndicator } from "../../conversations/conversation-row";
 import { IconButton } from "../../design-system/icon-button";
@@ -215,29 +208,6 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
       end: field.selectionEnd,
     });
     requestAnimationFrame(() => field.setSelectionRange(caret, caret));
-  };
-  const recall = useRef<{ key: string; index: number; text: string }>(undefined);
-  const restoreContent = (content: DraftContent) =>
-    workspace.updateDraft({ text: content.text, pastes: content.pastes, dictationClips: undefined });
-  const recallSentPrompt = (field: HTMLTextAreaElement, older: boolean, consume: () => void) => {
-    if (!conversation || field.selectionStart !== field.selectionEnd) return;
-    const value = field.value;
-    const recalled =
-      recall.current?.key === workspace.draftKey && recall.current.text === value
-        ? recall.current
-        : undefined;
-    if (value && !recalled) return;
-    if (!recalled && !older) return;
-    if (recalled && older && value.lastIndexOf("\n", field.selectionStart - 1) >= 0) return;
-    if (recalled && !older && value.indexOf("\n", field.selectionEnd) >= 0) return;
-    const prompts = sentPrompts(conversation.rows);
-    const index = (recalled?.index ?? -1) + (older ? 1 : -1);
-    const runs = index < 0 ? [] : prompts[index];
-    if (runs === undefined) return;
-    consume();
-    const content = draftContent(runs);
-    recall.current = index < 0 ? undefined : { key: workspace.draftKey, index, text: content.text };
-    restoreContent(content);
   };
   return (
     <DictationProvider>
@@ -589,16 +559,7 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
                       event.preventDefault();
                       event.stopPropagation();
                       run(() => workspace.interrupt());
-                    } else if (
-                      (event.key === "ArrowUp" || event.key === "ArrowDown") &&
-                      !event.shiftKey &&
-                      !event.altKey &&
-                      !event.metaKey &&
-                      !event.ctrlKey
-                    )
-                      recallSentPrompt(event.currentTarget, event.key === "ArrowUp", () =>
-                        event.preventDefault(),
-                      );
+                    }
                   }}
                   onPaste={(event) => {
                     if (event.clipboardData.files.length) {

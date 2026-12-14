@@ -919,7 +919,7 @@ struct ChatComposerView: View {
     private var inputActions: ComposerInputActions {
         ComposerInputActions(
             send: sendMessage,
-            lastSentPrompt: { [screen] in SentPromptRecall.lastPrompt(in: screen.streamItems) },
+            lastSentPrompt: { nil },
             stop: stopRunningTurn,
             attach: { [screen] paste in _ = screen.attachPastedContent(paste) },
             openPastedText: { id in

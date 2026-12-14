@@ -261,6 +261,7 @@ private struct ChatScreen: View {
     // Drawer state
     @State private var drawerPresentation = DrawerPresentation(isOpen: false)
     @State private var viewID = String(UUID().uuidString.prefix(6))
+    @State private var displayedSidebar: ConversationSidebarSnapshot?
     @State private var drawerLayout: ConversationDrawerLayout?
     @State private var drawerNotice: DrawerNotice?
     @State private var find = TranscriptFind()
@@ -357,6 +358,18 @@ private struct ChatScreen: View {
         }
         .onChange(of: ObjectIdentifier(screen), initial: true) { _, _ in
             logger.notice("chat screen presents view=\(viewID) window=\(window.logID) target=\(screen.executionTarget.id) thread=\(screen.activeSessionID ?? "none")")
+        }
+        .background {
+            ChatNavigationKeys { key in
+                guard !blocksChatNavigation, !(isHistorySettledOpen && window.search.isActive) else { return false }
+                let visible = isHistorySettledOpen ? displayedSidebar : nil
+                let snapshot = visible ?? workspace.sidebarSnapshot(arrangedBy: .live(at: .now), in: window)
+                if let address = key.destination(from: screen.openAddress, in: snapshot.items) {
+                    selectConversation(address)
+                }
+                return true
+            }
+            .frame(width: 0, height: 0)
         }
         .modifier(WindowVisibility(isVisible: $isWindowVisible))
         .onChange(of: isWindowVisible, initial: true) { _, visible in
@@ -727,12 +740,20 @@ private struct ChatScreen: View {
     }
 
     private var blocksFilePresentation: Bool {
-        screen.gallery != nil || isHistoryCovering || showDirectoryPicker || isShowingSettingsSheet || isVoiceModePresented || isCameraPresented || presentedQuestion != nil
+        isHistoryCovering || blocksFilePresentationOutsideDrawer
+    }
+
+    private var blocksFilePresentationOutsideDrawer: Bool {
+        screen.gallery != nil || showDirectoryPicker || isShowingSettingsSheet || isVoiceModePresented || isCameraPresented || presentedQuestion != nil
             || screen.target.fileImports.errorMessage != nil || screen.alert?.message != nil
     }
 
     private var blocksComposerFocus: Bool {
-        blocksFilePresentation || renamingChat != nil
+        isHistoryCovering || blocksChatNavigation
+    }
+
+    private var blocksChatNavigation: Bool {
+        blocksFilePresentationOutsideDrawer || renamingChat != nil
             || isReviewingChangesSheet
             || commandPalette != nil || screen.target.voiceError != nil || composerPresentations.blocksFocus
             || isVisualViewerPresented
@@ -806,6 +827,7 @@ private struct ChatScreen: View {
             presentation: drawerPresentation,
             isVisible: isWindowVisible && isHistorySettledOpen && !isVoiceModePresented,
             layout: $drawerLayout,
+            sidebar: $displayedSidebar,
             notice: $drawerNotice,
             onSelect: { selectConversation($0, feedback: $1) },
             onSelectSearch: { row in

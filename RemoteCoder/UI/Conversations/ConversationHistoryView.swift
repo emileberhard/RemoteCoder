@@ -11,11 +11,11 @@ struct ConversationHistoryView: View {
     let presentation: DrawerPresentation
     let isVisible: Bool
     @Binding var layout: ConversationDrawerLayout?
+    @Binding var sidebar: ConversationSidebarSnapshot?
     @Binding var notice: DrawerNotice?
 
     @State private var movingAgent: ConversationAddress?
     @State private var providerConversation: ConversationSidebarRow?
-    @State private var sidebar: ConversationSidebarSnapshot?
     #if os(iOS)
     @State private var rising: Set<String> = []
     @State private var animationID = UUID()

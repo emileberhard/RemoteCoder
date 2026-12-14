@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-final class RemoteCoderAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+final class RemoteCoderAppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     let app = RemoteCoderAppModel.live()
     private static let logger = AppLogger(category: "AppDelegate")
 
@@ -27,6 +27,14 @@ final class RemoteCoderAppDelegate: NSObject, UIApplicationDelegate, UNUserNotif
 
         VoiceModeDiagnostics.log("app delegate launch completed")
         return true
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard presses.count == 1, let press = presses.first, !(press.responder is any UIKeyInput),
+              let window = press.window, ChatNavigationKeys.handle(press, in: window) else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
     }
 
     func applicationWillTerminate(_ application: UIApplication) {

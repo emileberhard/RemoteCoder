@@ -15,6 +15,27 @@ struct ConversationSidebarNavigationTests {
         #expect(ConversationSidebarNavigation.rows(of: items).map(\.address.threadID) == ["a", "b", "c"])
     }
 
+    @Test func plainKeysCountOnlyChatsButWalkEveryVisibleConversation() {
+        let expanded = ConversationSectionSummary(fold: .expanded, rowCount: 1, unreadCount: 0, liveActivity: nil)
+        let folded = ConversationSectionSummary(fold: .folded, rowCount: 1, unreadCount: 0, liveActivity: nil)
+        let items: [ConversationSidebarItem] = [
+            .pinnedHeader(expanded), .row(row("pin")), .automationsHeader(folded),
+            .chatsHeader, .row(row("first")), .row(row("second")), .settledHeader(expanded), .row(row("done")),
+        ]
+        func target(_ input: String, from current: String) -> String? {
+            ConversationSidebarNavigation.Key(input: input, up: "↑", down: "↓")?
+                .destination(from: address(current), in: items)?.threadID
+        }
+        #expect(target("1", from: "pin") == "first")
+        #expect(target("2", from: "pin") == "second")
+        #expect(target("3", from: "pin") == nil)
+        #expect(target("↑", from: "first") == "pin")
+        #expect(target("↓", from: "pin") == "first")
+        #expect(target("↓", from: "second") == "done")
+        #expect(ConversationSidebarNavigation.Key(input: "0", up: "↑", down: "↓") == nil)
+        #expect(ConversationSidebarNavigation.Key.digit(1).destination(from: nil, in: [.row(row("only"))]) == address("only"))
+    }
+
     @Test func neighborsFollowSidebarOrderAndStopAtTheEnds() {
         let rows = [row("a"), row("b"), row("c")]
         #expect(ConversationSidebarNavigation.neighbor(.next, of: address("a"), in: rows) == address("b"))

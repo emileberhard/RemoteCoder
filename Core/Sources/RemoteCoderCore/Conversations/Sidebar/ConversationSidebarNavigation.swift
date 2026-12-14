@@ -5,6 +5,35 @@ enum ConversationSidebarNavigation {
         case previous, next
     }
 
+    enum Key {
+        case move(Direction), digit(Int)
+
+        init?(input: String, up: String, down: String) {
+            switch input {
+            case up: self = .move(.previous)
+            case down: self = .move(.next)
+            default:
+                guard input.utf8.count == 1, let position = Int(input), (1...9).contains(position) else { return nil }
+                self = .digit(position)
+            }
+        }
+
+        func destination(from current: ConversationAddress?, in items: [ConversationSidebarItem]) -> ConversationAddress? {
+            switch self {
+            case .move(let direction):
+                return neighbor(direction, of: current, in: rows(of: items))
+            case .digit(let position):
+                let chats = ConversationSidebarSections.sections(of: items).flatMap { section -> [ConversationSidebarRow] in
+                    switch section.kind {
+                    case .chats, .unsectioned, .project: section.rows
+                    case .pinned, .automations, .settled: []
+                    }
+                }
+                return address(atPosition: position, in: chats)
+            }
+        }
+    }
+
     static func rows(of items: [ConversationSidebarItem]) -> [ConversationSidebarRow] {
         items.compactMap { item in
             if case .row(let row) = item { row } else { nil }

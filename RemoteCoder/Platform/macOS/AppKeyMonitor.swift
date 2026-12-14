@@ -33,8 +33,17 @@ final class AppKeyMonitor {
             zoom.zoomIn()
             return true
         }
-        if let window = event.window, window.isKeyWindow,
-           Self.belongsInComposer(event, modifiers: modifiers, responder: window.firstResponder) {
+        guard let window = event.window, window.isKeyWindow else { return false }
+        let responder = window.firstResponder
+        if let text = responder as? NSText, text.isEditable {
+            guard modifiers.isEmpty, let editor = text as? any ComposerNativeTextEditor,
+                  text.string.isEmpty, !editor.isComposing else { return false }
+            return ChatNavigationKeys.handle(event, in: window)
+        }
+        if let view = responder as? NSView,
+           sequence(first: view, next: \.superview).contains(where: { $0 is WKWebView }) { return false }
+        if modifiers.isEmpty, ChatNavigationKeys.handle(event, in: window) { return true }
+        if Self.belongsInComposer(event, modifiers: modifiers, responder: responder) {
             ComposerTextInput.takeFocus(in: window)
         }
         return false
@@ -42,9 +51,6 @@ final class AppKeyMonitor {
 
     private static func belongsInComposer(_ event: NSEvent, modifiers: NSEvent.ModifierFlags,
                                           responder: NSResponder?) -> Bool {
-        if let text = responder as? NSText, text.isEditable { return false }
-        if let view = responder as? NSView,
-           sequence(first: view, next: \.superview).contains(where: { $0 is WKWebView }) { return false }
         if modifiers == .command { return event.charactersIgnoringModifiers == "v" }
         guard modifiers.isDisjoint(with: [.command, .control]), !(responder is NSTableView),
               let scalar = event.characters?.unicodeScalars.first else { return false }

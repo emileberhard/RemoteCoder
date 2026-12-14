@@ -291,6 +291,24 @@ export function shortcutMatches(
   );
 }
 
+export function isChatNavigationKey(event: KeyboardEvent) {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.shiftKey ||
+    event.altKey ||
+    event.metaKey ||
+    event.ctrlKey ||
+    !/^(?:[1-9]|ArrowUp|ArrowDown)$/.test(event.key)
+  )
+    return false;
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return false;
+  if (target instanceof HTMLTextAreaElement)
+    return target.matches(".composer-input > textarea") && target.value.length === 0;
+  return !target.isContentEditable && !target.closest("input, select, [role=slider], [role=listbox]");
+}
+
 export function useCommandShortcuts(actions: ChatWindowActions, overrides: ShortcutOverrides) {
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {

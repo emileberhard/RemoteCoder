@@ -210,6 +210,14 @@ private final class ComposerUITextView: UITextView, ComposerNativeTextEditor, In
         if window != nil { composer?.scheduleNativeSync(self) }
     }
 
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard textStorage.length == 0, markedTextRange == nil, presses.count == 1, let press = presses.first,
+              let window, ChatNavigationKeys.handle(press, in: window) else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+    }
+
     override var keyCommands: [UIKeyCommand]? {
         (super.keyCommands ?? []) + newlineCommands + (markedTextRange == nil ? [sendCommand] : [])
     }
