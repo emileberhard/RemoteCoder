@@ -92,7 +92,7 @@ open/close are silent. In the overlay drawer, a direct press on a conversation
 row plays a button impact and highlights the row, even if the opening spring
 is still running. Once open, the panel also moves slightly within the row
 margin unless Reduce Motion is on. Selection on release adds no second tick.
-A scroll or native menu lift cancels the preview. A scroll starting on a row
+A scroll or menu lift cancels the press feedback. A scroll starting on a row
 therefore gets the initial impact. VoiceOver, menu actions, persistent sidebars
 and draft selection retain their selection feedback.
 The drag prepares one view-attached selection generator at its start. Release
@@ -302,12 +302,19 @@ stop prepared/finishing playback. No audio-session category, recording allowance
 or route is changed by this layer. There is no global prepared-state timer.
 Preparation and API-request instrumentation do not prove actuator latency.
 
-Directory rows, conversation rows, the usage ring, and the pending-question bar
+Directory rows, the usage ring, and the pending-question bar
 offer native context-menu previews and explicit Open/Choose/Answer actions. Message previews remain native. Lift shapes follow the capsule,
 circle or rounded row rather than a rectangular screenshot. Ordinary taps retain
 their previous behavior. This is modern touch-and-hold interaction, **not pressure
 sensing or a restoration of 3D Touch hardware**. Native menus own their lift
-feedback. The drawer contact recognizer observes presses without owning the menu.
+feedback.
+
+On iOS, holding a conversation row for 280 ms opens its fixed preview and
+actions. The scroll view's long press keeps the initial touch. The menu plays
+`lift`, then one `selection` per newly highlighted action. Release uses the
+final position without another tick. Actions retain their own feedback.
+A stationary release keeps the menu open for taps. Sliding off cancels.
+Secondary clicks still use the native menu.
 
 Working-folder headers instead use the custom hold/slide/release palette in
 [`directory-quick-switch.md`](directory-quick-switch.md). The original UIKit touch

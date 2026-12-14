@@ -10,6 +10,14 @@ struct ChatSidebarContainer<Detail: View, Sidebar: View>: View {
 
     var body: some View {
         #if os(iOS)
+        sidebarLayout.modifier(DrawerActionMenuHost(presentation: presentation))
+        #else
+        splitView
+        #endif
+    }
+
+    #if os(iOS)
+    @ViewBuilder private var sidebarLayout: some View {
         if isPersistent {
             splitView
         } else {
@@ -21,10 +29,8 @@ struct ChatSidebarContainer<Detail: View, Sidebar: View>: View {
                 }
             }
         }
-        #else
-        splitView
-        #endif
     }
+    #endif
 
     private var splitView: some View {
         NavigationSplitView(columnVisibility: columnVisibility) {

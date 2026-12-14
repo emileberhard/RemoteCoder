@@ -16,6 +16,7 @@ extension View {
 final class ScrollItemContextMenu<ID: Hashable>: NSObject, UIContextMenuInteractionDelegate {
     var liftedID: ID? { shown?.id }
 
+    @ObservationIgnored weak var directPress: UIGestureRecognizer?
     private var shown: Lift?
     @ObservationIgnored private var pending: Lift?
     @ObservationIgnored private lazy var interaction = UIContextMenuInteraction(delegate: self)
@@ -68,7 +69,7 @@ final class ScrollItemContextMenu<ID: Hashable>: NSObject, UIContextMenuInteract
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                 configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard let scrollView = interaction.view as? UIScrollView, let window = scrollView.window,
+        guard directPress == nil, let scrollView = interaction.view as? UIScrollView, let window = scrollView.window,
               let (anchor, visibleRect) = visibleItem(at: location, in: scrollView),
               let snapshot = window.resizableSnapshotView(from: anchor.convert(visibleRect, to: window),
                                                           afterScreenUpdates: false, withCapInsets: .zero)

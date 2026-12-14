@@ -1619,17 +1619,16 @@ entrypoint linked above.
   - A row with a known `forkedFromId` shows a branch symbol beside its other
     status icons. "Open Parent Chat" switches to that immediate fork
     source on the same host, including when its header is not cached.
-  - On iOS, UIKit owns the menu. `ScrollItemContextMenu<ConversationAddress>` installs one
-    `UIContextMenuInteraction` on the list's scroll view, per-row anchors mark
-    each row's frame, and UIKit builds a menu once when it opens. Do not move
-    it back to SwiftUI `.contextMenu`: SwiftUI rebuilds a visible menu after
-    every view-graph update, including touch dispatch, and a rebuild between
-    touch-down and lift-off drops the item's tap.
-  - The lift animates a window snapshot of the row while the row itself is
-    hidden until the interaction ends. The floating header and the bottom
-    status messages mark themselves with `ScrollItemMenuObstruction`; the
-    snapshot leaves out the part of a row they cover, and a press there opens
-    nothing. The row's `.accessibilityActions` list the same items.
+  - On iOS, `ScrollItemContextMenu<ConversationAddress>` resolves the pressed
+    row on the list's scroll view, excluding the floating header and bottom
+    bars via `ScrollItemMenuObstruction`. Keep its native interaction for
+    secondary clicks. The native lift uses a clipped snapshot and hides the
+    source until dismissal. SwiftUI `.contextMenu` can rebuild between
+    touch-down and lift-off and drop the tap.
+  - `DrawerRowPress` tracks the original direct touch through release. At lift,
+    `DrawerActionMenu` freezes the actions and their frames. Moving changes only
+    the highlight. Releasing without sliding keeps tap selection available.
+    The row's accessibility actions expose the same commands.
 - With marks schema 5, pins are flags and titles come from the provider thread's
   `name`, then its `preview`; Rename uses `thread/name/set`, and Regenerate Name
   is available on pinned and unpinned rows. `thread/name/updated` retitles the

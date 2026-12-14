@@ -11,7 +11,8 @@ struct ConversationHistoryList: View, Equatable {
     let risingRowIDs: Set<String>
     let onInteractionChanged: (Bool) -> Void
 
-    @State private var rowMenu = ScrollItemContextMenu<ConversationAddress>()
+    @Environment(DrawerActionMenu.self) private var actionMenu
+    private var rowMenu: ScrollItemContextMenu<ConversationAddress> { actionMenu.rows }
     @State private var isScrolling = false
     @State private var swipedEdges: Set<String> = []
     @State private var selection: Set<ConversationAddress>?
@@ -155,14 +156,16 @@ struct ConversationHistoryList: View, Equatable {
         .scrollIndicators(.hidden)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .swipeActionsContainer()
-        .gesture(DrawerRowPress(menu: rowMenu, motion: selection == nil && swipedEdges.isEmpty ? drawerMotion : nil,
+        .gesture(DrawerRowPress(menu: actionMenu, motion: selection == nil && swipedEdges.isEmpty ? drawerMotion : nil,
                                 reduceMotion: reduceMotion))
         .onScrollPhaseChange { _, phase in
             isScrolling = phase != .idle
             reportInteraction()
         }
         .onChange(of: rowMenu.liftedID) { reportInteraction() }
+        .onChange(of: actionMenu.session?.id) { reportInteraction() }
         .onDisappear {
+            actionMenu.dismiss()
             isScrolling = false
             swipedEdges = []
             onInteractionChanged(false)
@@ -244,7 +247,7 @@ struct ConversationHistoryList: View, Equatable {
     }
 
     private func reportInteraction() {
-        onInteractionChanged(isScrolling || !swipedEdges.isEmpty || rowMenu.liftedID != nil)
+        onInteractionChanged(isScrolling || !swipedEdges.isEmpty || rowMenu.liftedID != nil || actionMenu.session != nil)
     }
 
     private func sectionHeader(_ summary: ConversationSectionSummary, identifier: String,

@@ -5,8 +5,9 @@ Favorite or Unfavorite where supported, and Copy path. Favorite previews name
 both the folder and its host. Menu actions keep the pressed folder's exact
 host/path even if the visible host changes.
 
-On iOS, each picker owns one `ScrollItemContextMenu<DirectoryMenuID>`. This
-is the drawer's native UIKit interaction, shared with generic item identity.
+On iOS, each picker owns one `ScrollItemContextMenu<DirectoryMenuID>`. The
+drawer uses the same component for secondary clicks and shares the row
+anchors for its separate touch gesture.
 Weak anchors report each cell's actual geometry in the scroll view, including
 its current offset. UIKit captures the preview and flat actions at menu opening;
 SwiftUI updates cannot retarget an open menu. The pressed representation alone

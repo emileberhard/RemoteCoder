@@ -2,14 +2,15 @@ import SwiftUI
 import UIKit
 
 struct DrawerRowPress: UIGestureRecognizerRepresentable {
-    let menu: ScrollItemContextMenu<ConversationAddress>
+    let menu: DrawerActionMenu
     let motion: DrawerMotion?
     let reduceMotion: Bool
 
     func makeUIGestureRecognizer(context: Context) -> Contact {
         let contact = Contact()
         contact.press = self
-        contact.cancelsTouchesInView = false
+        contact.minimumPressDuration = 0.28
+        contact.allowableMovement = 8
         contact.delaysTouchesEnded = false
         contact.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         return contact
@@ -17,27 +18,49 @@ struct DrawerRowPress: UIGestureRecognizerRepresentable {
 
     func updateUIGestureRecognizer(_ contact: Contact, context: Context) {
         contact.press = self
-        if motion == nil || menu.liftedID != nil { contact.finish() }
     }
 
-    final class Contact: UIGestureRecognizer {
-        var press: DrawerRowPress?
-        private weak var row: UIView?
-        private weak var motion: DrawerMotion?
-        private var start = CGPoint.zero
+    func handleUIGestureRecognizerAction(_ contact: Contact, context: Context) {
+        let point = contact.location(in: nil)
+        switch contact.state {
+        case .began:
+            contact.releaseRow()
+            guard let row = contact.row, row.window != nil, row.content.id == contact.address else { return }
+            contact.session = menu.present(row.content, at: point)
+        case .changed:
+            contact.session?.move(to: point)
+        case .ended:
+            if let session = contact.session { menu.release(session, at: point) }
+        case .cancelled:
+            if let session = contact.session, menu.session === session { menu.dismiss() }
+        default:
+            break
+        }
+    }
 
-        override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    final class Contact: UILongPressGestureRecognizer {
+        var press: DrawerRowPress?
+        weak var row: ScrollItemMenuAnchor<ConversationAddress>.AnchorView?
+        weak var session: DrawerActionMenu.Session?
+        var address: ConversationAddress?
+        private weak var motion: DrawerMotion?
+
+        override func canBePrevented(by other: UIGestureRecognizer) -> Bool {
+            other is UIPanGestureRecognizer
+        }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
             guard row == nil, touches.count == 1, let touch = touches.first, let press,
-                  let motion = press.motion, motion.acceptsRowPress,
-                  let anchor = press.menu.row(at: touch) else {
+                  let anchor = press.menu.rows.row(at: touch) else {
                 state = .failed
                 return
             }
-            HapticService.shared.play(.buttonPress)
-            start = touch.location(in: nil)
             row = anchor
+            address = anchor.content.id
+            press.menu.rows.directPress = self
+            super.touchesBegan(touches, with: event)
+            guard let motion = press.motion, motion.acceptsRowPress else { return }
+            HapticService.shared.play(.buttonPress)
             anchor.layer.cornerRadius = anchor.content.cornerRadius
             anchor.backgroundColor = UIColor.label.withAlphaComponent(0.13)
             if !press.reduceMotion {
@@ -46,27 +69,17 @@ struct DrawerRowPress: UIGestureRecognizerRepresentable {
             }
         }
 
-        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-            guard let point = touches.first?.location(in: nil) else { return }
-            if hypot(point.x - start.x, point.y - start.y) > 8 { state = .failed }
-        }
-
-        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-            state = .failed
-        }
-
-        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-            state = .failed
-        }
-
         override func reset() {
-            finish()
+            releaseRow()
+            if press?.menu.rows.directPress === self { press?.menu.rows.directPress = nil }
+            row = nil
+            address = nil
+            session = nil
             super.reset()
         }
 
-        func finish() {
+        func releaseRow() {
             row?.backgroundColor = .clear
-            row = nil
             motion?.releaseRow()
             motion = nil
         }
