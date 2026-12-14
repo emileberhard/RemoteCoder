@@ -10,7 +10,7 @@ declare const WebSocket: {
 
 const origin = process.argv[2] ?? process.env.RC_WEB_PROBE_ORIGIN ?? "";
 if (!origin) throw new Error("Pass the browser origin as an argument or set RC_WEB_PROBE_ORIGIN");
-const initial = await fetch(`${origin}/`);
+const initial = await fetch(`${origin}/api/session`);
 if (!initial.ok) throw new Error(`Browser entry returned ${initial.status}`);
 const cookie = initial.headers.get("set-cookie")?.split(";")[0];
 if (!cookie) throw new Error("Private browser entry did not establish a session");
