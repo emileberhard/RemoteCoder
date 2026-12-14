@@ -1329,6 +1329,12 @@ button.primary:hover:not(:disabled) {
   height: 100%;
   object-fit: cover;
 }
+.photo-tile img,
+.photo-overview-tile img,
+.photo-viewer-photo img {
+  pointer-events: none;
+  -webkit-touch-callout: none;
+}
 .photo-tile.overflow img {
   filter: brightness(0.55);
 }

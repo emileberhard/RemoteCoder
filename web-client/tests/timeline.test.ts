@@ -134,15 +134,33 @@ test("activity, documents and turn edges split runs while repeated paths stay di
   ]);
 });
 
-test("visual placements and compaction flush runs; steers and silent reasoning do not", () => {
+test("a tool led by a document flushes the earlier run before its event", () => {
+  const rows = [
+    row("t1", "userMessage", "prompt"),
+    viewed("t1", "a"),
+    tool("t1", "doc", [{ path: "/report.pdf", mimeType: "application/pdf" }, png("/after.png")]),
+  ];
+  expect(shape(rows, false)).toEqual([
+    "prompt",
+    "photos:t1:prompt",
+    "[doc]",
+    "file:doc:0",
+    "photos:t1:doc:0",
+  ]);
+});
+
+test("visual placements and compaction flush runs; steers, silent reasoning and blank replies do not", () => {
   const visual = tool("t1", "visual", undefined, {
     status: "completed",
     rcVisual: { digest: "a".repeat(64), title: "Chart" },
   });
   const silent = row("t1", "reasoning", "silent");
   silent.entry.item = item({ type: "reasoning", id: "silent", summary: [], content: [] });
+  const blank = row("t1", "agentMessage", "blank");
+  blank.entry.item = item({ type: "agentMessage", id: "blank", text: " \n" });
   const rows = [
     viewed("t1", "a"),
+    blank,
     silent,
     row("t1", "userMessage", "steer", true),
     viewed("t1", "b"),
@@ -179,12 +197,12 @@ test("search reveals any group member through its group anchor", () => {
     viewed("t1", "a"),
     row("t1", "commandExecution", "cmd"),
     viewed("t1", "b"),
-    viewed("t1", "c"),
+    tool("t1", "shot", [png("/shot.png")]),
   ];
   const segments = timelineSegments(rows, false);
   const last = segments.at(-1);
   if (last?.kind !== "photos") throw new Error("Expected a photo group");
-  expect(segmentAnchor(segments, "c")).toBe(photoGroupAnchor(last.group));
+  expect(segmentAnchor(segments, "shot")).toBe(photoGroupAnchor(last.group));
   expect(segmentAnchor(segments, "b")).toBe(photoGroupAnchor(last.group));
   expect(segmentAnchor(segments, "cmd")).toBe("cmd");
   expect(segmentAnchor(segments, "prompt")).toBe("prompt");
