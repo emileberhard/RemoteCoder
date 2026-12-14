@@ -28,11 +28,21 @@ import { compactionPhase } from "./compaction";
 import { FindBar } from "./find-bar";
 import { editBases } from "./fork-points";
 import { codeBlockAction, hostLink } from "./markdown-block";
+import { PhotoGallery } from "./photo-gallery";
+import { type GalleryStart, PhotoStrip } from "./photo-group";
+import { decodedAspect, PhotoImages } from "./photo-images";
 import { Timeline } from "./timeline";
-import { type PlacedVisual, type Segment, timelineSegments } from "./timeline-segments";
+import {
+  type PhotoGroup,
+  type PlacedVisual,
+  photoGroupAnchor,
+  type Segment,
+  segmentAnchor,
+  timelineSegments,
+} from "./timeline-segments";
 import { transcriptMatches } from "./transcript-find";
 import { type TurnOutcome, turnOutcomes } from "./turn-outcomes";
-import { ViewedMedia } from "./viewed-media";
+import { ViewedFile } from "./viewed-media";
 
 export type TranscriptHandle = {
   openVisual(title: string): void;
@@ -85,6 +95,21 @@ export function Transcript({
     [],
   );
   const closeViewer = useCallback(() => setViewer(undefined), []);
+  const [gallery, setGallery] = useState<{
+    group: PhotoGroup;
+    hostId: string;
+    cwd: string;
+    start: GalleryStart;
+  }>();
+  const closeGallery = useCallback(() => setGallery(undefined), []);
+  const [photoImages] = useState(
+    () =>
+      new PhotoImages(
+        (source, signal) => workspace.filePreviews.read(source.hostId, source.path, source.cwd, signal),
+        decodedAspect,
+      ),
+  );
+  useEffect(() => () => photoImages.dispose(), [photoImages]);
   const [away, setAway] = useState(false);
   const [finding, setFinding] = useState<{ query: string; focus: number }>();
   const [searched, setSearched] = useState("");
@@ -143,14 +168,7 @@ export function Transcript({
       revealItem(itemId: string) {
         const container = ref.current;
         if (!container) return false;
-        const group = segmentsRef.current.find(
-          (segment) =>
-            segment.kind === "timeline" && segment.rows.some((row) => row.entry.item.id === itemId),
-        );
-        const anchor =
-          group?.kind === "timeline" && !anchorNode(container, itemId)
-            ? group.rows[0]?.entry.item.id
-            : itemId;
+        const anchor = anchorNode(container, itemId) ? itemId : segmentAnchor(segmentsRef.current, itemId);
         const target = anchor && anchorNode(container, anchor);
         if (!target) return false;
         scrollToAnchor(container, target, Math.max(0, (container.clientHeight - target.offsetHeight) / 2));
@@ -179,6 +197,7 @@ export function Transcript({
       anchor.current = undefined;
       setFile(undefined);
       setViewer(undefined);
+      setGallery(undefined);
       anchored.current = true;
       setAway(false);
       if (ref.current) {
@@ -443,6 +462,17 @@ export function Transcript({
             close={closeViewer}
           />
         )}
+        {gallery && (
+          <PhotoGallery
+            key={`${identity}:${gallery.group.id}`}
+            images={photoImages}
+            group={gallery.group}
+            hostId={gallery.hostId}
+            cwd={gallery.cwd}
+            start={gallery.start}
+            close={closeGallery}
+          />
+        )}
         {finding && (
           <FindBar
             find={{ ...finding, count: matches.length, index: matchIndex }}
@@ -527,19 +557,24 @@ export function Transcript({
                   >
                     <Timeline rows={segment.rows} live={segment.live} renderRow={renderRow} />
                   </div>
-                ) : segment.kind === "media" ? (
+                ) : segment.kind === "photos" ? (
                   <div
-                    key={`media-${segment.row.entry.item.id}`}
-                    data-transcript-anchor={`media-${segment.row.entry.item.id}`}
+                    key={photoGroupAnchor(segment.group)}
+                    data-transcript-anchor={photoGroupAnchor(segment.group)}
                   >
-                    {segment.media.map((media) => (
-                      <ViewedMedia
-                        key={media.path}
-                        media={media}
-                        hostId={hostId}
-                        cwd={conversation.header.cwd}
-                      />
-                    ))}
+                    <PhotoStrip
+                      images={photoImages}
+                      group={segment.group}
+                      hostId={hostId}
+                      cwd={conversation.header.cwd}
+                      open={(start) =>
+                        setGallery({ group: segment.group, hostId, cwd: conversation.header.cwd, start })
+                      }
+                    />
+                  </div>
+                ) : segment.kind === "file" ? (
+                  <div key={`media-${segment.id}`} data-transcript-anchor={`media-${segment.id}`}>
+                    <ViewedFile media={segment.media} hostId={hostId} cwd={conversation.header.cwd} />
                   </div>
                 ) : (
                   renderRow(segment.row, segment.reply, segment.visual, segment.placements)
@@ -607,7 +642,11 @@ export function Transcript({
 }
 
 const segmentTurn = (segment: Segment) =>
-  segment.kind === "timeline" ? segment.rows.at(-1)?.entry.turnId : segment.row.entry.turnId;
+  segment.kind === "timeline"
+    ? segment.rows.at(-1)?.entry.turnId
+    : segment.kind === "photos"
+      ? segment.group.turnId
+      : segment.row.entry.turnId;
 
 function TurnOutcomeRow({ outcome }: { outcome: TurnOutcome }) {
   return (

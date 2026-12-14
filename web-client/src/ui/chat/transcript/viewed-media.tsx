@@ -5,7 +5,7 @@ import { Dialog } from "../../design-system/dialog";
 import { downloadFile } from "../../files/download";
 import { useRun, useWorkspace } from "../../workspace-context";
 
-export function ViewedMedia({ media, hostId, cwd }: { media: ToolMedia; hostId: string; cwd: string }) {
+export function ViewedFile({ media, hostId, cwd }: { media: ToolMedia; hostId: string; cwd: string }) {
   const run = useRun();
   const caption = media.name ?? "Tool image";
   return (
@@ -14,18 +14,14 @@ export function ViewedMedia({ media, hostId, cwd }: { media: ToolMedia; hostId: 
         <Eye size={14} />
         <span>{caption}</span>
       </figcaption>
-      {media.mimeType.startsWith("image/") ? (
-        <HostImagePreview media={media} hostId={hostId} cwd={cwd} />
-      ) : (
-        <button
-          type="button"
-          className="attachment-link"
-          onClick={() => run(() => downloadFile(hostId, media.path, cwd))}
-        >
-          <File size={15} />
-          {caption}
-        </button>
-      )}
+      <button
+        type="button"
+        className="attachment-link"
+        onClick={() => run(() => downloadFile(hostId, media.path, cwd))}
+      >
+        <File size={15} />
+        {caption}
+      </button>
     </figure>
   );
 }

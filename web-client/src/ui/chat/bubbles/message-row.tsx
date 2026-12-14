@@ -21,10 +21,20 @@ import { VisualCaption } from "../visual/visual-viewer";
 import { CopyButton } from "./copy-button";
 import { Diff } from "./diff";
 import { ForkReply } from "./fork-reply";
-import { HostAttachment } from "./host-attachment";
+import { adjacentRuns, HostAttachment, sentPhoto } from "./host-attachment";
 import { InlineImage } from "./inline-image";
 import { MessageMenu } from "./message-menu";
 import { UserText } from "./user-text";
+
+const inlineImage = /^data:image\/(png|jpeg|gif|webp);base64,/;
+type UserInput = Extract<Row["entry"]["item"], { type: "userMessage" }>["content"][number];
+const isSentPhoto = (input: UserInput) =>
+  input.type === "localImage" ||
+  input.type === "localAudio" ||
+  input.type === "mention" ||
+  input.type === "skill"
+    ? sentPhoto(input.path)
+    : input.type === "image" && "url" in input && inlineImage.test(input.url);
 
 export const MessageRow = memo(function MessageRow({
   row,
@@ -101,25 +111,35 @@ export const MessageRow = memo(function MessageRow({
       <>
         <article className="user-row" {...menuTriggers}>
           <div className="user-bubble">
-            {item.content.map((input, index) =>
-              input.type === "text" ? (
-                <UserText key={`part:${index}`} text={input.text} hostId={hostId} cwd={cwd} />
-              ) : input.type === "localImage" ||
-                input.type === "localAudio" ||
-                input.type === "mention" ||
-                input.type === "skill" ? (
-                <HostAttachment key={`part:${index}`} path={input.path} hostId={hostId} cwd={cwd} />
-              ) : input.type === "image" &&
-                "url" in input &&
-                /^data:image\/(png|jpeg|gif|webp);base64,/.test(input.url) ? (
-                <InlineImage key={`part:${index}`} src={input.url} name="Attachment" />
+            {adjacentRuns(
+              item.content.map((input, index) => ({ input, index })),
+              ({ input }) => isSentPhoto(input),
+            ).map((run) => {
+              const parts = run.items.map(({ input, index }) =>
+                input.type === "text" ? (
+                  <UserText key={`part:${index}`} text={input.text} hostId={hostId} cwd={cwd} />
+                ) : input.type === "localImage" ||
+                  input.type === "localAudio" ||
+                  input.type === "mention" ||
+                  input.type === "skill" ? (
+                  <HostAttachment key={`part:${index}`} path={input.path} hostId={hostId} cwd={cwd} />
+                ) : input.type === "image" && "url" in input && inlineImage.test(input.url) ? (
+                  <InlineImage key={`part:${index}`} src={input.url} name="Attachment" />
+                ) : (
+                  <span className="attachment-link" key={`part:${index}`}>
+                    <File size={15} />
+                    {input.type}
+                  </span>
+                ),
+              );
+              return run.matches && run.items.length > 1 ? (
+                <div className="sent-photos" key={`photos:${run.items[0]?.index}`}>
+                  {parts}
+                </div>
               ) : (
-                <span className="attachment-link" key={`part:${index}`}>
-                  <File size={15} />
-                  {input.type}
-                </span>
-              ),
-            )}
+                parts
+              );
+            })}
           </div>
           <div className="message-actions">
             <CopyButton label="Copy message" text={copyText} />
