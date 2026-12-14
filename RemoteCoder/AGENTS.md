@@ -774,8 +774,10 @@ entrypoint linked above.
     replica; host invalidations and reconnect retain their full refresh paths.
   - Unknown state offers Refresh, never an inferred pending prompt. Summary
     previews never pin an unpositioned question to the transcript tail.
-- **Message actions** sit below settled content, outside the bubble menu and
-  visual hit area. A reply split around published visuals carries one
+- **Message actions** on iOS appear only for settled assistant replies with
+  a placed visual. Other iOS messages use context menus without a footer.
+  Mac retains hover actions for ordinary messages. Keep the controls outside
+  the visual hit area. A reply split around published visuals carries one
   marker-free action target on the last part only. Keep the original authored
   UUID for Fork and Count, the ordered prose fragment IDs for Copy, and the
   publication version for Share. A standalone tool has no authored target.
