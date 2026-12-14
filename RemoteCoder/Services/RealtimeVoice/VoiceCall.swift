@@ -444,6 +444,7 @@ final class VoiceCall {
     }
 
     private func begin(_ callID: UUID, using model: any VoiceCallHost, resuming context: RealtimeVoiceConversationContext?) async {
+        await VoiceMessagePlayback.interrupt()
         diagnostic("start requested call=\(callID)")
         self.model = model
         callOwner = ExecutionTarget(hostID: model.hostID)

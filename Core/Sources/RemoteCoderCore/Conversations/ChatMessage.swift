@@ -27,6 +27,7 @@ struct ChatMessage: Identifiable, Sendable, Equatable, Codable {
     var questionReplies: [QuestionReply]?
     var visualContexts: [VisualContext]
     var dictationDelivery: [DictationDelivery]?
+    var dictationClientIDs: [String]?
     var dictationOrdinals: [Int]?
 
     init(
@@ -43,6 +44,7 @@ struct ChatMessage: Identifiable, Sendable, Equatable, Codable {
         questionReplies: [QuestionReply]? = nil,
         visualContexts: [VisualContext] = [],
         dictationDelivery: [DictationDelivery]? = nil,
+        dictationClientIDs: [String]? = nil,
         dictationOrdinals: [Int]? = nil,
         isStreaming: Bool = false
     ) {
@@ -59,6 +61,7 @@ struct ChatMessage: Identifiable, Sendable, Equatable, Codable {
         self.questionReplies = questionReplies
         self.visualContexts = visualContexts
         self.dictationDelivery = dictationDelivery
+        self.dictationClientIDs = dictationClientIDs
         self.dictationOrdinals = dictationOrdinals
     }
 
@@ -68,7 +71,7 @@ struct ChatMessage: Identifiable, Sendable, Equatable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case id, role, text, bodyText, attachments, attachmentOrder, inlineContent, date, wasSteered
-        case canonicalTurnID, canonicalItemID, questionReplies, visualContexts, dictationDelivery, dictationOrdinals, isStreaming
+        case canonicalTurnID, canonicalItemID, questionReplies, visualContexts, dictationDelivery, dictationClientIDs, dictationOrdinals, isStreaming
     }
 
     private enum LegacyCodingKeys: String, CodingKey { case imageAttachments, fileAttachments }
@@ -97,6 +100,7 @@ struct ChatMessage: Identifiable, Sendable, Equatable, Codable {
         canonicalItemID = try values.decodeIfPresent(String.self, forKey: .canonicalItemID)
         questionReplies = try values.decodeIfPresent([QuestionReply].self, forKey: .questionReplies)
         visualContexts = try values.decodeIfPresent([VisualContext].self, forKey: .visualContexts) ?? []
+        dictationClientIDs = try values.decodeIfPresent([String].self, forKey: .dictationClientIDs)
         dictationOrdinals = try values.decodeIfPresent([Int].self, forKey: .dictationOrdinals)
         dictationDelivery = try values.decodeIfPresent([DictationDelivery].self, forKey: .dictationDelivery)
         isStreaming = try values.decodeIfPresent(Bool.self, forKey: .isStreaming) ?? false
@@ -107,6 +111,7 @@ struct ChatMessage: Identifiable, Sendable, Equatable, Codable {
         try values.encode(id, forKey: .id)
         try values.encode(role, forKey: .role)
         try values.encodeIfPresent(dictationDelivery, forKey: .dictationDelivery)
+        try values.encodeIfPresent(dictationClientIDs, forKey: .dictationClientIDs)
         try values.encodeIfPresent(dictationOrdinals, forKey: .dictationOrdinals)
         let fallback = attachments.compactMap { attachment -> String? in
             switch attachment.content {

@@ -141,6 +141,7 @@ final class VoiceInputController {
     private func openCapture() async throws {
         VoiceModeDiagnostics.log("recording start requested source=composer")
         do {
+            await VoiceMessagePlayback.interrupt()
             try await recorder.ensurePermission()
             try Task.checkCancellation()
             haptics.beginCapture(owner: captureOwner)

@@ -620,9 +620,17 @@ enum ConversationProjection {
         let questionReplies: [QuestionReply]?
         let visualContexts: [VisualContext]
         let inline: InlineMessageContent?
+        var playbackIDs: [String]?
         let dictationDelivery: [DictationDelivery]?
         switch record.value {
-        case .userMessage(_, let content, let clientId, _, let delivery):
+        case .userMessage(_, let content, let clientId, let merged, let delivery):
+            if delivery?.isEmpty == false {
+                var seen = Set<String>()
+                let ids = ((merged ?? []) + [clientId].compactMap { $0 }).filter {
+                    seen.insert(UUID(uuidString: $0)?.uuidString ?? $0).inserted
+                }
+                if !ids.isEmpty { playbackIDs = ids }
+            }
             let ordinals = record.localMessage?.dictationOrdinals ?? []
             let canonical = (delivery ?? []).map { item in
                 let ordinal = ordinals.indices.contains(item.ordinal) ? ordinals[item.ordinal] : item.ordinal
@@ -677,6 +685,7 @@ enum ConversationProjection {
                            questionReplies: questionReplies,
                            visualContexts: visualContexts,
                            dictationDelivery: dictationDelivery?.isEmpty == false ? dictationDelivery : nil,
+                           dictationClientIDs: playbackIDs,
                            isStreaming: role == .codex && !record.completed)
     }
 }

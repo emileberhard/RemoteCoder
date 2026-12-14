@@ -96,6 +96,9 @@ private extension ChatBubble {
             } else if message.role == .codex {
                 PreparedAssistantContent(messageID: message.id, renderedMessages: renderedMessages)
                     .equatable()
+            } else if let ids = message.dictationClientIDs {
+                VoiceMessageContent(message: message, ids: ids, content: userContent)
+                    .id(ids)
             } else {
                 userContent
             }
