@@ -18,6 +18,9 @@ const FAKE_AGENT: &str = r#"
 import json, os, sqlite3, sys, threading, queue, time
 if sys.argv[1:2] == ["probe"] or MODE == "exit_at_start":
     sys.exit(0)
+if sys.argv[1:2] == ["--version"]:
+    print("1.5.25")
+    sys.exit(0)
 if sys.argv[1:2] == ["models"]:
     listed = json.load(open(os.path.join(os.environ["HOME"], ".gemini", "config", "config.json")))["models"]["list"]
     for entry in listed:
@@ -351,6 +354,16 @@ impl Harness {
     }
 
     async fn start_in(directory: tempfile::TempDir, root: PathBuf, mode: &str) -> Self {
+        Self::start_with(directory, root, mode, None, None).await
+    }
+
+    async fn start_with(
+        directory: tempfile::TempDir,
+        root: PathBuf,
+        mode: &str,
+        router: Option<Arc<crate::providers::router::Router>>,
+        uploads: Option<crate::files::upload::UploadStore>,
+    ) -> Self {
         let binary = fake_agent(&root, mode);
         let (sender, events) = mpsc::channel(1024);
         let provider = Antigravity::start(
@@ -358,8 +371,8 @@ impl Harness {
             sender,
             crate::agents::mcp::McpTokens::default(),
             None,
-            None,
-            None,
+            router,
+            uploads,
         )
         .await
         .unwrap();
@@ -522,6 +535,134 @@ async fn wait_for_delta(harness: &mut Harness, turn_id: &str) {
     })
     .await
     .expect("no response delta before the deadline");
+}
+
+#[tokio::test]
+async fn dictation_native_and_routed_launches_use_their_own_audio_evidence() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::{
+        Json, Router as HttpRouter,
+        extract::Path as RoutePath,
+        routing::{get, post},
+    };
+
+    use crate::files::upload::UploadStore;
+    use crate::providers::dictation::store_fixture;
+    use crate::providers::router::{Router, RouterConfig};
+
+    const ROUTED: &str = "gemini-fixture-routed";
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let key = root.join("router-key");
+    std::fs::write(&key, "fixture-only-router-key").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let config = root.join(".gemini/config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("remotecoder.json"),
+        r#"{"autoCompactTokens":400000}"#,
+    )
+    .unwrap();
+
+    let catalog_reads = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::clone(&catalog_reads);
+    let app = HttpRouter::new()
+        .route("/via/:route/v1beta/models", get(move |RoutePath(route): RoutePath<String>| {
+            let reads = Arc::clone(&reads);
+            async move {
+                let row = |id: &str, input_audio, catalog_audio| json!({
+                    "name":format!("models/{id}"),"inputTokenLimit":500000,"outputTokenLimit":65536,
+                    "thinking":true,"inputModalities":if input_audio {vec!["text","audio"]} else {vec!["text"]},
+                    "catalogInputModalities":if catalog_audio {vec!["audio"]} else {vec![]},
+                });
+                let models = match route.as_str() {
+                    "openrouter" => {
+                        reads.fetch_add(1, Ordering::Relaxed);
+                        vec![row("gemini-4-neon", false, true), row(ROUTED, false, true)]
+                    }
+                    "auto" => vec![row(ROUTED, false, false)],
+                    "vertex" => vec![row(ROUTED, true, false)],
+                    "copilot" => vec![row(ROUTED, false, true)],
+                    _ => panic!("unexpected fixture route"),
+                };
+                Json(json!({"models":models}))
+            }
+        }))
+        .route("/via/:route/fixture/prompt", post(|| async { "ok" }))
+        .route("/accounts/thread-routes", get(|| async { Json(json!({
+            "route_options":{"gemini":[{"id":"vertex","name":"Vertex"},{"id":"copilot","name":"Copilot"}]}
+        })) }));
+    let (address, server) = crate::test_support::serve(app).await;
+    let router = Arc::new(Router::new(Some(RouterConfig::local_for_test(address, key))).unwrap());
+    let uploads = UploadStore::open_in(root.join("uploads")).unwrap();
+    let wav: &[u8] = b"RIFF   WAVE";
+    let (clip, stored) = store_fixture(&uploads, wav).await;
+    let mut harness =
+        Harness::start_with(directory, root, "normal", Some(router), Some(uploads)).await;
+
+    let rows = harness.provider.model_rows().await;
+    for model in ["gemini-4-neon", ROUTED] {
+        let row = rows
+            .iter()
+            .find(|row| row["id"] == format!("antigravity/{model}"))
+            .unwrap();
+        assert_eq!(row["dictationInput"], "file");
+    }
+    for (model, route, expected_mode) in [
+        ("gemini-4-neon", "subscription", "file"),
+        ("gemini-4-neon", "subscription", "file"),
+        (ROUTED, "vertex", "file"),
+        (ROUTED, "copilot", "text"),
+    ] {
+        let started = harness
+            .provider
+            .start_thread(&json!({
+                "model":format!("antigravity/{model}"),"cwd":harness.root
+            }))
+            .await
+            .unwrap();
+        let thread = started["thread"]["id"].as_str().unwrap();
+        harness
+            .provider
+            .set_route(thread, Some(route.to_owned()))
+            .await
+            .unwrap();
+        let request = TurnRequest::from_params(&json!({"threadId":thread,"input":[clip]})).unwrap();
+        harness
+            .provider
+            .start_turn(request, |_, _| {})
+            .await
+            .unwrap();
+        let events = harness.until_completed().await;
+        assert_eq!(
+            events.last().unwrap()["params"]["turn"]["status"],
+            "completed",
+            "{route}"
+        );
+        let delivered = events
+            .iter()
+            .find_map(|event| event.pointer("/params/item/rcDictationDelivery/0/mode"))
+            .unwrap();
+        assert_eq!(delivered, expected_mode, "{route}");
+        let sent = harness
+            .requests()
+            .into_iter()
+            .rev()
+            .find(|message| message["method"] == "session/prompt")
+            .unwrap();
+        let text = sent["params"]["prompt"][0]["text"].as_str().unwrap();
+        if expected_mode == "file" {
+            assert!(text.contains(stored.path.to_str().unwrap()));
+            assert!(!text.contains("private alternate"));
+        } else {
+            assert_eq!(text, "private alternate");
+        }
+    }
+    assert_eq!(catalog_reads.load(Ordering::Relaxed), 1);
+    harness.provider.shutdown().await;
+    server.abort();
 }
 
 #[tokio::test]

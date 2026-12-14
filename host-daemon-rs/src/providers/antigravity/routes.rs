@@ -15,6 +15,7 @@ use crate::providers::router::{Router, RouterConfig, RouterError};
 pub(super) const SUBSCRIPTION: &str = "subscription";
 pub(super) const AUTO: &str = "auto";
 pub(super) const AUTO_NAME: &str = "Automatic";
+const OPENROUTER: &str = "openrouter";
 const MODEL_CACHE_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -78,6 +79,7 @@ struct CachedModels {
 pub(super) struct GeminiRouter {
     router: Option<Arc<Router>>,
     auto_models: Mutex<Option<CachedModels>>,
+    native_catalog: Mutex<Option<CachedModels>>,
 }
 
 impl GeminiRouter {
@@ -85,6 +87,7 @@ impl GeminiRouter {
         Self {
             router,
             auto_models: Mutex::default(),
+            native_catalog: Mutex::default(),
         }
     }
 
@@ -113,15 +116,27 @@ impl GeminiRouter {
     }
 
     pub(super) async fn auto_models(&self) -> anyhow::Result<RouterModels> {
+        self.cached_models(AUTO, &self.auto_models).await
+    }
+
+    pub(super) async fn native_catalog(&self) -> anyhow::Result<RouterModels> {
+        self.cached_models(OPENROUTER, &self.native_catalog).await
+    }
+
+    async fn cached_models(
+        &self,
+        route: &str,
+        cache: &Mutex<Option<CachedModels>>,
+    ) -> anyhow::Result<RouterModels> {
         self.config()?;
-        let mut cache = self.auto_models.lock().await;
+        let mut cache = cache.lock().await;
         if let Some(cached) = cache.as_ref()
             && cached.refreshed_at.elapsed() < MODEL_CACHE_TTL
         {
             return cached.result.clone().map_err(anyhow::Error::msg);
         }
 
-        let result = match self.models(AUTO).await {
+        let result = match self.models(route).await {
             Ok(models) => Ok(models),
             Err(error) => match cache.take().map(|cached| cached.result) {
                 Some(Ok(models)) => Ok(models),
