@@ -5,7 +5,7 @@ private enum SearchFixture {
     static let mini = UUID(uuidString: "6F1C2A4E-0D7B-4C1E-9B55-1E7F0C9A2B31") ?? UUID()
 
     static func results(status: ConversationSearchStatus, byMeaning: Bool) -> ConversationSearchResults {
-        var results = ConversationSearchResults(status: status, isPainted: true)
+        var results = ConversationSearchResults(status: status)
         results.titles.append(row("t1", .titles, "Drawer flicker on open", provider: .codex,
                                   date: "14:18", excerpt: "The drawer flickers when the list reloads under the finger while it slides open."))
         results.titles.append(row("claude_t2", .titles, "Fix drawer flicker after a host switch", provider: .claude, date: "Yesterday"))
@@ -20,7 +20,7 @@ private enum SearchFixture {
 
     private static func row(_ thread: String, _ section: ConversationSearchSection.Kind, _ title: String,
                             provider: AgentProvider, date: String? = nil, excerpt: String? = nil) -> ConversationSearchRow {
-        ConversationSearchRow(address: ConversationAddress(hostID: mini, threadID: thread), agentThreadID: nil, section: section,
+        ConversationSearchRow(address: ConversationAddress(hostID: mini, threadID: thread), originGatewayID: nil, agentThreadID: nil, section: section,
                               itemKey: section == .messages ? "fixture@item:1" : nil,
                               findTerm: section == .messages ? "drawer" : nil,
                               sessionKey: nil, generation: 1, headline: .title(title),
@@ -92,7 +92,7 @@ private struct ConversationSearchFixture: View {
     .environment(AppThemeStore())
 }
 #Preview("Incomplete empty") {
-    ConversationSearchFixture(.init(status: .init(partialHosts: ["Mini"]), isPainted: true))
+    ConversationSearchFixture(.init(status: .init(partialHosts: ["Mini"])))
 }
 
 #Preview("Incomplete results") {
@@ -115,6 +115,6 @@ private struct ConversationSearchFixture: View {
 }
 
 #Preview("Empty complete") {
-    ConversationSearchFixture(.init(status: .init(), isPainted: true))
+    ConversationSearchFixture(.init(status: .init()))
 }
 #endif

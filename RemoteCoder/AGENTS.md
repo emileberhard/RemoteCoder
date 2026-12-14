@@ -1530,9 +1530,14 @@ entrypoint linked above.
   rows have no lifted row menu.
 - Conversation search has one owner per window, `ChatWindowModel.search`.
   Preparation, result mapping and merging run off the main actor. Generations
-  fence both keyword and meaning replies. Closing an overlay drawer suspends
-  search without publishing into its retained list; reopening restarts only an
-  interrupted run. Persistent sidebars keep searching. The drawer reads `isActive`, and only
+  fence both keyword and meaning replies. The shared host information reader
+  supplies routing and verified gateway identities. Send one request per tier
+  to each distinct enrolled owner and combine independent catalogs in configured
+  order. Cached titles appear before the keyword tier settles, and meaning appears
+  after it. Deduplicate across sections against their fixed previews so expansion
+  cannot displace another section's results. A hidden drawer suspends search
+  without publishing into its retained list. Reopening restarts interrupted work
+  or a visible query whose routing changed. The drawer reads `isActive`, and only
   its search results view reads the result snapshot. ⇧⌘F focuses the Mac sidebar
   field through `ChatCommand`. Message hits and item links use the screen's
   resume task, history window and transcript scroll request. A highlight changes

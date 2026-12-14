@@ -690,6 +690,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         accountDirectory.reconcile(hosts.filter { !identityFence.contains($0.id) }.map(\.configuration))
         for model in models {
             guard !identityFence.contains(model.hostID), let current = hosts.first(where: { $0.id == model.hostID }), model.host.hasSameConnection(as: current.configuration) else {
+                if !identityFence.contains(model.hostID) { model.directories.invalidateSearchIdentity() }
                 retire(model, reason: "host removed or reconfigured")
                 continue
             }
@@ -1223,6 +1224,17 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         ConversationSidebarProjection.items(hosts: inputs, selectedHostID: window.selectedTarget?.hostID,
             layout: layout, arrangement: arrangement,
             condensedPaths: condensedPaths, now: now, dateLabels: sidebarDateLabels)
+    }
+
+    var conversationSearchRoutes: [ConversationSearchHost.Route] {
+        models.map(\.conversationSearchRoute)
+    }
+
+    func connectedSearchOrigin(for row: ConversationSearchRow) -> Bool {
+        guard let id = row.originGatewayID else { return true }
+        let matches = models.filter { $0.searchGatewayID == id }
+        return matches.count == 1 && matches.first?.hostID == row.address.hostID
+            && matches.first?.isGatewayConnected == true && matches.first?.directories.information?.hostId == id
     }
 
     private static func conversationSearch(over targets: ExecutionTargetRegistry) -> ConversationSearchSession {
@@ -1982,27 +1994,32 @@ struct VoiceCallUnavailable: LocalizedError, CustomLocalizedStringResourceConver
 }
 
 private extension ChatTargetModel {
+    var searchGatewayID: UUID? {
+        if isGatewayConnected, let information = directories.information { return information.hostId }
+        return directories.searchGatewayID
+    }
+
+    var conversationSearchRoute: ConversationSearchHost.Route {
+        let connected = isGatewayConnected && directories.information != nil
+        return .init(id: hostID, gatewayID: searchGatewayID, ownerID: directories.searchOwnerID,
+                     connected: connected, byMeaning: directories.information?.conversationSearchByMeaning == true,
+                     connectionID: connected ? directories.informationGeneration : nil)
+    }
+
     var conversationSearchHost: ConversationSearchHost {
-        let directories = directories
         let gateway = gatewayClient
+        let information = directories.information
         let meaning: ConversationSearchHost.Search<ConversationMeaningResponse> = { params in
-            guard let information = await directories.resolveInformation() else {
-                throw GatewayClient.ClientError.notConnected
-            }
-            guard information.conversationSearchByMeaning == true else { return .unsupported }
-            return .results(try await gateway.searchConversationsByMeaning(params))
+            .results(try await gateway.searchConversationsByMeaning(params))
         }
-        let supportsMeaning = directories.information.map { $0.conversationSearchByMeaning == true }
         return ConversationSearchHost(
-            id: hostID, name: hostDisplayName, gatewayID: host.gatewayID,
+            id: hostID, name: hostDisplayName, gatewayID: searchGatewayID, ownerID: directories.searchOwnerID,
             headers: conversationList.threads, marks: conversationList.marks,
-            availability: !isGatewayConnected ? .unreachable : .connected(keyword: { params in
-                guard let information = await directories.resolveInformation() else {
-                    throw GatewayClient.ClientError.notConnected
-                }
-                guard information.conversationSearch == true else { return .unsupported }
+            availability: !isGatewayConnected || information == nil ? .unreachable : .connected(keyword: { params in
+                guard information?.conversationSearch == true else { return .unsupported }
                 return .results(try await gateway.searchConversations(params))
-            }, meaning: supportsMeaning == false ? nil : meaning)
+            }, meaning: information?.conversationSearchByMeaning == true ? meaning : nil),
+            connectionID: directories.informationGeneration
         )
     }
 

@@ -24,7 +24,9 @@ final class HostServices {
         imagePreviews = HostImagePreviews(access: files)
         self.gateway = gateway
         automations = AutomationManagement(host: host, gateway: gateway)
-        directories = HostDirectories(gateway: gateway, hostID: host.id, hostLabel: host.errorLabel, defaults: defaults)
+        directories = HostDirectories(gateway: gateway, hostID: host.id, hostLabel: host.errorLabel, defaults: defaults) {
+            try await routes.identity().hostId
+        }
         preferenceExchange = SyncedPreferenceExchange(gateway: gateway, store: store, hostLabel: host.errorLabel)
         htmlVisualDocuments = HTMLVisualDocumentStore(hostID: host.id, access: files, cache: htmlVisuals.documents)
         htmlVisualRenderer = htmlVisuals.renderer

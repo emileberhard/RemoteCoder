@@ -27,6 +27,7 @@ struct ConversationHistoryView: View {
     @State private var renamingChat: ChatRenameRequest?
     @State private var windowActivations = 0
     @State private var capturedWindowActivation: Int?
+    @Environment(\.scenePhase) private var scenePhase
     @State private var visibility = SurfaceVisibilityState(isVisible: false)
 
     let onSelect: (ConversationAddress, HapticEvent?) -> ChatWorkspaceModel.ConversationSwitchOutcome
@@ -77,6 +78,14 @@ struct ConversationHistoryView: View {
                     receive(arranged.snapshot)
                 }
             }
+            .task(id: canSearch) {
+                guard canSearch else { window.search.suspend(); return }
+                window.search.resume()
+                for await _ in Observations({ @MainActor [workspace] in workspace.conversationSearchRoutes }) {
+                    guard !Task.isCancelled else { return }
+                    window.search.routingChanged()
+                }
+            }
             .task(id: notice) {
                 guard notice != nil else { return }
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -95,6 +104,10 @@ struct ConversationHistoryView: View {
             }
             .onChange(of: isVisible, initial: true) { _, visible in visibility.isVisible = visible }
             .environment(\.surfaceVisibility, SurfaceVisibility(visibility))
+    }
+
+    private var canSearch: Bool {
+        isVisible && scenePhase != .background
     }
 
     private func prepareForOpening() {

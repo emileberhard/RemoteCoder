@@ -8,6 +8,7 @@ struct ConversationSearchRow: Identifiable, Sendable {
     }
 
     let address: ConversationAddress
+    let originGatewayID: UUID?
     let agentThreadID: String?
     let section: ConversationSearchSection.Kind
     let itemKey: String?
@@ -22,7 +23,7 @@ struct ConversationSearchRow: Identifiable, Sendable {
     let hostName: String?
     let additionalHitCount: Int
 
-    var id: String { address.id }
+    var id: String { "\(section.rawValue)|\(address.id)" }
     var additionalHitLabel: String? {
         guard additionalHitCount > 0 else { return nil }
         return additionalHitCount > 9 ? "9+ more" : "+\(additionalHitCount) more"
@@ -76,15 +77,20 @@ struct ConversationSearchStatus: Equatable, Sendable {
     var unsupportedHosts: [String] = []
     var partialHosts: [String] = []
     var failedMeaningHosts: [String] = []
+    var unknownMirrorHosts: [String] = []
+    var ownerUnavailable = false
 
     var isComplete: Bool {
-        !isSearching && unansweredHosts.isEmpty && unsupportedHosts.isEmpty && partialHosts.isEmpty && failedMeaningHosts.isEmpty
+        !isSearching && !ownerUnavailable && unansweredHosts.isEmpty && unsupportedHosts.isEmpty
+            && partialHosts.isEmpty && failedMeaningHosts.isEmpty && unknownMirrorHosts.isEmpty
     }
 
     var summary: String? {
         var parts: [String] = []
         if isSearching { parts.append("Searching…") }
         if !partialHosts.isEmpty { parts.append("Search incomplete on \(partialHosts.formatted(.list(type: .and)))") }
+        if !unknownMirrorHosts.isEmpty { parts.append("Search coverage unknown on \(unknownMirrorHosts.formatted(.list(type: .and)))") }
+        if ownerUnavailable { parts.append("Message search unavailable") }
         if !failedMeaningHosts.isEmpty { parts.append("By meaning failed on \(failedMeaningHosts.formatted(.list(type: .and)))") }
         if !unansweredHosts.isEmpty { parts.append("No answer from \(unansweredHosts.formatted(.list(type: .and)))") }
         if !unsupportedHosts.isEmpty { parts.append("\(unsupportedHosts.formatted(.list(type: .and))) can't search messages yet") }
@@ -97,7 +103,6 @@ struct ConversationSearchResults: Equatable, Sendable {
     var messages = ConversationSearchSection(kind: .messages)
     var meaning = ConversationSearchSection(kind: .meaning)
     var status = ConversationSearchStatus()
-    var isPainted = false
 
     var isEmpty: Bool { titles.rows.isEmpty && messages.rows.isEmpty && meaning.rows.isEmpty }
 
@@ -110,41 +115,36 @@ struct ConversationSearchResults: Equatable, Sendable {
     }
 }
 
-struct ConversationSearchCandidate: Sendable {
-    let row: ConversationSearchRow
-    let titleMatch: Bool
-    let recency: Date?
-}
-
 enum ConversationSearchMerge {
     static func titleMatches(on hosts: [ConversationSearchHost], query: ConversationSearchQuery,
-                             generation: UInt64, now: Date) -> [ConversationSearchCandidate] {
+                             generation: UInt64, now: Date) -> [ConversationSearchRow] {
         let showsHostLabels = ConversationSidebarProjection.showsHostLabels(targetCount: hosts.count)
-        var matches: [ConversationSearchCandidate] = []
+        var matches: [(row: ConversationSearchRow, recency: Int64)] = []
         for host in hosts {
             for header in host.headers where !header.isDelegatedAgent && host.marks.purpose(of: header.id) != .probe {
                 let title = ConversationSidebarProjection.title(for: header, pinnedName: host.marks.pinName(for: header.id))
                 guard query.titleContainsEveryTerm(title) else { continue }
                 let recency = Date(timeIntervalSince1970: TimeInterval(header.latestActivityAt))
-                matches.append(ConversationSearchCandidate(
+                matches.append((
                     row: ConversationSearchRow(
-                        address: ConversationAddress(hostID: host.id, threadID: header.id), agentThreadID: nil,
+                        address: ConversationAddress(hostID: host.id, threadID: header.id), originGatewayID: nil, agentThreadID: nil,
                         section: .titles, itemKey: nil, findTerm: nil, sessionKey: nil,
                         generation: generation, headline: .title(title), excerpt: nil,
                         dateLabel: dateLabel(recency, now: now), provider: AgentProvider.provider(forThreadID: header.id),
                         folder: folder(of: header.cwd), hostName: showsHostLabels ? host.name : nil, additionalHitCount: 0),
-                    titleMatch: true, recency: recency))
+                    recency: header.latestActivityAt))
             }
         }
-        return Array(newestFirst(matches).prefix(ConversationSearchSection.Kind.titles.retainedRowLimit))
+        return matches.sorted { $0.recency > $1.recency }
+            .prefix(ConversationSearchSection.Kind.titles.retainedRowLimit).map(\.row)
     }
 
-    static func candidates(from response: ConversationSearchResponse, hosts: [ConversationSearchHost],
-                           query: ConversationSearchQuery, generation: UInt64, now: Date) -> [ConversationSearchCandidate] {
+    static func keywordRows(from response: ConversationSearchResponse, hosts: [ConversationSearchHost],
+                            query: ConversationSearchQuery, generation: UInt64, now: Date) -> [ConversationSearchRow] {
         let showsHostLabels = ConversationSidebarProjection.showsHostLabels(targetCount: hosts.count)
         var localTitles: [UUID: [String: String]] = [:]
         return response.conversations.compactMap { conversation in
-            guard let host = host(conversation.hostId, among: hosts),
+            guard let host = origin(conversation.hostId, among: hosts),
                   host.marks.purpose(of: conversation.threadId) != .probe else { return nil }
             let excerpt = conversation.hit.map { query.emphasizedExcerpt($0.excerpt) }
             let knownTitle = conversation.title ?? {
@@ -158,96 +158,67 @@ enum ConversationSearchMerge {
             let headline: ConversationSearchRow.Headline = if let knownTitle { .title(knownTitle) }
                 else if let excerpt { .excerpt(excerpt) } else { .untitled }
             let shownHits = excerpt == nil ? 0 : 1
-            return ConversationSearchCandidate(
-                row: ConversationSearchRow(
-                    address: ConversationAddress(hostID: host.id, threadID: conversation.threadId),
-                    agentThreadID: conversation.titleMatch ? nil : conversation.hit?.agentThreadId,
-                    section: conversation.titleMatch ? .titles : .messages,
-                    itemKey: conversation.titleMatch ? nil : conversation.hit?.itemKey,
-                    findTerm: conversation.hit.flatMap { query.bestTerm(in: $0.excerpt) },
-                    sessionKey: conversation.sessionKey, generation: generation, headline: headline,
-                    excerpt: knownTitle == nil ? nil : excerpt,
-                    dateLabel: conversation.lastAt.map { dateLabel($0, now: now) }, provider: conversation.provider,
-                    folder: conversation.cwd.flatMap(folder(of:)), hostName: showsHostLabels ? host.name : nil,
-                    additionalHitCount: max(0, conversation.hitCount - shownHits)),
-                titleMatch: conversation.titleMatch, recency: conversation.lastAt)
+            return ConversationSearchRow(
+                address: ConversationAddress(hostID: host.id, threadID: conversation.threadId),
+                originGatewayID: conversation.hostId, agentThreadID: conversation.titleMatch ? nil : conversation.hit?.agentThreadId,
+                section: conversation.titleMatch ? .titles : .messages,
+                itemKey: conversation.titleMatch ? nil : conversation.hit?.itemKey,
+                findTerm: conversation.hit.flatMap { query.bestTerm(in: $0.excerpt) },
+                sessionKey: conversation.sessionKey, generation: generation, headline: headline,
+                excerpt: knownTitle == nil ? nil : excerpt,
+                dateLabel: conversation.lastAt.map { dateLabel($0, now: now) }, provider: conversation.provider,
+                folder: conversation.cwd.flatMap(folder(of:)), hostName: showsHostLabels ? host.name : nil,
+                additionalHitCount: max(0, conversation.hitCount - shownHits))
         }
     }
 
-    static func meaningCandidates(from response: ConversationMeaningResponse, hosts: [ConversationSearchHost],
-                                  generation: UInt64, now: Date) -> [ConversationSearchCandidate] {
+    static func meaningRows(from response: ConversationMeaningResponse, hosts: [ConversationSearchHost],
+                            generation: UInt64, now: Date) -> [ConversationSearchRow] {
         let showsHostLabels = ConversationSidebarProjection.showsHostLabels(targetCount: hosts.count)
         return response.conversations.compactMap { conversation in
-            guard let host = host(conversation.hostId, among: hosts),
+            guard let host = origin(conversation.hostId, among: hosts),
                   host.marks.purpose(of: conversation.threadId) != .probe else { return nil }
-            return ConversationSearchCandidate(row: ConversationSearchRow(
-                address: ConversationAddress(hostID: host.id, threadID: conversation.threadId), agentThreadID: nil, section: .meaning,
+            return ConversationSearchRow(
+                address: ConversationAddress(hostID: host.id, threadID: conversation.threadId),
+                originGatewayID: conversation.hostId, agentThreadID: nil, section: .meaning,
                 itemKey: nil, findTerm: nil, sessionKey: conversation.sessionKey, generation: generation,
                 headline: conversation.title.map(ConversationSearchRow.Headline.title) ?? .untitled,
                 excerpt: AttributedString(conversation.excerpt),
                 dateLabel: conversation.lastAt.map { dateLabel($0, now: now) }, provider: conversation.provider,
                 folder: conversation.cwd.flatMap(folder(of:)), hostName: showsHostLabels ? host.name : nil,
-                additionalHitCount: 0), titleMatch: false, recency: conversation.lastAt)
+                additionalHitCount: 0)
         }
     }
 
-    private static func host(_ id: UUID, among hosts: [ConversationSearchHost]) -> ConversationSearchHost? {
-        let matches = hosts.filter { $0.id == id || $0.gatewayID == id }
+    static func origin(_ id: UUID, among hosts: [ConversationSearchHost]) -> ConversationSearchHost? {
+        let matches = hosts.filter { $0.gatewayID == id }
         return matches.count == 1 ? matches.first : nil
     }
 
-    static func firstPaint(of results: ConversationSearchResults, titleMatches: [ConversationSearchCandidate],
-                           answer: [ConversationSearchCandidate]) -> ConversationSearchResults {
-        var painted = ConversationSearchResults(status: results.status, isPainted: true)
-        var listed = Set<ConversationAddress>()
-        var sessionKeys = Set<String>()
-        let answered = answer.filter(\.titleMatch)
-        let answeredAddresses = Set(answered.map(\.row.address))
-        let titles = newestFirst(answered + titleMatches.filter { !answeredAddresses.contains($0.row.address) })
-        for candidate in titles where admit(candidate.row, listed: &listed, sessionKeys: &sessionKeys) {
-            painted.titles.append(candidate.row)
-        }
-        for candidate in answer where candidate.row.section == .messages && admit(candidate.row, listed: &listed, sessionKeys: &sessionKeys) {
-            painted.messages.append(candidate.row)
-        }
-        for candidate in answer where candidate.row.section == .meaning && admit(candidate.row, listed: &listed, sessionKeys: &sessionKeys) {
-            painted.meaning.append(candidate.row)
-        }
-        return painted
+    static func results(localTitles: [ConversationSearchRow], keyword: [ConversationSearchRow],
+                        meaning: [ConversationSearchRow], status: ConversationSearchStatus) -> ConversationSearchResults {
+        var results = ConversationSearchResults(status: status)
+        results.titles = section(.titles, rows: localTitles + keyword.filter { $0.section == .titles })
+        let titles = results.titles.rows.prefix(ConversationSearchSection.Kind.titles.visibleRowLimit)
+        results.messages = section(.messages, rows: keyword.filter { $0.section == .messages }, excluding: Array(titles))
+        let messages = results.messages.rows.prefix(ConversationSearchSection.Kind.messages.visibleRowLimit)
+        results.meaning = section(.meaning, rows: meaning, excluding: Array(titles) + messages)
+        return results
     }
 
-    static func appending(_ answer: [ConversationSearchCandidate],
-                          to results: ConversationSearchResults) -> ConversationSearchResults {
-        var appended = results
-        var listed = Set((results.titles.rows + results.messages.rows + results.meaning.rows).map(\.address))
-        var sessionKeys = Set((results.titles.rows + results.messages.rows + results.meaning.rows).compactMap(\.sessionKey))
-        for candidate in answer where admit(candidate.row, listed: &listed, sessionKeys: &sessionKeys) {
-            switch candidate.row.section {
-            case .titles: appended.titles.append(candidate.row)
-            case .messages: appended.messages.append(candidate.row)
-            case .meaning: appended.meaning.append(candidate.row)
-            }
+    private static func section(_ kind: ConversationSearchSection.Kind, rows: [ConversationSearchRow],
+                                excluding earlierRows: [ConversationSearchRow] = []) -> ConversationSearchSection {
+        var section = ConversationSearchSection(kind: kind)
+        var addresses = Set(earlierRows.map(\.address))
+        var sessionKeys = Set(earlierRows.compactMap(\.sessionKey))
+        for row in rows {
+            guard section.rows.count < kind.retainedRowLimit else { break }
+            guard !addresses.contains(row.address), !(row.sessionKey.map(sessionKeys.contains) ?? false) else { continue }
+            addresses.insert(row.address)
+            if let key = row.sessionKey { sessionKeys.insert(key) }
+            section.append(row)
         }
-        return appended
-    }
-
-    private static func admit(_ row: ConversationSearchRow, listed: inout Set<ConversationAddress>,
-                              sessionKeys: inout Set<String>) -> Bool {
-        guard !listed.contains(row.address), !(row.sessionKey.map(sessionKeys.contains) ?? false) else { return false }
-        listed.insert(row.address)
-        if let sessionKey = row.sessionKey { sessionKeys.insert(sessionKey) }
-        return true
-    }
-
-    private static func newestFirst(_ candidates: [ConversationSearchCandidate]) -> [ConversationSearchCandidate] {
-        candidates.enumerated().sorted { lhs, rhs in
-            switch (lhs.element.recency, rhs.element.recency) {
-            case let (left?, right?) where left != right: left > right
-            case (.some, nil): true
-            case (nil, .some): false
-            default: lhs.offset < rhs.offset
-            }
-        }.map(\.element)
+        return section
     }
 
     private static func dateLabel(_ date: Date, now: Date) -> String {
