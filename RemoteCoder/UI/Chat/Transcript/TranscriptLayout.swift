@@ -3,6 +3,7 @@ import SwiftUI
 /// Keeps every row in one scroll-target layout without nested targets or reparenting older bubbles.
 struct TranscriptLayout: Layout {
     static let spacing: CGFloat = 12
+    nonisolated static let rowInset: CGFloat = 8
 
     typealias Cache = [CGFloat?: [CGSize]]
 

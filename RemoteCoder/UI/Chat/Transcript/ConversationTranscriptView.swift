@@ -8,6 +8,7 @@ struct ConversationTranscriptView: View {
     #else
     private var retainedSurfaces: TranscriptSurfaceRetention? { nil }
     #endif
+    @Environment(AppThemeStore.self) private var themeStore
     let screen: ChatScreenModel
     let workspace: ChatWorkspaceModel
     let focus: ComposerFocus
@@ -49,6 +50,7 @@ struct ConversationTranscriptView: View {
         ZStack(alignment: .topLeading) {
             HTMLVisualPreparationHost()
             transcript
+                .tint(themeStore.theme.colors.accentTint)
                 #if os(macOS)
                 .id(transcriptIdentity)
                 #endif

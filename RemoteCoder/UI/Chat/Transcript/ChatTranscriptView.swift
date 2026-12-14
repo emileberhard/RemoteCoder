@@ -952,8 +952,12 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     }
     #endif
 
-    @ViewBuilder
     private func rowView(_ row: TranscriptRow) -> some View {
+        rowContent(row).padding(row.contentInsets)
+    }
+
+    @ViewBuilder
+    private func rowContent(_ row: TranscriptRow) -> some View {
         switch row.kind {
         case .activity(let event, let isLast):
             TimelineEventRow(event: event, isLast: isLast)
@@ -1542,6 +1546,23 @@ struct TranscriptRow: Identifiable, Equatable {
         id = switch kind {
         case .content(let item): item.id
         case .activity(let event, _): ChatStreamItem.activityRowID(eventID: event.id)
+        }
+    }
+
+    var verticalPadding: CGFloat {
+        let insets = contentInsets
+        return insets.top + insets.bottom
+    }
+
+    var contentInsets: EdgeInsets {
+        let inset = TranscriptLayout.rowInset
+        switch kind {
+        case .activity(_, let isLast):
+            return EdgeInsets(top: 0, leading: 0, bottom: isLast ? inset : 0, trailing: 0)
+        case .content(.timeline(let timeline)) where timeline.isExpanded && !timeline.events.isEmpty:
+            return EdgeInsets(top: inset, leading: 0, bottom: 0, trailing: 0)
+        case .content:
+            return EdgeInsets(top: inset, leading: 0, bottom: inset, trailing: 0)
         }
     }
 

@@ -16,7 +16,6 @@ struct ChatBubble: View {
     let deliveryActions: MessageDeliveryActions?
     var onSelectText: ((String) -> Void)? = nil
     var onOpenAttachment: ((MessageAttachment) -> Void)? = nil
-    nonisolated static let messageVerticalInset: CGFloat = 8
     private static let sendingRevealDelay: Duration = .milliseconds(500)
 
     init(message: ChatMessage, renderedMessages: RenderedMessageStore,
@@ -63,7 +62,6 @@ private extension ChatBubble {
                     .themedSurface(cornerRadius: 18, fill: .tinted)
                     .contentShape(RoundedRectangle(cornerRadius: 18))
             }
-            .padding(.vertical, Self.messageVerticalInset)
             .task(id: message.delivery == .sending) {
                 guard message.delivery == .sending, !revealsSending else { return }
                 try? await Task.sleep(for: Self.sendingRevealDelay)
@@ -71,7 +69,6 @@ private extension ChatBubble {
             }
         case .codex:
             messageContent
-                .padding(.vertical, Self.messageVerticalInset)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }

@@ -26,7 +26,6 @@ struct AgentTimelineHeader: View {
             }
         }
         .accessibilityLabel(accessibilityLabel)
-        .padding(.vertical, timeline.isExpanded ? 4 : 0)
         .animation(reduceMotion ? nil : .smooth, value: timeline.isExpanded)
     }
 
@@ -43,8 +42,7 @@ struct AgentTimelineHeader: View {
         }
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .padding(.vertical, 2)
+        .contentShape(Rectangle().inset(by: -TranscriptLayout.rowInset))
     }
 
     private var collapsedLabel: some View {

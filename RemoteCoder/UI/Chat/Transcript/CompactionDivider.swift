@@ -56,7 +56,6 @@ struct CompactionDivider: View {
         .scaledFont(.caption)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)
-        .padding(.vertical, 12)
         .accessibilityIdentifier("transcript-\(marker.id)")
     }
 
