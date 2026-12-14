@@ -6,7 +6,7 @@ import Foundation
 
 @MainActor
 enum SyntheticDictationProbe {
-    static let launchArgument = "-dictation-synthetic-capture"
+    nonisolated static let launchArgument = "-dictation-synthetic-capture"
 
     struct Request: Equatable {
         let text: String
