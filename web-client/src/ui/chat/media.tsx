@@ -11,6 +11,7 @@ import {
   type VoiceHistoryItem,
   type VoiceState,
 } from "../../platform";
+import type { LocalDictationAudio } from "../../platform/dictation";
 import { LevelMeter } from "../../platform/level-meter";
 import { effectiveVoice, voiceTitle } from "../../platform/voice";
 import { type Address, addressKey } from "../../protocol/boundary";
@@ -20,6 +21,7 @@ import { Dialog } from "../design-system/dialog";
 import { IconButton } from "../design-system/icon-button";
 import { effortLabel } from "../formatting";
 import { useWorkspace } from "../workspace-context";
+import { RecordingPlaybackProvider, useRecordingPlayback } from "./recording-player";
 
 const SpeechContext = createContext<{
   state: SpeechOutputState;
@@ -27,7 +29,15 @@ const SpeechContext = createContext<{
   speak(id: string, text: string): void;
 }>({ state: { status: "idle" }, speak: () => undefined });
 
-export function MediaProvider({ hostId, children }: { hostId?: string; children: ReactNode }) {
+export function MediaProvider({
+  hostId,
+  scope,
+  children,
+}: {
+  hostId?: string;
+  scope: string;
+  children: ReactNode;
+}) {
   const workspace = useWorkspace();
   const service = useRef<BrowserSpeechOutput | undefined>(undefined);
   const [state, setState] = useState<SpeechOutputState>({ status: "idle" });
@@ -52,7 +62,11 @@ export function MediaProvider({ hostId, children }: { hostId?: string; children:
     setActive(id);
     void service.current?.speak(text).catch((error) => workspace.report(error));
   };
-  return <SpeechContext.Provider value={{ state, active, speak }}>{children}</SpeechContext.Provider>;
+  return (
+    <SpeechContext.Provider value={{ state, active, speak }}>
+      <RecordingPlaybackProvider scope={scope}>{children}</RecordingPlaybackProvider>
+    </SpeechContext.Provider>
+  );
 }
 
 export function SpeakButton({ id, text }: { id: string; text: string }) {
@@ -75,6 +89,8 @@ export function DictationProvider({ children }: { children: ReactNode }) {
   const workspace = useWorkspace();
   const hostId = workspace.selectedHost?.host.id;
   const selectedTarget = workspace.selectedHost?.target;
+  const playback = useRecordingPlayback();
+  const recentAudio = useRef(new Map<string, LocalDictationAudio>());
   const service = useRef<BrowserDictation | undefined>(undefined);
   const owner = useRef<{ key?: string }>({});
   const [state, setState] = useState<DictationState>({ status: "idle" });
@@ -99,10 +115,19 @@ export function DictationProvider({ children }: { children: ReactNode }) {
         if (next.status === "failed" || next.status === "idle")
           void refresh(dictation).catch((error) => workspace.report(error));
       },
-      (text, everyone, audio) => {
+      (text, everyone, audio, local) => {
         const key = capturedOwner.key;
         if (!key) throw new Error("The original dictation draft is unavailable; the recording was retained.");
         workspace.applyDictation(key, text, everyone, audio ? { ...audio, hostId } : undefined);
+        if (audio && local && service.current === dictation) {
+          const recent = recentAudio.current;
+          recent.set(`${audio.uploadId}:${audio.sha256}`, local);
+          let bytes = 0;
+          for (const [id, capture] of [...recent].reverse()) {
+            bytes += capture.blob.size;
+            if (bytes > 32 * 1024 * 1024) recent.delete(id);
+          }
+        }
       },
       () => ({
         model: workspace.preference("transcription.model") ?? defaultTranscriptionModel,
@@ -111,11 +136,26 @@ export function DictationProvider({ children }: { children: ReactNode }) {
       {
         request: workspace.featureTransport(selectedTarget).request,
         supportsDictationAudio: () => workspace.supportsDictationAudio(selectedTarget),
+        previewRecording: () => {
+          const draft = workspace.draft;
+          const mode = workspace
+            .choices()
+            .find(
+              (choice) => choice.id === draft.model && choice.provider === draft.provider,
+            )?.dictationInput;
+          return (
+            capturedOwner.key === workspace.draftKey &&
+            workspace.supportsDictationAudio(selectedTarget) &&
+            (mode === "direct" || mode === "file")
+          );
+        },
       },
     );
     service.current = dictation;
+    const recent = recentAudio.current;
     void refresh(dictation).catch((error) => workspace.report(error));
     return () => {
+      recent.clear();
       if (service.current === dictation) service.current = undefined;
       if (dictation.state.status === "recording" || dictation.state.status === "transcribing")
         void dictation
@@ -133,6 +173,7 @@ export function DictationProvider({ children }: { children: ReactNode }) {
       .finally(() => void refresh(dictation).catch((error) => workspace.report(error)));
   };
   const captureOwner = () => {
+    playback.stop();
     owner.current.key = workspace.draftKey;
     workspace.updateDraft({}, owner.current.key);
   };
@@ -168,6 +209,7 @@ export function DictationProvider({ children }: { children: ReactNode }) {
         owner,
         state,
         saved,
+        recentAudio: recentAudio.current,
         retrying,
         failures,
         execute,
@@ -187,6 +229,7 @@ type DictationValue = {
   owner: { current: { key?: string } };
   state: DictationState;
   saved: SavedRecording[];
+  recentAudio: ReadonlyMap<string, LocalDictationAudio>;
   retrying?: string;
   failures: ReadonlyMap<string, string>;
   execute(operation: (dictation: BrowserDictation) => Promise<unknown>): void;
@@ -195,7 +238,7 @@ type DictationValue = {
   refresh(dictation: BrowserDictation): Promise<void>;
 };
 const DictationContext = createContext<DictationValue | undefined>(undefined);
-function useDictation() {
+export function useDictation() {
   const value = useContext(DictationContext);
   if (!value) throw new Error("Dictation controls need a DictationProvider");
   return value;

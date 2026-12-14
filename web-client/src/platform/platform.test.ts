@@ -423,6 +423,47 @@ describe("browser speech service ownership", () => {
     },
   );
 
+  test("Stop exposes the actual capture before transcription and removing it fences a late result", async () => {
+    const store = new MemoryRecordings();
+    const response = deferred<unknown>();
+    const started = deferred<void>();
+    const transcripts: string[] = [];
+    const service = new BrowserDictation(
+      "host-1",
+      () => undefined,
+      (text) => {
+        transcripts.push(text);
+      },
+      scribe,
+      {
+        store,
+        capture: async () => mediaStream().stream,
+        recorder,
+        previewRecording: () => true,
+        decode: async () => new Float32Array(16_000).fill(0.25),
+        uploadDictation: async (file) => ({ path: "/upload.wav", bytes: file.size, sha256: "2".repeat(64) }),
+        request: async () => {
+          started.resolve();
+          return response.promise;
+        },
+      },
+    );
+    await service.start();
+    const finished = service.finish();
+    await started.promise;
+    const preview = service.state.recording;
+    if (!preview) throw new Error("Recording was not available while transcribing");
+    expect(await preview.blob.text()).toBe("recorded microphone audio");
+    expect(preview.levels).toHaveLength(64);
+    expect(preview.levels?.[40]).toBe(0.25);
+    await service.discardFinishing(preview.id);
+    response.resolve({ text: "Late transcript" });
+    expect(await finished).toBe(false);
+    expect(transcripts).toEqual([]);
+    expect(await service.recoveries()).toEqual([]);
+    service.dispose();
+  });
+
   test("finish reports only the user's own words while filtered results still reach the draft", async () => {
     const delivered: [string, string | undefined][] = [];
     const dictation = (reply: Record<string, unknown>) =>

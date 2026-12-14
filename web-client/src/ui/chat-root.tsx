@@ -214,7 +214,10 @@ export function ChatRoot() {
     );
 
   return (
-    <MediaProvider hostId={snapshot.selectedHostId}>
+    <MediaProvider
+      hostId={snapshot.selectedHostId}
+      scope={JSON.stringify([workspace.draftKey, workspace.selectedHost?.target.enrollment?.generation])}
+    >
       <VoiceCallProvider>
         <div
           className={`app ${drawer ? "sidebar-open" : ""} ${!compact && sidebarHidden ? "sidebar-collapsed" : ""} ${inspector ? "inspector-open" : ""}`}

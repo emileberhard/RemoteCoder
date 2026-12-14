@@ -1,6 +1,12 @@
 import { AudioLines, ChevronDown, File, Flag, Folder, MessageCircleQuestion, Users } from "lucide-react";
-import { memo, useRef, useState } from "react";
-import type { Address, DictationDelivery, QuestionRecord } from "../../../protocol/boundary";
+import { memo, useMemo, useRef, useState } from "react";
+import { playbackClientIds } from "../../../platform/dictation-playback";
+import {
+  type Address,
+  addressKey,
+  type DictationDelivery,
+  type QuestionRecord,
+} from "../../../protocol/boundary";
 import type { Row } from "../../../workspace/conversation-session";
 import { userInputText } from "../../../workspace/sent-prompt-recall";
 import { displayDeliveries } from "../../../workspace/submission-input";
@@ -27,6 +33,7 @@ import { ForkReply } from "./fork-reply";
 import { adjacentRuns, HostAttachment, sentPhoto } from "./host-attachment";
 import { InlineImage } from "./inline-image";
 import { MessageMenu } from "./message-menu";
+import { SentRecordings } from "./sent-recording";
 import { UserText } from "./user-text";
 
 const inlineImage = /^data:image\/(png|jpeg|gif|webp);base64,/;
@@ -75,6 +82,9 @@ export const MessageRow = memo(function MessageRow({
   const rendered = useRef<HTMLDivElement>(null);
   const hostId = address.hostId;
   const item = row.entry.item;
+  const primaryId = item.type === "userMessage" ? item.clientId : undefined;
+  const mergedIds = item.type === "userMessage" ? item.mergedClientIds : undefined;
+  const clientIds = useMemo(() => playbackClientIds(primaryId, mergedIds), [primaryId, mergedIds]);
   const menuTriggers = {
     ...menu.triggerProps(true),
     onClickCapture(event: { preventDefault(): void; stopPropagation(): void }) {
@@ -122,39 +132,72 @@ export const MessageRow = memo(function MessageRow({
       item.rcDictationDelivery,
       !row.delivery || row.delivery === "admitted" ? row.dictationFallbacks : undefined,
     );
+    const playable =
+      (!row.delivery || row.delivery === "admitted") &&
+      clientIds.length > 0 &&
+      Boolean(mixed || row.dictationRefs?.length || item.rcDictationDelivery?.length);
+    const plain =
+      display.length === 1 && display[0]?.type === "text" ? userMessageText(display[0].text) : undefined;
+    const standaloneTranscript =
+      plain?.body &&
+      !plain.inline &&
+      !plain.pasted.length &&
+      !plain.filePaths.length &&
+      !plain.visualContexts.length &&
+      !plain.questionReplies
+        ? plain.body
+        : undefined;
+    const content = adjacentRuns(
+      display.map((input, index) => ({ input, index })),
+      ({ input }) => isSentPhoto(input),
+    ).map((run) => {
+      const parts = run.items.map(({ input, index }) =>
+        input.type === "text" ? (
+          <UserText key={`part:${index}`} text={input.text} hostId={hostId} cwd={cwd} />
+        ) : input.type === "localImage" ||
+          input.type === "localAudio" ||
+          input.type === "mention" ||
+          input.type === "skill" ? (
+          <HostAttachment key={`part:${index}`} path={input.path} hostId={hostId} cwd={cwd} />
+        ) : input.type === "image" && "url" in input && inlineImage.test(input.url) ? (
+          <InlineImage key={`part:${index}`} src={input.url} name="Attachment" />
+        ) : (
+          <span className="attachment-link" key={`part:${index}`}>
+            <File size={15} />
+            {input.type}
+          </span>
+        ),
+      );
+      return run.matches && run.items.length > 1 ? (
+        <div className="sent-photos" key={`photos:${run.items[0]?.index}`}>
+          {parts}
+        </div>
+      ) : (
+        parts
+      );
+    });
     return (
       <>
         <article className="user-row" {...menuTriggers}>
           <div className="user-bubble">
-            {adjacentRuns(
-              display.map((input, index) => ({ input, index })),
-              ({ input }) => isSentPhoto(input),
-            ).map((run) => {
-              const parts = run.items.map(({ input, index }) =>
-                input.type === "text" ? (
-                  <UserText key={`part:${index}`} text={input.text} hostId={hostId} cwd={cwd} />
-                ) : input.type === "localImage" ||
-                  input.type === "localAudio" ||
-                  input.type === "mention" ||
-                  input.type === "skill" ? (
-                  <HostAttachment key={`part:${index}`} path={input.path} hostId={hostId} cwd={cwd} />
-                ) : input.type === "image" && "url" in input && inlineImage.test(input.url) ? (
-                  <InlineImage key={`part:${index}`} src={input.url} name="Attachment" />
-                ) : (
-                  <span className="attachment-link" key={`part:${index}`}>
-                    <File size={15} />
-                    {input.type}
-                  </span>
-                ),
-              );
-              return run.matches && run.items.length > 1 ? (
-                <div className="sent-photos" key={`photos:${run.items[0]?.index}`}>
-                  {parts}
-                </div>
-              ) : (
-                parts
-              );
-            })}
+            {playable ? (
+              <SentRecordings
+                key={JSON.stringify([
+                  addressKey(address),
+                  address.enrollment?.generation,
+                  clientIds,
+                  row.dictationRefs,
+                ])}
+                address={address}
+                clientIds={clientIds}
+                refs={row.dictationRefs}
+                standaloneTranscript={standaloneTranscript}
+              >
+                {content}
+              </SentRecordings>
+            ) : (
+              content
+            )}
             {dictationDelivery.map((delivery) => {
               const label = delivery.mode === "text" ? "Sent as text" : "Dictation audio";
               const title =

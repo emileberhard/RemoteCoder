@@ -5998,3 +5998,137 @@ details.automation-group {
 .recording-tile.failed small {
   color: var(--danger);
 }
+
+.draft-recording {
+  padding: 3px 4px;
+  min-width: 0;
+}
+.recording-player {
+  min-width: 0;
+}
+.user-bubble:has(.sent-recording) {
+  width: min(390px, 100%);
+}
+.recording-player.sent-recording {
+  margin-bottom: 5px;
+}
+.recording-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 3px 4px;
+  border-radius: 24px;
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.recording-controls button,
+.recording-transcript button {
+  appearance: none;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.recording-controls button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.recording-controls .recording-play,
+.recording-controls .recording-action,
+.recording-controls .recording-speed {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 50%;
+}
+.recording-controls .recording-play {
+  background: var(--accent-soft);
+}
+.recording-controls .recording-action {
+  color: var(--muted);
+}
+.recording-controls .recording-speed {
+  font-size: 0.77em;
+  font-weight: 650;
+}
+.recording-controls button:not(:disabled):hover {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+.recording-track {
+  flex: 1;
+  min-width: 18px;
+  height: 38px;
+  display: grid;
+  align-items: center;
+  position: relative;
+}
+.recording-track svg {
+  width: 100%;
+  height: 34px;
+  overflow: visible;
+}
+.recording-track path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-width: 2.4px;
+}
+.recording-peaks {
+  stroke: currentColor;
+  opacity: 0.37;
+}
+.recording-progress {
+  stroke: var(--accent);
+}
+.recording-track-line {
+  height: 1px;
+  background: currentColor;
+  opacity: 0.25;
+}
+.recording-track input {
+  position: absolute;
+  inset: -3px 0;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.recording-track:focus-within {
+  outline: 2px solid var(--accent);
+  border-radius: 4px;
+}
+.recording-time,
+.recording-status {
+  color: var(--muted);
+  font-size: 0.77em;
+}
+.recording-time {
+  min-width: 4ch;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.recording-status {
+  display: block;
+  padding: 3px 8px;
+}
+.recording-transcript {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.transcript-collapsed {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.recording-transcript button {
+  padding: 4px 0;
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.85em;
+  font-weight: 600;
+}

@@ -13,5 +13,5 @@
     "types": ["bun"],
     "skipLibCheck": true
   },
-  "include": ["src", "tests", "scripts/probe.ts"]
+  "include": ["src", "tests", "stories", ".storybook", "scripts/probe.ts"]
 }

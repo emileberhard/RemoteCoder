@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanupWorkspaces, MemoryStorage, setup } from "../../tests/fixtures/workspace";
 import { ComposerDraftStore } from "./composer-draft-store";
+import { draftRecordingSpans, removeDraftRecording } from "./dictation-editor";
+import { buildDictatedInput } from "./submission-input";
 
 afterEach(cleanupWorkspaces);
 
@@ -55,4 +57,50 @@ test("the per-draft limit refuses dictation without replacing durable drafts", (
   const after = createStore();
   after.restore();
   expect(after.get("draft")?.text).toBe("under the limit");
+});
+
+test("editing before and after a draft recording preserves its wire position beside pasted text", async () => {
+  const { workspace } = await setup(["mini"], new MemoryStorage());
+  const paste = { id: "paste", token: 1, text: "Pasted reference" };
+  const reference = {
+    hostId: "mini",
+    uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c",
+    sha256: "3".repeat(64),
+  };
+  workspace.updateDraft({ text: "Before [Pasted text #1]", pastes: [paste] });
+  workspace.applyDictation(workspace.draftKey, "Recorded words", undefined, reference);
+  const initial = workspace.draft;
+  const first = draftRecordingSpans(initial)[0];
+  if (!first) throw new Error("Expected an atomic recording");
+  workspace.updateDraft(
+    { text: `${initial.text.slice(0, first.textSpan.end)}…${initial.text.slice(first.textSpan.end)}` },
+    workspace.draftKey,
+    {
+      start: first.textSpan.end,
+      end: first.textSpan.end,
+    },
+  );
+  const edited = workspace.draft;
+  const second = draftRecordingSpans(edited)[0];
+  if (!second) throw new Error("The edit removed the recording");
+  expect(edited.text.slice(second.recordingSpan.start, second.recordingSpan.end)).toBe("Recorded words");
+  workspace.updateDraft({ text: `${edited.text}!` }, workspace.draftKey, {
+    start: edited.text.length,
+    end: edited.text.length,
+  });
+  const { input } = buildDictatedInput(workspace.draft, "", "direct", () => undefined);
+  expect(input.map((part) => part.type)).toEqual(["text", "rcDictation", "text"]);
+  expect(input[1]).toEqual({
+    type: "rcDictation",
+    text: "Recorded words",
+    uploadId: reference.uploadId,
+    sha256: reference.sha256,
+  });
+  const finalDraft = workspace.draft;
+  const recording = draftRecordingSpans(finalDraft)[0];
+  if (!recording) throw new Error("The edit removed the recording");
+  workspace.updateDraft(removeDraftRecording(finalDraft, recording.clip, recording.recordingSpan, true));
+  expect(workspace.draft.text).toEndWith("…Recorded words!");
+  expect(workspace.draft.dictationClips).toEqual([]);
+  expect(workspace.draft.pastes).toEqual([paste]);
 });

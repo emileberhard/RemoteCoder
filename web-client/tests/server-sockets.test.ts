@@ -434,6 +434,7 @@ describe("live browser bridge socket transport", () => {
     expect(cookie).toStartWith(`rc_session_${new URL(origin).port}=`);
     expect(response.headers.get("content-security-policy")).toContain("'wasm-unsafe-eval'");
     expect(response.headers.get("content-security-policy")).toContain("https://cdn.jsdelivr.net");
+    expect(response.headers.get("content-security-policy")).toContain("media-src 'self' blob:");
     expect((await fetch(`${origin}/api/hosts`, { headers: { Cookie: cookie } })).status).toBe(200);
   });
 

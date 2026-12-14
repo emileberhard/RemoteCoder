@@ -5,6 +5,7 @@ import {
   addressKey,
   array,
   type DictationDelivery,
+  type DictationReference,
   type Entry,
   entry,
   type Frame,
@@ -37,6 +38,7 @@ export type Row = {
   delivery?: "sending" | "admitted" | "uncertain" | "failed";
   error?: string;
   dictationFallbacks?: readonly DictationDelivery[];
+  dictationRefs?: readonly DictationReference[];
 };
 export type TurnStatus = Readonly<{
   status: "completed" | "failed" | "interrupted";
@@ -737,9 +739,14 @@ export class ConversationSession {
     fallbacks?: readonly DictationDelivery[],
   ) {
     let dictationFallbacks = fallbacks ?? previous?.dictationFallbacks;
+    let dictationRefs: readonly DictationReference[] | undefined;
     const conversation = this.state;
     if (value.item.type === "userMessage" && value.item.clientId) {
       const clientId = value.item.clientId;
+      const refs = value.item.content.flatMap((part) =>
+        part.type === "rcDictation" ? [{ uploadId: part.uploadId, sha256: part.sha256 }] : [],
+      );
+      if (refs.length) dictationRefs = refs;
       conversation.rows = conversation.rows.filter((row) => {
         const keep =
           row.entry.item.id === value.item.id ||
@@ -748,6 +755,7 @@ export class ConversationSession {
         if (!keep) {
           conversation.bytes -= row.bytes;
           dictationFallbacks ??= row.dictationFallbacks;
+          dictationRefs ??= row.dictationRefs;
         }
         return keep;
       });
@@ -763,6 +771,14 @@ export class ConversationSession {
       revision,
       markdown: old?.markdown,
       dictationFallbacks: dictationFallbacks ?? old?.dictationFallbacks,
+      dictationRefs:
+        dictationRefs ??
+        (value.item.type === "userMessage" &&
+        value.item.clientId &&
+        old?.entry.item.type === "userMessage" &&
+        value.item.clientId === old.entry.item.clientId
+          ? old.dictationRefs
+          : undefined),
       livePrefix: livePrefix ?? (!complete && old?.livePrefix === true),
     };
     conversation.bytes += bytes - (index >= 0 ? (old?.bytes ?? 0) : 0);
