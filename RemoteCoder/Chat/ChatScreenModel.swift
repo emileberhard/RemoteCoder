@@ -713,7 +713,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     func composerSendState(input: String, command: ComposerSlashCommand.Input) -> ComposerSendState {
-        if compaction?.blocksSending == true || composerDocument?.isComposing == true || composerDocument?.isPasting == true { return .blocked }
+        if isUploadingDictationForSend || compaction?.blocksSending == true || composerDocument?.isComposing == true
+            || composerDocument?.isPasting == true { return .blocked }
         switch command {
         case .command: return compactionUnavailableReason == nil ? .send : .blocked
         case .incomplete, .unsupported, .unexpectedArguments: return .blocked
@@ -737,7 +738,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     var canSendDictation: Bool {
-        guard target.acceptsWork, acceptsConversationInput, compaction?.blocksSending != true,
+        guard target.acceptsWork, acceptsConversationInput, !isUploadingDictationForSend, compaction?.blocksSending != true,
               composerDocument?.isComposing != true, composerDocument?.isPasting != true, !isStagingFiles else { return false }
         return blockingUnsteerableTurn(ComposerSendState(hasContent: true, isWorking: isCurrentConversationBusy,
                                                          canSteer: canSteerCurrentConversation, isBlocked: isSendBlocked)).canSend
@@ -760,12 +761,18 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     private struct SendHeld: Error {}
 
-    private enum SendAttempt { case connecting, held }
+    private enum SendAttempt { case connecting, uploadingDictation, held }
 
     private var sendAttempt: SendAttempt?
 
-    var connectingForSendNotice: String? {
-        sendAttempt == .connecting ? target.presentation.connectingNotice : nil
+    var isUploadingDictationForSend: Bool { sendAttempt == .uploadingDictation }
+
+    var sendProgressNotice: String? {
+        switch sendAttempt {
+        case .connecting: target.presentation.connectingNotice
+        case .uploadingDictation: "Uploading dictation…"
+        case .held, nil: nil
+        }
     }
 
     var sendHeldReason: String? {
@@ -777,23 +784,25 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     private func connectOnceForSend() async throws {
+        guard !isUploadingDictationForSend else { throw CancellationError() }
         guard !target.isGatewayConnected else { return }
         sendAttempt = .connecting
         do {
             try await target.connectNow(within: target.availability.current.hasStoppedAnswering ? .seconds(3) : .seconds(15))
-            sendAttempt = nil
+            if sendAttempt == .connecting { sendAttempt = nil }
         } catch where GatewayClient.meansUnreachable(error) {
-            sendAttempt = .held
+            if sendAttempt == .connecting { sendAttempt = .held }
             throw SendHeld()
         } catch {
-            sendAttempt = nil
+            if sendAttempt == .connecting { sendAttempt = nil }
             throw error
         }
     }
 
     private func presentSendFailure(_ error: any Error, feedback: (HapticEvent) -> Void) {
+        guard !(error is CancellationError) else { return }
         if !(error is SendHeld) { present(.draft(error.localizedDescription)) }
-        if !(error is CancellationError) { feedback(.error) }
+        feedback(.error)
     }
 
     private struct MessageSaveError: LocalizedError {
@@ -1182,7 +1191,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                                    draft: ComposerDraft, revision: Int) async throws -> PreparedDictations? {
         guard case .composed(let content) = resolved.content, resolved.dictations.contains(where: { $0.clip != nil }) else { return nil }
         let mode = model?.dictationInput
-        let supportsAudio = await target.gatewayClient.supportsDictationAudio && (mode == .direct || mode == .file)
+        let supportsAudio = await target.gatewayClient.supportsDictationAudio
+        var ownsUploadProgress = false
+        defer { if ownsUploadProgress && isUploadingDictationForSend { sendAttempt = nil } }
         let fragments = await Self.splitDictations(content, ranges: resolved.dictations)
         var parts: [CodexAppServerV2.UserInput] = []
         var fallbacks: [DictationDelivery] = []
@@ -1194,36 +1205,42 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                 parts.append(.text(text: fragment.text, textElements: []))
                 continue
             }
-            let uploadBlock: String?
-            if ordinals.count == ConversationInput.maximumDictationClips {
-                uploadBlock = ConversationInput.dictationLimitReason
-            } else if !supportsAudio {
-                uploadBlock = "Audio input is unavailable for this destination."
-            } else {
-                uploadBlock = nil
+            let action = clip.sendAction(for: mode, gatewaySupportsAudio: supportsAudio,
+                                         limitReached: ordinals.count == ConversationInput.maximumDictationClips)
+            let reference: DictationUploadReference?
+            let reason: String?
+            switch action {
+            case .upload(let id, let name, let digest):
+                if !ownsUploadProgress {
+                    guard !isUploadingDictationForSend else { throw CancellationError() }
+                    sendAttempt = .uploadingDictation
+                    ownsUploadProgress = true
+                }
+                do {
+                    reference = try await target.fileImports.uploadDictation(id: id, fileName: name, sha256: digest)
+                    reason = nil
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    reference = nil
+                    reason = "The recording upload did not finish."
+                }
+            case .attach(let stored):
+                reference = stored
+                reason = nil
+            case .transcript(let explanation):
+                reference = nil
+                reason = explanation
             }
 
-            var part = CodexAppServerV2.UserInput.text(text: fragment.text, textElements: [])
-            let reason: String?
-            do {
-                switch (clip, uploadBlock) {
-                case (.unavailable(let failure), _), (_, .some(let failure)):
-                    reason = failure
-                case (.staged(let id, let name, let digest), nil):
-                    let reference = try await target.fileImports.uploadDictation(id: id, fileName: name, sha256: digest)
-                    part = .dictation(text: fragment.text, reference: reference)
-                    reason = nil
-                case (.uploaded(let reference), nil):
-                    part = .dictation(text: fragment.text, reference: reference)
-                    reason = nil
-                }
-            } catch {
-                try Task.checkCancellation()
-                reason = "The recording upload did not finish."
+            if let reference {
+                parts.append(.dictation(text: fragment.text, reference: reference))
+                ordinals.append(ordinal)
+            } else {
+                parts.append(.text(text: fragment.text, textElements: []))
+                if let reason { fallbacks.append(.init(ordinal: ordinal, mode: .text, reason: reason)) }
             }
-            if let reason { fallbacks.append(.init(ordinal: ordinal, mode: .text, reason: reason)) }
-            else { ordinals.append(ordinal) }
-            parts.append(part)
             ordinal += 1
         }
         let input = ordinals.isEmpty ? ConversationInput(await Self.encodeComposer(content)) : ConversationInput(parts: parts)

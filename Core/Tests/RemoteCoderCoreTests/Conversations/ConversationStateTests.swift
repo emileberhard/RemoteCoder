@@ -727,26 +727,39 @@ struct ConversationStateTests: ConversationHistoryFixtures {
                         visualContexts: visualContexts)
         }
         let clip = DictationUploadReference(uploadId: "11111111-1111-4111-8111-111111111111", sha256: visualContext.version)
+        let removedClip = DictationUploadReference(uploadId: "22222222-2222-4222-8222-222222222222", sha256: visualContext.version)
+        let nextClip = DictationUploadReference(uploadId: "33333333-3333-4333-8333-333333333333", sha256: visualContext.version)
         let taken = steer("Taken")
         var first = steer("wait lower volume!", attachments: [pasted], visualContexts: [visualContext])
-        first.dictationOrdinals = [0]
+        first.dictationOrdinals = [0, 1]
         let otherContexts = (1...4).map { number in
             VisualContext(title: "Screen \(number)", version: visualContext.version,
                           open: true, sent: false, pins: [], errors: [])
         }
-        let second = steer("on TV", visualContexts: otherContexts)
+        var second = steer("on TV", visualContexts: otherContexts)
+        second.dictationOrdinals = [0]
         let inFlight = steer("In flight")
         for message in [taken, first, second, inFlight] {
             let annotated = (["prompt: \(message.text)"] + message.visualContexts.compactMap(InlinePastedText.visualContext))
                 .joined(separator: "\n\n")
             let input = AttachedFilesPromptBlock.append(to: annotated, paths: message.id == first.id ? ["/tmp/speaker.txt"] : [])
+            let prefix = "prompt: "
+            let messageEnd = prefix.count + message.text.count
             if message.id == first.id {
-                let prefix = "prompt: "
-                let suffix = String(input.dropFirst(prefix.count + message.text.count))
+                let visual = String(annotated.dropFirst(messageEnd + 2))
+                let footer = String(input.dropFirst(annotated.count))
                 state.submit(message, input: .init(parts: [
                     .text(text: prefix, textElements: []),
                     .dictation(text: message.text, reference: clip),
-                    .text(text: suffix, textElements: []),
+                    .text(text: "\n\n", textElements: []),
+                    .dictation(text: visual, reference: removedClip),
+                    .text(text: footer, textElements: []),
+                ]))
+            } else if message.id == second.id {
+                state.submit(message, input: .init(parts: [
+                    .text(text: prefix, textElements: []),
+                    .dictation(text: message.text, reference: nextClip),
+                    .text(text: String(input.dropFirst(messageEnd)), textElements: []),
                 ]))
             } else {
                 state.submit(message, input: ConversationInput(input))
@@ -763,8 +776,11 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         let merged = try #require(continuation)
         let dispatched = try #require(AttachedFilesPromptBlock.parse(merged.input.text))
         #expect(dispatched.paths == ["/tmp/speaker.txt"])
-        #expect(merged.input.parts.contains(.dictation(text: first.text, reference: clip)))
-        #expect(merged.message.dictationOrdinals == [0])
+        let retained = merged.input.parts.compactMap { part in
+            if case .dictation(_, let reference) = part { reference } else { nil }
+        }
+        #expect(retained == [clip, nextClip])
+        #expect(merged.message.dictationOrdinals == [0, 2])
         #expect(InlinePastedText.parse(dispatched.body)?.content.summary == "prompt: wait lower volume!\nprompt: on TV")
         #expect(InlinePastedText.parse(dispatched.body)?.visualContexts == otherContexts)
         #expect(merged.message.text == "wait lower volume!\non TV")

@@ -16,6 +16,29 @@ enum ComposerDictationClip: Codable, Equatable, Sendable {
     case uploaded(DictationUploadReference)
     case unavailable(String)
 
+    enum SendAction: Equatable {
+        case upload(id: UUID, fileName: String, sha256: String)
+        case attach(DictationUploadReference)
+        case transcript(reason: String?)
+    }
+
+    func sendAction(for mode: DictationInputMode?, gatewaySupportsAudio: Bool, limitReached: Bool) -> SendAction {
+        switch self {
+        case .unavailable(let reason):
+            .transcript(reason: reason)
+        case _ where mode == .text:
+            .transcript(reason: nil)
+        case _ where limitReached:
+            .transcript(reason: ConversationInput.dictationLimitReason)
+        case _ where !gatewaySupportsAudio || (mode != .direct && mode != .file):
+            .transcript(reason: "Audio input is unavailable for this destination.")
+        case .staged(let id, let name, let digest):
+            .upload(id: id, fileName: name, sha256: digest)
+        case .uploaded(let reference):
+            .attach(reference)
+        }
+    }
+
     var stagedID: UUID? {
         if case .staged(let id, _, _) = self { id } else { nil }
     }
