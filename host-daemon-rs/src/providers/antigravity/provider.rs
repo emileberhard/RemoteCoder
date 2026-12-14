@@ -1237,6 +1237,17 @@ impl Antigravity {
                 return Err(Refusal::Final(error));
             }
         };
+        if let (Some(uploads), Some(dictations), Some(client)) =
+            (&self.uploads, &request.dictations, &request.client_id)
+        {
+            uploads
+                .playback()
+                .record(
+                    uploads,
+                    dictations.playback_binding(&request.thread_id, client),
+                )
+                .await;
+        }
         self.launch_turn(record, turn.clone(), request, None, side_done, on_admitted)
             .await;
         Ok(turn)
@@ -1582,6 +1593,12 @@ impl Antigravity {
         if let Some(text) = &projected.text {
             request.prompt[0] = json!({"type":"text", "text":text});
         }
+        let playback = request.client_id.as_ref().and_then(|client| {
+            request
+                .dictations
+                .as_ref()?
+                .playback_binding(&context.thread_id, client)
+        });
         let steer = timeline::new_step(
             crate::ids::new_session_uuid(),
             StepKind::Steer {
@@ -1647,6 +1664,9 @@ impl Antigravity {
         };
         if let Err(error) = self.persist(record).await {
             tracing::warn!(error = %error.message, "Antigravity accepted a steer whose transcript was not persisted");
+        }
+        if let Some(uploads) = &self.uploads {
+            uploads.playback().record(uploads, playback).await;
         }
         for notification in notifications {
             self.emit(notification).await;

@@ -387,6 +387,12 @@ const METHOD_SPECS: &[MethodSpec] = &[
         0
     ),
     spec!(
+        "dictation/playback/read",
+        DictationHosts,
+        Some(RequestLifetime::Query),
+        0
+    ),
+    spec!(
         "dictation/transcribe",
         DictationHosts,
         Some(RequestLifetime::Command),
@@ -1116,6 +1122,7 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
 
 const ANTIGRAVITY_NEUTRAL_METHODS: &[&str] = &[
     "daemon/replayNotifications",
+    "dictation/playback/read",
     "agent/conversation/operate",
     "agent/conversation/items",
     "agent/conversation/stop",

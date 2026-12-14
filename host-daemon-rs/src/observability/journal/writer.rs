@@ -539,6 +539,11 @@ mod tests {
                 json!({"id":2,"method":"dictation/transcribe","params":{"path":"/upload"}}),
                 json!({"id":2,"result":{"text":secret,"model":"batch"}}),
             ),
+            (
+                3,
+                json!({"id":3,"method":"dictation/playback/read","params":{"uploadId":secret,"sha256":secret}}),
+                json!({"id":3,"result":{"clips":[{"path":secret,"levels":[0.75]}]}}),
+            ),
         ] {
             let input = writer.render(Admitted::now(Record::RpcRequest {
                 client_id,
@@ -556,6 +561,14 @@ mod tests {
             payload: Arc::from(json!({"id":4,"method":"agent/cluster/dispatch","params":{"method":"dictation/host/result","request":{"text":secret}}}).to_string()),
         }));
         assert!(!nested.to_string().contains(secret));
+        let unmatched_playback = writer.render(Admitted::now(Record::RpcResponse {
+            client_id: Some(5),
+            payload: Arc::from(json!({"id":3,"result":{"clips":[{
+                "clientId":"message", "ordinal":0, "uploadId":"upload", "sha256":"digest", "path":secret, "levels":[0.75]
+            }]}}).to_string()),
+        }));
+        assert!(!unmatched_playback.to_string().contains(secret));
+        assert!(!unmatched_playback.to_string().contains("levels"));
         for method in ["dictation/transcribe", "test/other"] {
             writer.render(Admitted::now(Record::RpcRequest {
                 client_id: 5,
