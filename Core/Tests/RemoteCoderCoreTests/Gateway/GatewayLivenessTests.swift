@@ -1,28 +1,27 @@
 import Foundation
 import Network
-import Synchronization
 import Testing
 @testable import RemoteCoderCore
 
 @Suite(.timeLimit(.minutes(1)))
 struct GatewayLivenessTests {
-    @Test(arguments: [2500])
-    func cellularRTTDoesNotDisconnectAnIdlePeer(milliseconds: Int) async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted, repliesToPings: false,
-                                              pongDelay: .milliseconds(milliseconds))
+    @Test(arguments: [0, 2500])
+    func healthyPeerKeepsProbingAcrossBackgroundResumption(milliseconds: Int) async throws {
+        let peer = try DeviceToolSocketFixture(declarationReply: .accepted, pongDelay: .milliseconds(milliseconds))
         let port = try await peer.start()
         let client = try client(port: port)
-        do {
-            try await client.connectIfNeeded()
-            try await Task.sleep(for: .seconds(9))
-            #expect(await client.isConnected)
-            await client.retire()
-            await peer.stop()
-        } catch {
-            await client.retire()
-            await peer.stop()
-            throw error
-        }
+        defer { await client.retire(); await peer.stop() }
+        var pings = peer.pings.makeAsyncIterator()
+        try await client.connectIfNeeded()
+        let original = try #require(await client.connectionIdentity)
+        #expect(await pings.next() == 1)
+        #expect(await pings.next() == 2)
+        await client.suspendLivenessChecks()
+        await client.resumeLivenessChecks()
+        #expect(await pings.next() == 3)
+        #expect(await pings.next() == 4)
+        #expect(await client.connectionIdentity == original)
+        #expect(await peer.acceptedConnections == 1)
     }
 
     @Test func bandwidthLimitedFrameDoesNotDisconnectAHealthyPeer() async throws {
@@ -64,19 +63,12 @@ struct GatewayLivenessTests {
         let peer = try DeviceToolSocketFixture(declarationReply: .accepted, repliesToPings: false)
         let port = try await peer.start()
         let client = try client(port: port)
-        do {
-            try await client.connectIfNeeded()
-            let started = ContinuousClock.now
-            let detected = await waitUntil(timeout: .seconds(20)) { await !client.isConnected }
-            print("CELLULAR silent-peer detected=\(detected) elapsed=\(started.duration(to: .now))")
-            #expect(detected)
-            await client.retire()
-            await peer.stop()
-        } catch {
-            await client.retire()
-            await peer.stop()
-            throw error
-        }
+        defer { await client.retire(); await peer.stop() }
+        try await client.connectIfNeeded()
+        var events = await client.connectionEvents().makeAsyncIterator()
+        #expect(await peer.pings.first { _ in true } == 1)
+        #expect(await events.next() == .disconnected)
+        #expect(await !client.isConnected)
     }
 
     @Test func pathChangesRespectAnOutstandingProbeAndForegroundResumptionStartsAFreshOne() async throws {
@@ -125,24 +117,19 @@ struct GatewayLivenessTests {
         #expect(await events.next() == nil)
     }
 
-    @Test func aSocketErrorClosesImmediatelyAfterAUsablePathUpdate() async throws {
+    @Test func aSocketErrorClosesWithoutAHeartbeatAfterAUsablePathUpdate() async throws {
         let peer = try DeviceToolSocketFixture(declarationReply: .accepted)
         let port = try await peer.start()
         let client = try client(port: port)
-        do {
-            try await client.connectIfNeeded()
-            await client.networkPathChanged()
-            #expect(await client.isConnected)
-            let started = ContinuousClock.now
-            await peer.stop()
-            #expect(await waitUntil(timeout: .seconds(1)) { await !client.isConnected })
-            print("CELLULAR transport-loss elapsed=\(started.duration(to: .now))")
-            await client.retire()
-        } catch {
-            await client.retire()
-            await peer.stop()
-            throw error
-        }
+        defer { await client.retire(); await peer.stop() }
+        try await client.connectIfNeeded()
+        await client.networkPathChanged()
+        await client.suspendLivenessChecks()
+        #expect(await client.isConnected)
+        var events = await client.connectionEvents().makeAsyncIterator()
+        await peer.stop()
+        #expect(await events.next() == .disconnected)
+        #expect(await !client.isConnected)
     }
 
     @Test(arguments: [false, true])
@@ -153,7 +140,7 @@ struct GatewayLivenessTests {
         let client = try client(port: port)
         do {
             try await client.connectIfNeeded()
-            try #require(await waitUntil(timeout: .seconds(1)) { await peer.pingCount == 1 })
+            try #require(await peer.pings.first { _ in true } == 1)
             let started = ContinuousClock.now
             for _ in 0..<45 {
                 await client.networkPathChanged()
@@ -236,28 +223,18 @@ struct GatewayLivenessTests {
         let peer = try DeviceToolSocketFixture(declarationReply: .accepted)
         let port = try await peer.start()
         let client = try client(port: port)
-        let events = EventRecorder()
-        let stream = await client.connectionEvents()
-        let recording = Task { for await event in stream { events.list.withLock { $0.append(event) } } }
-        do {
-            try await client.connectIfNeeded()
-            let disconnections = await client.disconnections
-            try await Task.sleep(for: .milliseconds(300))
-            await peer.rejectInitialize()
-            await peer.stallExistingConnections()
-            let dropped = await waitUntil(timeout: .seconds(8)) { events.list.withLock { $0.contains(.disconnected) } }
-            #expect(dropped)
-            #expect(await peer.acceptedConnections == 2)
-            #expect(await client.disconnections == disconnections + 1)
-            #expect(await !client.isConnected)
-            await client.retire()
-            await recording.value
-            await peer.stop()
-        } catch {
-            await client.retire()
-            await peer.stop()
-            throw error
-        }
+        defer { await client.retire(); await peer.stop() }
+        try await client.connectIfNeeded()
+        let disconnections = await client.disconnections
+        var events = await client.connectionEvents().makeAsyncIterator()
+        await client.suspendLivenessChecks()
+        await peer.rejectInitialize()
+        await peer.stallExistingConnections()
+        await client.resumeLivenessChecks()
+        #expect(await events.next() == .disconnected)
+        #expect(await peer.acceptedConnections == 2)
+        #expect(await client.disconnections == disconnections + 1)
+        #expect(await !client.isConnected)
     }
 
     @Test func anUnansweredProbeIsSuspectOnlyAfterAPatienceScaledToTheRoundTrip() {
@@ -491,10 +468,6 @@ struct GatewayLivenessTests {
         GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
                                    authToken: "fixture", hostLabel: "Cellular fixture"), routes: nil)
     }
-}
-
-private final class EventRecorder: Sendable {
-    let list = Mutex<[GatewayConnectionEvent]>([])
 }
 
 private actor BandwidthLimitedSocket {

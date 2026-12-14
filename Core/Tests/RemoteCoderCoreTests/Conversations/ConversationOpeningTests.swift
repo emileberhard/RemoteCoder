@@ -4,7 +4,7 @@ import Testing
 
 @MainActor
 struct ConversationOpeningTests: ConversationHistoryFixtures {
-    @Test(arguments: OpeningTailOutcome.allCases)
+    @Test(.timeLimit(.minutes(1)), arguments: OpeningTailOutcome.allCases)
     func livePumpCompletionDuringOpeningPreservesOneCompletedTurn(_ outcome: OpeningTailOutcome) async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
@@ -52,13 +52,13 @@ struct ConversationOpeningTests: ConversationHistoryFixtures {
         await pause.waitForOpening()
         #expect(await sessions.existingSession(threadID: thread) == nil)
         pump.startIfNeeded()
-        try await eventually { await sink.connected }
+        try #require(await sink.links.stream.first { @Sendable link in link == .connected } != nil)
         try await socket.send(.notification(.init(method: "turn/completed", params: .object([
             "threadId": .string(thread), "turn": .object([
                 "id": .string("turn"), "status": .string("completed"), "completedAt": .number(20)
             ])
         ]))))
-        try await eventually { await sink.deliveries == 1 }
+        try #require(await sink.deliveries.stream.first { @Sendable _ in true } != nil)
         #expect(await sessions.existingSession(threadID: thread) != nil)
         await pause.release()
         await gateway.waitForTail()
@@ -295,8 +295,8 @@ private actor OpeningPause {
 private final class OpeningLifecycleSink: GatewayEventSink {
     let isRetired = false
     let acceptsConnectionReports = true
-    private(set) var connected = false
-    private(set) var deliveries = 0
+    let links = AsyncStream<GatewayEventPump.Link>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let deliveries = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private let address: ConversationAddress
     private let index: ConversationIndex
     private let sessions: ConversationSessions
@@ -314,11 +314,10 @@ private final class OpeningLifecycleSink: GatewayEventSink {
             _ = await sessions.session(conversationID: id, threadID: address.threadID)
         }
         await sessions.ingest(event, replay: replay)
-        deliveries += 1
+        deliveries.continuation.yield(())
     }
 
-    func applyTurnLifecycle(_ event: TurnScopedGatewayEvent, replay: Bool) { deliveries += 1 }
-    func gatewayConnectionChanged(_ link: GatewayEventPump.Link, connection: UUID?) { connected = link == .connected }
+    func gatewayConnectionChanged(_ link: GatewayEventPump.Link, connection: UUID?) { links.continuation.yield(link) }
     func gatewayConnectivityChanged(_ connectivity: GatewayConnectivity) {}
     func gatewayNetworkPathChanged() {}
     func gatewayActivityRefreshRequested() {}

@@ -142,7 +142,7 @@ struct DeviceToolHostTests {
         let role = BrowserHostRoleFixture()
         let counter = BrowserExecutionCounter()
         let host = BrowserDictationHost()
-        let binding = BrowserDictationConnection(host: host, enabled: { role.enabled }, execute: { _ in
+        let binding = BrowserDictationConnection(host: host, enabled: { await role.check() }, execute: { _ in
             await counter.increment()
             return BrowserDictationOutput(text: "accepted", model: "batch")
         })
@@ -150,41 +150,50 @@ struct DeviceToolHostTests {
             authToken: "fixture", hostLabel: "Fixture"), routes: nil, browserDictation: binding)
         defer { await gateway.retire(); await fixture.stop() }
         try await gateway.connectIfNeeded()
-        func send(_ id: String) async throws {
+        func send(_ id: String) async throws -> [String: JSONValue] {
             try await fixture.send(.notification(.init(method: "dictation/host/transcribe", params: .object([
                 "operationId": .string(id), "path": .string("/upload"),
-                "deadlineUnixMs": .number(Double(Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000))
+                "deadlineUnixMs": .number(Double(futureDeadline))
             ]))))
+            let result = await fixture.requests.first { @Sendable frame in
+                frame.method == "dictation/host/result" && frame.params?.objectValue?["operationId"] == .string(id)
+            }
+            return try #require(result?.params?.objectValue)
         }
-        try await send("disabled")
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/result" && $0.params?.objectValue?["operationId"] == .string("disabled") } })
+        func declaration(_ serving: Bool) async throws {
+            let request = await fixture.requests.first { @Sendable frame in
+                frame.method == "dictation/host/declare" && frame.params == .object(["serving": .bool(serving)])
+            }
+            try #require(request != nil)
+        }
+        let disabled = try await send("disabled")
+        #expect(disabled["reason"] == .string("notServing"))
+        #expect(disabled["outcome"] == .string("failed"))
         await fixture.holdRequests("dictation/host/declare")
         role.enabled = true
         await gateway.browserDictationRoleChanged()
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" } })
-        try await send("before-ack")
-        #expect(await waitUntil { await counter.value == 1 })
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/result" && $0.params?.objectValue?["operationId"] == .string("before-ack") } })
+        try await declaration(true)
+        let accepted = try await send("before-ack")
+        #expect(accepted["text"] == .string("accepted"))
         await host.waitUntilIdle()
         try await fixture.releaseRequests(result: .object([:]))
-        await fixture.holdRequests("dictation/host/declare")
         role.enabled = false
         await gateway.browserDictationRoleChanged()
-        #expect(await waitUntil { await fixture.recordedRequests.filter { $0.method == "dictation/host/declare" }.count >= 2 })
-        try await send("after-disable")
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/result" && $0.params?.objectValue?["operationId"] == .string("after-disable") } })
+        try await declaration(false)
+        let withdrawn = try await send("after-disable")
+        #expect(withdrawn["outcome"] == .string("failed"))
         role.enabled = true
+        role.blockNextCheck = true
         await gateway.browserDictationRoleChanged()
-        try await send("before-redeclare")
-        #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/result" && $0.params?.objectValue?["operationId"] == .string("before-redeclare") } })
-        #expect(await counter.value == 1)
-        try await fixture.releaseRequests(result: .object([:]))
-        #expect(await waitUntil { await fixture.recordedRequests.filter { $0.method == "dictation/host/declare" }.count >= 3 })
-        let results = await fixture.recordedRequests.filter { $0.method == "dictation/host/result" }
-        #expect(results.first { $0.params?.objectValue?["operationId"] == .string("disabled") }?.params?.objectValue?["reason"] == .string("notServing"))
-        #expect(results.first { $0.params?.objectValue?["operationId"] == .string("disabled") }?.params?.objectValue?["outcome"] == .string("failed"))
-        #expect(results.first { $0.params?.objectValue?["operationId"] == .string("after-disable") }?.params?.objectValue?["outcome"] == .string("failed"))
-        #expect(results.first { $0.params?.objectValue?["operationId"] == .string("before-redeclare") }?.params?.objectValue?["outcome"] == .string("failed"))
+        await role.gate.waitUntilStarted()
+        do {
+            defer { await role.gate.finish() }
+            let early = try await send("before-redeclare")
+            #expect(early["reason"] == .string("notServing"))
+            #expect(early["outcome"] == .string("failed"))
+            #expect(await counter.value == 1)
+        }
+        try await declaration(true)
     }
 
     @MainActor
@@ -249,17 +258,10 @@ struct DeviceToolHostTests {
         let port = try await fixture.start()
         let role = BrowserHostRoleFixture()
         role.enabled = true
-        let gate = ToolGate()
         let finished = BrowserExecutionCounter()
         let executions = BrowserExecutionCounter()
         let host = BrowserDictationHost()
-        let binding = BrowserDictationConnection(host: host, enabled: {
-            if role.blockNextCheck {
-                role.blockNextCheck = false
-                await gate.startAndWait()
-            }
-            return role.enabled
-        }, execute: { _ in
+        let binding = BrowserDictationConnection(host: host, enabled: { await role.check() }, execute: { _ in
             await executions.increment()
             return BrowserDictationOutput(text: "unexpected", model: "batch")
         })
@@ -273,7 +275,7 @@ struct DeviceToolHostTests {
             "operationId": .string("racing"), "path": .string("/upload"),
             "deadlineUnixMs": .number(Double(Int64(Date.now.timeIntervalSince1970 * 1000) + 60_000))
         ]))))
-        await gate.waitUntilStarted()
+        await role.gate.waitUntilStarted()
         role.enabled = false
         let withdrawal = Task {
             await gateway.browserDictationRoleChanged()
@@ -281,7 +283,7 @@ struct DeviceToolHostTests {
         }
         #expect(await waitUntil { await fixture.recordedRequests.contains { $0.method == "dictation/host/declare" && $0.params == .object(["serving": .bool(false)]) } })
         #expect(await finished.value == 0)
-        await gate.finish()
+        await role.gate.finish()
         await withdrawal.value
         await host.waitUntilIdle()
         #expect(await executions.value == 0)
@@ -548,53 +550,6 @@ struct DeviceToolHostTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func peerLivenessIsCheckedWithoutAnApplicationRequest(repliesToPings: Bool) async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted, repliesToPings: repliesToPings)
-        let port = try await fixture.start()
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-                                                  authToken: "fixture", hostLabel: "Fixture"), routes: nil)
-        do {
-            try await gateway.connectIfNeeded()
-            #expect(await gateway.isConnected)
-            if repliesToPings {
-                try await Task.sleep(for: .seconds(4))
-                #expect(await gateway.isConnected)
-            } else {
-                #expect(await waitUntil(timeout: .seconds(12)) { await !gateway.isConnected })
-            }
-            await gateway.retire()
-            await fixture.stop()
-        } catch {
-            await gateway.retire()
-            await fixture.stop()
-            throw error
-        }
-    }
-    @Test func delayedPongsAndBackgroundResumptionKeepAHealthyConnection() async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted, repliesToPings: false, pongDelay: .milliseconds(1200))
-        let port = try await fixture.start()
-        let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
-                                                  authToken: "fixture", hostLabel: "Fixture"), routes: nil)
-        do {
-            try await gateway.connectIfNeeded()
-            try await Task.sleep(for: .seconds(5))
-            #expect(await gateway.isConnected)
-            await gateway.suspendLivenessChecks()
-            try await Task.sleep(for: .seconds(5))
-            #expect(await gateway.isConnected)
-            await gateway.resumeLivenessChecks()
-            try await Task.sleep(for: .seconds(5))
-            #expect(await gateway.isConnected)
-            await gateway.retire()
-            await fixture.stop()
-        } catch {
-            await gateway.retire()
-            await fixture.stop()
-            throw error
-        }
-    }
-
     @Test func receiveProgressKeepsAPeerAliveAndSilentReactivationHasANewGrace() async throws {
         let fixture = try DeviceToolSocketFixture(declarationReply: .accepted, repliesToPings: false)
         let port = try await fixture.start()
@@ -813,6 +768,15 @@ struct DeviceToolHostTests {
 private final class BrowserHostRoleFixture {
     var enabled = false
     var blockNextCheck = false
+    let gate = ToolGate()
+
+    func check() async -> Bool {
+        if blockNextCheck {
+            blockNextCheck = false
+            await gate.startAndWait()
+        }
+        return enabled
+    }
 }
 
 private actor BrowserExecutionCounter {

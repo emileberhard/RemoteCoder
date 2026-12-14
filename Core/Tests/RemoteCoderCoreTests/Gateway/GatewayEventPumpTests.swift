@@ -124,11 +124,13 @@ struct GatewayEventPumpTests {
         _ = lifecycleA.handle(.presentation(TargetPresentation(presented: true)))
         _ = lifecycleA.handle(.hostPrepared)
         pumpA.startIfNeeded()
-        #expect(await waitUntil { await clientA.isConnected && !sinkA.healths.isEmpty })
+        await sinkA.waitForInitialReports()
+        #expect(await clientA.isConnected)
         _ = lifecycleA.handle(.presentation(TargetPresentation(presented: false, drawerOpen: false)))
         _ = lifecycleB.handle(.presentation(TargetPresentation(presented: true)))
         pumpB.startIfNeeded()
-        #expect(await waitUntil { await clientB.isConnected })
+        await sinkB.waitForInitialReports()
+        #expect(await clientB.isConnected)
         _ = lifecycleA.handle(.browserDictationHost(true))
         _ = lifecycleB.handle(.browserDictationHost(true))
         pumpA.startForBrowserDictation()
@@ -169,7 +171,7 @@ struct GatewayEventPumpTests {
             for task in stopped { await task.value }
         }
         pump.startIfNeeded()
-        try await eventually { await sink.connected }
+        try #require(await sink.links.stream.first { @Sendable link in link == .connected } != nil)
         let turns = TurnRegistry()
         _ = turns.adopt(threadID: "claude_b", turnID: "turn-b")
         let jobID = try #require(turns.turn(forThread: "claude_b")?.jobID)
@@ -188,7 +190,7 @@ struct GatewayEventPumpTests {
             }
         }
         defer { sink.releaseDelivery(); replay.cancel(); _ = await replay.value }
-        try await eventually { await sink.waitingForDelivery }
+        try #require(await sink.delivery.stream.first { @Sendable _ in true } != nil)
         let oldTasks = pump.stop()
         defer { for task in oldTasks { await task.value } }
         pump.startIfNeeded()
@@ -243,7 +245,8 @@ struct GatewayEventPumpTests {
         }
         try await client.connectIfNeeded()
         pump.startIfNeeded()
-        #expect(await waitUntil { sink.links.last == .connected && !sink.healths.isEmpty })
+        await sink.waitForInitialReports()
+        #expect(sink.links.last == .connected && sink.healths.count == 1)
         #expect(await socket.acceptedConnections == 1)
     }
 
@@ -444,14 +447,14 @@ private final class LinkRecordingSink: GatewayEventSink {
 private final class PausedReplaySink: GatewayEventSink {
     let isRetired = false
     let acceptsConnectionReports = true
-    private(set) var connected = false
+    let links = AsyncStream<GatewayEventPump.Link>.makeStream(bufferingPolicy: .bufferingNewest(1))
     private var paused = true
     private var continuation: CheckedContinuation<Void, Never>?
     private let sessions: ConversationSessions
 
     init(sessions: ConversationSessions) { self.sessions = sessions }
 
-    var waitingForDelivery: Bool { continuation != nil }
+    let delivery = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
     func releaseDelivery() {
         paused = false
@@ -462,13 +465,18 @@ private final class PausedReplaySink: GatewayEventSink {
     func apply(gatewayEvent event: RoutedGatewayEvent, replay: Bool) async {
         if case .providerHealth = event { return }
         #expect(replay)
-        if paused { await withCheckedContinuation { continuation = $0 } }
+        if paused {
+            await withCheckedContinuation {
+                continuation = $0
+                delivery.continuation.yield(())
+            }
+        }
         guard GatewayEventPump.delivery?.isCurrent == true else { return }
         guard case .turnEvent(let event) = event else { Issue.record("Expected a replayed turn event"); return }
         await sessions.ingest(event, replay: replay)
     }
 
-    func gatewayConnectionChanged(_ link: GatewayEventPump.Link, connection: UUID?) { connected = link == .connected }
+    func gatewayConnectionChanged(_ link: GatewayEventPump.Link, connection: UUID?) { links.continuation.yield(link) }
     func gatewayConnectivityChanged(_ connectivity: GatewayConnectivity) {}
     func gatewayNetworkPathChanged() {}
     func gatewayActivityRefreshRequested() {}
