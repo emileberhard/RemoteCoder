@@ -686,7 +686,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     func draftMoveIssue(_ draft: ComposerDraft, toHost hostID: UUID) -> String? {
-        if draft.document?.isComposing == true { return "Finish the current text input before moving this draft." }
+        if draft.document?.isComposing == true || draft.document?.isPasting == true { return "Finish the current text input before moving this draft." }
         if target.fileImports.isStaging(draftID: draft.id) || !draft.attachments.allSatisfy(\.isReadyToSend) {
             return "Finish attaching files before moving this draft."
         }
@@ -702,7 +702,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     func composerSendState(input: String, command: ComposerSlashCommand.Input) -> ComposerSendState {
-        if compaction?.blocksSending == true || composerDocument?.isComposing == true { return .blocked }
+        if compaction?.blocksSending == true || composerDocument?.isComposing == true || composerDocument?.isPasting == true { return .blocked }
         switch command {
         case .command: return compactionUnavailableReason == nil ? .send : .blocked
         case .incomplete, .unsupported, .unexpectedArguments: return .blocked
@@ -727,7 +727,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     var canSendDictation: Bool {
         guard target.acceptsWork, acceptsConversationInput, compaction?.blocksSending != true,
-              composerDocument?.isComposing != true, !isStagingFiles else { return false }
+              composerDocument?.isComposing != true, composerDocument?.isPasting != true, !isStagingFiles else { return false }
         return blockingUnsteerableTurn(ComposerSendState(hasContent: true, isWorking: isCurrentConversationBusy,
                                                          canSteer: canSteerCurrentConversation, isBlocked: isSendBlocked)).canSend
     }
@@ -942,7 +942,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         guard target.supports(.compaction, threadID: threadID) else { return "Compaction isn't available in \(currentAgentProvider.displayName) chats." }
         guard loadingTranscriptID == nil, areConversationSettingsReady else { return "Wait for the conversation to finish loading." }
         guard compaction?.blocksSending != true else { return "Wait for compaction to finish or refresh its status." }
-        guard composerAttachments.isEmpty, !isStagingFiles else { return "Remove attachments before compacting." }
+        guard composerAttachments.isEmpty, !isStagingFiles, composerDocument?.isPasting != true else { return "Remove attachments before compacting." }
         guard currentConversationDispatchBlock == nil,
               target.conversationActivity.state(for: threadID, hasManagedTurn: isCurrentConversationBusy) == .idle else {
             return "Compaction is available when this conversation is confirmed idle."
@@ -1620,10 +1620,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         importFiles(items.map(DeferredImportFile.photo), for: draft)
     }
 
-    func handlePastedImages(_ images: [PastedImage], for draft: ComposerDraft) {
-        importFiles(images.map { image in .inOwnDirectory { try await AgentImageFiles.write(image) } }, for: draft)
-    }
-
     func importFiles(_ files: [DeferredImportFile], for draft: ComposerDraft) {
         guard target.acceptsWork, !files.isEmpty else { return }
         let batch = AttachmentFeedbackBatch(count: files.count, feedback: attachmentFeedback(for: draft))
@@ -1711,19 +1707,50 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         target.fileImports.resume(in: draft)
     }
 
-    func handlePasteFromClipboard(_ paste: ComposerPaste<PastedImage>) -> Bool {
+    func handlePasteFromClipboard(_ paste: Pasteboard.Content) -> Bool {
         guard target.acceptsWork else { return false }
         let attached = attachPastedContent(paste)
+        #if os(macOS)
         if let text = paste.inlineText { composerDocument?.edit(.insert(.init(runs: [.text(text)]))) }
+        #endif
         return attached
     }
 
-    func attachPastedContent(_ paste: ComposerPaste<PastedImage>) -> Bool {
-        guard target.acceptsWork, let draft = currentDraft else { return false }
+    func attachPastedContent(_ paste: Pasteboard.Content) -> Bool {
+        guard acceptsAttachments, let draft = currentDraft else { return false }
+        #if os(iOS)
+        importFiles(paste.files, for: draft)
+        if paste.hasUnsupportedItems {
+            present(.attachments(String(localized: "Some clipboard content couldn’t be pasted.")))
+        }
+        guard !paste.text.isEmpty, let document = composerDocument else { return !paste.files.isEmpty }
+        document.enqueuePaste { [weak self, loaders = paste.text] in
+            let revision = document.revision
+            let selection = document.selection
+            var strings: [String] = []
+            var failure: Error?
+            for load in loaders {
+                guard !Task.isCancelled else { return }
+                do { strings.append(try await load()) }
+                catch { failure = error }
+            }
+            guard !Task.isCancelled, let self, target.acceptsWork, !draft.isDiscarded, !document.isRetired else { return }
+            if document.revision != revision || document.selection != selection {
+                failure = ComposerDocument.EditError.changedRange
+            } else if !strings.isEmpty {
+                insertPastedText(strings.joined(separator: "\n"), into: draft)
+            }
+            if let failure, currentDraft === draft, alert == nil {
+                present(.attachments(failure.localizedDescription))
+            }
+        }
+        return false
+        #else
         if !paste.fileURLs.isEmpty { handlePickedFiles(paste.fileURLs, for: draft) }
-        handlePastedImages(paste.images, for: draft)
+        importFiles(paste.images.map { image in .inOwnDirectory { try await AgentImageFiles.write(image) } }, for: draft)
         if case .attachment(let text) = paste.text { composerAttachments.append(.text(text)) }
         return paste.hasAttachments
+        #endif
     }
 
     func updateWorkingDirectory(_ path: String) {

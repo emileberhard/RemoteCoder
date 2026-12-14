@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct ComposerTextInput: View {
     let document: ComposerDocument
@@ -196,6 +197,7 @@ private final class ComposerUITextView: UITextView, ComposerNativeTextEditor, In
         composerGraph = graph
         self.document = document
         super.init(frame: .zero, textContainer: graph.container)
+        pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.item.identifier])
         register([.onScrollingOutOfViewport, .onEditingInlineParagraphs], forTextAttachmentViewProviderType: InlinePastedTextViewProvider.self)
     }
 
@@ -311,12 +313,26 @@ private final class ComposerUITextView: UITextView, ComposerNativeTextEditor, In
         typingAttributes = attributes
     }
 
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) {
+            return isEditable && composer != nil && UIPasteboard.general.numberOfItems > 0
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func canPaste(_ itemProviders: [NSItemProvider]) -> Bool {
+        isEditable && composer != nil && super.canPaste(itemProviders)
+    }
+
     override func paste(_ sender: Any?) {
-        guard let composer else { return super.paste(sender) }
+        guard isEditable else { return }
+        paste(itemProviders: UIPasteboard.general.itemProviders)
+    }
+
+    override func paste(itemProviders: [NSItemProvider]) {
+        guard isEditable, let composer, !composer.session.document.isRetired else { return }
         composer.session.activate()
-        let paste = Pasteboard.composerPaste()
-        if paste.hasAttachments { composer.actions.attach(paste) }
-        if let text = paste.inlineText { insertText(text) }
+        composer.actions.attach(Pasteboard.Content(itemProviders))
     }
 
     override func copy(_ sender: Any?) {
