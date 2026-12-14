@@ -1013,7 +1013,11 @@ Receipts expire only by age, after the recordings' own 7-day retention.
 
 ### Dictated messages
 
-The composer retains a recording only for a complete, unedited passage.
+A complete recording eligible for the selected audio route becomes a
+playable draft. The native document holds an atomic run and the browser
+presents a protected span. Remove discards it from the draft. Convert to text
+detaches the audio and makes the transcript editable. On text-only routes
+new dictation stays editable. SpeechKit history is independent of playback.
 Direct audio includes every speaker, even when Only Mine filters the displayed
 transcript. A range can carry both the original clip and the words for Restore
 Everyone. File delivery still requires Everyone, an unflagged check or one
@@ -1022,7 +1026,7 @@ clips stay text. Restore Everyone replaces the range with text.
 A retry can use the recording for direct audio while the capture owner still
 knows it completed without interruption. Recovered files alone cannot prove
 that the microphone was never interrupted.
-An insertion at either edge stays outside the range. Editing its interior
+For text-bound passages an insertion at either edge stays outside the range. Editing its interior
 invalidates the entire passage even if the words are restored. Paste chips
 count as one UTF-16 editor position. Copy and recall carry only visible words.
 
@@ -1039,6 +1043,15 @@ On Send the selected model's `dictationInput` hint (`direct`, `file`, `text`)
 and `daemon/ready.capabilities.dictationAudioV1` decide whether to upload.
 The [browser](browser-dictation.md) reuses the upload made for transcription.
 A missing capability keeps the existing text form.
+
+Playback reuses the host upload. A separate copy would extend retention and
+duplicate the audio. The private index holds up to 2,048 sends or 2 MiB,
+evicting oldest first. Upload expiry or eviction can end playback earlier.
+The `dictation/playback/read` RPC takes either the draft upload ID and SHA-256,
+or a thread ID and ordered client IDs from the canonical item. Only a
+confirmed standalone recording gets a collapsed transcript. Mixed messages
+and older messages without metadata keep the full text. Play fetches the
+file through the authenticated download path and verifies its SHA-256.
 
 The submission's ordered `input` is the retry and queue identity. A
 `{type: "rcDictation", text, uploadId, sha256}` part carries the escaped

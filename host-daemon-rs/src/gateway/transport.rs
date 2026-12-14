@@ -1317,11 +1317,23 @@ impl Gateway {
                         && matches!(request.method, "turn/start" | "turn/steer")
                         && let Some(thread) = &request.thread_id
                     {
-                        if let Some(uploads) = self.uploads() {
-                            uploads
-                                .playback()
-                                .record(uploads, request.playback.take())
-                                .await;
+                        if let (Some(uploads), Some(binding)) =
+                            (self.uploads(), request.playback.take())
+                        {
+                            let permit = uploads.playback().reserve_writer().await;
+                            let uploads = uploads.clone();
+                            if !self.command_tasks.spawn_graceful(
+                                "dictation playback",
+                                move |_| async move {
+                                    let _permit = permit;
+                                    uploads.playback().record(&uploads, Some(binding)).await;
+                                    Ok(())
+                                },
+                            ) {
+                                tracing::warn!(
+                                    "Dictation playback admission closed during shutdown"
+                                );
+                            }
                         }
                         self.device_tools.record_driver(client_id, thread);
                     }

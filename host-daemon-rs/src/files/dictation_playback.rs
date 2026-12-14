@@ -229,6 +229,7 @@ impl<'a> Clip<'a> {
 pub(crate) struct Playback {
     path: PathBuf,
     state: Arc<Mutex<Option<VecDeque<SendManifest>>>>,
+    writers: Arc<tokio::sync::Semaphore>,
 }
 
 impl Playback {
@@ -239,6 +240,7 @@ impl Playback {
         Self {
             path,
             state: Arc::default(),
+            writers: Arc::new(tokio::sync::Semaphore::new(4)),
         }
     }
 
@@ -259,30 +261,35 @@ impl Playback {
         .await?
     }
 
+    pub(crate) async fn reserve_writer(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.writers
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("playback writer admission stays open")
+    }
+
     pub(crate) async fn record(&self, uploads: &UploadStore, binding: Option<Binding>) {
         let Some(binding) = binding else { return };
         let uploads = uploads.clone();
+        let Ok(manifest) = tokio::task::spawn_blocking(move || bind(binding, &uploads)).await
+        else {
+            tracing::warn!("Could not prepare dictation playback metadata");
+            return;
+        };
         if self
             .with_ledger(move |path, state| {
                 let next = state.as_mut().expect("loaded playback ledger");
-                let fingerprint = crate::ids::sha256_hex(serde_json::to_vec(&(
-                    binding.standalone,
-                    &binding.references,
-                ))?);
                 if let Some(send) = next.iter_mut().find(|send| {
-                    send.thread_id == binding.thread_id && send.client_key == binding.client_key
+                    send.thread_id == manifest.thread_id && send.client_key == manifest.client_key
                 }) {
-                    if send
-                        .fingerprint
-                        .as_ref()
-                        .is_none_or(|saved| saved == &fingerprint)
-                    {
+                    if send.fingerprint.is_none() || send.fingerprint == manifest.fingerprint {
                         return Ok(());
                     }
                     send.fingerprint = None;
                     send.clips.clear();
                 } else {
-                    next.push_back(bind(binding, fingerprint, &uploads));
+                    next.push_back(manifest);
                 }
                 let result = trim(next, MAX_SENDS, MAX_LEDGER_BYTES)
                     .and_then(|bytes| private_state::replace(path, &bytes));
@@ -407,7 +414,11 @@ fn trim(
     }
 }
 
-fn bind(binding: Binding, fingerprint: String, uploads: &UploadStore) -> SendManifest {
+fn bind(binding: Binding, uploads: &UploadStore) -> SendManifest {
+    let fingerprint = crate::ids::sha256_hex(
+        serde_json::to_vec(&(binding.standalone, &binding.references))
+            .expect("serializable upload references"),
+    );
     let mut remaining = WAVE_SCAN_BYTES_PER_SEND;
     let clips = binding
         .references

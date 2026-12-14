@@ -1,5 +1,11 @@
 # Browser dictation
 
+Audio-capable routes show eligible recordings as playable draft clips.
+The browser reuses the uploaded WAV for local preview and fetches sent
+audio only on Play. The static host must allow blob media. See
+[Dictated messages](system-architecture.md#dictated-messages) for the
+shared delivery and playback contract.
+
 The browser records locally and saves the original for recovery. At stop it
 converts the recording to 16 kHz mono PCM16 WAV, uploads it to the selected
 gateway and calls `dictation/transcribe` with the upload path and duration.

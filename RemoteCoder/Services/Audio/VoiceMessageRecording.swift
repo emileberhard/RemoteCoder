@@ -105,9 +105,14 @@ struct VoiceMessageRecording: Sendable {
             guard buffer.frameLength > 0, let samples = buffer.floatChannelData?.pointee else {
                 throw HostFileError.invalidResponse
             }
-            for i in 0..<Int(buffer.frameLength) {
-                let bin = min(63, Int((start + Int64(i)) * 64 / frames))
-                levels[bin] = max(levels[bin], abs(samples[i]))
+            let end = start + Int64(buffer.frameLength)
+            var cursor = start
+            while cursor < end {
+                let bin = min(63, Int(cursor * 64 / frames))
+                let limit = min(end, (Int64(bin + 1) * frames + 63) / 64)
+                let values = UnsafeBufferPointer(start: samples.advanced(by: Int(cursor - start)), count: Int(limit - cursor))
+                levels[bin] = values.reduce(levels[bin]) { max($0, abs($1)) }
+                cursor = limit
             }
         }
         return Self(source: .local(url, digest), duration: Double(frames) / format.sampleRate,

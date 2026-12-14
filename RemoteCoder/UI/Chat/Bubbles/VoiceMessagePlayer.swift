@@ -69,10 +69,11 @@ struct VoiceMessageContent<Content: View>: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .background {
                             GeometryReader { preview in
+                                let limit = preview.size.height + 1
                                 Text(message.text).scaledFont(.body).lineLimit(3)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .hidden()
-                                    .onGeometryChange(for: Bool.self) { $0.size.height > preview.size.height + 1 } action: {
+                                    .onGeometryChange(for: Bool.self) { $0.size.height > limit } action: {
                                         truncated = $0
                                     }
                             }
@@ -90,7 +91,7 @@ struct VoiceMessageContent<Content: View>: View {
         .task(id: thread) {
             guard let screen, let thread, recordings == nil else { return }
             do {
-                for delay in [80, 650] {
+                for delay in [0, 250, 750] {
                     try await Task.sleep(for: .milliseconds(delay))
                     let clips = try await VoiceMessageRecording.sent(ids, thread: thread, target: screen.target)
                     try Task.checkCancellation()

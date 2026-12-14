@@ -2085,6 +2085,10 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
     Transport metrics reach that same outbox through SpeechRelayTransport.uploadLog.
     Sent bytes at stop stay unknown for upload at stop; outcome logging never
     waits for the outbox flush.
+- **Voice messages.** ComposerDocument owns recording runs. Only removal or
+  conversion may replace one. ConversationProjection derives playback IDs
+  from canonical items. VoiceMessagePlayback owns a single active player.
+  File reads, verification, waveform scanning and decoding stay off the main actor.
 - **Saved recordings.** Every dictation is written as it is spoken to
   SpeechKit's `DictationRecordingStore` (`DictationRecordingStore.app` in
   `DictationRecordings.swift`: Application Support

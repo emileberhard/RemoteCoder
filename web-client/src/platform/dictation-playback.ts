@@ -108,7 +108,7 @@ export async function readPlaybackClips(
   });
 }
 
-export function sameRecording(left: DictationReference, right: DictationReference) {
+function sameRecording(left: DictationReference, right: DictationReference) {
   return left.uploadId === right.uploadId && left.sha256 === right.sha256;
 }
 

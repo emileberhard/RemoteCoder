@@ -135,7 +135,7 @@ struct ComposerDocumentContent: Sendable, Codable, Equatable {
         return fragments.joined()
     }
 
-    private static func encodeRun(_ run: Run) -> String {
+    static func encodeRun(_ run: Run) -> String {
         switch run {
         case .text(let text): InlinePastedText.encodeText(text)
         case .recording(let span): InlinePastedText.encodeText(span.text)

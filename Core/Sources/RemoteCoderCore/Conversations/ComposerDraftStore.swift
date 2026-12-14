@@ -433,7 +433,7 @@ final class ComposerDraftStore {
         try requireActive()
         guard !draft.isDiscarded else { throw DraftSaveError(message: "The draft was discarded.") }
         let fragment = input?.restoreDictations(in: content) ?? .init(content: content)
-        try await document(for: draft).apply(.restoreParagraph(Self.atomicRecordings(in: fragment)))
+        try await document(for: draft).apply(.restoreParagraph(fragment))
         try requireActive()
         guard !draft.isDiscarded else { throw DraftSaveError(message: "The draft was discarded.") }
         if !pins.isEmpty {
@@ -444,23 +444,6 @@ final class ComposerDraftStore {
             setAttachments(retained + pins.map { ComposerAttachment(id: UUID(), content: .visualPin($0)) }, in: draft)
         }
         guard await flush() else { throw DraftSaveError(message: errorMessage ?? "The draft could not be saved.") }
-    }
-
-    private static func atomicRecordings(in fragment: ComposerDocumentFragment) -> ComposerDocumentFragment {
-        guard !fragment.dictations.isEmpty else { return fragment }
-        let buffer = ComposerDocument.attributed(fragment.content)
-        var runs: [ComposerDocumentContent.Run] = []
-        var cursor = 0
-        for binding in fragment.dictations where binding.location >= cursor {
-            guard let clip = binding.clip else { continue }
-            runs += ComposerDocument.content(in: buffer, range: NSRange(location: cursor, length: binding.location - cursor)).runs
-            let text = ComposerDocument.content(in: buffer, range: NSRange(location: binding.location, length: binding.length)).expandedText
-            runs.append(.recording(.init(id: UUID(), transcript: text == ConversationInput.audioOnlyLabel ? nil : text,
-                                         everyone: binding.everyone, clip: clip)))
-            cursor = binding.end
-        }
-        runs += ComposerDocument.content(in: buffer, range: NSRange(location: cursor, length: buffer.length - cursor)).runs
-        return .init(content: .init(runs: runs))
     }
 
     func hasSavedReceipt(for recordingID: UUID) async throws -> Bool {

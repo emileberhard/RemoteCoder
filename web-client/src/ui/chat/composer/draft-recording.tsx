@@ -11,62 +11,6 @@ import { useWorkspace } from "../../workspace-context";
 import { useDictation } from "../media";
 import { RecordingPlayer } from "../recording-player";
 
-export function DraftRecordingPill({
-  playerKey,
-  load,
-  local,
-  remove,
-  convert,
-  pending,
-}: {
-  playerKey: string;
-  load?: Parameters<typeof RecordingPlayer>[0]["load"];
-  local?: LocalDictationAudio;
-  remove(): void;
-  convert?: () => void;
-  pending?: boolean;
-}) {
-  return (
-    <div className="draft-recording">
-      <RecordingPlayer
-        key={playerKey}
-        load={load}
-        durationMs={local?.durationMs}
-        levels={local?.levels}
-        before={
-          <button
-            type="button"
-            className="recording-action"
-            aria-label="Remove recording"
-            title="Remove recording"
-            onClick={remove}
-          >
-            <X size={17} />
-          </button>
-        }
-        after={
-          convert && (
-            <button
-              type="button"
-              className="recording-action"
-              aria-label="Convert recording to text"
-              title="Convert recording to text"
-              onClick={convert}
-            >
-              <Captions size={18} />
-            </button>
-          )
-        }
-      />
-      {pending && (
-        <span className="recording-status" role="status">
-          Transcribing…
-        </span>
-      )}
-    </div>
-  );
-}
-
 export function ComposerRecording({
   clip,
   span,
@@ -89,42 +33,65 @@ export function ComposerRecording({
     workspace.updateDraft(removeDraftRecording(draft, clip, span, keepTranscript), draftKey, span);
   };
   return (
-    <DraftRecordingPill
-      playerKey={JSON.stringify([draftKey, local?.id ?? clip?.uploadId, clip?.sha256])}
-      local={local}
-      pending={pending}
-      load={
-        local
-          ? async () => local
-          : clip && hostTarget?.hostId === clip.hostId
-            ? async (signal) => {
-                const [details] = await readPlaybackClips(
-                  workspace.featureTransport(hostTarget),
-                  {
-                    uploadId: clip.uploadId,
-                    sha256: clip.sha256,
-                  },
-                  signal,
-                );
-                if (!details) throw new Error("Recording unavailable");
-                const blob = await downloadPlaybackClip(clip.hostId, details, signal);
-                return { blob, durationMs: details.durationMs, levels: details.levels };
-              }
-            : undefined
-      }
-      remove={
-        pending
-          ? () => {
-              if (local) execute((dictation) => dictation.discardFinishing(local.id));
+    <div className="draft-recording">
+      <RecordingPlayer
+        key={JSON.stringify([draftKey, local?.id ?? clip?.uploadId, clip?.sha256])}
+        load={
+          local
+            ? async () => local
+            : clip && hostTarget?.hostId === clip.hostId
+              ? async (signal) => {
+                  const [details] = await readPlaybackClips(
+                    workspace.featureTransport(hostTarget),
+                    {
+                      uploadId: clip.uploadId,
+                      sha256: clip.sha256,
+                    },
+                    signal,
+                  );
+                  if (!details) throw new Error("Recording unavailable");
+                  const blob = await downloadPlaybackClip(clip.hostId, details, signal);
+                  return { blob, durationMs: details.durationMs, levels: details.levels };
+                }
+              : undefined
+        }
+        durationMs={local?.durationMs}
+        levels={local?.levels}
+        before={
+          <button
+            type="button"
+            className="recording-action"
+            aria-label="Remove recording"
+            title="Remove recording"
+            onClick={() =>
+              pending && local ? execute((dictation) => dictation.discardFinishing(local.id)) : edit(false)
             }
-          : () => edit(false)
-      }
-      convert={
-        clip && span && draft.text.slice(span.start, span.end) !== audioOnlyLabel
-          ? () => edit(true)
-          : undefined
-      }
-    />
+          >
+            <X size={17} />
+          </button>
+        }
+        after={
+          clip &&
+          span &&
+          draft.text.slice(span.start, span.end) !== audioOnlyLabel && (
+            <button
+              type="button"
+              className="recording-action"
+              aria-label="Convert recording to text"
+              title="Convert recording to text"
+              onClick={() => edit(true)}
+            >
+              <Captions size={18} />
+            </button>
+          )
+        }
+      />
+      {pending && (
+        <span className="recording-status" role="status">
+          Transcribing…
+        </span>
+      )}
+    </div>
   );
 }
 

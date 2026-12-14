@@ -103,20 +103,27 @@ export function RecordingPlayer({
   const dragging = useRef<{ resume: boolean }>(undefined);
 
   useLayoutEffect(() => () => active.current?.stop(), []);
+  const start = async (operation: NonNullable<typeof active.current>, audio: HTMLAudioElement) => {
+    try {
+      await audio.play();
+    } catch (error) {
+      if (active.current !== operation) return;
+      if (error instanceof DOMException) {
+        if (error.name === "AbortError") return;
+        if (error.name === "NotAllowedError") {
+          setStatus("paused");
+          return;
+        }
+      }
+      operation.stop();
+      setStatus("unavailable");
+    }
+  };
+
   const play = async () => {
     if (!load || status === "unavailable") return;
     const existing = active.current;
-    if (existing?.audio) {
-      try {
-        await existing.audio.play();
-      } catch (error) {
-        if (active.current !== existing || (error instanceof DOMException && error.name === "AbortError"))
-          return;
-        existing.stop();
-        setStatus("unavailable");
-      }
-      return;
-    }
+    if (existing?.audio) return start(existing, existing.audio);
     const controller = new AbortController();
     let url: string | undefined;
     const stop = () => {
@@ -181,16 +188,9 @@ export function RecordingPlayer({
         stop();
         setStatus("unavailable");
       };
-      await audio.play();
-    } catch (error) {
+      await start(operation, audio);
+    } catch {
       if (controller.signal.aborted) return;
-      if (operation.audio && error instanceof DOMException) {
-        if (error.name === "AbortError") return;
-        if (error.name === "NotAllowedError") {
-          setStatus("paused");
-          return;
-        }
-      }
       stop();
       setStatus("unavailable");
     }

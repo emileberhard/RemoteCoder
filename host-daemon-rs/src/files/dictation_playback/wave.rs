@@ -3,7 +3,6 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::files::upload::StoredUpload;
 
@@ -101,36 +100,23 @@ pub(super) fn inspect(upload: &StoredUpload) -> io::Result<Option<Wave>> {
     let Some((pcm, start, data_bytes)) = pcm_data(&mut file, upload.bytes)? else {
         return Ok(None);
     };
-    file.rewind()?;
-    let channels = u64::from(pcm.channels);
-    let frames = data_bytes / (2 * channels);
-    let mut hash = Sha256::new();
+    file.seek(SeekFrom::Start(start))?;
+    let frame_bytes = u64::from(pcm.channels) * 2;
+    let frames = data_bytes / frame_bytes;
     let mut peaks = vec![0; LEVEL_COUNT];
     let mut offset = 0;
     let mut buffer = [0; 64 * 1024];
-    while offset < upload.bytes {
-        let length = (upload.bytes - offset).min(buffer.len() as u64) as usize;
-        let block = &mut buffer[..length];
-        file.read_exact(block)?;
-        hash.update(&*block);
-        let first = offset.max(start);
-        let end = (offset + length as u64).min(start + data_bytes);
-        if first < end {
-            let data = &block[(first - offset) as usize..(end - offset) as usize];
-            let (samples, _) = data.as_chunks::<2>();
-            for (index, &sample) in samples.iter().enumerate() {
-                let sample_index = (first - start) / 2 + index as u64;
-                let frame = sample_index / channels;
-                let bin = (frame * LEVEL_COUNT as u64 / frames) as usize;
-                let peak = i16::from_le_bytes(sample).unsigned_abs();
-                peaks[bin] = peaks[bin].max(peak);
+    for (index, peak) in peaks.iter_mut().enumerate() {
+        let end = (frames * (index as u64 + 1)).div_ceil(LEVEL_COUNT as u64) * frame_bytes;
+        while offset < end {
+            let length = (end - offset).min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..length])?;
+            let (samples, _) = buffer[..length].as_chunks::<2>();
+            for &sample in samples {
+                *peak = (*peak).max(i16::from_le_bytes(sample).unsigned_abs());
             }
+            offset += length as u64;
         }
-        offset += length as u64;
-    }
-    if file.read(&mut buffer[..1])? != 0 || crate::ids::lower_hex(&hash.finalize()) != upload.sha256
-    {
-        return Err(io::Error::from(io::ErrorKind::InvalidData));
     }
     let duration_ms = frames * 1000 / u64::from(pcm.rate);
     Ok(Some(Wave { duration_ms, peaks }))

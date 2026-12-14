@@ -914,6 +914,11 @@ web and already installed native builds.
 
 ## Dictation input
 
+- UploadStore owns the capped playback index. Associate recordings with the
+  accepted thread and client message ID in wire order. The authenticated
+  `dictation/playback/read` lookup returns metadata only. Exclude both sides
+  from the journal. Clients verify the downloaded digest before playback.
+
 - The relay forwards the serving client's optional eligibility decision. A
   successful transcript alone is no evidence that the whole recording is safe
   to send as audio.

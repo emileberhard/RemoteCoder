@@ -138,6 +138,21 @@ struct ComposerDocumentFragment: Sendable {
     func dispatchParts() -> [(text: String, clip: ComposerDictationClip?)] {
         var location = 0
         var clips = dictations.filter { $0.clip != nil }
+        if clips.isEmpty {
+            var result: [(String, ComposerDictationClip?)] = []
+            var pending = ""
+            for run in content.runs {
+                let value = ComposerDocumentContent.encodeRun(run)
+                if case .recording(let span) = run {
+                    if !pending.isEmpty { result.append((pending, nil)); pending = "" }
+                    result.append((value, span.clip))
+                } else {
+                    pending += value
+                }
+            }
+            if !pending.isEmpty || result.isEmpty { result.append((pending, nil)) }
+            return result
+        }
         for run in content.runs {
             switch run {
             case .recording(let span):
@@ -148,7 +163,6 @@ struct ComposerDocumentFragment: Sendable {
             }
         }
         clips.sort { $0.location < $1.location }
-        guard !clips.isEmpty else { return [(content.prompt, nil)] }
         var result: [(String, ComposerDictationClip?)] = []
         var cursor = 0
         for range in clips where range.location >= cursor && range.end <= content.editorLength && range.length > 0 {
@@ -165,22 +179,29 @@ struct ComposerDocumentFragment: Sendable {
 
 extension ConversationInput {
     func restoreDictations(in content: ComposerDocumentContent) -> ComposerDocumentFragment {
-        var prefix = ""
-        var ranges: [ComposerDictationRestore] = []
+        var runs: [ComposerDocumentContent.Run] = []
+        var cursor = 0
+        var location = 0
+        let length = content.editorLength
         for part in parts {
             guard let text = part.displayText else { continue }
-            if case .dictation(_, let reference) = part {
-                let location = Self.decodeDraftText(prefix).editorLength
-                let decoded = Self.decodeDraftText(text)
-                let end = location + decoded.editorLength
-                if decoded.pasted.isEmpty, decoded.editorLength > 0, end <= content.editorLength,
-                   Self.decodeDraftText(content.prompt(in: location..<end)) == decoded {
-                    ranges.append(.init(location: location, length: decoded.editorLength, clip: .uploaded(reference)))
-                }
+            let decoded = Self.decodeDraftText(text)
+            let end = location + decoded.editorLength
+            defer { location = end }
+            guard case .dictation(_, let reference) = part,
+                  decoded.pasted.isEmpty, end > location, end <= length,
+                  Self.decodeDraftText(content.prompt(in: location..<end)) == decoded else { continue }
+            if cursor < location {
+                runs += Self.decodeDraftText(content.prompt(in: cursor..<location)).runs
             }
-            prefix += text
+            let transcript = decoded.expandedText
+            runs.append(.recording(.init(id: UUID(), transcript: transcript == Self.audioOnlyLabel ? nil : transcript,
+                                         everyone: nil, clip: .uploaded(reference))))
+            cursor = end
         }
-        return .init(content: content, dictations: ranges)
+        guard cursor > 0 else { return .init(content: content) }
+        if cursor < length { runs += Self.decodeDraftText(content.prompt(in: cursor..<length)).runs }
+        return .init(content: .init(runs: runs))
     }
 
     private static func decodeDraftText(_ text: String) -> ComposerDocumentContent {

@@ -3,60 +3,60 @@ import Foundation
 import Observation
 
 private actor VoiceMessageEngine {
-    private var player: AVAudioPlayer?
+    private var loaded: (id: UUID, player: AVAudioPlayer)?
     private var owner: UUID?
-    private var recordingID: UUID?
 
     func play(_ id: UUID, run: UUID, recording: VoiceMessageRecording, at position: Double, rate: Float) async throws -> Double {
-        if let owner { stop(owner) }
-        if recordingID != id {
-            player = nil
-            recordingID = nil
+        try Task.checkCancellation()
+        if owner != nil {
+            loaded?.player.stop()
+            owner = run
+        }
+        let player: AVAudioPlayer
+        if let loaded, loaded.id == id {
+            player = loaded.player
+        } else {
+            loaded = nil
             let data = try await recording.audio()
             try Task.checkCancellation()
             player = try AVAudioPlayer(data: data)
-            recordingID = id
+            loaded = (id, player)
         }
         try Task.checkCancellation()
-        guard let player else { throw HostFileError.invalidResponse }
-        owner = run
-        do {
-            #if os(iOS)
+        #if os(iOS)
+        if owner == nil {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .spokenAudio)
             try session.setActive(true)
-            #endif
-            player.enableRate = true
-            player.rate = rate
-            player.currentTime = position < player.duration ? position : 0
-            guard player.play() else { throw HostFileError.unavailable }
-            return player.duration
-        } catch {
-            stop(run)
-            throw error
         }
+        #endif
+        owner = run
+        player.enableRate = true
+        player.rate = rate
+        player.currentTime = position < player.duration ? position : 0
+        guard player.play() else { throw HostFileError.unavailable }
+        return player.duration
     }
 
     func position(_ run: UUID, rate: Float, seek: Double?) -> Double? {
-        guard owner == run, let player, player.isPlaying else { return nil }
+        guard owner == run, let player = loaded?.player, player.isPlaying else { return nil }
         if let seek { player.currentTime = seek }
         if player.rate != rate { player.rate = rate }
         return player.currentTime
     }
 
-    func stop(_ run: UUID) {
+    func stop(_ run: UUID, handingTo next: UUID?) {
         guard owner == run else { return }
-        player?.stop()
-        owner = nil
+        loaded?.player.stop()
+        owner = next
+        guard next == nil else { return }
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
     }
 
     func release(_ id: UUID) {
-        guard recordingID == id, owner == nil else { return }
-        player = nil
-        recordingID = nil
+        if loaded?.id == id, owner == nil { loaded = nil }
     }
 }
 
@@ -114,7 +114,8 @@ private actor VoiceMessageEngine {
             } catch {
                 if run == token { failed = true }
             }
-            await Self.engine.stop(token)
+            let successor = Self.current?.run
+            await Self.engine.stop(token, handingTo: successor == token ? nil : successor)
             if run == token {
                 run = nil
                 loading = false
