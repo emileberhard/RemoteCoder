@@ -65,7 +65,7 @@ struct ComposerRecordingStrip: View {
             }
 
             if span.transcript != nil || span.everyone != nil {
-                Menu {
+                AppMenu(trigger: .icon) {
                     if span.transcript != nil {
                         Button("Convert to text", systemImage: "text.cursor") {
                             document.edit(.convertRecording(span.id, toEveryone: false))
@@ -79,7 +79,6 @@ struct ComposerRecordingStrip: View {
                 } label: {
                     icon("ellipsis")
                 }
-                .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .accessibilityLabel("Recording options")
             }
