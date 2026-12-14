@@ -27,7 +27,8 @@ final class DictationSession {
     }
 
     private(set) var recoverable: [RecoverableDictation] = []
-    private(set) var preparingDraftID: UUID?
+    private var preparation: (id: UUID, draftID: UUID)?
+    var preparingDraftID: UUID? { preparation?.draftID }
     @ObservationIgnored private var captureMode: DictationInputMode?
     @ObservationIgnored private var captureDraft: ComposerDraft?
     @ObservationIgnored private var deleting: Set<UUID> = []
@@ -57,7 +58,7 @@ final class DictationSession {
         guard let voice = host?.voice else { return }
         if let captured = captureDraft, captured === draft {
             captureMode = mode
-            if mode == .direct || mode == .file { preparingDraftID = captured.id }
+            if mode == .direct || mode == .file { preparation = (UUID(), captured.id) }
         }
         voice.markStopRequested()
     }
@@ -77,11 +78,10 @@ final class DictationSession {
         guard let voice = host?.voice else { return .nothing }
         let draft = captureDraft
         let mode = captureMode
+        let preparationID = captureInterrupted || preparation?.draftID != draft?.id ? nil : preparation?.id
         captureDraft = nil
         captureMode = nil
-        defer {
-            if preparingDraftID == draft?.id { preparingDraftID = nil }
-        }
+        defer { clearPreparation(preparationID) }
         do {
             try await voice.stopRecording(onCaptureEnded: { feedback?(.commit) })
             let dictation: Dictation
@@ -93,7 +93,8 @@ final class DictationSession {
                 throw error
             }
             guard !isRetired, let draft else { return .nothing }
-            let spoke = try await receive(dictation, source: captureInterrupted ? .handoff : .capture, into: draft, mode: mode)
+            let spoke = try await receive(dictation, source: captureInterrupted ? .handoff : .capture, into: draft,
+                                          mode: mode, preparationID: preparationID)
             return spoke && !draft.isDiscarded ? .spoken(into: draft) : .nothing
         } catch {
             voice.markTranscriptionEnded()
@@ -203,12 +204,16 @@ final class DictationSession {
         deleting.removeAll()
         failures.removeAll()
         dictatedDrafts.removeAll()
-        preparingDraftID = nil
+        preparation = nil
         return ownedTasks.cancelAll()
     }
 
+    private func clearPreparation(_ id: UUID?) {
+        if let id, preparation?.id == id { preparation = nil }
+    }
+
     private func receive(_ dictation: Dictation, source: Source, into draft: ComposerDraft,
-                         mode: DictationInputMode?) async throws -> Bool {
+                         mode: DictationInputMode?, preparationID: UUID? = nil) async throws -> Bool {
         let recordingID = dictation.recordingID
         let transcript = dictation.transcript
         let clip: ComposerDictationClip?
@@ -245,7 +250,7 @@ final class DictationSession {
             if let id = clip?.stagedID { await drafts.releaseUnreferencedDictation(id, in: draft) }
             throw DictationError.notAddedToDraft(error)
         }
-        if preparingDraftID == draft.id { preparingDraftID = nil }
+        clearPreparation(preparationID)
         recoverable.removeAll { $0.id == recordingID }
         forgetRetry(recordingID)
         if await drafts.flush() {
