@@ -297,7 +297,15 @@ mac-harness-build:
 
 [private]
 mac-harness-build-local:
-    just mac-build-local 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) RC_PERF_HARNESS'
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "${RC_COMPILATION_OWNER:-}" != 1 ]]; then
+        exec python3 scripts/remote-build.py local-build mac-harness-build
+    fi
+    derived="${RC_DERIVED_DATA:?}"
+    RC_DERIVED_DATA="$derived/Build/Intermediates.noindex/MacHarness" just mac-build-local \
+        -clonedSourcePackagesDirPath "$derived/SourcePackages" \
+        'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) RC_PERF_HARNESS'
 
 # Explicit opt-in: run only when changed iOS integration or complex UI behavior needs it.
 [positional-arguments]

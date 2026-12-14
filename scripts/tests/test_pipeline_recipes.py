@@ -194,6 +194,16 @@ sys.exit(65 if os.environ['FIXTURE_MODE'] == 'native-failure' and scheme == 'Rem
                         self.assertIn("build-for-testing", command)
                     else:
                         self.assertIn("build", command)
+                        output = Path(command[command.index("-derivedDataPath") + 1])
+                        if recipe == "mac-harness-build-local":
+                            self.assertTrue(output.is_relative_to(derived / "Build/Intermediates.noindex"))
+                            self.assertEqual(
+                                command[command.index("-clonedSourcePackagesDirPath") + 1],
+                                str(derived / "SourcePackages"),
+                            )
+                            self.assertIn("SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) RC_PERF_HARNESS", command)
+                        else:
+                            self.assertEqual(output, derived)
                     self.assertEqual(
                         command[command.index("-destination") + 1],
                         "generic/platform=iOS Simulator"
