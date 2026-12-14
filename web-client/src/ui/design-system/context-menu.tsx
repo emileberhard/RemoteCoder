@@ -13,15 +13,26 @@ const holdSlop = 8;
 
 type Presentation<Subject> = Readonly<{ subject: Subject; x: number; y: number }>;
 type Press<Subject> = {
+  pointerId: number;
   x: number;
   y: number;
   timer?: ReturnType<typeof setTimeout>;
   pending?: Presentation<Subject>;
+  slide?: AbortController;
+  hovered?: HTMLElement;
+  moved?: boolean;
   down: boolean;
   held: boolean;
 };
 
-export function useContextMenu<Subject>() {
+function stopTracking(current: Press<unknown>) {
+  clearTimeout(current.timer);
+  current.slide?.abort();
+  current.hovered?.removeAttribute("data-sliding");
+  current.down = false;
+}
+
+export function useContextMenu<Subject>(touch: "release" | "slide" = "release") {
   const surface = useRef<HTMLDivElement>(null);
   const [presentation, setPresentation] = useState<Presentation<Subject>>();
   const press = useRef<Press<Subject>>(undefined);
@@ -30,7 +41,8 @@ export function useContextMenu<Subject>() {
     if (!presentation || !popover) return;
     if (!popover.matches(":popover-open")) popover.showPopover();
     const { offsetWidth: width, offsetHeight: height } = popover;
-    popover.style.left = `${Math.max(8, Math.min(presentation.x, innerWidth - width - 8))}px`;
+    const x = press.current?.slide ? presentation.x - width / 2 : presentation.x;
+    popover.style.left = `${Math.max(8, Math.min(x, innerWidth - width - 8))}px`;
     popover.style.top = `${Math.max(8, Math.min(presentation.y, innerHeight - height - 8))}px`;
   }, [presentation]);
   useEffect(() => {
@@ -40,13 +52,39 @@ export function useContextMenu<Subject>() {
       if ((event as ToggleEvent).newState === "closed") setPresentation(undefined);
     };
     popover.addEventListener("toggle", toggled);
-    return () => popover.removeEventListener("toggle", toggled);
+    return () => {
+      popover.removeEventListener("toggle", toggled);
+      if (press.current) stopTracking(press.current);
+    };
   }, []);
-  const release = () => {
+  const actionAt = (event: PointerEvent) => {
+    const item = document
+      .elementFromPoint(event.clientX, event.clientY)
+      ?.closest<HTMLElement>('[role="menuitem"]:enabled');
+    return item && surface.current?.contains(item) ? item : undefined;
+  };
+  const release = (event: PointerEvent) => {
     const current = press.current;
-    if (!current) return;
-    current.down = false;
-    clearTimeout(current.timer);
+    if (!current?.down || current.pointerId !== event.pointerId) return;
+    stopTracking(current);
+    if (current.slide && current.held) {
+      if (event.type === "pointercancel") surface.current?.hidePopover();
+      else {
+        event.currentTarget.addEventListener(
+          "touchend",
+          (end) => {
+            end.preventDefault();
+            if (press.current === current) press.current = undefined;
+          },
+          { once: true, passive: false },
+        );
+        if (!current.moved) return;
+        const item = actionAt(event);
+        if (item) item.click();
+        else surface.current?.hidePopover();
+      }
+      return;
+    }
     const pending = current.pending;
     current.pending = undefined;
     if (pending) setTimeout(() => setPresentation(pending));
@@ -56,6 +94,7 @@ export function useContextMenu<Subject>() {
       event.preventDefault();
       const presentation = { subject, x: event.clientX, y: event.clientY };
       const current = press.current;
+      if (current?.slide && (current.down || current.held)) return;
       if (current?.down) {
         clearTimeout(current.timer);
         current.held = true;
@@ -64,22 +103,43 @@ export function useContextMenu<Subject>() {
     },
     onPointerDown(event: PointerEvent) {
       const { clientX: x, clientY: y } = event;
-      const current: Press<Subject> = { x, y, down: true, held: false };
+      if (!event.isPrimary) return;
+      if (press.current) stopTracking(press.current);
+      const current: Press<Subject> = { pointerId: event.pointerId, x, y, down: true, held: false };
+      if (touch === "slide" && event.pointerType === "touch") {
+        current.slide = new AbortController();
+        event.currentTarget.addEventListener(
+          "touchmove",
+          (move) => {
+            if (current.held) move.preventDefault();
+          },
+          { passive: false, signal: current.slide.signal },
+        );
+      }
       if (event.pointerType === "touch")
-        current.timer = setTimeout(() => {
-          current.held = true;
-          current.pending = { subject, x, y };
-        }, holdDelay);
+        current.timer = setTimeout(
+          () => {
+            current.held = true;
+            if (current.slide) setPresentation({ subject, x, y });
+            else current.pending = { subject, x, y };
+          },
+          current.slide ? 280 : holdDelay,
+        );
       press.current = current;
     },
     onPointerMove(event: PointerEvent) {
       const current = press.current;
-      if (
-        current?.down &&
-        !current.held &&
-        Math.hypot(event.clientX - current.x, event.clientY - current.y) > holdSlop
-      )
-        clearTimeout(current.timer);
+      if (!current?.down || current.pointerId !== event.pointerId) return;
+      if (Math.hypot(event.clientX - current.x, event.clientY - current.y) > holdSlop) current.moved = true;
+      if (!current.moved) return;
+      if (!current.held) clearTimeout(current.timer);
+      else if (current.slide) {
+        const next = actionAt(event);
+        if (next === current.hovered) return;
+        current.hovered?.removeAttribute("data-sliding");
+        current.hovered = next;
+        next?.setAttribute("data-sliding", "");
+      }
     },
     onPointerUp: release,
     onPointerCancel: release,

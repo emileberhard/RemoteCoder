@@ -56,7 +56,7 @@ export function HistorySidebar({
   const snapshot = useSnapshot();
   const sidebar = snapshot.sidebar;
   const arrangement = workspace.drawerArrangement;
-  const rowMenu = useContextMenu<ConversationSidebarRow>();
+  const rowMenu = useContextMenu<ConversationSidebarRow>("slide");
   const draftMenu = useContextMenu<UnsentDraftRow>();
   const [selection, setSelection] = useState<ReadonlySet<string>>();
   const [undo, setUndo] = useState<Undo>();
@@ -88,11 +88,11 @@ export function HistorySidebar({
     return () => clearTimeout(timer);
   }, [undo]);
   const rows = sidebar.sections.flatMap((section) => section.rows);
-  const menuSubject = rowMenu.subject;
-  const menuRow = menuSubject && rows.find((row) => row.id === menuSubject.id);
+  const menuRow = rowMenu.subject;
+  const menuRowRemoved = menuRow && !rows.some((row) => row.id === menuRow.id);
   useEffect(() => {
-    if (menuSubject && !menuRow) rowMenu.surface.current?.hidePopover();
-  }, [menuSubject, menuRow, rowMenu.surface]);
+    if (hidden || menuRowRemoved) rowMenu.surface.current?.hidePopover();
+  }, [hidden, menuRowRemoved, rowMenu.surface]);
   const chosen = rows.filter((row) => selection?.has(row.id));
   const open = (address: Address) => {
     onNavigate();

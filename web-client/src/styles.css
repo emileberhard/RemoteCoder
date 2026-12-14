@@ -584,6 +584,11 @@ button.primary:hover:not(:disabled) {
   border-radius: 8px;
   font-size: 13px;
 }
+.sidebar .menu-surface[popover] {
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+}
+.menu-surface [data-sliding],
 .menu-surface [role^="menuitem"]:hover:not(:disabled),
 .menu-surface [role^="menuitem"]:focus-visible {
   background: var(--row);
