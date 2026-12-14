@@ -10,10 +10,18 @@ folders discover new Swift files. Mac exclusions remain explicit for iOS-only
 files. Shared subsets compiled by extensions retain explicit membership. Plists
 live in Config/InfoPlists; private local configuration stays ignored by filename.
 
-Public CI compiles every shipping platform and test target and runs the existing
-70 product checks on an iPhone 17 Pro running iOS 27.0. CI explicitly boots the
-device and waits for `simctl bootstatus -b`, preserving the existing worker's
-device/runtime and boot-readiness boundary. A tag starts two public workflows.
+Public CI checks native source rules before scheduling Apple builds. Each
+successful job records its input key immediately so later pushes can reuse
+a result without waiting for unrelated work. A marker from a fork, a failed
+or unfinished job, or an unavailable lookup cannot skip a check.
+
+Hosted CI creates an iPhone 17 Pro on iOS 27.0, builds both iOS test schemes
+with the same ad hoc signing settings, and verifies the app and extensions
+before boot. After `simctl bootstatus -b`, Xcode runs the selected tests
+directly from the generated app test manifest. The build-only path keeps
+the generic simulator destination and needs no running simulator.
+
+A tag starts two public workflows.
 `Delivery` hands the admitted tag to private delivery at once and has no
 concurrency group, so a newer tag's handoff never queues behind an earlier
 release's store track; the private workflow serializes delivery and re-admits

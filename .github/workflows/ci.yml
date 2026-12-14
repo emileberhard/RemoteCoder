@@ -28,9 +28,15 @@ jobs:
       apps-ios: ${{ steps.scope.outputs.apps-ios }}
       apps-mac: ${{ steps.scope.outputs.apps-mac }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: ./scripts/lint-glass
+      - run: ./scripts/lint-haptics
+      - run: ./scripts/lint-symbol-effects
+      - run: ./scripts/lint-interface-scale
+      - run: ./scripts/lint-platform-imports
       - id: scope
         shell: bash
         env:
@@ -38,20 +44,38 @@ jobs:
           GATEWAY_SOURCES: host-daemon-rs .cargo rust-toolchain.toml web-client agent-calls relay dev-tools docs AGENTS.md CLAUDE.md README.md CONTRIBUTING.md SECURITY.md PRIVACY.md
         run: |
           set -euo pipefail
-          inputs() {
-            git ls-tree HEAD | awk -F '\t' -v excluded="$1" 'BEGIN { split(excluded, names, " "); for (i in names) skip[names[i]] = 1 } !($2 in skip)' | sha256sum | cut -c1-40
+          app_inputs() {
+            git ls-tree -r HEAD | awk -F '\t' -v platform="$1" -v excluded="$GATEWAY_SOURCES" '
+              BEGIN { split(excluded, names, " "); for (i in names) skip[names[i]] = 1 }
+              { split($2, path, "/") }
+              path[1] in skip { next }
+              platform == "mac" && (path[1] == "RemoteCoderTests" || path[1] == "RemoteCoderUITests") { next }
+              $2 ~ /^Core\/Tests\// && (platform == "mac" || $2 !~ /^Core\/Tests\/RemoteCoderCoreTests\/SharedSupport\//) { next }
+              { print }
+            ' | sha256sum | cut -c1-40
           }
           gateway=$(python3 scripts/gateway-check.py rust-inputs | sha256sum | cut -c1-40)
-          apps=$(inputs "$GATEWAY_SOURCES")
-          for lane in gateway:$gateway gateway-lint:$gateway gateway-linux:$gateway swift:$(inputs '') apps-ios:$apps apps-mac:$apps; do
-            name=ci-lane-${lane%%:*}-${lane#*:}
-            if passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
-                --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id)] | length > 0') && [[ $passed == true ]]; then
-              echo "${lane%%:*} already passed on these inputs; reusing $name."
+          swift=$(git rev-parse 'HEAD^{tree}')
+          ios=$(app_inputs ios)
+          mac=$(app_inputs mac)
+          check_lane() {
+            local lane=$1 name=ci-lane-$1-$2 run
+            if run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
+                --jq 'first(.artifacts[] | select((.expired | not) and .workflow_run.head_repository_id == .workflow_run.repository_id) | .workflow_run.id)') &&
+                [[ $run =~ ^[0-9]+$ ]] &&
+                gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" |
+                  jq -e --arg lane "$lane" 'any(.jobs[]; .name == $lane and .conclusion == "success")' >/dev/null; then
+              echo "$lane already passed in $run on these inputs; reusing $name."
               name=reused
             fi
-            printf '%s=%s\n' "${lane%%:*}" "$name" >> "$GITHUB_OUTPUT"
-          done
+            printf '%s=%s\n' "$lane" "$name" >> "$GITHUB_OUTPUT"
+          }
+          check_lane gateway "$gateway"
+          check_lane gateway-lint "$gateway"
+          check_lane gateway-linux "$gateway"
+          check_lane swift "$swift"
+          check_lane apps-ios "$ios"
+          check_lane apps-mac "$mac"
 
   agent-calls:
     needs: reuse
@@ -61,9 +85,7 @@ jobs:
       run:
         working-directory: agent-calls
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.6'
@@ -87,9 +109,7 @@ jobs:
       RUST_TEST_THREADS: '12'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - run: scripts/select-xcode
       - name: Check native subprocess tools
         run: |
@@ -106,6 +126,21 @@ jobs:
           cargo test --manifest-path host-daemon-rs/Cargo.toml --locked --no-run
           wait "$tmux_install" || { cat "$RUNNER_TEMP/tmux.log"; exit 1; }
       - run: cargo test --manifest-path host-daemon-rs/Cargo.toml --locked
+      - &write-pass
+        name: Record checked commit
+        id: proof
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        run: printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/passed"
+      - &publish-pass
+        name: Publish passing inputs
+        if: steps.proof.outcome == 'success' && startsWith(needs.reuse.outputs[github.job], 'ci-lane-')
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ needs.reuse.outputs[github.job] }}
+          path: ${{ runner.temp }}/passed
+          retention-days: 14
+          overwrite: true
 
   gateway-lint:
     needs: reuse
@@ -117,13 +152,13 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - run: scripts/select-xcode
       - run: rustup show
       - run: cargo fmt --manifest-path host-daemon-rs/Cargo.toml --check
       - run: cargo clippy --manifest-path host-daemon-rs/Cargo.toml --locked --all-targets --all-features -- -D warnings
+      - *write-pass
+      - *publish-pass
 
   gateway-linux:
     needs: reuse
@@ -136,9 +171,7 @@ jobs:
       RUST_TEST_THREADS: '4'
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Install native test tools
         run: |
           sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
@@ -160,6 +193,8 @@ jobs:
         run: RC_RELAY_REQUIRE_SYSTEMD=1 python3 -m unittest scripts.tests.test_relay_systemd -v
       - run: rustup show
       - run: python3 scripts/gateway-check.py cargo
+      - *write-pass
+      - *publish-pass
 
   relay-debian:
     runs-on: ubuntu-24.04
@@ -170,9 +205,7 @@ jobs:
         run: |
           apt-get update
           apt-get install --yes --no-install-recommends ca-certificates git init-system-helpers procps python3
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - name: Require Debian 13 package-helper coverage
         run: |
           . /etc/os-release
@@ -186,49 +219,41 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - run: scripts/select-xcode
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+      - &setup-just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
         with:
           just-version: '1.59.0'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.6'
       - run: python3 scripts/core-test.py
-      - run: ./scripts/lint-glass
-      - run: ./scripts/lint-haptics
-      - run: ./scripts/lint-symbol-effects
-      - run: ./scripts/lint-interface-scale
-      - run: ./scripts/lint-platform-imports
       - run: uv run --project dev-tools --locked python -m unittest discover -s scripts/tests
+      - *write-pass
+      - *publish-pass
 
   apps-ios:
     needs: reuse
     if: ${{ needs.reuse.outputs.apps-ios != 'reused' }}
     runs-on: xcode-27
     timeout-minutes: 60
-    env:
+    env: &app-build
       RC_COMPILATION_OWNER: '1'
       RC_DERIVED_DATA: ${{ github.workspace }}/.local/app-build
       RC_BUILD_PROVENANCE: ${{ github.workspace }}/.local/ci/source.json
       RC_BUILD_STAGES: ${{ github.workspace }}/.local/ci/stages.jsonl
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - run: scripts/select-xcode
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-        with:
-          just-version: '1.59.0'
-      - name: Record this CI build's source
+      - *setup-just
+      - &provenance
+        name: Record this CI build's source
         run: |
           mkdir -p "$(dirname "$RC_BUILD_PROVENANCE")"
           jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
             '{sourceCommit:$commit,buildId:$run}' > "$RC_BUILD_PROVENANCE"
-      - run: just ios-build-local
-      - name: Create and boot the baseline iPhone 17 Pro on iOS 27.0
+      - name: Create the baseline iPhone 17 Pro on iOS 27.0
         timeout-minutes: 5
         run: |
           device=$(xcrun simctl create 'RemoteCoder CI' \
@@ -236,7 +261,10 @@ jobs:
             com.apple.CoreSimulator.SimRuntime.iOS-27-0)
           echo "RC_IOS_SIMULATOR=$device" >> "$GITHUB_ENV"
           echo "Created the iPhone 17 Pro / iOS 27.0 baseline: $device"
-          xcrun simctl bootstatus "$device" -b
+      - run: just verify-simulator-build-local
+      - name: Boot the verified test destination
+        timeout-minutes: 5
+        run: xcrun simctl bootstatus "$RC_IOS_SIMULATOR" -b
       - run: just verify-simulator-local
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
@@ -245,30 +273,20 @@ jobs:
           path: .local/ci
           retention-days: 1
           if-no-files-found: ignore
+      - *write-pass
+      - *publish-pass
 
   apps-mac:
     needs: reuse
     if: ${{ needs.reuse.outputs.apps-mac != 'reused' }}
     runs-on: xcode-27
     timeout-minutes: 60
-    env:
-      RC_COMPILATION_OWNER: '1'
-      RC_DERIVED_DATA: ${{ github.workspace }}/.local/app-build
-      RC_BUILD_PROVENANCE: ${{ github.workspace }}/.local/ci/source.json
-      RC_BUILD_STAGES: ${{ github.workspace }}/.local/ci/stages.jsonl
+    env: *app-build
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - run: scripts/select-xcode
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-        with:
-          just-version: '1.59.0'
-      - name: Record this CI build's source
-        run: |
-          mkdir -p "$(dirname "$RC_BUILD_PROVENANCE")"
-          jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
-            '{sourceCommit:$commit,buildId:$run}' > "$RC_BUILD_PROVENANCE"
+      - *setup-just
+      - *provenance
       - run: just mac-build-local
       - run: just mac-harness-build-local
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -278,15 +296,15 @@ jobs:
           path: .local/ci
           retention-days: 1
           if-no-files-found: ignore
+      - *write-pass
+      - *publish-pass
 
   web:
     needs: reuse
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - run: python3 -m unittest web-client/scripts/test_deploy.py
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -305,60 +323,7 @@ jobs:
     if: ${{ always() && !github.event.repository.private }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    env:
-      TRUSTED: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
-      - name: Write the passed-lane marker
-        if: always() && env.TRUSTED == 'true'
-        run: printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/passed"
-      - if: always() && env.TRUSTED == 'true' && needs.gateway.result == 'success' && startsWith(needs.reuse.outputs.gateway, 'ci-lane-')
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ needs.reuse.outputs.gateway }}
-          path: ${{ runner.temp }}/passed
-          retention-days: 14
-          overwrite: true
-      - if: always() && env.TRUSTED == 'true' && needs.gateway-lint.result == 'success' && startsWith(needs.reuse.outputs.gateway-lint, 'ci-lane-')
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ needs.reuse.outputs.gateway-lint }}
-          path: ${{ runner.temp }}/passed
-          retention-days: 14
-          overwrite: true
-      - if: always() && env.TRUSTED == 'true' && needs.gateway-linux.result == 'success' && startsWith(needs.reuse.outputs.gateway-linux, 'ci-lane-')
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ needs.reuse.outputs.gateway-linux }}
-          path: ${{ runner.temp }}/passed
-          retention-days: 14
-          overwrite: true
-      - if: always() && env.TRUSTED == 'true' && needs.swift.result == 'success' && startsWith(needs.reuse.outputs.swift, 'ci-lane-')
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ needs.reuse.outputs.swift }}
-          path: ${{ runner.temp }}/passed
-          retention-days: 14
-          overwrite: true
-      - if: always() && env.TRUSTED == 'true' && needs.apps-ios.result == 'success' && startsWith(needs.reuse.outputs.apps-ios, 'ci-lane-')
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ needs.reuse.outputs.apps-ios }}
-          path: ${{ runner.temp }}/passed
-          retention-days: 14
-          overwrite: true
-      - if: always() && env.TRUSTED == 'true' && needs.apps-mac.result == 'success' && startsWith(needs.reuse.outputs.apps-mac, 'ci-lane-')
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ needs.reuse.outputs.apps-mac }}
-          path: ${{ runner.temp }}/passed
-          retention-days: 14
-          overwrite: true
       - name: Require every lane to pass or reuse a pass
         if: always()
         env:

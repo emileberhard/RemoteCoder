@@ -148,9 +148,9 @@ the private [operations entrypoint](https://github.com/emileberhard/RemoteCoder-
   generic iOS app, hosted-test and Mac app compilation, including the Mac
   `RC_PERF_HARNESS` code; it remains simulator-free. `just mac-harness-build`
   provides that build-only Mac harness check on its own.
-  `just verify-all` adds the full gateway test suite and the hosted
-  `StreamingRenderingTests`, `TranscriptScrollRenderingTests`,
-  `ChatHistoryReadTests` and `GatewayBusyStateTests` on one simulator.
+  `just verify-all` builds both iOS test schemes with ad hoc signing, validates
+  the app and runs the selectors in `verify-simulator-local` on one simulator
+  using the generated test manifest. It also runs the full gateway suite.
   `just core-test <filter>` is the fast Swift loop; `just gateway-check` and
   `just gateway-test <filter>` are gateway feedback. Successful
   gateway gates may be reused only for identical source, compiler/configuration
@@ -235,10 +235,12 @@ performance harness, runs the existing logic/tooling/gateway checks and targeted
 hosted rendering/history suites. A lane can skip when a main push or
 same-repository pull request already passed its exact inputs. The `reuse` job
 uses the shared Rust selector for `gateway`, `gateway-linux` and `gateway-lint`.
-The Swift and app lanes keep their top-level input scopes. Update the owning
-scope when a lane begins reading an excluded path. The `passed` job records
-passing lanes and is the single verdict. The release's store track waits for that exact main CI
-commit; releases do not rerun it. `scripts/select-xcode` selects `.xcode-version`
+Swift tooling reads the whole tree. App keys omit standalone Core tests.
+The iOS key includes SharedSupport and both Xcode test targets. Update
+`app_inputs` when target membership changes. Each lane publishes its own
+marker. Reuse requires a successful producing job. The `passed` job remains
+the single verdict for the exact main commit required by the store track.
+`scripts/select-xcode` selects `.xcode-version`
 without changing the host's default Xcode.
 
 A tag starts two public workflows. `Delivery` admits the tag and hands it to

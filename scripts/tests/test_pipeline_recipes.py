@@ -328,6 +328,8 @@ if '-showBuildSettings' in args:
 if 'build-for-testing' in args:
     app = Path(args[args.index('-derivedDataPath') + 1]) / 'Build/Products/Debug-iphonesimulator/RemoteCoder.app'
     shutil.rmtree(app, ignore_errors=True)
+    app.parents[1].mkdir(parents=True, exist_ok=True)
+    (app.parents[1] / 'RemoteCoder_iphonesimulator27.2-arm64.xctestrun').touch()
     failure = os.environ.get('SIGNING_FIXTURE_FAILURE')
     targets = ['RemoteCoder', 'RemoteCoderLiveActivities', 'RemoteCoderNotificationService', 'RemoteCoderLocationPushService']
     if failure == 'unexpectedExtension':
@@ -435,7 +437,11 @@ else:
                         self.assertEqual(settings[settings.index("-project") + 1], "RemoteCoder.xcodeproj")
                         self.assertIn("test-without-building", commands[2])
                         self.assertNotIn("-showBuildSettings", commands[2])
-                        for command in commands:
+                        self.assertEqual(arguments[arguments.index("-xctestrun") + 1],
+                            str(root / "derived/Build/Products/RemoteCoder_iphonesimulator27.2-arm64.xctestrun"))
+                        self.assertNotIn("-project", arguments)
+                        self.assertEqual(arguments[arguments.index("-destination") + 1], build[build.index("-destination") + 1])
+                        for command in (settings, build):
                             self.assertEqual(
                                 command[command.index("-configuration") + 1], "Debug"
                             )
@@ -450,13 +456,10 @@ else:
                     else:
                         self.assertEqual(len(commands), 1)
                         self.assertIn("test", arguments)
+                        self.assertEqual(arguments[arguments.index("-project") + 1], "RemoteCoder.xcodeproj")
                     self.assertEqual(
                         [a for a in arguments if a.startswith("-only-testing:")],
                         ["-only-testing:" + s for s in selectors],
-                    )
-                    self.assertEqual(
-                        arguments[arguments.index("-project") + 1],
-                        "RemoteCoder.xcodeproj",
                     )
                     self.assertEqual(
                         arguments[arguments.index("-collect-test-diagnostics") + 1],

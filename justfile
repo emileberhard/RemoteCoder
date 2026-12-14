@@ -316,7 +316,15 @@ ios-simulator-test *test_ids:
 
 [positional-arguments]
 [private]
-ios-simulator-test-local *test_ids: setup
+ios-simulator-test-local *test_ids:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just ios-simulator-build-local {{ scheme }}
+    just ios-simulator-run-local "$@"
+
+[positional-arguments]
+[private]
+ios-simulator-build-local +schemes: setup
     #!/usr/bin/env bash
     set -euo pipefail
     derived_data="${RC_DERIVED_DATA:-$PWD/build/ios-test-derived}"
@@ -324,12 +332,6 @@ ios-simulator-test-local *test_ids: setup
     if [[ "$RC_IOS_SIMULATOR" =~ ^[0-9a-fA-F-]{36}$ ]]; then
         destination="platform=iOS Simulator,id=$RC_IOS_SIMULATOR"
     fi
-    build_command=(xcodebuild
-        -project RemoteCoder.xcodeproj -scheme "{{ scheme }}"
-        -configuration Debug "RC_LIVE_GATEWAY=${RC_LIVE_GATEWAY:-0}" -derivedDataPath "$derived_data"
-        -destination "$destination"
-        -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile -collect-test-diagnostics never
-        CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- {{ simulator_compile_settings }})
     mkdir -p "$derived_data"
     xcodebuild -project RemoteCoder.xcodeproj -alltargets -configuration Debug \
         -IDEDerivedDataPathOverride="$derived_data" \
@@ -337,9 +339,32 @@ ios-simulator-test-local *test_ids: setup
         -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
         -sdk iphonesimulator CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
         -showBuildSettings -json >"$derived_data/simulator-build-settings.json"
-    ./scripts/run-logged ios-simulator-build python3 scripts/xcode_build.py ios-build "${build_command[@]}" build-for-testing
+    for target_scheme in "$@"; do
+        ./scripts/run-logged ios-simulator-build python3 scripts/xcode_build.py ios-build xcodebuild \
+            -project RemoteCoder.xcodeproj -scheme "$target_scheme" -configuration Debug \
+            "RC_LIVE_GATEWAY=${RC_LIVE_GATEWAY:-0}" -derivedDataPath "$derived_data" -destination "$destination" \
+            -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile -collect-test-diagnostics never \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- {{ simulator_compile_settings }} build-for-testing
+    done
     python3 scripts/verify-simulator-app.py "$derived_data/Build/Products/Debug-iphonesimulator/RemoteCoder.app" --settings "$derived_data/simulator-build-settings.json"
-    command=(./scripts/run-logged ios-simulator-tests python3 scripts/hosted-tests.py "${build_command[@]}" test-without-building)
+
+[positional-arguments]
+[private]
+ios-simulator-run-local *test_ids:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    derived_data="${RC_DERIVED_DATA:-$PWD/build/ios-test-derived}"
+    destination="platform=iOS Simulator,name=${RC_IOS_SIMULATOR:?},OS=latest"
+    if [[ "$RC_IOS_SIMULATOR" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+        destination="platform=iOS Simulator,id=$RC_IOS_SIMULATOR"
+    fi
+    runs=("$derived_data"/Build/Products/{{ scheme }}_iphonesimulator*-arm64.xctestrun)
+    if [[ ${#runs[@]} != 1 || ! -f "${runs[0]}" ]]; then
+        echo "Expected one {{ scheme }} simulator test manifest in $derived_data/Build/Products" >&2
+        exit 1
+    fi
+    command=(./scripts/run-logged ios-simulator-tests python3 scripts/hosted-tests.py xcodebuild
+        -xctestrun "${runs[0]}" -destination "$destination" -collect-test-diagnostics never test-without-building)
     for test_id in "$@"; do
         [[ -z "$test_id" ]] || command+=("-only-testing:$test_id")
     done
@@ -617,30 +642,34 @@ verify-all:
 verify-local:
     python3 scripts/concurrent_lanes.py \
         --lane gateway 'just gateway-check-local' 'bun test dev-tools/tests/isolated-probes.test.mjs' \
-        --lane apps 'just verify-apps-local'
+        --lane apps 'just verify-apps-local ios-build-local'
 
 [private]
 verify-all-local:
     python3 scripts/concurrent_lanes.py \
         --lane gateway 'just gateway-check-local' 'bun test dev-tools/tests/isolated-probes.test.mjs' \
-        --lane apps 'just verify-apps-local' 'just verify-simulator-local'
+        --lane apps 'just verify-apps-local verify-simulator-build-local' 'just verify-simulator-local'
 
 [private]
-verify-apps-local:
+verify-apps-local ios_recipe:
     just --summary >/dev/null
     ./scripts/lint-glass
     ./scripts/lint-haptics
     ./scripts/lint-symbol-effects
     ./scripts/lint-interface-scale
     ./scripts/lint-platform-imports
-    just ios-build-local
+    just {{ ios_recipe }}
     just mac-build-local
     just core-test-local
     just mac-harness-build-local
 
 [private]
+verify-simulator-build-local:
+    just ios-simulator-build-local RemoteCoderUITests {{ scheme }}
+
+[private]
 verify-simulator-local:
-    just ios-simulator-test-local RemoteCoderTests/StreamingRenderingTests RemoteCoderTests/TranscriptScrollTests RemoteCoderTests/TranscriptScrollRenderingTests RemoteCoderTests/ChatHistoryReadTests RemoteCoderTests/GatewayBusyStateTests RemoteCoderTests/ShimmerTests 'RemoteCoderTests/ActiveTasksLiveActivityScopeTests/mainActivityCreationControl()'
+    just ios-simulator-run-local RemoteCoderTests/StreamingRenderingTests RemoteCoderTests/TranscriptScrollTests RemoteCoderTests/TranscriptScrollRenderingTests RemoteCoderTests/ChatHistoryReadTests RemoteCoderTests/GatewayBusyStateTests RemoteCoderTests/ShimmerTests 'RemoteCoderTests/ActiveTasksLiveActivityScopeTests/mainActivityCreationControl()'
 
 ui-previews:
     preview-shots render RemoteCoder.xcodeproj RemoteCoder/UI/Chat/Visual/VisualViewerPreviews.swift
