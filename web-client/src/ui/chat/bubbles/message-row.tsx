@@ -1,9 +1,12 @@
-import { ChevronDown, File, Flag, Folder, MessageCircleQuestion, Users } from "lucide-react";
-import { memo, useRef } from "react";
-import type { Address, QuestionRecord } from "../../../protocol/boundary";
+import { AudioLines, ChevronDown, File, Flag, Folder, MessageCircleQuestion, Users } from "lucide-react";
+import { memo, useRef, useState } from "react";
+import type { Address, DictationDelivery, QuestionRecord } from "../../../protocol/boundary";
 import type { Row } from "../../../workspace/conversation-session";
+import { userInputText } from "../../../workspace/sent-prompt-recall";
+import { displayDeliveries } from "../../../workspace/submission-input";
 import { userMessageCopyText, userMessageText } from "../../../workspace/user-message-text";
 import { useContextMenu } from "../../design-system/context-menu";
+import { Dialog } from "../../design-system/dialog";
 import { downloadFile } from "../../files/download";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { SpeakButton } from "../media";
@@ -68,6 +71,7 @@ export const MessageRow = memo(function MessageRow({
   const workspace = useWorkspace();
   const run = useRun();
   const menu = useContextMenu<true>();
+  const [deliveryDetail, setDeliveryDetail] = useState<DictationDelivery>();
   const rendered = useRef<HTMLDivElement>(null);
   const hostId = address.hostId;
   const item = row.entry.item;
@@ -104,15 +108,26 @@ export const MessageRow = memo(function MessageRow({
   );
   if (visual) return displayVisual(visual);
   if (item.type === "userMessage") {
-    const copyText = item.content
+    const mixed = item.content.some((input) => input.type === "rcDictation");
+    const display = mixed
+      ? [
+          { type: "text" as const, text: userInputText(item.content), text_elements: [] },
+          ...item.content.filter((input) => input.type !== "text" && input.type !== "rcDictation"),
+        ]
+      : item.content;
+    const copyText = display
       .flatMap((input) => (input.type === "text" ? [userMessageCopyText(userMessageText(input.text))] : []))
       .join("\n\n");
+    const dictationDelivery = displayDeliveries(
+      item.rcDictationDelivery,
+      !row.delivery || row.delivery === "admitted" ? row.dictationFallbacks : undefined,
+    );
     return (
       <>
         <article className="user-row" {...menuTriggers}>
           <div className="user-bubble">
             {adjacentRuns(
-              item.content.map((input, index) => ({ input, index })),
+              display.map((input, index) => ({ input, index })),
               ({ input }) => isSentPhoto(input),
             ).map((run) => {
               const parts = run.items.map(({ input, index }) =>
@@ -140,10 +155,40 @@ export const MessageRow = memo(function MessageRow({
                 parts
               );
             })}
+            {dictationDelivery.map((delivery, index) => {
+              const label = delivery.mode === "text" ? "Sent as text" : "Dictation audio";
+              return (
+                <button
+                  key={index}
+                  type="button"
+                  className="attachment-link"
+                  aria-label={`Dictation ${delivery.ordinal + 1}, ${label}`}
+                  onClick={() => setDeliveryDetail(delivery)}
+                >
+                  {delivery.mode !== "text" && <AudioLines size={14} aria-hidden="true" />}
+                  {label}
+                </button>
+              );
+            })}
           </div>
           <div className="message-actions">
             <CopyButton label="Copy message" text={copyText} />
           </div>
+          {deliveryDetail && (
+            <Dialog
+              title={`Dictation ${deliveryDetail.ordinal + 1}`}
+              close={() => setDeliveryDetail(undefined)}
+            >
+              <p>
+                {deliveryDetail.mode === "audio"
+                  ? "Audio attached"
+                  : deliveryDetail.mode === "file"
+                    ? "Audio linked as a file"
+                    : "Sent as text"}
+              </p>
+              {deliveryDetail.reason && <p>{deliveryDetail.reason}</p>}
+            </Dialog>
+          )}
           {row.delivery && (row.delivery !== "admitted" || row.steer) && (
             <div className={`delivery ${row.delivery}`}>
               {row.delivery === "sending" && !row.steer

@@ -165,14 +165,21 @@ export class BrowserUploadService {
     if (response.status !== 204 && response.status !== 409) throw await failure(response);
   }
 
-  async uploadDictation(file: File, options: { signal?: AbortSignal } = {}): Promise<BrowserUploadedFile> {
+  async uploadDictation(
+    file: File,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<BrowserUploadedFile & { uploadId: string }> {
     if (file.size > dictationWAVLimit)
       throw new Error(`Dictation upload must be between 1 and ${dictationWAVLimit} bytes`);
     if (activeDictationUploads >= 2)
       throw new Error("Two dictation uploads are already active. Try again after one finishes.");
     activeDictationUploads += 1;
     try {
-      return await this.upload(await prepareUpload(crypto.randomUUID(), file, options.signal), options);
+      const uploadId = crypto.randomUUID();
+      return {
+        ...(await this.upload(await prepareUpload(uploadId, file, options.signal), options)),
+        uploadId,
+      };
     } finally {
       activeDictationUploads -= 1;
     }

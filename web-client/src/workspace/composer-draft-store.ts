@@ -1,16 +1,16 @@
-import type { Host, Provider } from "../protocol/boundary";
-import { array, object } from "../protocol/boundary";
-import { type DraftPaste, restorablePastes } from "./composer-pastes";
+import type { DictationReference, Host, Provider } from "../protocol/boundary";
+import { array, dictationReference, object } from "../protocol/boundary";
+import { type DraftPaste, pasteCoordinates, restorablePastes } from "./composer-pastes";
 import type { VisualPin } from "./visual-context";
 export type Attachment = {
   id: string;
   name: string;
-  bytes: number;
-  type: string;
   path: string;
-  sha256: string;
-};
-export type DictationRestore = Readonly<{ location: number; length: number; everyone: string }>;
+} & ({ bytes: number; type: string; sha256: string } | { bytes?: never; type?: never; sha256?: never });
+type DictationRange = Readonly<{ location: number; length: number }>;
+export type DictationRestore = DictationRange & Readonly<{ everyone: string }>;
+export type DictationClip = DictationRange & DictationReference & Readonly<{ hostId: string }>;
+export type TextEdit = Readonly<{ start: number; end: number }>;
 export type Draft = {
   revision: number;
   modifiedAt?: number;
@@ -18,6 +18,7 @@ export type Draft = {
   attachments: Attachment[];
   pastes?: DraftPaste[];
   dictationRestores?: DictationRestore[];
+  dictationClips?: DictationClip[];
   model: string;
   provider: Provider;
   effort: string;
@@ -94,27 +95,80 @@ function restorableRestores(value: unknown, text: string): DictationRestore[] | 
   return restores.length ? restores : undefined;
 }
 
-function shiftedRestores(restores: readonly DictationRestore[] | undefined, before: string, after: string) {
-  if (!restores?.length) return undefined;
+export function restorableClips(value: unknown, draft: Pick<Draft, "text" | "pastes">) {
+  if (!Array.isArray(value)) return undefined;
+  const coordinates = pasteCoordinates(draft.text, draft.pastes ?? []);
+  const length = coordinates.editor(draft.text.length) ?? 0;
+  const clips: DictationClip[] = [];
+  let end = 0;
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const reference = dictationReference(entry);
+    if (
+      !reference ||
+      typeof entry.hostId !== "string" ||
+      !Number.isSafeInteger(entry.location) ||
+      !Number.isSafeInteger(entry.length) ||
+      entry.location < end ||
+      entry.length < 1 ||
+      entry.location + entry.length > length
+    )
+      continue;
+    const start = coordinates.raw(entry.location);
+    const limit = entry.location + entry.length;
+    if (coordinates.raw(limit) - start !== entry.length) continue;
+    end = limit;
+    clips.push({ ...reference, hostId: entry.hostId, location: entry.location, length: entry.length });
+  }
+  return clips.length ? clips : undefined;
+}
+
+function editedSpan(before: string, after: string, edit?: TextEdit): TextEdit {
+  const delta = after.length - before.length;
+  if (
+    edit &&
+    edit.end + delta >= edit.start &&
+    before.slice(0, edit.start) === after.slice(0, edit.start) &&
+    before.slice(edit.end) === after.slice(edit.end + delta)
+  )
+    return edit;
+  if (before === after) return { start: before.length, end: before.length };
   let start = 0;
   while (start < before.length && start < after.length && before[start] === after[start]) start += 1;
   let suffix = 0;
   while (
-    suffix < before.length - start &&
-    suffix < after.length - start &&
+    suffix < before.length &&
+    suffix < after.length &&
     before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
   )
     suffix += 1;
-  const removedEnd = before.length - suffix;
-  const delta = after.length - before.length;
-  const kept = restores.flatMap((restore) =>
-    removedEnd <= restore.location
-      ? [{ ...restore, location: restore.location + delta }]
-      : start < restore.location + restore.length
-        ? []
-        : [restore],
-  );
-  return kept.length ? kept : undefined;
+  const firstPossibleStart = Math.min(start, Math.max(0, before.length - suffix));
+  const lastPossibleEnd = Math.max(start - Math.min(0, delta), before.length - suffix);
+  return { start: firstPossibleStart, end: lastPossibleEnd };
+}
+
+function shiftRange<T extends DictationRange>(range: T, edit: TextEdit, delta: number): T | undefined {
+  if (edit.end <= range.location) return { ...range, location: range.location + delta };
+  if (edit.start >= range.location + range.length) return range;
+  return undefined;
+}
+
+function shiftedClips(previous: Draft, text: string, pastes: readonly DraftPaste[], edit: TextEdit) {
+  if (!previous.dictationClips?.length) return undefined;
+  const old = pasteCoordinates(previous.text, previous.pastes ?? []);
+  const next = pasteCoordinates(text, pastes);
+  const updated = previous.dictationClips.flatMap((clip) => {
+    const shifted = shiftRange(
+      { ...clip, location: old.raw(clip.location) },
+      edit,
+      text.length - previous.text.length,
+    );
+    if (!shifted) return [];
+    const location = next.editor(shifted.location);
+    const end = next.editor(shifted.location + shifted.length);
+    return location !== undefined && end === location + clip.length ? [{ ...clip, location }] : [];
+  });
+  return updated.length ? updated : undefined;
 }
 
 function serializeDictationDrafts(drafts: ReadonlyMap<string, Draft>) {
@@ -157,6 +211,7 @@ export class ComposerDraftStore {
         if (typeof key === "string" && restorableDraft(key, draft))
           this.drafts.set(key, {
             ...(value as Draft),
+            dictationClips: restorableClips(draft.dictationClips, value as Draft),
             dictationRestores: restorableRestores(draft.dictationRestores, String(draft.text)),
             modifiedAt:
               Number.isSafeInteger(draft.modifiedAt) && Number(draft.modifiedAt) >= 0
@@ -177,20 +232,33 @@ export class ComposerDraftStore {
   restoreSnapshot(snapshot: ReadonlyMap<string, Draft>) {
     this.drafts = new Map(snapshot);
   }
-  private candidate(change: Partial<Draft>, key: string) {
+  private candidate(change: Partial<Draft>, key: string, capturedEdit?: TextEdit) {
     const drafts = new Map(this.drafts);
     const previous = drafts.get(key);
     const edited =
       (change.text !== undefined && change.text !== previous?.text) ||
       (change.attachments !== undefined && change.attachments !== previous?.attachments);
+    const edit =
+      previous && change.text !== undefined
+        ? editedSpan(previous.text, change.text, capturedEdit)
+        : undefined;
     const restores =
-      change.dictationRestores === undefined && change.text !== undefined && previous
-        ? { dictationRestores: shiftedRestores(previous.dictationRestores, previous.text, change.text) }
-        : {};
+      !("dictationRestores" in change) && change.text !== undefined && previous && edit
+        ? previous.dictationRestores?.flatMap(
+            (range) => shiftRange(range, edit, (change.text?.length ?? 0) - previous.text.length) ?? [],
+          )
+        : undefined;
     drafts.set(key, {
       ...(drafts.get(key) ?? blank(this.current().host)),
       ...change,
-      ...restores,
+      ...(edit && !("dictationRestores" in change)
+        ? { dictationRestores: restores?.length ? restores : undefined }
+        : {}),
+      ...(!("dictationClips" in change) && change.text !== undefined && previous && edit
+        ? {
+            dictationClips: shiftedClips(previous, change.text, change.pastes ?? previous.pastes ?? [], edit),
+          }
+        : {}),
       modifiedAt: edited ? Date.now() : drafts.get(key)?.modifiedAt,
       revision:
         Math.max(drafts.get(key)?.revision ?? 0, change.revision ?? 0) +
@@ -207,25 +275,45 @@ export class ComposerDraftStore {
     }
     return drafts;
   }
-  update(change: Partial<Draft>, key = this.current().key) {
-    this.drafts = this.candidate(change, key);
+  update(change: Partial<Draft>, key = this.current().key, edit?: TextEdit) {
+    this.drafts = this.candidate(change, key, edit);
     this.publish();
     clearTimeout(this.persistence);
     this.persistence = setTimeout(() => this.persist(), 1000);
   }
-  applyDictation(key: string, text: string, everyone?: string) {
+  applyDictation(
+    key: string,
+    text: string,
+    everyone?: string,
+    audio?: DictationReference & { hostId: string },
+  ) {
     const draft = this.drafts.get(key);
     if (!draft) throw new Error("The original dictation draft is unavailable; the recording was retained.");
     const kept = draft.text.trimEnd();
     const location = !text ? kept.length : kept ? kept.length + 1 : 0;
     const restored = everyone?.trim();
-    const restores = shiftedRestores(draft.dictationRestores, draft.text, kept) ?? [];
+    const edit = { start: kept.length, end: draft.text.length };
+    const restores =
+      draft.dictationRestores?.flatMap(
+        (range) => shiftRange(range, edit, kept.length - draft.text.length) ?? [],
+      ) ?? [];
+    const clipStart = pasteCoordinates(kept, draft.pastes ?? []).editor(kept.length);
+    const clips = shiftedClips(draft, kept, draft.pastes ?? [], edit) ?? [];
     const candidate = this.candidate(
       {
         text: [kept, text].filter(Boolean).join("\n"),
-        ...(restored && restored !== text
-          ? { dictationRestores: [...restores, { location, length: text.length, everyone: restored }] }
-          : {}),
+        dictationRestores:
+          restored && restored !== text
+            ? [...restores, { location, length: text.length, everyone: restored }]
+            : restores.length
+              ? restores
+              : undefined,
+        dictationClips:
+          audio && (!restored || restored === text) && text.trim() && clipStart !== undefined
+            ? [...clips, { ...audio, location: clipStart + (kept ? 1 : 0), length: text.length }]
+            : clips.length
+              ? clips
+              : undefined,
       },
       key,
     );
@@ -244,13 +332,20 @@ export class ComposerDraftStore {
     const draft = this.drafts.get(key);
     if (!draft?.dictationRestores?.length) return;
     let text = draft.text;
+    let dictationClips = draft.dictationClips;
     for (const restore of [...draft.dictationRestores].sort((left, right) => right.location - left.location))
       if (restore.location + restore.length <= text.length) {
         const before = text.slice(0, restore.location);
         const separator = before && !before.endsWith("\n") ? "\n" : "";
-        text = before + separator + restore.everyone + text.slice(restore.location + restore.length);
+        const end = restore.location + restore.length;
+        const next = before + separator + restore.everyone + text.slice(end);
+        dictationClips = shiftedClips({ ...draft, text, dictationClips }, next, draft.pastes ?? [], {
+          start: restore.location,
+          end,
+        });
+        text = next;
       }
-    this.update({ text, dictationRestores: [] }, key);
+    this.update({ text, dictationRestores: [], dictationClips }, key);
   }
   persist(required = false) {
     const message = "The browser could not save your draft. Keep this tab open until it is sent.";

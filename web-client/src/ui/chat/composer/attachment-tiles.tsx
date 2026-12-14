@@ -91,13 +91,21 @@ export function AttachmentTiles({
         <Tile
           key={attachment.id}
           name={attachment.name}
-          label={`File, ${attachment.name}, ${fileSize(attachment.bytes)}, uploaded`}
+          label={
+            attachment.bytes === undefined
+              ? `File, ${attachment.name}, uploaded`
+              : `File, ${attachment.name}, ${fileSize(attachment.bytes)}, uploaded`
+          }
           image={
             hostId && imageMimeType(attachment.path) ? (
               <HostThumbnail hostId={hostId} path={attachment.path} cwd={cwd} />
             ) : undefined
           }
-          status={<small>{fileSize(attachment.bytes)} · Uploaded</small>}
+          status={
+            <small>
+              {attachment.bytes === undefined ? "Uploaded" : `${fileSize(attachment.bytes)} · Uploaded`}
+            </small>
+          }
           remove={() =>
             workspace.updateDraft({
               attachments: workspace.draft.attachments.filter((file) => file.id !== attachment.id),

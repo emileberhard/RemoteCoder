@@ -3,7 +3,7 @@ import { RpcError } from "../src/gateway";
 import type { QueuedSubmission } from "../src/protocol/generated/v2/QueuedSubmission";
 import { userMessageText } from "../src/workspace/user-message-text";
 import { encodeVisualContext, type VisualPin } from "../src/workspace/visual-context";
-import { activity, cleanupWorkspaces, deferred, setup } from "./fixtures/workspace";
+import { activity, cleanupWorkspaces, deferred, MemoryStorage, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
 
@@ -20,7 +20,7 @@ const sentText = (calls: { method: string; params: Record<string, unknown> }[], 
   (calls.find((call) => call.method === method)?.params.input as { text: string }[] | undefined)?.[0]?.text;
 
 async function running() {
-  const result = await setup();
+  const result = await setup(["mini"], new MemoryStorage());
   const state = { running: "active" as string | null, queue: [] as QueuedSubmission[] };
   result.harness.handler = (method, params) => {
     if (method === "daemon/activeTurns")

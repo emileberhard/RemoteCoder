@@ -15,12 +15,12 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { type Ref, useCallback, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { type Ref, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { droppedFiles } from "../../../platform/dropped-files";
 import { providerNames } from "../../../protocol/agent-provider";
 import type { Provider } from "../../../protocol/boundary";
 import { supportsFeature } from "../../../workspace/antigravity-status";
-import { draftHasContent } from "../../../workspace/composer-draft-store";
+import { draftHasContent, type TextEdit } from "../../../workspace/composer-draft-store";
 import {
   type DraftContent,
   draftContent,
@@ -36,11 +36,12 @@ import {
   slashCommandSuggestions,
 } from "../../../workspace/conversation-compaction";
 import type { Conversation } from "../../../workspace/conversation-session";
-import { restorableComposerRuns, sentPrompts } from "../../../workspace/sent-prompt-recall";
+import { sentPrompts, userInputText } from "../../../workspace/sent-prompt-recall";
+import { restorableSubmission } from "../../../workspace/submission-input";
 import { ActivityIndicator } from "../../conversations/conversation-row";
 import { IconButton } from "../../design-system/icon-button";
 import { Menu, MenuItem } from "../../design-system/menu";
-import { effortLabel, inputText } from "../../formatting";
+import { effortLabel } from "../../formatting";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { DictationControl, DictationProvider, RecordingTiles, useVoiceCall } from "../media";
 import { PendingQuestionBar } from "../questions/pending-question-bar";
@@ -158,12 +159,42 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
     (conversation?.header.provider === "codex" ||
       (conversation?.header.provider === "claude" && workspace.claudeQueue(conversation.address.hostId)) ||
       (conversation?.header.provider === "antigravity" && workspace.supports(conversation.address, "queue")));
+  const beforeInput = useRef<{ key: string; text: string; edit: TextEdit; kind: string }>(undefined);
+  useEffect(() => {
+    const field = textarea.current;
+    if (!field) return;
+    const record = (event: InputEvent) => {
+      beforeInput.current = {
+        key: workspace.draftKey,
+        text: field.value,
+        kind: event.inputType,
+        edit: { start: field.selectionStart, end: field.selectionEnd },
+      };
+    };
+    field.addEventListener("beforeinput", record);
+    return () => field.removeEventListener("beforeinput", record);
+  });
   const editText = (text: string) => {
     const current = workspace.draft;
-    if (current.text === text) return;
+    const recorded = beforeInput.current;
+    beforeInput.current = undefined;
+    let edit: TextEdit | undefined;
+    if (recorded?.key === workspace.draftKey && recorded.text === current.text) {
+      edit = recorded.edit;
+      const removed = current.text.length - text.length;
+      if (edit.start === edit.end && removed > 0) {
+        if (recorded.kind.endsWith("Backward")) edit = { start: edit.start - removed, end: edit.end };
+        if (recorded.kind.endsWith("Forward")) edit = { start: edit.start, end: edit.end + removed };
+      }
+    }
+    if (current.text === text && (!edit || edit.start === edit.end)) return;
     const pastes = current.pastes ?? [];
     const retained = retainedPastes(text, pastes);
-    workspace.updateDraft(retained.length === pastes.length ? { text } : { text, pastes: retained });
+    workspace.updateDraft(
+      retained.length === pastes.length ? { text } : { text, pastes: retained },
+      workspace.draftKey,
+      edit,
+    );
   };
   const pasteChip = (field: HTMLTextAreaElement, pasted: string) => {
     const current = workspace.draft;
@@ -172,12 +203,15 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
     const token = pasteToken(paste);
     const text = current.text.slice(0, field.selectionStart) + token + current.text.slice(field.selectionEnd);
     const caret = field.selectionStart + token.length;
-    workspace.updateDraft({ text, pastes: [...pastes, paste] });
+    workspace.updateDraft({ text, pastes: retainedPastes(text, [...pastes, paste]) }, workspace.draftKey, {
+      start: field.selectionStart,
+      end: field.selectionEnd,
+    });
     requestAnimationFrame(() => field.setSelectionRange(caret, caret));
   };
   const recall = useRef<{ key: string; index: number; text: string }>(undefined);
   const restoreContent = (content: DraftContent) =>
-    workspace.updateDraft({ text: content.text, pastes: content.pastes });
+    workspace.updateDraft({ text: content.text, pastes: content.pastes, dictationClips: undefined });
   const recallSentPrompt = (field: HTMLTextAreaElement, older: boolean, consume: () => void) => {
     if (!conversation || field.selectionStart !== field.selectionEnd) return;
     const value = field.value;
@@ -210,7 +244,7 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
               {conversation.queue.value.entries.map((entry) => (
                 <div key={entry.id}>
                   <ListPlus size={13} />
-                  <span>{inputText(entry.input as { type: string; text?: string }[])}</span>
+                  <span>{userInputText(entry.input)}</span>
                   {conversation.activeTurnId === null && (
                     <IconButton
                       label="Send Now"
@@ -220,7 +254,7 @@ export function Composer({ ref, conversation }: { ref: Ref<ComposerHandle>; conv
                       <ArrowUp size={14} />
                     </IconButton>
                   )}
-                  {restorableComposerRuns(entry.input) !== undefined && (
+                  {restorableSubmission(entry.input, conversation.address.hostId) !== undefined && (
                     <IconButton label="Edit" onClick={() => run(() => workspace.editQueued(entry))}>
                       <Pencil size={13} />
                     </IconButton>

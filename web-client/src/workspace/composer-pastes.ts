@@ -23,20 +23,49 @@ export function retainedPastes(text: string, pastes: readonly DraftPaste[]) {
   return pastes.filter((paste) => text.includes(pasteToken(paste)));
 }
 
-export function draftRuns(text: string, pastes: readonly DraftPaste[]): InlineRun[] {
+function locatedPastes(text: string, pastes: readonly DraftPaste[]) {
   const byToken = new Map(pastes.map((paste) => [pasteToken(paste), paste]));
-  if (!byToken.size) return text ? [{ type: "text", text }] : [];
-  const runs: InlineRun[] = [];
-  const used = new Set<string>();
-  const pattern = /\[Pasted text #[1-9][0-9]*\]/g;
-  let cursor = 0;
-  for (const match of text.matchAll(pattern)) {
+  if (!byToken.size) return [];
+  const locations: { start: number; end: number; paste: DraftPaste }[] = [];
+  for (const match of text.matchAll(/\[Pasted text #[1-9][0-9]*\]/g)) {
     const paste = byToken.get(match[0]);
-    if (!paste || used.has(match[0])) continue;
-    used.add(match[0]);
-    if (match.index > cursor) runs.push({ type: "text", text: text.slice(cursor, match.index) });
+    if (paste) {
+      locations.push({ start: match.index, end: match.index + match[0].length, paste });
+      byToken.delete(match[0]);
+    }
+  }
+  return locations;
+}
+
+export function pasteCoordinates(text: string, pastes: readonly DraftPaste[]) {
+  const positions = locatedPastes(text, pastes);
+  return {
+    editor(offset: number) {
+      let position = offset;
+      for (const { start, end } of positions) {
+        if (offset > start && offset < end) return undefined;
+        if (offset >= end) position -= end - start - 1;
+      }
+      return position;
+    },
+    raw(offset: number) {
+      let position = offset;
+      for (const { start, end } of positions) {
+        if (position <= start) break;
+        position += end - start - 1;
+      }
+      return position;
+    },
+  };
+}
+
+export function draftRuns(text: string, pastes: readonly DraftPaste[]): InlineRun[] {
+  const runs: InlineRun[] = [];
+  let cursor = 0;
+  for (const { start, end, paste } of locatedPastes(text, pastes)) {
+    if (start > cursor) runs.push({ type: "text", text: text.slice(cursor, start) });
     runs.push({ type: "paste", entry: { id: paste.id, text: paste.text } });
-    cursor = match.index + match[0].length;
+    cursor = end;
   }
   if (cursor < text.length) runs.push({ type: "text", text: text.slice(cursor) });
   return normalizeRuns(runs);

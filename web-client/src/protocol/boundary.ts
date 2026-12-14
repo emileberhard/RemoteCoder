@@ -1,8 +1,10 @@
 import { type ConversationAddress, conversationKey } from "../execution-context";
 import { providerForThread } from "./agent-provider";
-import type { Model } from "./generated/v2/Model";
+import type { Model as CodexModel } from "./generated/v2/Model";
+import type { QueuedSubmission as CodexQueuedSubmission } from "./generated/v2/QueuedSubmission";
 import type { ThreadItem } from "./generated/v2/ThreadItem";
 import type { ThreadItemEntry } from "./generated/v2/ThreadItemEntry";
+import type { UserInput as CodexUserInput } from "./generated/v2/UserInput";
 
 export type Provider = "codex" | "claude" | "antigravity";
 export type Address = ConversationAddress;
@@ -20,7 +22,66 @@ export type Host = {
 export type UnknownItem = { type: "unknown"; id: string; wireType: string; payload: Record<string, unknown> };
 export type VisualPublication = { digest: string; title: string; marker?: string };
 export type ToolMedia = { path: string; mimeType: string; name?: string };
-export type Item = (ThreadItem & { rcVisual?: VisualPublication; rcMedia?: ToolMedia[] }) | UnknownItem;
+export type DictationReference = Readonly<{ uploadId: string; sha256: string }>;
+export type DictationInput = Readonly<{ type: "rcDictation"; text: string } & DictationReference>;
+export type InputPart = CodexUserInput | DictationInput;
+export type QueuedSubmission = Omit<CodexQueuedSubmission, "input"> & { input: InputPart[] };
+export type DictationSupport = "direct" | "file" | "text";
+export type DictationDelivery = Readonly<{
+  ordinal: number;
+  mode: "audio" | "file" | "text";
+  reason?: string;
+}>;
+export type Model = CodexModel & { dictationInput?: DictationSupport };
+
+export function dictationReference(value: Record<string, unknown>): DictationReference | undefined {
+  const { uploadId, sha256 } = value;
+  return typeof uploadId === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(uploadId) &&
+    typeof sha256 === "string" &&
+    /^[0-9a-f]{64}$/.test(sha256)
+    ? { uploadId, sha256 }
+    : undefined;
+}
+
+export function dictationDeliveries(value: unknown): DictationDelivery[] | undefined {
+  if (value === undefined) return undefined;
+  const seen = new Set<number>();
+  const entries = array(value, 128).map((value): DictationDelivery => {
+    const { ordinal, mode, reason } = object(value);
+    if (
+      typeof ordinal !== "number" ||
+      !Number.isSafeInteger(ordinal) ||
+      ordinal < 0 ||
+      seen.has(ordinal) ||
+      (mode !== "audio" && mode !== "file" && mode !== "text")
+    )
+      throw new Error("Invalid dictation delivery");
+    seen.add(ordinal);
+    return { ordinal, mode, ...(reason === undefined ? {} : { reason: string(reason) }) };
+  });
+  return entries;
+}
+
+export function inputParts(value: unknown): InputPart[] {
+  return array(value, 128).map((value) => {
+    const part = object(value);
+    identifier(part.type);
+    if (part.type === "text" || part.type === "rcDictation") string(part.text);
+    if (part.type === "rcDictation" && !dictationReference(part))
+      throw new Error("Invalid dictation upload reference");
+    return part as InputPart;
+  });
+}
+
+type UserMessage = Omit<Extract<ThreadItem, { type: "userMessage" }>, "content"> & {
+  content: InputPart[];
+  rcDictationDelivery?: DictationDelivery[];
+};
+export type Item =
+  | (Exclude<ThreadItem, { type: "userMessage" }> & { rcVisual?: VisualPublication; rcMedia?: ToolMedia[] })
+  | (UserMessage & { rcVisual?: VisualPublication; rcMedia?: ToolMedia[] })
+  | UnknownItem;
 export type Entry = Omit<ThreadItemEntry, "item"> & { item: Item };
 export type QuestionSlot = {
   index: number;
@@ -124,12 +185,10 @@ export function item(value: unknown): Item {
   const type = identifier(record.type);
   if (!known.has(type)) return { type: "unknown", id, wireType: type, payload: record };
   if (["agentMessage", "plan"].includes(type)) string(record.text);
-  if (type === "userMessage")
-    for (const entry of array(record.content, 128)) {
-      const input = object(entry);
-      identifier(input.type);
-      if (input.type === "text") string(input.text);
-    }
+  if (type === "userMessage") {
+    inputParts(record.content);
+    dictationDeliveries(record.rcDictationDelivery);
+  }
   if (type === "reasoning") {
     for (const text of array(record.summary, 128)) string(text);
     for (const text of array(record.content, 128)) string(text);

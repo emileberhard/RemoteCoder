@@ -4,21 +4,23 @@ import {
   type Address,
   addressKey,
   array,
+  type DictationDelivery,
   type Entry,
   entry,
   type Frame,
   type Item,
   identifier,
+  inputParts,
   item,
   object,
   optionalString,
   type QuestionRecord,
   type Questions,
+  type QueuedSubmission,
   questions,
   type Receipt,
   string,
 } from "../protocol/boundary";
-import type { QueuedSubmission } from "../protocol/generated/v2/QueuedSubmission";
 import type { MarkdownBlocks } from "../rendering";
 import { type ConversationTokenUsage, threadTokenUsage } from "./context-window-usage";
 import { type ConversationHeader, conversationHeader, retainHeaderKnowledge } from "./conversation-header";
@@ -34,6 +36,7 @@ export type Row = {
   livePrefix?: boolean;
   delivery?: "sending" | "admitted" | "uncertain" | "failed";
   error?: string;
+  dictationFallbacks?: readonly DictationDelivery[];
 };
 export type TurnStatus = Readonly<{
   status: "completed" | "failed" | "interrupted";
@@ -191,8 +194,8 @@ export class ConversationSession {
     if (row && (row.delivery || delivery === "sending"))
       this.state.rows[index] = { ...row, steer, delivery, error };
   }
-  appendSubmission(entry: Entry) {
-    this.upsert(entry, true);
+  appendSubmission(entry: Entry, fallbacks?: readonly DictationDelivery[]) {
+    this.upsert(entry, true, undefined, undefined, undefined, fallbacks);
   }
   removeSubmission(id: string) {
     const row = this.state.rows.find((row) => row.entry.item.id === id);
@@ -629,7 +632,14 @@ export class ConversationSession {
       conversation.queue = {
         status: "ready",
         value: {
-          entries: array(result.data, 50) as QueuedSubmission[],
+          entries: array(result.data, 50).map((value) => {
+            const row = object(value);
+            return {
+              id: identifier(row.id),
+              clientUserMessageId: identifier(row.clientUserMessageId),
+              input: inputParts(row.input),
+            };
+          }),
           hold: typeof hold === "string" ? hold : null,
         },
       };
@@ -641,6 +651,7 @@ export class ConversationSession {
       )
         conversation.queue = { status: "failed", error: failure(error) };
     }
+    if (conversation.queue.status === "ready") this.actions.reconcileReceipts(conversation);
     this.publish();
   }
   async deleteQueued(id: string) {
@@ -712,7 +723,15 @@ export class ConversationSession {
     conversation.requests = conversation.requests.filter((candidate) => candidate.id !== request.id);
     this.publish();
   }
-  private upsert(value: Entry, complete: boolean, previous?: Row, delta?: string, livePrefix?: boolean) {
+  private upsert(
+    value: Entry,
+    complete: boolean,
+    previous?: Row,
+    delta?: string,
+    livePrefix?: boolean,
+    fallbacks?: readonly DictationDelivery[],
+  ) {
+    let dictationFallbacks = fallbacks ?? previous?.dictationFallbacks;
     const conversation = this.state;
     if (value.item.type === "userMessage" && value.item.clientId) {
       const clientId = value.item.clientId;
@@ -721,7 +740,10 @@ export class ConversationSession {
           row.entry.item.id === value.item.id ||
           row.entry.item.type !== "userMessage" ||
           row.entry.item.clientId !== clientId;
-        if (!keep) conversation.bytes -= row.bytes;
+        if (!keep) {
+          conversation.bytes -= row.bytes;
+          dictationFallbacks ??= row.dictationFallbacks;
+        }
         return keep;
       });
     }
@@ -735,6 +757,7 @@ export class ConversationSession {
       entry: value,
       revision,
       markdown: old?.markdown,
+      dictationFallbacks: dictationFallbacks ?? old?.dictationFallbacks,
       livePrefix: livePrefix ?? (!complete && old?.livePrefix === true),
     };
     conversation.bytes += bytes - (index >= 0 ? (old?.bytes ?? 0) : 0);

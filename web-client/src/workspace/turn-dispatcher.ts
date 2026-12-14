@@ -14,11 +14,11 @@ import {
   type Entry,
   entry,
   identifier,
+  inputParts,
   object,
+  type QueuedSubmission,
   string,
 } from "../protocol/boundary";
-import type { QueuedSubmission } from "../protocol/generated/v2/QueuedSubmission";
-import type { UserInput } from "../protocol/generated/v2/UserInput";
 import { supportsFeature } from "./antigravity-status";
 import { appendAttachedFiles } from "./attached-files";
 import {
@@ -29,15 +29,10 @@ import {
   maximumDraftDocumentLength,
   maximumDraftTextLength,
   reportedServiceTier,
+  restorableClips,
   supportedServiceTier,
 } from "./composer-draft-store";
-import {
-  appendContent,
-  type DraftContent,
-  draftPrompt,
-  draftRuns,
-  restorablePastes,
-} from "./composer-pastes";
+import { draftPrompt, draftRuns, restorablePastes } from "./composer-pastes";
 import { dispatchBlock, dispatchBlockMessage } from "./conversation-activity";
 import {
   ConversationCompactions,
@@ -52,7 +47,15 @@ import type { ConversationSessions } from "./conversation-sessions";
 import type { HostServices, HostState, ModelChoice } from "./host-services";
 import { encodeInlinePrompt } from "./inline-pasted-text";
 import { failure } from "./load-state";
-import { restorableComposerRuns } from "./sent-prompt-recall";
+import { userInputText } from "./sent-prompt-recall";
+import {
+  appendSubmission,
+  buildDictatedInput,
+  type PromptPart,
+  restorableSubmission,
+  restoreQueuedAttachments,
+  textPart,
+} from "./submission-input";
 import { type StopState, stopTurnNotRunning, TurnStops } from "./turn-stops";
 import { pinnedVisual, type VisualPin } from "./visual-context";
 export type SubmissionReceipt = {
@@ -61,9 +64,11 @@ export type SubmissionReceipt = {
   revision: number;
   destinationRevision: number;
   override?: true;
+  queued?: true;
+  input?: readonly PromptPart[];
   steer?: {
     entry: Entry;
-    input: Pick<Draft, "text" | "attachments" | "pastes" | "visualPins">;
+    input: Pick<Draft, "text" | "attachments" | "pastes" | "visualPins" | "dictationClips">;
     acknowledged: boolean;
   };
 };
@@ -137,6 +142,16 @@ export class TurnDispatcher {
           revision: Number(receipt.revision),
           destinationRevision: Number(receipt.destinationRevision ?? receipt.revision),
           ...(receipt.override === true ? { override: true as const } : {}),
+          ...(receipt.queued === true ? { queued: true as const } : {}),
+          ...(receipt.input !== undefined
+            ? {
+                input: inputParts(receipt.input).map((part) => {
+                  if (part.type !== "text" && part.type !== "rcDictation")
+                    throw new Error("Saved submission contains unsupported input");
+                  return part;
+                }),
+              }
+            : {}),
         };
         if (receipt.steer !== undefined) {
           const steer = object(receipt.steer);
@@ -149,14 +164,20 @@ export class TurnDispatcher {
             input: {
               text: string(input.text),
               pastes,
+              dictationClips: restorableClips(input.dictationClips, { text: string(input.text), pastes }),
               attachments: array(input.attachments).map((value) => {
                 const file = object(value);
-                if (!Number.isSafeInteger(file.bytes) || Number(file.bytes) < 0)
-                  throw new Error("Saved steer attachment has an invalid size");
-                return {
+                const attachment = {
                   id: identifier(file.id),
                   name: string(file.name),
                   path: string(file.path),
+                };
+                if (file.bytes === undefined && file.type === undefined && file.sha256 === undefined)
+                  return attachment;
+                if (!Number.isSafeInteger(file.bytes) || Number(file.bytes) < 0)
+                  throw new Error("Saved steer attachment has an invalid size");
+                return {
+                  ...attachment,
                   type: string(file.type),
                   sha256: string(file.sha256),
                   bytes: Number(file.bytes),
@@ -196,7 +217,7 @@ export class TurnDispatcher {
         this.drafts.restoreUncertain(key, parsed.draftKey, identifier(id));
       }
   }
-  private inputs(draft: Draft): UserInput[] {
+  private plainInput(draft: Draft) {
     const files = draft.attachments;
     const body = draft.text.trim();
     const context = draft.visualPins?.length ? this.actions.visualPinContexts(draft.visualPins) : "";
@@ -209,7 +230,7 @@ export class TurnDispatcher {
       files.map((file) => file.path),
     );
     if (!text) throw new Error("Write a message or attach a file first");
-    return [{ type: "text", text, text_elements: [] }];
+    return textPart(text);
   }
   private async validateExecution(host: HostState) {
     if (host.target.enrollment) {
@@ -419,19 +440,21 @@ export class TurnDispatcher {
       this.publish();
     }
   }
-  private async dispatchSend(mode: "send" | "queue", override?: string) {
+  private async dispatchSend(mode: "send" | "queue", override?: string | Draft) {
     const host = this.current().host;
     if (!host) throw new Error("Choose a configured host first");
     const draftKey = this.current().draftKey;
     const draft = {
       ...this.current().draft,
-      ...(override ? { text: override, attachments: [], pastes: [], visualPins: undefined } : {}),
+      ...(typeof override === "string"
+        ? { text: override, attachments: [], pastes: [], visualPins: undefined, dictationClips: undefined }
+        : override),
     };
     if (mode === "queue" && draft.provider === "claude" && !this.actions.claudeQueue(host.host.id))
       throw new Error("This host does not support queued Claude messages.");
     if (mode === "queue" && !supportsFeature(host.antigravity, draft.provider, "queue"))
       throw new Error("This host does not support queued Gemini messages.");
-    const input = this.inputs(draft);
+    const plain = draft.dictationClips?.length ? undefined : this.plainInput(draft);
     const fence = this.current().selection;
     if (!draft.cwd) throw new Error("Choose a host working directory before sending");
     if (draft.uncertain)
@@ -448,6 +471,7 @@ export class TurnDispatcher {
       fast: draft.fast && choice.fast,
       serviceTier: supportedServiceTier(draft.serviceTier, choice),
     };
+    let executingChoice: ModelChoice | undefined = choice;
     let conversation = this.current().conversation;
     if (this.current().selected && !conversation)
       throw new Error("Wait for the selected conversation header to load");
@@ -489,6 +513,7 @@ export class TurnDispatcher {
         (candidate) =>
           candidate.id === settings.model && candidate.provider === conversation?.header.provider,
       );
+      executingChoice = admittedChoice;
       if (settings.serviceTier === "ultrafast")
         settings.serviceTier = admittedChoice?.ultrafast ? "ultrafast" : undefined;
     }
@@ -503,6 +528,36 @@ export class TurnDispatcher {
       !host.antigravity?.steersRunningTurns
     )
       throw new Error("This host's Gemini cannot take a message while it works. Wait for it or stop it.");
+    if (!plain && host.connection) await host.connection.connect();
+    if (!plain && mode !== "queue" && current.resumeRequired) {
+      await host.rpc.call(
+        "thread/resume",
+        { threadId: current.address.threadId, excludeTurns: true },
+        { timeout: 150000 },
+      );
+      session.markResumed();
+    }
+    const capturedDraft = this.drafts.snapshot.get(destinationKey) ?? this.drafts.snapshot.get(draftKey);
+    const latestClips = capturedDraft?.dictationClips ?? [];
+    const context =
+      draft.dictationClips?.length && draft.visualPins?.length
+        ? this.actions.visualPinContexts(draft.visualPins)
+        : "";
+    const { input, fallbacks } = plain
+      ? { input: [plain], fallbacks: [] }
+      : buildDictatedInput(draft, context, (clip) => {
+          if (clip.hostId !== host.host.id) return "The recording belongs to another host.";
+          if (!override && !latestClips.some((entry) => entry.uploadId === clip.uploadId))
+            return "The recording changed before sending.";
+          if (
+            !host.dictationAudioV1 ||
+            (executingChoice?.dictationInput !== "direct" && executingChoice?.dictationInput !== "file")
+          )
+            return "The selected model route does not support dictation audio.";
+        });
+    if (!input.length) throw new Error("Write a message or attach a file first");
+    const display = userInputText(input);
+    const uploaded = new Set(input.flatMap((part) => (part.type === "rcDictation" ? [part.uploadId] : [])));
     session.setSubmitting(true);
     let steerFallback: { error: unknown; turnId: string; draftKey: string; revision: number } | undefined;
     let submitted = false;
@@ -510,12 +565,12 @@ export class TurnDispatcher {
     const steerTurnId = mode === "queue" ? null : current.activeTurnId;
     const optimistic: Entry = {
       turnId: steerTurnId ?? `submission-${clientId}`,
-      item: { type: "userMessage", id: clientId, clientId, content: input },
+      item: { type: "userMessage", id: clientId, clientId, content: [textPart(display)] },
       startedAtMs: Date.now(),
       completedAtMs: null,
       isComplete: true,
     };
-    session.appendSubmission(optimistic);
+    session.appendSubmission(optimistic, fallbacks.length ? fallbacks : undefined);
     const delivery = (value: Row["delivery"], error?: string) =>
       session.setDelivery(clientId, Boolean(steerTurnId), value, error);
     delivery("sending");
@@ -539,6 +594,8 @@ export class TurnDispatcher {
         draftKey,
         revision: draft.revision,
         destinationRevision,
+        input,
+        ...(mode === "queue" ? { queued: true as const } : {}),
         ...(override ? { override: true as const } : {}),
         ...(steerTurnId
           ? {
@@ -548,6 +605,7 @@ export class TurnDispatcher {
                   text: draft.text,
                   attachments: draft.attachments,
                   pastes: draft.pastes ?? [],
+                  dictationClips: draft.dictationClips?.filter((clip) => uploaded.has(clip.uploadId)),
                   ...(draft.visualPins?.length ? { visualPins: draft.visualPins } : {}),
                 }),
                 acknowledged: false,
@@ -558,10 +616,7 @@ export class TurnDispatcher {
       this.drafts.persist(true);
       this.persistReceipts();
       submitted = true;
-      const preview = input
-        .flatMap((value) => (value.type === "text" ? [value.text] : []))
-        .join("\n")
-        .slice(0, 512);
+      const preview = display.slice(0, 512);
       this.hosts.seedThreadPreview(host, current.address.threadId, preview);
       session.seedPreview(preview);
       this.publish();
@@ -647,6 +702,7 @@ export class TurnDispatcher {
         if (draft.visualPins?.length) this.actions.sentVisualPins(draft.visualPins);
       }
       if (mode === "queue") {
+        if (fallbacks.length) this.report(`Queued as text. ${fallbacks[0]?.reason ?? ""}`);
         session.removeSubmission(clientId);
         await session.refreshQueue();
       }
@@ -672,6 +728,10 @@ export class TurnDispatcher {
       delivery(uncertain ? "uncertain" : "failed", failure(error));
       if (uncertain && !override) this.drafts.update({ uncertain: clientId }, addressKey(current.address));
       this.drafts.persist();
+      if (uncertain) {
+        if (mode === "queue") await session.refreshQueue();
+        else await session.load();
+      }
       throw error;
     } finally {
       session.setSubmitting(false);
@@ -818,7 +878,7 @@ export class TurnDispatcher {
     conversation: Conversation,
     fallback: { error: unknown; turnId: string; draftKey: string; revision: number },
     mode: "send" | "queue",
-    override: string | undefined,
+    override: string | Draft | undefined,
   ) {
     await this.readActivity(host);
     const latest = this.sessions.get(conversation.address)?.snapshot;
@@ -874,28 +934,59 @@ export class TurnDispatcher {
   async editQueued(entry: QueuedSubmission) {
     const conversation = this.current().conversation;
     if (!conversation) throw new Error("Open the conversation before editing a queued message");
-    const restored = restorableComposerRuns(entry.input);
-    if (restored === undefined)
-      throw new Error("This queued message has attachments the composer cannot keep");
-    const pinned = (draft: Draft | undefined) =>
-      restored.visualPins.reduce<VisualPin[]>(pinnedVisual, draft?.visualPins ?? []);
+    const restored = restorableSubmission(entry.input, conversation.address.hostId);
+    if (!restored) throw new Error("This queued message has attachments the composer cannot keep");
     const key = addressKey(conversation.address);
     const session = this.sessions.get(conversation.address);
     if (!session) throw new Error("The conversation owner is unavailable");
-    const merged = (draft: Draft | undefined) =>
-      appendContent({ text: draft?.text ?? "", pastes: draft?.pastes ?? [] }, restored.runs);
-    if (merged(this.drafts.snapshot.get(key)).text.length > maximumDraftTextLength)
-      throw new Error("Editing this queued message would exceed the draft text capacity");
-    pinned(this.drafts.snapshot.get(key));
-    if (!(await session.deleteQueued(entry.id))) return;
-    const content = merged(this.drafts.snapshot.get(key));
+    const draft = this.drafts.snapshot.get(key) ?? blank(this.current().host?.host);
+    if (draft.uncertain || this.admissions.has(key) || conversation.submitting)
+      throw new Error("Resolve the current submission before editing a queued message");
+    const content = appendSubmission({ ...draft, pastes: draft.pastes ?? [] }, restored.runs, restored.clips);
     if (content.text.length > maximumDraftTextLength)
-      throw new Error(
-        "Removed from the queue, but the draft could not keep it: it exceeds the draft text capacity",
-      );
-    const visualPins = pinned(this.drafts.snapshot.get(key));
-    this.drafts.update({ ...content, ...(visualPins.length ? { visualPins } : {}) }, key);
-    this.drafts.persist();
+      throw new Error("Editing this queued message would exceed the draft text capacity");
+    const visualPins = restored.visualPins.reduce<VisualPin[]>(pinnedVisual, draft.visualPins ?? []);
+    const attachments = restoreQueuedAttachments(draft.attachments, restored.paths);
+    const previous = this.drafts.snapshot;
+    this.admissions.add(key);
+    try {
+      this.drafts.update({ ...content, visualPins, attachments, uncertain: entry.clientUserMessageId }, key, {
+        start: draft.text.length,
+        end: draft.text.length,
+      });
+      const revision = this.drafts.snapshot.get(key)?.revision;
+      try {
+        this.drafts.flushRequired();
+      } catch (error) {
+        this.drafts.restoreSnapshot(previous);
+        throw error;
+      }
+      let deleted: boolean;
+      try {
+        deleted = await session.deleteQueued(entry.id);
+      } catch (error) {
+        await session.refreshQueue();
+        throw error;
+      }
+      if (!deleted && this.drafts.snapshot.get(key)?.revision === revision) {
+        if (previous.has(key))
+          this.drafts.update(
+            {
+              ...draft,
+              uncertain: undefined,
+              dictationClips: draft.dictationClips,
+              dictationRestores: draft.dictationRestores,
+              visualPins: draft.visualPins,
+            },
+            key,
+          );
+        else this.drafts.remove(key);
+      } else if (deleted) this.drafts.update({ uncertain: undefined }, key);
+      this.drafts.flushRequired();
+    } finally {
+      this.admissions.delete(key);
+      this.publish();
+    }
   }
   stopState(conversation: Conversation): StopState {
     return this.stops.state(conversation.address, conversation.activeTurnId);
@@ -988,24 +1079,29 @@ export class TurnDispatcher {
     if (discarded.length) {
       if (this.admissions.has(key)) return;
       const content = discarded.reduce(
-        (merged, steer) => appendContent(merged, draftRuns(steer.input.text, steer.input.pastes ?? [])),
-        { text: "", pastes: [] } as DraftContent,
+        (merged, steer) =>
+          appendSubmission(
+            merged,
+            draftRuns(steer.input.text, steer.input.pastes ?? []),
+            steer.input.dictationClips ?? [],
+          ),
+        { text: "", pastes: [], dictationClips: [] } as ReturnType<typeof appendSubmission>,
       );
       const visualPins = discarded
         .flatMap((steer) => steer.input.visualPins ?? [])
         .reduce<VisualPin[]>(pinnedVisual, []);
-      const prompt = this.inputs({
-        ...blank(),
-        text: content.text,
-        pastes: content.pastes,
+      const draft = this.current().draft;
+      const override = {
+        ...draft,
+        ...content,
+        uncertain: undefined,
         attachments: discarded.flatMap((steer) => steer.input.attachments),
-        ...(visualPins.length ? { visualPins } : {}),
-      })[0];
-      if (prompt?.type !== "text") return;
+        visualPins,
+      };
       this.admissions.add(key);
       this.publish();
       try {
-        await this.dispatchSend("send", prompt.text);
+        await this.dispatchSend("send", override);
       } finally {
         this.admissions.delete(key);
         this.publish();
@@ -1032,29 +1128,45 @@ export class TurnDispatcher {
     if (first) await this.startQueued(first.id);
   }
   reconcileReceipts(conversation: Conversation) {
-    for (const row of conversation.rows) {
-      if (row.delivery || row.entry.item.type !== "userMessage" || !row.entry.item.clientId) continue;
-      const id = row.entry.item.clientId;
+    const key = addressKey(conversation.address);
+    const confirmed = new Set(
+      conversation.rows.flatMap((row) =>
+        !row.delivery && row.entry.item.type === "userMessage" && row.entry.item.clientId
+          ? [row.entry.item.clientId]
+          : [],
+      ),
+    );
+    if (conversation.queue.status === "ready")
+      for (const queued of conversation.queue.value.entries) {
+        const receipt = this.receipts.get(queued.clientUserMessageId);
+        if (receipt?.queued) confirmed.add(queued.clientUserMessageId);
+      }
+    let changed = false;
+    for (const id of confirmed) {
       const receipt = this.receipts.get(id);
-      if (!receipt || addressKey(receipt.address) !== addressKey(conversation.address)) continue;
+      if (!receipt || addressKey(receipt.address) !== key) continue;
       this.receipts.delete(id);
+      changed = true;
       if (receipt.override) continue;
-      for (const key of new Set([receipt.draftKey, addressKey(receipt.address)])) {
-        const draft = this.drafts.snapshot.get(key);
+      for (const draftKey of new Set([receipt.draftKey, key])) {
+        const draft = this.drafts.snapshot.get(draftKey);
         if (draft?.uncertain === id)
           this.drafts.update(
             {
               uncertain: undefined,
               ...(draft.revision ===
-              (key === receipt.draftKey ? receipt.revision : receipt.destinationRevision)
+              (draftKey === receipt.draftKey ? receipt.revision : receipt.destinationRevision)
                 ? { text: "", attachments: [], pastes: [], visualPins: undefined }
                 : {}),
             },
-            key,
+            draftKey,
           );
       }
     }
-    this.persistReceipts();
+    if (changed) {
+      this.drafts.persist();
+      this.persistReceipts();
+    }
   }
   restoreSteer(address: Address, clientId: string): void {
     const key = addressKey(address);
@@ -1079,10 +1191,10 @@ export class TurnDispatcher {
     const attachments = new Map(draft.attachments.map((attachment) => [attachment.id, attachment]));
     for (const attachment of input.attachments)
       if (!attachments.has(attachment.id)) attachments.set(attachment.id, attachment);
-    const current = { text: draft.text, pastes: draft.pastes ?? [] };
-    const { text, pastes } = alreadyInDraft
+    const current = { text: draft.text, pastes: draft.pastes ?? [], dictationClips: draft.dictationClips };
+    const { text, pastes, dictationClips } = alreadyInDraft
       ? current
-      : appendContent(current, draftRuns(input.text, input.pastes ?? []));
+      : appendSubmission(current, draftRuns(input.text, input.pastes ?? []), input.dictationClips ?? []);
     if (text.length > maximumDraftTextLength)
       throw new Error("Restoring this steer would exceed the saved draft text capacity");
     const previousDrafts = this.drafts.snapshot;
@@ -1090,6 +1202,7 @@ export class TurnDispatcher {
       {
         text,
         pastes,
+        dictationClips,
         attachments: [...attachments.values()],
         ...(!alreadyInDraft && input.visualPins?.length && !draft.visualPins?.length
           ? { visualPins: input.visualPins }
