@@ -1172,7 +1172,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private func requirePreparedDraft(_ draft: ComposerDraft, revision: Int, model: ModelOption?, hasDictations: Bool) throws {
         if hasDictations {
             try Task.checkCancellation()
-            guard currentDraft === draft, draft.revision == revision, selectedModel == model, target.acceptsWork else {
+            guard currentDraft === draft, !draft.isDiscarded, draft.revision == revision, selectedModel == model, target.acceptsWork else {
                 throw CancellationError()
             }
         }
@@ -1197,6 +1197,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             let reason: String
             if case .unavailable(let failure) = clip {
                 reason = failure
+            } else if ordinals.count == ConversationInput.maximumDictationClips {
+                reason = ConversationInput.dictationLimitReason
             } else if supportsAudio {
                 do {
                     let reference: DictationUploadReference
@@ -1269,7 +1271,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         if let dictation, !dictation.ordinals.isEmpty {
             var parts = dictation.input.parts
             if text != prompt { parts.append(.text(text: String(decoding: text.utf8.dropFirst(prompt.utf8.count), as: UTF8.self), textElements: [])) }
-            input = .init(parts: parts)
+            input = ConversationInput.compacting(parts).input
         } else {
             input = .init(text)
         }
