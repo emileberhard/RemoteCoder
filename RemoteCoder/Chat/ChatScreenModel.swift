@@ -1161,7 +1161,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private func requirePreparedDraft(_ draft: ComposerDraft, revision: Int, model: ModelOption?, hasDictations: Bool) throws {
         if hasDictations {
             try Task.checkCancellation()
-            guard currentDraft === draft, draft.revision == revision, selectedModel == model, target.acceptsWork else {
+            guard currentDraft === draft, !draft.isDiscarded, draft.revision == revision, selectedModel == model, target.acceptsWork else {
                 throw CancellationError()
             }
         }

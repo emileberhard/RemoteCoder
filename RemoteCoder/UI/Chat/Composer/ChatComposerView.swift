@@ -1401,14 +1401,25 @@ private struct DictationRestoreControl: View {
     let document: ComposerDocument
 
     var body: some View {
-        if document.dictationRestores.contains(where: { $0.everyone != nil }) {
-            HStack {
-                Button("Restore Everyone", systemImage: "person.2.wave.2") { document.restoreEveryone() }
-                    .buttonStyle(.plain)
-                    .scaledFont(.caption)
-                    .accessibilityIdentifier("restore-everyone")
-                Spacer()
+        let canRestore = document.dictationRestores.contains { $0.everyone != nil }
+        let fallback = document.dictationRestores.lazy.compactMap { range -> String? in
+            if case .unavailable(let reason)? = range.clip { return reason }
+            return nil
+        }.first
+        if canRestore || fallback != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                if canRestore {
+                    Button("Restore Everyone", systemImage: "person.2.wave.2") { document.restoreEveryone() }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("restore-everyone")
+                }
+                if let fallback {
+                    Label(fallback, systemImage: "waveform.slash")
+                        .foregroundStyle(.secondary)
+                }
             }
+            .scaledFont(.caption)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .composerControlHitRegion()
