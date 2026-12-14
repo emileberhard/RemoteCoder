@@ -23,7 +23,7 @@ struct ConversationSearchSessionTests {
             host(linux, "Linux", owner: owner),
         ])
         try await ask(session, "drawer", hosts: 1, meaning: true)
-        #expect(ids(session.results.titles) == ["local"])
+        try #require(await waitUntil { ids(session.results.titles) == ["local"] })
         #expect(session.results.messages.rows.isEmpty)
 
         requests.answer(mini, with: [
