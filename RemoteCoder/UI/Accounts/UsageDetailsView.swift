@@ -90,7 +90,10 @@ struct UsageRingButton: View {
             accessibilityLabel: "Codex usage, \(external ?? account?.title ?? "no account selected")",
             accessibilityIdentifier: "usage-codex",
             refreshTrigger: .showingUsage,
-            refresh: { await workspace.accountDirectory.refreshCodex(interactive: true) }
+            refresh: {
+                if copilot != nil { await router.refresh(interactive: true) }
+                else { await workspace.accountDirectory.refreshCodex(interactive: true) }
+            }
         ) { onShowAllAccounts in
             UsageDetailsView(workspace: workspace, onShowAllAccounts: onShowAllAccounts)
         }
@@ -109,7 +112,7 @@ struct GeminiUsageRingButton: View {
 
     var body: some View {
         if let host, let status = host.antigravityStatus {
-            GeminiQuotaTimeline(status: status, isStale: false) { rows in
+            GeminiQuotaTimeline(status: status, isStale: host.quotaRefreshError != nil) { rows in
                 UsageRingButtonShell(
                     workspace: workspace,
                     mark: .provider(.antigravity),
@@ -120,7 +123,7 @@ struct GeminiUsageRingButton: View {
                     accessibilityLabel: "Gemini usage, \(status.plan ?? host.hostDisplayName)",
                     accessibilityIdentifier: "usage-gemini",
                     refreshTrigger: .showingUsage,
-                    refresh: { _ = try? await host.refreshAntigravityQuota() }
+                    refresh: { _ = try? await host.refreshAntigravityQuota(interactive: true) }
                 ) { onShowAllAccounts in
                     GeminiUsageDetailsView(host: host, onShowAllAccounts: onShowAllAccounts)
                 }
@@ -145,13 +148,13 @@ struct GeminiUsageDetailsView: View {
                 ProviderWarningLabel(text: reason).scaledFont(.footnote)
             }
             if let status = host.antigravityStatus {
-                if let notice = status.quota?.error ?? (status.quota?.windows == nil && status.providerStatus == nil ? "Not checked yet" : nil) {
-                    Text(notice)
+                if let notice = host.quotaRefreshError ?? status.quota?.error ?? (status.quota?.windows == nil && status.providerStatus == nil ? "Not checked yet" : nil) {
+                    Text(usageFailure(notice, observedAt: status.quota?.observedAt))
                         .scaledFont(.footnote)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                GeminiUsageRows(status: status, isStale: false)
+                GeminiUsageRows(status: status, isStale: host.quotaRefreshError != nil)
             }
         }
         .padding([.horizontal, .bottom], 16)
@@ -364,7 +367,7 @@ struct UsageDetailsView: View {
                 ProviderWarningLabel(text: reason).scaledFont(.footnote)
             }
             if let copilot {
-                UsageDetailsContent(rows: copilot.usageRows(now: .now), notice: copilot.notice, isLoading: router.isRefreshing)
+                UsageDetailsContent(rows: copilot.usageRows(now: .now), notice: router.error ?? copilot.notice, isLoading: router.isRefreshing)
             } else if external != nil {
                 UsageDetailsContent(rows: [], notice: "Usage unavailable", isLoading: router.isRefreshing)
             } else {

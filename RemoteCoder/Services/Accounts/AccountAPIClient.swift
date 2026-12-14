@@ -66,8 +66,11 @@ actor AccountAPIClient {
         return response
     }
 
-    func refreshedDirectory() async throws -> AccountDirectoryResponse {
-        try await directory(query: [URLQueryItem(name: "refresh", value: "true"), URLQueryItem(name: "wait", value: "refresh")])
+    func refreshedDirectory(interactive: Bool) async throws -> AccountDirectoryResponse {
+        if interactive {
+            return try await directory(query: [URLQueryItem(name: "fresh", value: "true")])
+        }
+        return try await directory(query: [URLQueryItem(name: "refresh", value: "true"), URLQueryItem(name: "wait", value: "refresh")])
     }
 
     private func directory(query: [URLQueryItem]) async throws -> AccountDirectoryResponse {

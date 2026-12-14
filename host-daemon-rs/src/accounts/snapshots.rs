@@ -4,7 +4,7 @@ use crate::accounts::types::{
 };
 use crate::providers::Provider;
 use crate::time::unix_seconds;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -21,6 +21,46 @@ pub(crate) struct Directory {
 }
 
 impl Accounts {
+    pub(crate) async fn check_codex(self: &Arc<Self>) -> Result<Directory> {
+        let requested = Instant::now();
+        let mut refreshing = self.refreshing.subscribe();
+        let key = DEFAULT_CODEX.to_owned();
+        loop {
+            if self.stopping.load(Ordering::Acquire) {
+                return Err(super::GatewayStopping.into());
+            }
+            if self
+                .refreshing
+                .send_if_modified(|owners| owners.insert(key.clone()))
+            {
+                break;
+            }
+            refreshing.wait_for(|owners| !owners.contains(&key)).await?;
+        }
+        let guard = RefreshOwner {
+            owner: Arc::clone(self),
+            key: key.clone(),
+        };
+        let checked = self
+            .last_check
+            .lock()
+            .expect("Codex usage check")
+            .is_some_and(|start| start >= requested);
+        if !checked {
+            let _permit = self.capacity.acquire().await?;
+            let start = Instant::now();
+            self.refresh_one(&key, true).await;
+            *self.last_check.lock().expect("Codex usage check") = Some(start);
+        }
+        drop(guard);
+        let directory = self.directory().await;
+        ensure!(
+            !self.reset_refreshing.borrow().contains_key(&key),
+            "Codex reset is still being confirmed"
+        );
+        Ok(directory)
+    }
+
     pub(crate) async fn start_refresh(self: &Arc<Self>) {
         self.refresh_directory();
     }
@@ -63,7 +103,7 @@ impl Accounts {
                         }
                         let _ = owner.persist_snapshots().await;
                         let Ok(permit) = owner.capacity.acquire().await else { return; };
-                        owner.refresh_one(&key).await;
+                        owner.refresh_one(&key, false).await;
                         drop(permit);
                         if pending.settle(generation) { break; }
                     }
@@ -135,11 +175,18 @@ impl Accounts {
                 .get(&key)
                 .is_none_or(|(at, failures)| {
                     at.elapsed()
-                        >= Duration::from_secs(if *failures == 0 {
-                            120
-                        } else {
-                            (30u64 << (*failures - 1).min(3)).min(300)
-                        })
+                        >= Duration::from_secs(
+                            if *failures == 0
+                                && key == DEFAULT_CODEX
+                                && self.host.uses_router_quota()
+                            {
+                                0
+                            } else if *failures == 0 {
+                                120
+                            } else {
+                                (30u64 << (*failures - 1).min(3)).min(300)
+                            },
+                        )
                 });
             if !due
                 || !self
@@ -155,7 +202,7 @@ impl Accounts {
                     _ = owner.cancellation.cancelled() => {},
                     _ = async {
                         let Ok(_permit) = owner.capacity.acquire().await else { return; };
-                        let fresh = owner.refresh_one(&key).await;
+                        let fresh = owner.refresh_one(&key, false).await;
                         let mut attempts = owner.attempts.lock().expect("account refresh attempts");
                         let failures = if fresh { 0 } else { attempts.get(&key).map_or(1, |(_, failures)| failures.saturating_add(1)) };
                         attempts.insert(key, (Instant::now(), failures));
@@ -165,7 +212,7 @@ impl Accounts {
         }
     }
 
-    pub(super) async fn refresh_one(self: &Arc<Self>, key: &str) -> bool {
+    pub(super) async fn refresh_one(self: &Arc<Self>, key: &str, fresh: bool) -> bool {
         let mut snapshot;
         let result: Result<()> = async {
             let (gateway, provider) = match key {
@@ -183,7 +230,7 @@ impl Accounts {
                     let limits = if account["account"]["type"] == "chatgpt" {
                         sample.identity = gateway.verified_codex_identity(&account).await?;
                         gateway
-                            .account_quota()
+                            .account_quota(fresh)
                             .await
                             .inspect_err(|error| {
                                 tracing::warn!(
@@ -196,11 +243,7 @@ impl Accounts {
                     } else {
                         None
                     };
-                    usage::apply_codex(
-                        &mut sample,
-                        &account,
-                        limits.as_ref().map(|quota| &quota.rate_limits),
-                    )?;
+                    usage::apply_codex(&mut sample, &account, limits.as_ref())?;
                     sample.resets = limits.as_ref().and_then(|quota| quota.resets.clone());
                     if sample.state == AccountState::Ready
                         && limits.is_none()
@@ -208,7 +251,10 @@ impl Accounts {
                     {
                         usage::retain_codex_usage(&mut sample, previous, unix_seconds());
                     }
-                    sample.error = gateway.external_auth_error();
+                    sample.error = gateway.external_auth_error().or_else(|| {
+                        (sample.state == AccountState::Ready && sample.stale)
+                            .then(|| "Codex usage refresh failed".to_owned())
+                    });
                 }
                 Provider::Claude => {
                     let status = gateway.refreshed_claude_status().await;

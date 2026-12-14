@@ -53,7 +53,7 @@ struct ProviderAccountSnapshot: Codable, Hashable, Sendable, Identifiable {
     let windows: [AccountUsageWindow]
     let observedAt: Double?
     var stale: Bool
-    let error: String?
+    var error: String?
     let activeTurns: Int
     let incomingCallRoutingId: String?
     var resets: AccountResets? = nil

@@ -178,8 +178,7 @@ started outside it runs in launchd's Background session, where `agy` reports
 `bun dev-tools/probes/antigravity-quota.mjs <gateway-binary> <absolute-agy>`
 uses the same isolated lab and session rules for the Gemini quota: the opted-in
 `daemon/ready` snapshot, the startup read from that snapshot or its push, a
-refresh inside the 60 s
-floor that starts no `agy` read, a refresh after it that pushes newer windows,
+manual refresh inside the automatic cooldown that returns the new reading and matches its push,
 one short Neon turn whose activity read lands within the 10–15 minute wait, the
 reconnect snapshot matching that push, an old client without the snapshot or
 refresh, no leftover `agy` processes and an unchanged `agy` binary. It runs three real quota refreshes. Each reads `/usage`,

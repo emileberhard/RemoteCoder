@@ -59,6 +59,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     var gatewayWarning: GatewayWarning?
     private(set) var providerHealth: ProviderHealth?
     private(set) var antigravityStatus: AntigravityStatus?
+    private(set) var quotaRefreshError: String?
     private(set) var isResolvingMetadata = false
 
     @ObservationIgnored let voiceHistoryStore: RealtimeVoiceHistoryStore
@@ -1500,14 +1501,20 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         for screen in screens { screen.providerHealthChanged() }
     }
 
-    func refreshAntigravityQuota() async throws -> AntigravityStatus {
-        let status = try await gateway.refreshAntigravityQuota()
-        adoptAntigravityStatus(status)
-        return status
+    func refreshAntigravityQuota(interactive: Bool) async throws -> AntigravityStatus {
+        do {
+            let status = try await gateway.refreshAntigravityQuota(interactive: interactive)
+            adoptAntigravityStatus(status)
+            return status
+        } catch {
+            if interactive && !Task.isCancelled { quotaRefreshError = error.localizedDescription }
+            throw error
+        }
     }
 
     private func adoptAntigravityStatus(_ status: AntigravityStatus) {
         guard status.replaces(antigravityStatus) else { return }
+        quotaRefreshError = nil
         antigravityStatus = status
     }
 

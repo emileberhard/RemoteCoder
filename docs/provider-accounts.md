@@ -76,7 +76,7 @@ remove or reconnect controls. Provider credentials are managed in llm-router.
 Both providers show available usage resets beside usage in the popover and
 account overview. Details list each offer's title, expiry and Use action. Use
 confirms the exact account and offer; stale or ineligible offers are disabled.
-Opening the overview or Claude details requests an interactive refresh. Sign-in
+The overview and Claude details use automatic reads until explicitly refreshed. Sign-in
 failures name the account whose router grant an agent needs to reconnect.
 
 An unconfirmed attempt keeps its host, exact gateway account ID, offer and
@@ -216,7 +216,8 @@ The host control API uses the existing gateway installation/operator credential:
 | List Claude router subscriptions, usage, the automatic choice, RemoteCoder's preference and Claude route, the Codex route and the Copilot account | `GET /claude/accounts` |
 | Set RemoteCoder's Claude account preference or provider override | `PUT /claude/accounts/preference` |
 | Set the router-wide Codex route | `PUT /codex/route` |
-| Explicitly refresh stale Claude and Copilot observations | `POST /claude/accounts/refresh` |
+| Check Codex usage now, waiting for a new read | `GET /accounts?fresh=true` |
+| Check Claude and Copilot usage now | `POST /claude/accounts/refresh` |
 | Redeem a reset on the host-default Codex account | `POST /accounts/default-codex/resets/redeem` |
 | Redeem a reset on a Claude router account | `POST /claude/accounts/resets/redeem` |
 
@@ -325,7 +326,7 @@ across quota refreshes. `AccountDirectory` stores Codex groups and rebuilds them
 only when host configuration, accounts or names change. Its
 `RouterAccountDirectory` owns router reads, the Claude choice and the Codex route, fences
 results when hosts change and cancels its work on teardown. Periodic reads use
-GET. Only the Claude ring, its popover and All Accounts request quota probes;
+GET. The Claude ring and explicit refreshes in Accounts request scoped probes;
 Codex notification, automation and account-detail work refresh Codex separately.
 A partial host failure keeps the successful router response and shows no error.
 When every host fails, one error per failing host identifies the unavailable

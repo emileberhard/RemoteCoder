@@ -105,6 +105,7 @@ offline transcript caching would require revisiting selection and retention.
 - Usage keeps absent windows distinct from zero remaining, deduplicates verified
   identities, and follows the exact selected context. Only native five-hour
   run-out projections produce an inner arc. Claude samples stale after 900 s.
+  Explicit usage checks bypass automatic reuse and share one route per verified account.
   `HostServices` owns the account store; catalogs and rings derive from the same
   acknowledged document. Both providers expose explicit read coverage, separate
   from stale retained values. One foreground timer refreshes every 120 s; browser

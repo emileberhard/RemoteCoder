@@ -321,7 +321,7 @@ struct ClaudeAccountSummaryRow: View {
             }
             Text([account.planTitle, account.shared ? "Shared" : nil, account.availabilityText].compactMap { $0 }.joined(separator: " · "))
                 .scaledFont(.caption).foregroundStyle(.secondary).padding(.leading, 32)
-            UsageDetailsContent(rows: account.usageRows(now: .now), notice: account.notice, isLoading: directory.isRefreshing)
+            UsageDetailsContent(rows: account.usageRows(now: .now), notice: directory.error.map { usageFailure($0, observedAt: account.observedAt) } ?? account.notice, isLoading: directory.isRefreshing)
                 .padding(.leading, 32)
             AccountResetCount(resets: account.resets, isStale: account.resets?.isStale(now: .now) != false).padding(.leading, 32)
         }
@@ -358,7 +358,7 @@ struct CopilotAccountSummaryRow: View {
             .accessibilityIdentifier("select-claude-copilot")
             Text([account.label, account.plan.capitalized, account.availabilityText].joined(separator: " · "))
                 .scaledFont(.caption).foregroundStyle(.secondary).padding(.leading, 32)
-            UsageDetailsContent(rows: account.usageRows(now: .now), notice: account.notice, isLoading: directory.isRefreshing)
+            UsageDetailsContent(rows: account.usageRows(now: .now), notice: directory.error ?? account.notice, isLoading: directory.isRefreshing)
                 .padding(.leading, 32)
         }
         .padding(.vertical, 6)
@@ -390,7 +390,7 @@ struct ClaudeAccountDetailView: View {
                         .scaledFont(.subheadline).foregroundStyle(.secondary)
                 }
                 Section("Allowance remaining") {
-                    UsageDetailsContent(rows: account.usageRows(now: .now), notice: account.notice, isLoading: directory.isRefreshing)
+                    UsageDetailsContent(rows: account.usageRows(now: .now), notice: directory.error.map { usageFailure($0, observedAt: account.observedAt) } ?? account.notice, isLoading: directory.isRefreshing)
                 }
                 Section("Usage resets") {
                     AccountResetOffersView(resets: account.resets, accountName: account.label,
@@ -415,7 +415,7 @@ struct ClaudeAccountDetailView: View {
         .navigationTitle("Account details")
         .inlineNavigationTitle()
         .refreshable { await directory.refresh(interactive: true) }
-        .task { await directory.refresh(interactive: true) }
+        .task { await directory.refresh(interactive: false) }
     }
 }
 

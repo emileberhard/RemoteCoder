@@ -211,8 +211,20 @@ export class HostServices {
     void this.refresh(host.target);
   }
   async refreshAntigravityQuota(host: HostState) {
-    const value = await host.rpc.call("antigravity/quota/refresh", {}, { signal: host.controller.signal });
-    if (this.present(host)) this.applyAntigravityStatus(host, value);
+    const status = host.antigravity;
+    try {
+      const value = await host.rpc.call(
+        "antigravity/quota/refresh",
+        {},
+        { signal: host.controller.signal, timeout: 95000 },
+      );
+      if (this.present(host)) this.applyAntigravityStatus(host, value);
+    } catch (error) {
+      if (this.present(host) && status?.quota && host.antigravity === status) {
+        this.mutable(host).antigravity = { ...status, quota: { ...status.quota, error: failure(error) } };
+      }
+      throw error;
+    }
   }
   async readHeader(
     host: HostState,

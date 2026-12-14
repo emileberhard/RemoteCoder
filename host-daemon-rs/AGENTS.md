@@ -339,6 +339,13 @@ blocks startup or provider journal retirement.
   [Provider accounts](../docs/provider-accounts.md) owns the complete migration
   and rollback contract; the compatibility register owns redirect removal.
 
+## Usage refresh
+
+`GET /accounts?fresh=true` requests a new Codex read after older work settles.
+The router owns automatic quota reuse and observation time for routed accounts.
+Use the quota plan when present. Explicit Claude refresh uses the Claude scope.
+Provider failures must leave any retained reading visibly stale.
+
 ## Account reset routes
 
 - `GET /accounts` includes Codex `resets` mapped from the existing quota read;
@@ -2410,8 +2417,8 @@ decision.
   (`apply()`, chat and job turns alike) starts a 10–15 minute wait, a read
   follows, and activity during a read leaves one trailing wait; nothing
   reads while idle. The first successful discovery requests one read, and
-  `antigravity/quota/refresh` reads at once unless the last read finished
-  under 60 s ago. Its only app callers are opening Accounts, tapping the
+  `antigravity/quota/refresh` waits for a new read even inside the automatic
+  cooldown. Its app callers are refreshing Accounts, tapping the
   Gemini ring and its Refresh usage item; connecting and the app's account
   loop never read. The read runs Google's binary through the ACP launcher
   (`agy_command`) without `--gemini-dir` or `--disable-telemetry`, which

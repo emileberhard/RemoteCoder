@@ -9,7 +9,6 @@ assert(binary && agy, "usage: bun antigravity-quota.mjs <gateway-binary> <absolu
 const record = (step, detail) => console.log(JSON.stringify({ step, at: new Date().toISOString(), ...detail }));
 const sha256 = async path => createHash("sha256").update(await readFile(path)).digest("hex");
 const readyOf = client => client.until(frame => frame.method === "daemon/ready", 30);
-const pushes = client => client.frames.filter(frame => frame.method === "antigravity/status/changed");
 const newest = quota => Math.max(0, ...(quota?.windows ?? []).map(window => window.observedAt ?? 0));
 const windows = quota => (quota?.windows ?? []).map(({ id, usedPercent, resetsAt, observedAt }) => ({ id, usedPercent, resetsAt, observedAt }));
 
@@ -18,18 +17,6 @@ function processes() {
         .map(line => line.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean)
         .map(([, pid, ppid, command]) => ({ pid: Number(pid), ppid: Number(ppid), command }))
         .filter(entry => entry.command.includes(agy));
-}
-
-const usageReads = gateway => processes().filter(entry => entry.ppid === gateway && entry.command.includes("-p /usage"));
-
-async function watchReads(lab, seconds) {
-    const seen = new Set();
-    const end = Date.now() + seconds * 1000;
-    while (Date.now() < end) {
-        for (const entry of usageReads(lab.child.pid)) seen.add(entry.pid);
-        await Bun.sleep(100);
-    }
-    return [...seen];
 }
 
 const hashBefore = await sha256(agy);
@@ -52,24 +39,13 @@ try {
         quota: { windows: windows(startup.quota), error: startup.quota.error } });
     assert(startup.quota.windows?.length, `the startup read failed: ${startup.quota.error}`);
 
-    const pushesBefore = pushes(client).length;
-    const quick = ok(await client.rpc("antigravity/quota/refresh"));
-    const quickReads = await watchReads(lab, 15);
-    record("refresh-inside-floor", { readsStarted: quickReads.length, pushes: pushes(client).length - pushesBefore,
-        sameQuota: JSON.stringify(quick.quota) === JSON.stringify(startup.quota) });
-    assert.equal(quickReads.length, 0, "a refresh inside 60 s started a read");
-    assert.equal(pushes(client).length, pushesBefore, "a refresh inside 60 s pushed a new status");
-    assert.deepEqual(quick.quota, startup.quota);
-
-    await Bun.sleep(Math.max(0, newest(startup.quota) * 1000 + 62000 - Date.now()));
-    assert.equal(pushes(client).length, pushesBefore, "a refresh inside 60 s pushed a status before the floor passed");
     const refreshed = ok(await client.rpc("antigravity/quota/refresh"));
-    const refreshReads = await watchReads(lab, 3);
+    assert(refreshed.quota.revision > startup.quota.revision, "manual refresh reused the startup reading");
+    assert(refreshed.quota.windows?.length && !refreshed.quota.error, "manual refresh failed");
     const refreshPush = await client.until(frame => frame.method === "antigravity/status/changed"
-        && newest(frame.params.quota) > newest(startup.quota), 120);
-    record("refresh-after-floor", { replyObservedAt: newest(refreshed.quota), readsSeen: refreshReads.length,
-        quota: { windows: windows(refreshPush.params.quota), error: refreshPush.params.quota.error } });
-    assert(refreshPush.params.quota.windows?.length, `the refresh read failed: ${refreshPush.params.quota.error}`);
+        && frame.params.quota.revision === refreshed.quota.revision, 120);
+    assert.deepEqual(refreshPush.params.quota, refreshed.quota);
+    record("refresh-inside-floor", { replyObservedAt: newest(refreshed.quota), windows: windows(refreshed.quota) });
 
     const row = await neonRow(client);
     const thread = ok(await client.rpc("thread/start", { provider: "antigravity", model: row.id, cwd: lab.root })).thread.id;

@@ -710,6 +710,7 @@ async fn reset_refresh_repeats_after_another_redemption_and_uses_normalized_rout
     let quota = |resets: Value| {
         json!({
             "account_id":"workspace-a",
+            "observed_at":"2026-10-17T07:00:00Z",
             "rate_limits":{"accountId":"workspace-a","rateLimitResetCredits":{"availableCount":99,"credits":null},
                 "rateLimits":{"primary":{"usedPercent":44,"windowDurationMins":10080}}},
             "resets":resets,

@@ -73,10 +73,9 @@ SwiftUI's first render reports the first one as `context.date` and never fires
 it, which showed an active 5-hour window as already reset. It ends with
 `.distantFuture` because the schedule's last entry never fires either. The
 browser settles the same windows and republishes at the next reset.
-`ChatTargetModel.refreshAntigravityQuota()` has exactly three callers: opening
-or refreshing Accounts, tapping the Gemini ring and its Refresh usage
-item. Connecting, foregrounding and `AccountDirectory`'s account loop never
-request a read. Against a gateway without `antigravity/quota/refresh`, the
+Opening Accounts reads Gemini status. Pulling to refresh, tapping the Gemini
+ring and choosing Refresh usage await a new quota read. Connecting,
+foregrounding and `AccountDirectory`'s account loop never request a read. Against a gateway without `antigravity/quota/refresh`, the
 call falls back to `antigravity/status` (`docs/compatibility-register.md`).
 
 Accounts lists each host whose gateway reports Antigravity enabled, with the
@@ -92,6 +91,17 @@ status read as unsupported. A failed read shows as unreachable when no answer
 arrived and as unreadable when the gateway answered with an error or a
 malformed status. Only the latest refresh publishes. A chat's context use
 reaches the existing indicator from ACP `usage_update`.
+
+## Refresh contract
+
+Opening a view reads the latest account directory. A ring tap, Refresh, or
+pull requests a new observation, even during an older read. The router owns
+automatic reuse for routed accounts. Native Codex and Gemini use their host.
+Only verified matching accounts share an explicit quota request. Keep host
+availability separate. A failed check preserves eligible last-known values
+with their original observation time. Use the quota plan when reported.
+Deploy a router supporting scoped refresh and observation times before
+deploying the gateway.
 
 ## Provider health
 
@@ -230,7 +240,7 @@ ones first, then the attempt's own host. It moves to the next gateway with the
 same key when that gateway submitted nothing or left the outcome unconfirmed.
 A definite refusal stops there. Once any gateway left the outcome unconfirmed,
 a later refusal, thrown or a `refused` outcome, leaves the attempt unconfirmed.
-Codex refreshes every configured host after an effective or unconfirmed
+Codex refreshes each verified subscription after an effective or unconfirmed
 outcome. Claude starts
 a Claude-only router refresh after returning the outcome. Refresh completion
 can lag the response; the gateway does not invent refilled usage.
@@ -248,7 +258,7 @@ explicitly unusable offers cannot be used. Claude's router marks only its next
 redeemable grant usable. Claude reset freshness comes from reset state and its
 own `observedAt`, with observations older than 15 minutes stale; inference
 credentials and inference usage timestamps do not gate reset eligibility.
-Opening the overview or Claude details requests an interactive refresh; the
+Opening the overview or Claude details reads the inventory. The
 router owns provider-read throttling. Sign-in failures
 name the account and ask for an agent to reconnect its router grant.
 
@@ -291,8 +301,8 @@ An in-flight attempt holds the platform's bounded background-execution assertion
 and survives scene backgrounding. Termination, system execution expiry or
 retirement of its own host cancels it without losing the saved key. Changes to
 other hosts leave it running. A provider result never changes allowances
-optimistically. Every outcome requests fresh usage; Codex refreshes every
-configured host, and Claude refresh waits for an active preference selection
+optimistically. Every outcome requests fresh usage; Codex checks each
+verified subscription, and Claude refresh waits for an active preference selection
 without canceling it.
 
 ## Presentation and validation

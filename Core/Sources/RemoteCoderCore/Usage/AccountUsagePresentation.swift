@@ -1,9 +1,17 @@
 import Foundation
 
+func usageFailure(_ reason: String, observedAt: Double?) -> String {
+    guard let observedAt else { return reason }
+    let time = Date(timeIntervalSince1970: observedAt).formatted(date: .abbreviated, time: .standard)
+    return "\(reason) · Last checked \(time)"
+}
+
 extension ProviderAccountSnapshot {
     var usageNotice: String? {
-        if state != .ready { return state.title }
-        return stale ? "Last known usage" : nil
+        if stale || state != .ready {
+            return usageFailure(error ?? (state == .ready ? "Last known usage" : state.title), observedAt: observedAt)
+        }
+        return nil
     }
 
     var notReadyReason: String? {

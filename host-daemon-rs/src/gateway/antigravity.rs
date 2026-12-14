@@ -380,8 +380,11 @@ async fn antigravity_rpc(
                 .await
         }
         AntigravityMethod::Status | AntigravityMethod::QuotaRefresh => {
-            if method == AntigravityMethod::QuotaRefresh {
-                provider.request_quota();
+            if method == AntigravityMethod::QuotaRefresh && !provider.check_quota().await {
+                return Err(RpcError::new(
+                    RpcCode::Unavailable,
+                    "Gemini usage could not be refreshed",
+                ));
             }
             let mut status = provider.client_health(client.antigravity_routes);
             gateway.add_antigravity_voice_feature(&mut status);

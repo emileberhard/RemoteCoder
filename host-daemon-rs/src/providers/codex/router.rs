@@ -89,6 +89,7 @@ impl Token {
 
 pub(crate) struct Quota {
     pub rate_limits: Value,
+    pub observed_at: f64,
     pub resets: Option<crate::accounts::resets::ResetSnapshot>,
 }
 
@@ -120,10 +121,10 @@ impl Router {
         Ok(token)
     }
 
-    pub(crate) async fn quota(&self, account: &str) -> Result<Quota> {
+    pub(crate) async fn quota(&self, account: &str, fresh: bool) -> Result<Quota> {
         let result = self
             .transport
-            .post("codex/quota", json!({"account_id":account}))
+            .post("codex/quota", json!({"account_id":account,"fresh":fresh}))
             .await?;
         ensure!(
             result["account_id"] == account,
@@ -138,6 +139,11 @@ impl Router {
         );
         Ok(Quota {
             rate_limits: limits.clone(),
+            observed_at: crate::time::parse_rfc3339_unix_seconds(
+                result["observed_at"]
+                    .as_str()
+                    .context("Missing Codex quota observation time")?,
+            )?,
             resets: crate::accounts::resets::from_router(result.get("resets").cloned()),
         })
     }

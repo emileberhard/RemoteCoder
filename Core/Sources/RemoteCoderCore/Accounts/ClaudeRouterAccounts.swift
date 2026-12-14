@@ -162,6 +162,7 @@ struct ClaudeRouterAccount: Codable, Equatable, Sendable, Identifiable {
     var resets: AccountResets? = nil
     var models: [String]? = nil
     var cyberVerified: Bool? = nil
+    var usageError: String? = nil
 
     var planTitle: String {
         let name = tier?.replacingOccurrences(of: "_", with: " ") ?? plan
@@ -179,7 +180,7 @@ struct ClaudeRouterAccount: Codable, Equatable, Sendable, Identifiable {
     }
 
     private func isUsageStale(observedAt: Double?, now: Date) -> Bool {
-        guard credential == .ready, let observedAt else { return true }
+        guard usageError == nil, credential == .ready, let observedAt else { return true }
         return now.timeIntervalSince1970 - observedAt > 900
     }
 
@@ -198,9 +199,10 @@ struct ClaudeRouterAccount: Codable, Equatable, Sendable, Identifiable {
     }
 
     var notice: String? {
+        if let usageError { return usageFailure(usageError, observedAt: observedAt) }
         if credential == .rejected { return "Credential rejected" }
         if windows.isEmpty { return "Usage unavailable" }
-        if isUsageStale(observedAt: observedAt, now: .now) { return "Last known usage" }
+        if isUsageStale(observedAt: observedAt, now: .now) { return usageFailure("Last known usage", observedAt: observedAt) }
         return nil
     }
 

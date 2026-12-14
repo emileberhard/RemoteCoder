@@ -121,7 +121,7 @@ struct AccountsOverviewView: View {
                         Label("Some accounts couldn't be updated.", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Button("Refresh") { Task { await refresh() } }
+                        Button("Refresh") { Task { await refresh(interactive: true) } }
                     }
                     #else
                     Label("Some accounts couldn't be updated. Pull to refresh.", systemImage: "exclamationmark.triangle")
@@ -132,8 +132,8 @@ struct AccountsOverviewView: View {
         }
         .navigationTitle("Accounts & Usage")
         .inlineNavigationTitle()
-        .refreshable { await refresh() }
-        .task { await refresh() }
+        .refreshable { await refresh(interactive: true) }
+        .task { await refresh(interactive: false) }
         .navigationDestination(item: $detailAccountID) { id in
             AccountUsageDetailView(workspace: workspace, accountID: id)
         }
@@ -152,13 +152,13 @@ struct AccountsOverviewView: View {
         }
     }
 
-    private func refresh() async {
+    private func refresh(interactive: Bool) async {
         let directory = workspace.accountDirectory
-        async let accounts: Void = directory.refresh(interactive: true)
+        async let accounts: Void = directory.refresh(interactive: interactive)
         async let routeOptions: Void = router.refreshConversationProviders()
         geminiRead += 1
         let read = geminiRead
-        let rows = await GeminiHostStatus.read(workspace.models, known: Set(gemini.map(\.hostID)))
+        let rows = await GeminiHostStatus.read(workspace.models, known: Set(gemini.map(\.hostID)), interactive: interactive)
         if read == geminiRead { gemini = rows }
         await accounts
         await routeOptions

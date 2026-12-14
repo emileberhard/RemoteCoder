@@ -1,6 +1,12 @@
 import type { Provider } from "../protocol/boundary";
 import { object, optionalString } from "../protocol/boundary";
-import { type ProviderUsage, presentation, type UsageAccount, usageRows } from "./account-usage-store";
+import {
+  lastKnown,
+  type ProviderUsage,
+  presentation,
+  type UsageAccount,
+  usageRows,
+} from "./account-usage-store";
 import type { HostState } from "./host-services";
 import { type UsageWindow, usageWindows } from "./usage-window";
 
@@ -66,8 +72,8 @@ export function replacesAntigravityStatus(incoming: AntigravityStatus, held: Ant
   return incoming.quota.revision >= held.quota.revision;
 }
 
-function notice(status: AntigravityStatus): string | undefined {
-  if (status.quota?.error) return status.quota.error;
+function notice(status: AntigravityStatus, observedAt?: number): string | undefined {
+  if (status.quota?.error) return lastKnown(status.quota.error, observedAt);
   if (status.health === "unavailable") return status.error ?? "Unavailable";
   if (status.modelAvailable === false) return "Model unavailable on this account";
   if (status.quota?.windows === null) return "Not checked yet";
@@ -96,7 +102,7 @@ export function geminiUsage(hosts: readonly HostState[], now: number): ProviderU
         targets: [host.target],
         rows: usageRows({ windows, observedAt }, () => stale, now),
         observedAt,
-        notice: notice(status),
+        notice: notice(status, observedAt),
       },
     ];
   });

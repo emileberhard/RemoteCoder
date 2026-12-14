@@ -1,5 +1,5 @@
 use super::types::{AccountSnapshot, AccountState, Identity, UsageWindow};
-use crate::time::unix_seconds;
+use crate::providers::codex::router::Quota;
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
@@ -36,10 +36,13 @@ pub(crate) fn codex_identity_in_workspace(account: &Value, workspace: &str) -> O
 pub(crate) fn apply_codex(
     snapshot: &mut AccountSnapshot,
     account: &Value,
-    limits: Option<&Value>,
+    limits: Option<&Quota>,
 ) -> Result<()> {
     let authenticated = account["account"]["type"] == "chatgpt";
-    snapshot.plan = account["account"]["planType"].as_str().map(str::to_owned);
+    snapshot.plan = limits
+        .and_then(|quota| quota.rate_limits["rateLimits"]["planType"].as_str())
+        .or_else(|| account["account"]["planType"].as_str())
+        .map(str::to_owned);
     snapshot.state = if authenticated {
         AccountState::Ready
     } else {
@@ -53,8 +56,8 @@ pub(crate) fn apply_codex(
         return Ok(());
     }
     if let Some(limits) = limits {
-        snapshot.windows = codex_usage_windows(limits)?;
-        snapshot.observed_at = Some(unix_seconds());
+        snapshot.windows = codex_usage_windows(&limits.rate_limits)?;
+        snapshot.observed_at = Some(limits.observed_at);
     }
     Ok(())
 }
@@ -84,6 +87,7 @@ pub(crate) fn retain_codex_usage(
         && previous.generation == snapshot.generation
         && is_last_known(previous.observed_at, now)
     {
+        snapshot.plan = previous.plan.clone();
         snapshot.windows = previous.windows.clone();
         snapshot.resets = previous.resets.clone();
         snapshot.observed_at = previous.observed_at;
@@ -206,10 +210,12 @@ mod tests {
         apply_codex(
             &mut previous,
             &account,
-            Some(&json!({"accountId":"workspace-a","rateLimits":{"primary":{"usedPercent":66,"windowDurationMins":10080}}})),
+            Some(&Quota {rate_limits: json!({"accountId":"workspace-a","rateLimits":{"planType":"prolite","primary":{"usedPercent":66,"windowDurationMins":10080}}}), observed_at: 1700000000.0, resets:None}),
         )
         .unwrap();
         previous.identity = codex_identity_in_workspace(&account, "workspace-a");
+        assert_eq!(previous.plan.as_deref(), Some("prolite"));
+        assert_eq!(previous.observed_at, Some(1700000000.0));
         let observed = previous.observed_at.unwrap();
         let failed_read = |workspace: &str, generation: u64, now: f64| {
             let mut sample = AccountSnapshot::pending(&entry);
