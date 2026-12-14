@@ -1611,7 +1611,7 @@ struct TranscriptRow: Identifiable, Equatable {
                 includesVisual = true
             case .content(.message(let message)):
                 guard message.attachments.isEmpty, isRendered(message) else { return first }
-            case .content(.viewedMedia), .activity:
+            case .content(.viewedImages), .content(.viewedDocument), .activity:
                 return first
             default: break
             }
