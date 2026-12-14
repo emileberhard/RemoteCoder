@@ -12,7 +12,7 @@ struct MessageAttachmentChip: View {
             if let path { openURL(URL(fileURLWithPath: path)) } else { open() }
         } label: {
             Group {
-                if showsThumbnail {
+                if attachment.isPhoto {
                     AttachmentThumbnail(attachment: attachment, dimension: height)
                         .equatable()
                         .frame(width: height, height: height)
@@ -42,15 +42,6 @@ struct MessageAttachmentChip: View {
                 }
                 Button("Copy Path") { HapticService.shared.copy(path) }
             }
-        }
-    }
-
-    private var showsThumbnail: Bool {
-        switch attachment.content {
-        case .imageData, .image, .canonicalImage, .unavailableImage, .localImage: true
-        case .file(let file): HostImagePreviews.canPreview(name: file.path)
-        case .fileReference(let path): HostImagePreviews.canPreview(name: path)
-        case .text: false
         }
     }
 

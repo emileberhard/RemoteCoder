@@ -50,7 +50,7 @@ struct HostFileOpenerTests {
         let lease = HostFileLease(id: UUID(), reference: reference,
             metadata: HostFileMetadata(path: reference.path, name: "image.png", bytes: Int64(bytes.count),
                 modifiedAt: 1, revision: "1"), url: url, downloadedAt: .now)
-        let page = Task { await previews.collage([reference, nil, reference]) }
+        let page = Task { await previews.thumbnails([reference, nil, reference], pixels: HostImagePreviews.overviewPixels) }
         await access.waitForOpen(1)
         await access.finish(0, with: .success(lease))
         let images = await page.value

@@ -367,6 +367,10 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         state.apply(try event("item/completed", item: shot("a"), ordinal: 10))
         state.apply(try event("item/completed", item: tool("separator", status: .completed), ordinal: 40))
         state.apply(try event("item/completed", item: shot("d"), ordinal: 50))
+        let document = CodexAppServerV2.ThreadItem.mcpToolCall(
+            id: "pdf", server: "browser", tool: "print", status: .completed, arguments: .object([:]),
+            result: nil, error: nil, durationMs: nil, media: [.init(path: "/report.pdf", mimeType: "application/pdf")])
+        state.apply(try event("item/completed", item: document, ordinal: 60))
         let snapshot = ConversationProjection.project(state)
         let groups = snapshot.items.compactMap { item -> [String]? in
             guard case .viewedImages(_, let images) = item else { return nil }
@@ -374,7 +378,8 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         }
         #expect(groups == [["a", "b", "c"], ["d"]])
         #expect(snapshot.timelines.map { $0.events.map(\.id) } == [
-            ["gw-thread-turn-a", "gw-thread-turn-b"], ["gw-thread-turn-separator", "gw-thread-turn-d"]
+            ["gw-thread-turn-a", "gw-thread-turn-b"], ["gw-thread-turn-separator", "gw-thread-turn-d"],
+            ["gw-thread-turn-pdf"]
         ])
         let location = ConversationSearchLocation(threadId: "thread", turnId: "turn", turnsCursor: nil, itemsCursor: nil, itemId: "c")
         #expect(await location.reveal(in: snapshot.items)?.rowID == group.id)

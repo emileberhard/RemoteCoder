@@ -18,6 +18,8 @@ enum HostImagePreviewError: LocalizedError {
 }
 
 actor HostImagePreviews {
+    nonisolated static let stripPixels = 192
+    nonisolated static let overviewPixels = 768
     nonisolated static let maximumPixelSize = 1_600
     private static let cacheByteLimit = 48 << 20
     private static let cacheCountLimit = 24
@@ -76,6 +78,13 @@ actor HostImagePreviews {
         cache.withLock { $0.images[Key(reference: reference, pixels: Self.maximumPixelSize)] }
     }
 
+    nonisolated func cachedThumbnail(_ reference: HostFileReference) -> HostImagePreview? {
+        cache.withLock { state in
+            state.images[Key(reference: reference, pixels: Self.overviewPixels)]
+                ?? state.images[Key(reference: reference, pixels: Self.stripPixels)]
+        }
+    }
+
     nonisolated func releaseReusableCaches() {
         cache.withLock {
             $0.generation += 1
@@ -96,12 +105,12 @@ actor HostImagePreviews {
         try await load(Key(reference: reference, pixels: maxDimension)).image
     }
 
-    func collage(_ references: [HostFileReference?]) async -> [Int: HostImagePreview] {
+    func thumbnails(_ references: [HostFileReference?], pixels: Int) async -> [Int: HostImagePreview] {
         var previews: [Int: HostImagePreview] = [:]
         for (index, reference) in references.enumerated() {
             if Task.isCancelled { break }
             guard let reference else { continue }
-            previews[index] = try? await load(Key(reference: reference, pixels: 768))
+            previews[index] = try? await load(Key(reference: reference, pixels: pixels))
         }
         return previews
     }

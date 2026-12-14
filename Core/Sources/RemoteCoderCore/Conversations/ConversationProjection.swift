@@ -452,27 +452,27 @@ enum ConversationProjection {
             } else if let event = record.activity ?? ConversationItemPresentation.event(
                 jobID: jobID, sequence: index, timestamp: record.date, item: record.value, completed: record.completed) {
                 let toolMedia = record.value.toolMedia
-                let publication = record.value.publishedVisual
-                if toolMedia == nil || publication.map({ $0.marker == nil && latestPublication[Data($0.title.utf8)] == id }) == true {
+                let publication = record.value.publishedVisual.flatMap {
+                    latestPublication[Data($0.title.utf8)] == id ? $0 : nil
+                }
+                if toolMedia?.media.first?.mimeType.hasPrefix("image/") != true || publication.map({ $0.marker == nil }) == true {
                     flushImages()
                 }
                 if events.isEmpty { firstEvent = record }
                 events.append(event)
                 endsWithRunningCompaction = false
                 if let publication {
-                    if latestPublication[Data(publication.title.utf8)] == id {
-                        let version = VisualVersion(reference: publication.reference, itemID: id)
-                        let visual = VisualRow(title: publication.title, turnID: ConversationState.isLocalTurnID(turnID) ? nil : turnID,
-                                               version: version, placement: .latest)
-                        if let marker = publication.marker {
-                            pendingVisuals[marker] = visual
-                        } else {
-                            hasReply = true
-                            flush(before: record.date, terminal: false)
-                            visualIndices.append(rows.count)
-                            append(.visual(visual), from: record)
-                            precedingBoundary = (visual.rowID, record.date ?? .distantPast)
-                        }
+                    let version = VisualVersion(reference: publication.reference, itemID: id)
+                    let visual = VisualRow(title: publication.title, turnID: ConversationState.isLocalTurnID(turnID) ? nil : turnID,
+                                           version: version, placement: .latest)
+                    if let marker = publication.marker {
+                        pendingVisuals[marker] = visual
+                    } else {
+                        hasReply = true
+                        flush(before: record.date, terminal: false)
+                        visualIndices.append(rows.count)
+                        append(.visual(visual), from: record)
+                        precedingBoundary = (visual.rowID, record.date ?? .distantPast)
                     }
                 }
                 if let (tool, media) = toolMedia {

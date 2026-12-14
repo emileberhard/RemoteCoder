@@ -85,6 +85,7 @@ final class TranscriptLogicalRow {
             let columns = max(1, Int((width - 48 - 28 + 5) / (side + 5)))
             var photos = 0
             for attachment in message.attachments {
+                if message.inlineContent != nil, case .text = attachment.content { continue }
                 if attachment.isPhoto {
                     if photos % columns == 0 { height += side + (photos == 0 ? 12 : 5) }
                     photos += 1

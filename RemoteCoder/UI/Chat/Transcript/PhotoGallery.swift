@@ -7,6 +7,9 @@ final class PhotoGallery: Identifiable {
     let images: [ViewedMedia]
     var index: Int { didSet { if oldValue != index { zoomed = false } } }
     @ObservationIgnored var zoomed = false
+    #if os(macOS)
+    var returnsToOverview = false
+    #endif
     var surface: Surface
     let strip: GalleryAnchors
     var page: Int { index / PhotoCollage.pageSize }
@@ -49,7 +52,7 @@ struct GalleryPresentation: View {
                         GalleryOverview(gallery: session)
                     } else if let source {
                         GalleryViewer(gallery: session, source: source) { showGrid in
-                            if showGrid { session.surface = .overview } else { gallery = nil }
+                            if showGrid || session.returnsToOverview { session.surface = .overview } else { gallery = nil }
                         }
                     }
                 }
@@ -85,6 +88,7 @@ private struct GalleryOverview: View {
                     #if os(iOS)
                     showingPhoto = true
                     #else
+                    gallery.returnsToOverview = true
                     gallery.surface = .photo
                     #endif
                 }
@@ -139,8 +143,7 @@ private struct GalleryPage: View {
                     let index = start + offset
                     let image = gallery.images[index]
                     Button {
-                        if previews[index] != nil { open(index) }
-                        else { source.open(image.url, transition: nil, presentationScope: scope) }
+                        open(index)
                     } label: {
                         Group {
                             if let preview = previews[index] {
@@ -157,6 +160,12 @@ private struct GalleryPage: View {
                     }
                     .appButtonFeedback()
                     .galleryAnchor(image.rowID, in: anchors)
+                    .contextMenu {
+                        Button("Open original", systemImage: "arrow.up.forward.square") {
+                            source.open(image.url, transition: nil, presentationScope: scope)
+                        }
+                        Button("Copy Path", systemImage: "doc.on.doc") { HapticService.shared.copy(image.path) }
+                    }
                     .accessibilityIdentifier("gallery-tile-\(index)")
                     .accessibilityLabel("View \(image.caption)")
                     .offset(x: frame.minX, y: frame.minY)
@@ -174,7 +183,7 @@ private struct GalleryPage: View {
         }
         .task {
             let references = (start..<end).map { source.reference(for: gallery.images[$0].url) }
-            let results = await source.previews.collage(references)
+            let results = await source.previews.thumbnails(references, pixels: HostImagePreviews.overviewPixels)
             guard !Task.isCancelled else { return }
             previews = Dictionary(uniqueKeysWithValues: results.map { (start + $0.key, $0.value) })
             ready = true
@@ -271,17 +280,26 @@ private struct GalleryPhoto: View {
     let selected: Bool
     @State private var preview: HostImagePreview?
     @State private var error: String?
+    @State private var attempt = 0
 
     var body: some View {
+        let reference = source.reference(for: image.url)
+        let shown = preview ?? reference.flatMap { source.previews.cached($0) ?? source.previews.cachedThumbnail($0) }
         Group {
-            if let preview {
+            if let error {
+                ContentUnavailableView {
+                    Label(image.caption, systemImage: "photo.badge.exclamationmark")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Retry") { attempt += 1 }
+                }
+            } else if let preview = shown {
                 #if os(iOS)
                 ZoomablePhoto(image: preview.image, selected: selected, gallery: gallery)
                 #else
                 Image(decoded: preview.image).resizable().scaledToFit()
                 #endif
-            } else if let error {
-                ContentUnavailableView("Image unavailable", systemImage: "photo", description: Text(error))
             } else {
                 ProgressView()
             }
@@ -289,8 +307,9 @@ private struct GalleryPhoto: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityLabel(image.caption)
         .accessibilityIdentifier("gallery-photo")
-        .task(id: image.rowID) {
-            guard let reference = source.reference(for: image.url) else {
+        .task(id: attempt) {
+            error = nil
+            guard let reference else {
                 error = image.caption
                 return
             }

@@ -41,21 +41,32 @@ struct ViewedImageStrip: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var width: CGFloat = 360
     @State private var anchors = GalleryAnchors()
+    @State private var thumbnails: [HostFileReference: HostImagePreview] = [:]
+    @State private var completed: [HostFileReference?] = []
 
     var body: some View {
         let metrics = PhotoStripMetrics(count: images.count, width: width, scale: scale)
         let active = visibility?.isVisible == true && surface.isVisible && scenePhase == .active
+        let shown = Array(images.prefix(metrics.visible))
+        let references = shown.map { source?.reference(for: $0.url) }
         HStack(spacing: metrics.gap) {
             ZStack(alignment: .topLeading) {
-                ForEach(Array(images.prefix(metrics.visible).enumerated()), id: \.element.rowID) { index, image in
+                ForEach(Array(shown.enumerated()), id: \.element.rowID) { index, image in
                     Button { present(.photo, at: index) } label: {
-                        GalleryThumbnail(image: image, active: active)
+                        let preview = references[index].flatMap { thumbnails[$0] ?? source?.previews.cachedThumbnail($0) }
+                        ThumbnailSurface(image: preview?.image, failed: completed == references)
                             .frame(width: metrics.edge, height: metrics.edge)
                             .clipShape(.rect(cornerRadius: 12 * scale))
                             .contentShape(.rect)
                     }
                     .appButtonFeedback()
                     .galleryAnchor(image.rowID, in: anchors)
+                    .contextMenu {
+                        Button("Open original", systemImage: "arrow.up.forward.square") {
+                            source?.open(image.url, transition: nil, presentationScope: nil)
+                        }
+                        Button("Copy Path", systemImage: "doc.on.doc") { HapticService.shared.copy(image.path) }
+                    }
                     .accessibilityLabel("Viewed \(image.caption)")
                     .accessibilityIdentifier("viewed-photo-\(index)")
                     .offset(x: CGFloat(index % metrics.columns) * (metrics.edge + metrics.gap),
@@ -95,12 +106,26 @@ struct ViewedImageStrip: View {
         .padding(.leading, metrics.inset)
         .padding(.vertical, metrics.inset)
         .background {
-            PhotoBrackets()
+            PhotoBrackets(scale: scale)
                 .stroke(.tint, style: StrokeStyle(lineWidth: 1.5 * scale, lineCap: .round))
                 .padding(.trailing, metrics.action * 0.6)
                 .flipsForRightToLeftLayoutDirection(true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: active ? references : nil) {
+            guard let source, active else {
+                if visibility?.isVisible != true { thumbnails = [:] }
+                return
+            }
+            let results = await source.previews.thumbnails(references, pixels: HostImagePreviews.stripPixels)
+            guard !Task.isCancelled else { return }
+            var loaded: [HostFileReference: HostImagePreview] = [:]
+            for (index, preview) in results {
+                if let key = references[index] { loaded[key] = preview }
+            }
+            thumbnails = loaded
+            completed = references
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
@@ -110,9 +135,11 @@ struct ViewedImageStrip: View {
 }
 
 private struct PhotoBrackets: Shape {
+    let scale: CGFloat
+
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        let radius = min(rect.height * 0.24, 20)
+        let radius = min(rect.height * 0.24, 20 * scale)
         let arm = radius * 1.25
         for direction: CGFloat in [1, -1] {
             let x = direction == 1 ? rect.minX : rect.maxX
@@ -122,34 +149,10 @@ private struct PhotoBrackets: Shape {
                 path.addCurve(to: CGPoint(x: x, y: y + radius * sign),
                               control1: CGPoint(x: x + 0.35 * radius * direction, y: y),
                               control2: CGPoint(x: x, y: y + 0.15 * radius * sign))
-                path.addLine(to: CGPoint(x: x, y: direction == 1 ? rect.midY : rect.midY - 12 * sign))
+                path.addLine(to: CGPoint(x: x, y: direction == 1 ? rect.midY : rect.midY - 12 * scale * sign))
             }
         }
         return path
-    }
-}
-
-private struct GalleryThumbnail: View {
-    let image: ViewedMedia
-    let active: Bool
-    @Environment(\.chatImageSource) private var source
-    @State private var thumbnail: DecodedImage?
-    @State private var failed = false
-
-    var body: some View {
-        let reference = source?.reference(for: image.url)
-        ThumbnailSurface(image: thumbnail, failed: failed || reference == nil)
-            .task(id: active ? reference : nil) {
-                guard let source, let reference, active else { return }
-                do {
-                    let result = try await source.previews.thumbnail(reference, maxDimension: 192)
-                    try Task.checkCancellation()
-                    thumbnail = result
-                    failed = result == nil
-                } catch {
-                    if !Task.isCancelled { failed = true }
-                }
-            }
     }
 }
 

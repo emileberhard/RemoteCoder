@@ -56,17 +56,29 @@ struct PhotoZoomPresenter: UIViewControllerRepresentable {
         }
 
         func update(_ request: PhotoZoomPresenter) {
-            self.request = request
+            self.request = nil
             if session === request.gallery { return }
             if controller != nil { stop() }
-            guard let gallery = request.gallery, viewIfLoaded?.window != nil else { return }
+            guard let gallery = request.gallery else { return }
+            guard viewIfLoaded?.window != nil else {
+                self.request = request
+                return
+            }
+            var ancestor: UIViewController? = self
+            while let host = ancestor {
+                if host.presentedViewController != nil || host.isBeingDismissed {
+                    Task { @MainActor in request.closed(gallery, false) }
+                    return
+                }
+                ancestor = host.parent
+            }
             session = gallery
             let viewer = GalleryViewer(gallery: gallery, source: request.source) { [weak self] overview in
                 self?.controller?.openOverview = overview
                 self?.controller?.dismiss(animated: true)
             }
             let photo = PhotoController(rootView: viewer)
-            photo.modalPresentationStyle = .fullScreen
+            photo.modalPresentationStyle = .overFullScreen
             photo.view.backgroundColor = .black
             photo.finished = { [weak self, weak photo] in
                 guard let self, let photo, controller === photo else { return }
@@ -116,13 +128,14 @@ struct ZoomablePhoto: UIViewRepresentable {
     func makeUIView(context: Context) -> PhotoScrollView { PhotoScrollView(image: image) }
 
     func updateUIView(_ scroll: PhotoScrollView, context: Context) {
+        if scroll.photo.image !== image { scroll.photo.image = image }
         scroll.gallery = selected ? gallery : nil
         if !selected, scroll.zoomScale != 1 { scroll.setZoomScale(1, animated: false) }
     }
 
     final class PhotoScrollView: UIScrollView, UIScrollViewDelegate {
         weak var gallery: PhotoGallery?
-        private let photo: UIImageView
+        fileprivate let photo: UIImageView
         private var lastSize = CGSize.zero
 
         init(image: UIImage) {
@@ -163,7 +176,7 @@ struct ZoomablePhoto: UIViewRepresentable {
 
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
             centerPhoto()
-            gallery?.zoomed = zoomScale > 1
+            gallery?.zoomed = zoomScale > minimumZoomScale + 0.01
         }
 
         @objc private func toggleZoom(_ tap: UITapGestureRecognizer) {
