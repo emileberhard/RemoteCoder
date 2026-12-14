@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { type Item, item } from "../src/protocol/boundary";
-import { timelineSegments } from "../src/ui/chat/transcript/timeline-segments";
+import {
+  photoGroupAnchor,
+  segmentAnchor,
+  timelineSegments,
+} from "../src/ui/chat/transcript/timeline-segments";
 import type { Row } from "../src/workspace/conversation-session";
 
 const row = (turnId: string, type: string, id: string, steer = false): Row => ({
@@ -20,9 +24,11 @@ const shape = (rows: Row[], active: boolean) =>
   timelineSegments(rows, active).map((segment) =>
     segment.kind === "row"
       ? `${segment.row.entry.item.id}${segment.reply ? " reply" : ""}`
-      : segment.kind === "media"
-        ? `images:${segment.row.entry.item.id}`
-        : `[${segment.rows.map((entry) => entry.entry.item.id).join(",")}${segment.live ? " live" : ""}]`,
+      : segment.kind === "photos"
+        ? `photos:${segment.group.id}`
+        : segment.kind === "file"
+          ? `file:${segment.id}`
+          : `[${segment.rows.map((entry) => entry.entry.item.id).join(",")}${segment.live ? " live" : ""}]`,
   );
 
 test("a pending steer stays at its live turn's tail past later commentary", () => {
@@ -36,57 +42,152 @@ test("a pending steer stays at its live turn's tail past later commentary", () =
   expect(shape(rows, true)).toEqual(["prompt", "[tool1]", "commentary", "[tool2 live]", "steer"]);
 });
 
-test("native image-view and tool media stay visible between collapsed activity groups", () => {
-  const viewed = row("t1", "imageView", "view");
-  viewed.entry.item = item({
-    type: "imageView",
-    id: "view",
-    path: "/original.png",
-    rcMedia: [{ path: "/retained.png", mimeType: "image/png" }],
+const viewed = (turnId: string, id: string, path = `/${id}.png`, rcMedia?: unknown[]) => {
+  const value = row(turnId, "imageView", id);
+  value.entry.item = item({ type: "imageView", id, path, ...(rcMedia ? { rcMedia } : {}) });
+  return value;
+};
+const tool = (
+  turnId: string,
+  id: string,
+  media?: { path: string; mimeType: string; name?: string }[],
+  extra = {},
+) => {
+  const value = row(turnId, "mcpToolCall", id);
+  value.entry.item = item({
+    type: "mcpToolCall",
+    id,
+    server: "computer",
+    tool: "screenshot",
+    status: media ? "completed" : "inProgress",
+    ...(media ? { rcMedia: media } : {}),
+    ...extra,
   });
-  const tool = (type: string, id: string) => {
-    const value = row("t1", type, id);
-    value.entry.item = item({
-      type,
-      id,
-      server: "computer",
-      tool: "screenshot",
-      status: "completed",
-      rcMedia: [
-        { path: `/retained/${id}.png`, mimeType: "image/png", name: "Screen" },
-        { path: `/retained/${id}-2.png`, mimeType: "image/png" },
-      ],
-    });
-    return value;
-  };
+  return value;
+};
+const png = (path: string, name?: string) => ({ path, mimeType: "image/png", ...(name ? { name } : {}) });
+const photos = (rows: Row[], active = false) =>
+  timelineSegments(rows, active).flatMap((segment) =>
+    segment.kind === "photos" ? [segment.group.photos.map((photo) => `${photo.id}=${photo.media.path}`)] : [],
+  );
+
+test("image views and tool media join one group after their tool events", () => {
   const rows = [
     row("t1", "commandExecution", "before"),
-    viewed,
-    tool("mcpToolCall", "mcp"),
-    tool("dynamicToolCall", "dynamic"),
+    viewed("t1", "view", "/original.png", [png("/retained.png")]),
+    tool("t1", "mcp", [png("/retained/mcp.png", "Screen"), png("/retained/mcp-2.png")]),
+    tool("t1", "dynamic", [png("/retained/dynamic.png")], { type: "dynamicToolCall" }),
     row("t1", "agentMessage", "answer"),
   ];
-  expect(shape(rows, false)).toEqual([
-    "[before]",
-    "images:view",
-    "[mcp]",
-    "images:mcp",
-    "[dynamic]",
-    "images:dynamic",
-    "answer reply",
+  expect(shape(rows, false)).toEqual(["[before,mcp,dynamic]", "photos:t1:before", "answer reply"]);
+  expect(photos(rows)).toEqual([
+    [
+      "view:0=/retained.png",
+      "mcp:0=/retained/mcp.png",
+      "mcp:1=/retained/mcp-2.png",
+      "dynamic:0=/retained/dynamic.png",
+    ],
   ]);
-  const media = timelineSegments(rows, false).filter((segment) => segment.kind === "media");
-  expect(media.map((segment) => segment.media.map((media) => media.path))).toEqual([
-    ["/retained.png"],
-    ["/retained/mcp.png", "/retained/mcp-2.png"],
-    ["/retained/dynamic.png", "/retained/dynamic-2.png"],
+  const group = timelineSegments(rows, false).find((segment) => segment.kind === "photos");
+  expect(group?.kind === "photos" && group.group.photos.map((photo) => photo.media.name)).toEqual([
+    "original.png",
+    "Screen",
+    "screenshot",
+    "screenshot",
   ]);
-  expect(media[1]?.media.map((media) => media.name)).toEqual(["Screen", "screenshot"]);
-  viewed.entry.item = item({ type: "imageView", id: "view", path: "/original.png" });
-  expect(timelineSegments([viewed], false)[0]).toMatchObject({
-    kind: "media",
-    media: [{ path: "/original.png", name: "original.png" }],
+  expect(timelineSegments([viewed("t1", "plain", "/dir/original.png")], false)[0]).toMatchObject({
+    kind: "photos",
+    group: { photos: [{ media: { path: "/dir/original.png", mimeType: "image/*", name: "original.png" } }] },
   });
+});
+
+test("activity, documents and turn edges split runs while repeated paths stay distinct", () => {
+  const rows = [
+    row("t1", "userMessage", "prompt"),
+    viewed("t1", "a", "/same.png"),
+    viewed("t1", "b", "/same.png"),
+    row("t1", "commandExecution", "cmd"),
+    viewed("t1", "c"),
+    tool("t1", "tool", [
+      png("/one.png"),
+      { path: "/report.pdf", mimeType: "application/pdf" },
+      png("/one.png"),
+    ]),
+    row("t2", "userMessage", "next"),
+    viewed("t2", "d"),
+  ];
+  expect(shape(rows, false)).toEqual([
+    "prompt",
+    "photos:t1:prompt",
+    "[cmd,tool]",
+    "photos:t1:cmd",
+    "file:tool:1",
+    "photos:t1:tool:1",
+    "next",
+    "photos:t2:next",
+  ]);
+  expect(photos(rows)).toEqual([
+    ["a:0=/same.png", "b:0=/same.png"],
+    ["c:0=/c.png", "tool:0=/one.png"],
+    ["tool:2=/one.png"],
+    ["d:0=/d.png"],
+  ]);
+});
+
+test("visual placements and compaction flush runs; steers and silent reasoning do not", () => {
+  const visual = tool("t1", "visual", undefined, {
+    status: "completed",
+    rcVisual: { digest: "a".repeat(64), title: "Chart" },
+  });
+  const silent = row("t1", "reasoning", "silent");
+  silent.entry.item = item({ type: "reasoning", id: "silent", summary: [], content: [] });
+  const rows = [
+    viewed("t1", "a"),
+    silent,
+    row("t1", "userMessage", "steer", true),
+    viewed("t1", "b"),
+    visual,
+    viewed("t1", "c"),
+    row("t1", "contextCompaction", "compact"),
+    viewed("t1", "d"),
+  ];
+  expect(shape(rows, false)).toEqual([
+    "photos:t1:start",
+    "[visual]",
+    "visual",
+    "photos:t1:visual",
+    "compact",
+    "photos:t1:compact",
+    "steer",
+  ]);
+  expect(photos(rows)).toEqual([["a:0=/a.png", "b:0=/b.png"], ["c:0=/c.png"], ["d:0=/d.png"]]);
+});
+
+test("a live completion extends the same group that reload produces", () => {
+  const prompt = row("t1", "userMessage", "prompt");
+  const running = [prompt, viewed("t1", "a"), tool("t1", "shot")];
+  expect(shape(running, true)).toEqual(["prompt", "photos:t1:prompt", "[shot live]"]);
+  const completed = [prompt, viewed("t1", "a"), tool("t1", "shot", [png("/shot.png")])];
+  expect(shape(completed, true)).toEqual(["prompt", "[shot]", "photos:t1:prompt", "[ live]"]);
+  expect(shape(completed, false)).toEqual(["prompt", "[shot]", "photos:t1:prompt"]);
+  expect(photos(completed, true)).toEqual([["a:0=/a.png", "shot:0=/shot.png"]]);
+});
+
+test("search reveals any group member through its group anchor", () => {
+  const rows = [
+    row("t1", "userMessage", "prompt"),
+    viewed("t1", "a"),
+    row("t1", "commandExecution", "cmd"),
+    viewed("t1", "b"),
+    viewed("t1", "c"),
+  ];
+  const segments = timelineSegments(rows, false);
+  const last = segments.at(-1);
+  if (last?.kind !== "photos") throw new Error("Expected a photo group");
+  expect(segmentAnchor(segments, "c")).toBe(photoGroupAnchor(last.group));
+  expect(segmentAnchor(segments, "b")).toBe(photoGroupAnchor(last.group));
+  expect(segmentAnchor(segments, "cmd")).toBe("cmd");
+  expect(segmentAnchor(segments, "prompt")).toBe("prompt");
 });
 
 test("an unconfirmed steer closes its own turn, before the next turn", () => {

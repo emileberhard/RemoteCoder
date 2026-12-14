@@ -225,6 +225,21 @@ block, through the same image owner. File links preserve the exact host and
 optional line target. Dialogs use the shared body portal. Browser PDF embedding
 requires `frame-src` and `object-src` blob admission in the static host policy.
 
+`timeline-segments.ts` gathers each turn's viewed images (`imageView` retained or
+original paths and MCP/dynamic `rcMedia` `image/*`) into one photo group keyed by
+its turn and preceding boundary. Their tool events stay in the timeline ahead of
+the group; unrelated activity, visible narrative, visual placements, compaction,
+documents and turn ends flush it, and silent rows and pending steers do not.
+Occurrences are the item id plus the original media index, so repeated paths stay
+distinct, and search reveals any member through the group anchor. The
+transcript-owned `PhotoImages` shares one read, decode and blob URL per host path
+across strip, overview and viewer, admits four reads into `filePreviews` with
+gallery requests first, and aborts and revokes when the last consumer leaves.
+`Transcript` owns the open gallery's snapshot and closes it on conversation
+switch; dismissal lands on the current tile by data attribute or fades when it is
+gone. Adjacent sent photos wrap as chips; Markdown and generated images keep
+their own preview.
+
 The staging retention owner also pins `frontend-current` and `frontend-previous`
 releases within its existing total budget. After verifying a static frontend
 publication, `scripts/deploy.py record-frontend <full-revision>` records the exact

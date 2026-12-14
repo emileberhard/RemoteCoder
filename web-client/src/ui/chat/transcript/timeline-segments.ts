@@ -9,9 +9,12 @@ const narrativeTypes = new Set([
   "imageGeneration",
 ]);
 export type PlacedVisual = VisualPublication & { earlier: boolean };
+export type PhotoOccurrence = Readonly<{ id: string; itemId: string; media: ToolMedia }>;
+export type PhotoGroup = Readonly<{ id: string; turnId: string; photos: readonly PhotoOccurrence[] }>;
 export type Segment =
   | { kind: "row"; row: Row; reply: boolean; visual?: PlacedVisual; placements?: Map<number, PlacedVisual> }
-  | { kind: "media"; row: Row; media: ToolMedia[] }
+  | { kind: "photos"; group: PhotoGroup }
+  | { kind: "file"; id: string; row: Row; media: ToolMedia }
   | { kind: "timeline"; rows: Row[]; live: boolean };
 export function isTimelineEvent(row: Row) {
   const item = row.entry.item;
@@ -19,6 +22,28 @@ export function isTimelineEvent(row: Row) {
   if (item.type === "reasoning") return [...item.summary, ...item.content].some((text) => text.trim());
   if (item.type === "hookPrompt") return item.fragments.some((fragment) => fragment.text.trim());
   return true;
+}
+export const photoGroupAnchor = (group: PhotoGroup) => `photos-${group.id}`;
+export function segmentAnchor(segments: readonly Segment[], itemId: string) {
+  for (const segment of segments) {
+    if (segment.kind === "timeline" && segment.rows.some((row) => row.entry.item.id === itemId))
+      return segment.rows[0]?.entry.item.id;
+    if (segment.kind === "photos" && segment.group.photos.some((photo) => photo.itemId === itemId))
+      return photoGroupAnchor(segment.group);
+  }
+  return itemId;
+}
+function itemMedia(row: Row): ToolMedia[] | undefined {
+  const item = row.entry.item;
+  if (item.type === "imageView") {
+    const name = item.path.split("/").at(-1);
+    return item.rcMedia?.length
+      ? item.rcMedia.map((media) => ({ ...media, name: media.name ?? name }))
+      : [{ path: item.path, mimeType: "image/*", name }];
+  }
+  if ((item.type === "mcpToolCall" || item.type === "dynamicToolCall") && item.rcMedia?.length)
+    return item.rcMedia.map((media) => ({ ...media, name: media.name ?? item.tool }));
+  return undefined;
 }
 export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
   const segments: Segment[] = [];
@@ -34,27 +59,46 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
   }
   const pending = new Map<string, Map<string, PlacedVisual>>();
   const steers: Row[] = [];
+  let boundary: { turnId: string; key: string } | undefined;
+  let run: { id: string; turnId: string; photos: PhotoOccurrence[] } | undefined;
+  const flushRun = () => {
+    if (run) segments.push({ kind: "photos", group: { id: run.id, turnId: run.turnId, photos: run.photos } });
+    run = undefined;
+  };
   const flushSteers = () => {
     for (const row of steers.splice(0)) segments.push({ kind: "row", row, reply: false });
   };
+  const appendMedia = (row: Row, media: ToolMedia[]) => {
+    const { turnId } = row.entry;
+    media.forEach((value, index) => {
+      const id = `${row.entry.item.id}:${index}`;
+      if (!value.mimeType.startsWith("image/")) {
+        flushRun();
+        segments.push({ kind: "file", id, row, media: value });
+        boundary = { turnId, key: id };
+        return;
+      }
+      run ??= { id: `${turnId}:${boundary?.turnId === turnId ? boundary.key : "start"}`, turnId, photos: [] };
+      run.photos.push({ id, itemId: row.entry.item.id, media: value });
+    });
+  };
   for (const row of rows) {
-    if (row.entry.item.type === "reasoning" && !isTimelineEvent(row)) continue;
+    const item = row.entry.item;
+    if ((item.type === "reasoning" || item.type === "hookPrompt") && !isTimelineEvent(row)) continue;
+    if (run && run.turnId !== row.entry.turnId) flushRun();
     if (steers[0] && steers[0].entry.turnId !== row.entry.turnId) flushSteers();
     if (row.steer) {
       steers.push(row);
       continue;
     }
-    const item = row.entry.item;
+    const media = itemMedia(row);
     if (item.type === "imageView") {
-      segments.push({
-        kind: "media",
-        row,
-        media: item.rcMedia?.length
-          ? item.rcMedia.map((media) => ({ ...media, name: media.name ?? item.path.split("/").at(-1) }))
-          : [{ path: item.path, mimeType: "image/*", name: item.path.split("/").at(-1) }],
-      });
+      if (media) appendMedia(row, media);
+      boundary = { turnId: row.entry.turnId, key: item.id };
       continue;
     }
+    const visual = publishedVisual(item);
+    if (!media || visual) flushRun();
     const last = segments.at(-1);
     if (!isTimelineEvent(row)) {
       const segment: Segment = { kind: "row", row, reply: false };
@@ -72,7 +116,6 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
       segments.push(segment);
     } else if (last?.kind === "timeline") last.rows.push(row);
     else segments.push({ kind: "timeline", rows: [row], live: false });
-    const visual = publishedVisual(row.entry.item);
     if (visual && latestPublications.get(row.entry.turnId)?.get(visual.title) === row) {
       const placed = { ...visual, earlier: latestOverall.get(visual.title) !== row };
       if (visual.marker) {
@@ -81,13 +124,10 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
         pending.set(row.entry.turnId, markers);
       } else segments.push({ kind: "row", row, reply: false, visual: placed });
     }
-    if ((item.type === "mcpToolCall" || item.type === "dynamicToolCall") && item.rcMedia?.length)
-      segments.push({
-        kind: "media",
-        row,
-        media: item.rcMedia.map((media) => ({ ...media, name: media.name ?? item.tool })),
-      });
+    if (media) appendMedia(row, media);
+    boundary = { turnId: row.entry.turnId, key: item.id };
   }
+  flushRun();
   const last = segments.at(-1);
   if (turnActive && last?.kind === "timeline") last.live = true;
   else if (turnActive) segments.push({ kind: "timeline", rows: [], live: true });

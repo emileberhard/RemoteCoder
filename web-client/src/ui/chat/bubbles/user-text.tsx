@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { pastedTextTitle } from "../../../workspace/inline-pasted-text";
 import { firstLine, lineCountLabel, userMessageText } from "../../../workspace/user-message-text";
 import { pinCount, useOpenVisual } from "../visual/visual-viewer";
-import { HostAttachment } from "./host-attachment";
+import { adjacentRuns, HostAttachment, sentPhoto } from "./host-attachment";
 import { PastedTextViewer } from "./pasted-text-viewer";
 
 export function UserText({ text, hostId, cwd }: { text: string; hostId: string; cwd: string }) {
@@ -71,9 +71,18 @@ export function UserText({ text, hostId, cwd }: { text: string; hostId: string; 
             <span className="attachment-detail">{lineCountLabel(entry.text)}</span>
           </button>
         ))}
-      {message.filePaths.map((path) => (
-        <HostAttachment key={path} path={path} hostId={hostId} cwd={cwd} />
-      ))}
+      {adjacentRuns(message.filePaths, sentPhoto).map((run) => {
+        const attachments = run.items.map((path) => (
+          <HostAttachment key={path} path={path} hostId={hostId} cwd={cwd} />
+        ));
+        return run.matches && run.items.length > 1 ? (
+          <div className="sent-photos" key={`photos:${run.items[0]}`}>
+            {attachments}
+          </div>
+        ) : (
+          attachments
+        );
+      })}
       {viewing !== undefined && <PastedTextViewer text={viewing} close={() => setViewing(undefined)} />}
     </div>
   );

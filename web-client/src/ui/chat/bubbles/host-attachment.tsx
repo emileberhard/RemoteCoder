@@ -8,6 +8,19 @@ import { basename } from "../../formatting";
 import { useRun } from "../../workspace-context";
 import { HostImagePreview } from "../transcript/viewed-media";
 
+export const sentPhoto = (path: string) => imageMimeType(path) !== undefined;
+
+export function adjacentRuns<T>(items: readonly T[], matches: (item: T) => boolean) {
+  const runs: { matches: boolean; items: T[] }[] = [];
+  for (const item of items) {
+    const matched = matches(item);
+    const last = runs.at(-1);
+    if (last?.matches === matched) last.items.push(item);
+    else runs.push({ matches: matched, items: [item] });
+  }
+  return runs;
+}
+
 export function HostAttachment({ path, hostId, cwd }: { path: string; hostId: string; cwd: string }) {
   const run = useRun();
   const menu = useContextMenu<true>();
