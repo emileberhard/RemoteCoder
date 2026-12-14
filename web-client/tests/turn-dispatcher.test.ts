@@ -1114,6 +1114,19 @@ test.each([true, false])(
   },
 );
 
+test("a recording without words stays in the draft when the route cannot take audio", async () => {
+  const { workspace, harness } = await setup(["mini"], new MemoryStorage());
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  workspace.applyDictation(workspace.draftKey, "[Audio recording — no transcript]", undefined, {
+    hostId: "mini",
+    uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c",
+    sha256: "2".repeat(64),
+  });
+  await expect(workspace.send()).rejects.toThrow("No transcript is available");
+  expect(workspace.draft.dictationClips).toHaveLength(1);
+  expect(harness.calls.some(({ method }) => method === "turn/start")).toBe(false);
+});
+
 test("an identical replacement invalidates the touched clip permanently", async () => {
   const { workspace } = await setup(["mini"], new MemoryStorage());
   workspace.updateDraft({ text: "Leading" });

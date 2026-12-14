@@ -1,4 +1,4 @@
-import { type DictationReference, dictationReference } from "../protocol/boundary";
+import { audioOnlyLabel, type DictationReference, dictationReference } from "../protocol/boundary";
 import type { TranscriptionSettings } from "../transcription-settings";
 import { canceled, errorMessage, type FeatureTransport, isCanceled, record } from "./contracts";
 import { dictationSampleRate, maximumRecordingMilliseconds } from "./dictation-limits";
@@ -266,7 +266,9 @@ export class BrowserDictation {
         );
       }
       if (generation !== this.generation || this.retired) return false;
-      if (text || everyone) await this.onTranscript(text, everyone, audio);
+      if (audio && !text.trim() && everyone === undefined)
+        await this.onTranscript(audioOnlyLabel, undefined, audio);
+      else if (text || everyone) await this.onTranscript(text, everyone, audio);
       if (generation !== this.generation || this.retired) return Boolean(text);
       await this.store.remove(recording.id);
       if (this.unsaved?.id === recording.id) this.unsaved = undefined;

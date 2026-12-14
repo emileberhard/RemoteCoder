@@ -495,30 +495,28 @@ export class TurnDispatcher {
       throw new Error(
         "This draft has an uncertain delivery. Refresh the conversation and explicitly keep or discard it before resending.",
       );
-    const modelChoice = (provider: Draft["provider"], model: string) =>
-      this.actions.choices().find((choice) => choice.id === model && choice.provider === provider);
-    const choice = modelChoice(draft.provider, draft.model);
+    const choice = this.actions
+      .choices()
+      .find((candidate) => candidate.id === draft.model && candidate.provider === draft.provider);
+    const hostChoice = (provider: Draft["provider"], model: string) =>
+      (host.choices.status === "ready" ? host.choices.value : []).find(
+        (entry) => entry.id === model && entry.provider === provider,
+      );
     if (!choice) throw new Error("Choose a model from the host catalog before sending");
     const sourceDraft = this.drafts.get(draftKey);
     let expectedKey = draftKey;
     let expectedDraft = sourceDraft;
     let expectedProvider = draft.provider;
     let expectedModel = draft.model;
-    let expectedChoice: ModelChoice | undefined = choice;
+    let expectedChoice = hostChoice(expectedProvider, expectedModel);
     const draftIsCurrent = override
       ? undefined
-      : () => {
-          const current = this.current();
-          return (
-            !this.actions.isRetired() &&
-            current.host === host &&
-            current.selection === fence &&
-            current.draftKey === expectedKey &&
-            this.drafts.get(expectedKey) === expectedDraft &&
-            !current.draft.uncertain &&
-            sameSendChoice(expectedChoice, modelChoice(expectedProvider, expectedModel))
-          );
-        };
+      : () =>
+          !this.actions.isRetired() &&
+          this.hosts.present(host) &&
+          this.drafts.get(expectedKey) === expectedDraft &&
+          !expectedDraft?.uncertain &&
+          sameSendChoice(expectedChoice, hostChoice(expectedProvider, expectedModel));
     const validateDraft = draftIsCurrent && (() => requireCurrentDraft(draftIsCurrent));
     let settings = {
       model: draft.model,
@@ -572,15 +570,11 @@ export class TurnDispatcher {
       expectedDraft = started.destinationDraft;
       expectedProvider = started.settings.provider;
       expectedModel = settings.model;
-      expectedChoice = modelChoice(expectedProvider, expectedModel);
+      expectedChoice = hostChoice(expectedProvider, expectedModel);
       validateDraft?.();
-      const admittedChoice = (host.choices.status === "ready" ? host.choices.value : []).find(
-        (candidate) =>
-          candidate.id === settings.model && candidate.provider === conversation?.header.provider,
-      );
-      executingChoice = admittedChoice;
+      executingChoice = expectedChoice;
       if (settings.serviceTier === "ultrafast")
-        settings.serviceTier = admittedChoice?.ultrafast ? "ultrafast" : undefined;
+        settings.serviceTier = executingChoice?.ultrafast ? "ultrafast" : undefined;
     }
     const current = conversation;
     const destinationKey = addressKey(current.address);
@@ -603,12 +597,11 @@ export class TurnDispatcher {
       session.markResumed();
     }
     validateDraft?.();
-    const textInput =
-      plain ?? (executingChoice?.dictationInput === "text" ? this.plainInput(draft) : undefined);
+
     const context =
-      !textInput && draft.visualPins?.length ? this.actions.visualPinContexts(draft.visualPins) : "";
-    const { input, fallbacks } = textInput
-      ? { input: [textInput], fallbacks: [] }
+      !plain && draft.visualPins?.length ? this.actions.visualPinContexts(draft.visualPins) : "";
+    const { input, fallbacks } = plain
+      ? { input: [plain], fallbacks: [] }
       : buildDictatedInput(draft, context, (clip) => {
           if (clip.hostId !== host.host.id) return "The recording belongs to another host.";
           if (
@@ -632,7 +625,10 @@ export class TurnDispatcher {
       completedAtMs: null,
       isComplete: true,
     };
-    session.appendSubmission(optimistic, fallbacks.length ? fallbacks : undefined);
+    session.appendSubmission(
+      optimistic,
+      executingChoice?.dictationInput !== "text" && fallbacks.length ? fallbacks : undefined,
+    );
     const delivery = (value: Row["delivery"], error?: string) =>
       session.setDelivery(clientId, Boolean(steerTurnId), value, error);
     delivery("sending");
@@ -712,16 +708,7 @@ export class TurnDispatcher {
               input,
               clientUserMessageId: clientId,
               model: settings.model,
-              ...(this.actions
-                .choices()
-                .some(
-                  (candidate) =>
-                    candidate.daybreakBlue &&
-                    candidate.id === settings.model &&
-                    candidate.provider === current.header.provider,
-                )
-                ? { cyberAccessProgram: "daybreakBlue" }
-                : {}),
+              ...(executingChoice?.daybreakBlue ? { cyberAccessProgram: "daybreakBlue" } : {}),
               effort: settings.effort || null,
               cwd: current.header.cwd,
               approvalPolicy: "never",

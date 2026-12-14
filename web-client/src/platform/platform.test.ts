@@ -435,8 +435,14 @@ describe("browser speech service ownership", () => {
           capture: async () => mediaStream().stream,
           recorder,
           decode: async () => new Float32Array(16_000),
-          uploadDictation: async (file) => ({ path: "/upload.wav", bytes: file.size, sha256: "digest" }),
+          uploadDictation: async (file) => ({
+            path: "/upload.wav",
+            bytes: file.size,
+            uploadId: "dd781352-e9ce-478a-a8bc-4b46393eb41c",
+            sha256: "2".repeat(64),
+          }),
           request: async () => reply,
+          supportsDictationAudio: () => true,
         },
       );
     const filtered = dictation({ text: "", everyone: "only the others", model: "batch" });
@@ -456,6 +462,11 @@ describe("browser speech service ownership", () => {
     expect(await finishing).toBe(false);
     expect(delivered).toHaveLength(1);
     cancelled.dispose();
+    const whisper = dictation({ text: "", audioEligible: true });
+    await whisper.start();
+    expect(await whisper.finish()).toBe(false);
+    expect(delivered.at(-1)).toEqual(["[Audio recording — no transcript]", undefined]);
+    whisper.dispose();
   });
 
   test.each(["host", "relay"])("%s dictation retains audio until draft flush succeeds", async (path) => {

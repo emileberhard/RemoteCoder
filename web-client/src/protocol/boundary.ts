@@ -22,6 +22,7 @@ export type Host = {
 export type UnknownItem = { type: "unknown"; id: string; wireType: string; payload: Record<string, unknown> };
 export type VisualPublication = { digest: string; title: string; marker?: string };
 export type ToolMedia = { path: string; mimeType: string; name?: string };
+export const audioOnlyLabel = "[Audio recording — no transcript]";
 export type DictationReference = Readonly<{ uploadId: string; sha256: string }>;
 export type DictationInput = Readonly<{ type: "rcDictation"; text: string } & DictationReference>;
 export type InputPart = CodexUserInput | DictationInput;

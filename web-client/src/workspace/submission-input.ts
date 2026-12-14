@@ -1,4 +1,4 @@
-import type { DictationDelivery, InputPart } from "../protocol/boundary";
+import { audioOnlyLabel, type DictationDelivery, type InputPart } from "../protocol/boundary";
 import { appendAttachedFiles, parseAttachedFiles } from "./attached-files";
 import type { Attachment, DictationClip, Draft } from "./composer-draft-store";
 import { appendContent, type DraftContent, draftRuns, pasteCoordinates } from "./composer-pastes";
@@ -54,6 +54,8 @@ export function buildDictatedInput(
       const fallback =
         reason(clip) ?? (admitted >= 63 ? "The message has too many dictation clips." : undefined);
       if (fallback) {
+        if (run.text.slice(clipStart, clipEnd) === audioOnlyLabel)
+          throw new Error(`No transcript is available. ${fallback}`);
         fallbacks.push({ ordinal: nextClip, mode: "text", reason: fallback });
         continue;
       }

@@ -97,16 +97,26 @@ test("an existing Claude thread owns its directory despite a restored draft with
     ]),
   );
   const { workspace, harness } = await setupClaude(["mini"], storage);
+  const choice = workspace.choices().find((choice) => choice.provider === "claude");
+  if (!choice) throw new Error("The native Claude catalog is unavailable");
   const previous = harness.handler;
   harness.handler = (method, params) =>
     method === "claude/thread/list"
-      ? { data: [{ ...header("claude_owned"), cwd: "/projects/owned" }], nextCursor: null }
+      ? {
+          data: [
+            {
+              ...header("claude_owned"),
+              model: choice.id,
+              reasoningEffort: choice.defaultEffort,
+              cwd: "/projects/owned",
+            },
+          ],
+          nextCursor: null,
+        }
       : previous?.(method, params);
   await workspace.refreshHost("mini");
   await workspace.selectConversation(address);
-  const choice = workspace.choices().find((choice) => choice.provider === "claude");
-  if (!choice) throw new Error("The native Claude catalog is unavailable");
-  workspace.updateDraft({ model: choice.id });
+  workspace.updateDraft({ model: choice.id, effort: choice.defaultEffort });
   expect(workspace.draft.text).toBe("Unsent retry");
   expect(workspace.draft.cwd).toBe("/projects/owned");
   await workspace.send();
@@ -116,18 +126,28 @@ test("an existing Claude thread owns its directory despite a restored draft with
 
 test("model defaults seeded while Claude history loads cannot replace its directory", async () => {
   const { workspace, harness } = await setupClaude();
+  const choice = workspace.choices().find((choice) => choice.provider === "claude");
+  if (!choice) throw new Error("The native Claude catalog is unavailable");
   const previous = harness.handler;
   const history = deferred<unknown>();
   harness.handler = (method, params) => {
     if (method === "claude/thread/list")
-      return { data: [{ ...header("claude_owned"), cwd: "/projects/owned" }], nextCursor: null };
+      return {
+        data: [
+          {
+            ...header("claude_owned"),
+            model: choice.id,
+            reasoningEffort: choice.defaultEffort,
+            cwd: "/projects/owned",
+          },
+        ],
+        nextCursor: null,
+      };
     if (method === "thread/items/list") return history.promise;
     return previous?.(method, params);
   };
   await workspace.refreshHost("mini");
   const loading = workspace.selectConversation({ hostId: "mini", threadId: "claude_owned" });
-  const choice = workspace.choices().find((choice) => choice.provider === "claude");
-  if (!choice) throw new Error("The native Claude catalog is unavailable");
   workspace.updateDraft({
     model: choice.id,
     provider: "claude",
