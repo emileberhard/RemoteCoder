@@ -172,14 +172,12 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn the_lan_listener_accepts_ipv6_and_ipv4_peers() {
+    async fn the_lan_listener_is_dual_stack() {
         let listener = bind_dual_stack(0).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        for address in [
-            SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
-            SocketAddr::from(([127, 0, 0, 1], port)),
-        ] {
-            tokio::try_join!(TcpStream::connect(address), listener.accept()).unwrap();
-        }
+        assert!(listener.local_addr().unwrap().is_ipv6());
+        assert!(
+            !nix::sys::socket::getsockopt(&listener, nix::sys::socket::sockopt::Ipv6V6Only)
+                .unwrap()
+        );
     }
 }

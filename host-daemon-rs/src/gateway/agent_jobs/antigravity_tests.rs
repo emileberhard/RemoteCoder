@@ -163,6 +163,8 @@ async fn launch(root: &Path) -> TestGateway {
     })
     .await
     .expect("Antigravity discovery did not finish");
+    gateway.host_identity().await.unwrap();
+    gateway.jobs.initialize().await.unwrap();
     gateway.recover_antigravity().await.unwrap();
     gateway.jobs.start_driver().unwrap();
     gateway.mark_listening();
