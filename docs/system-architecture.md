@@ -1345,12 +1345,18 @@ narrative rows finish the run. The preceding boundary identifies the group,
 while the item ID and original media index distinguish repeated paths.
 An open gallery snapshots that order independently of live projection.
 The current image determines the transition target in the strip or overview.
-Canonical `contextCompaction` items also split
-action groups and render as permanent transcript dividers: “Compacting context…”
-with a visible, energy-aware spinner, then “Context compacted”. Their canonical
-item identity and position survive completion, later messages, history paging
-and checkpoint restores. Manual admission shows a provisional divider until its
-canonical item arrives. Failure and unconfirmed status appear at that boundary;
+Visible `contextCompaction` items split action and photo groups. Within each
+turn's loaded items, the transcript omits an explicitly unfinished attempt if a
+later compaction follows it. The obsolete start stays in the event history and
+creates no divider or scroll anchor. Ordinary activity leaves the attempt
+visible. Every completed divider keeps its canonical item identity and
+position through later attempts, history paging and checkpoint restores. An
+unfinished attempt shows “Compacting context…” with the energy-aware spinner
+only when its turn is confirmed active and the loaded window reaches the
+newest history. An unresolved attempt with newer history unloaded shows
+unconfirmed status. Known failures and interruptions keep their explicit
+status. Manual admission shows a provisional divider until its canonical
+item arrives.
 Refresh remains available whenever manual compaction blocks sending, including
 while its completed item awaits the turn outcome. A continuing turn resumes its
 Thinking row below the completed divider. The composer has no compaction banner.

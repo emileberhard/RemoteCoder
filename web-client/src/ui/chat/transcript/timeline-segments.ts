@@ -49,7 +49,9 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
   const segments: Segment[] = [];
   const latestOverall = new Map<string, Row>();
   const latestPublications = new Map<string, Map<string, Row>>();
+  const lastCompactionByTurn = new Map<string, Row>();
   for (const row of rows) {
+    if (row.entry.item.type === "contextCompaction") lastCompactionByTurn.set(row.entry.turnId, row);
     const visual = publishedVisual(row.entry.item);
     if (!visual) continue;
     const latest = latestPublications.get(row.entry.turnId) ?? new Map<string, Row>();
@@ -86,6 +88,12 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
   };
   for (const row of rows) {
     const item = row.entry.item;
+    if (
+      item.type === "contextCompaction" &&
+      row.entry.isComplete === false &&
+      lastCompactionByTurn.get(row.entry.turnId) !== row
+    )
+      continue;
     if ((item.type === "reasoning" || item.type === "hookPrompt") && !isTimelineEvent(row)) continue;
     if (item.type === "agentMessage" && !item.questions && !item.text.trim()) continue;
     if (run && run.turnId !== row.entry.turnId) flushRun();

@@ -8,7 +8,7 @@ export type CompactionPhase = Readonly<
 
 export function compactionPhase(
   row: Row,
-  conversation: Pick<Conversation, "turns" | "activeTurnId">,
+  conversation: Pick<Conversation, "turns" | "activeTurnId" | "newer">,
 ): CompactionPhase {
   if (row.entry.isComplete !== false) return { kind: "completed" };
   const turnId = row.entry.turnId;
@@ -16,7 +16,7 @@ export function compactionPhase(
   if (status?.status === "failed")
     return { kind: "failed", message: status.error ?? "Compaction failed. Try again." };
   if (status?.status === "interrupted") return { kind: "interrupted" };
-  if (conversation.activeTurnId === turnId) return { kind: "running" };
+  if (conversation.activeTurnId === turnId && conversation.newer === null) return { kind: "running" };
   return {
     kind: "unconfirmed",
     statusKnown: status !== undefined || typeof conversation.activeTurnId === "string",

@@ -160,6 +160,50 @@ struct ConversationCompactionTests: ConversationHistoryFixtures {
         #expect(after.events.first?.subtitle == "Work after compaction")
     }
 
+    @Test func retrySupersedesAnUnfinishedAttemptWithoutSplittingItsSurroundingWork() throws {
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        state.activity(turnID: "turn", active: true)
+        func screenshot(_ id: String) -> CodexAppServerV2.ThreadItem {
+            .mcpToolCall(id: id, server: "browser", tool: "capture", status: .completed, arguments: .object([:]),
+                         result: nil, error: nil, durationMs: nil, media: [.init(path: "/\(id).png", mimeType: "image/png")])
+        }
+        state.apply(try event("item/completed", item: screenshot("before"), ordinal: 1))
+        state.apply(try event("item/started", item: .contextCompaction(id: "unfinished"), ordinal: 2))
+        state.activity(turnID: "turn", active: false)
+        state.apply(try event("item/completed", item: screenshot("after"), ordinal: 3))
+        let interrupted = ConversationProjection.project(state)
+        let first = try #require(dividers(interrupted).first)
+        #expect(first.compaction.itemID == "unfinished")
+        #expect(first.compaction.phase == .unconfirmed)
+
+        state.activity(turnID: "turn", active: true)
+        state.apply(try event("item/started", item: .contextCompaction(id: "retry"), ordinal: 4))
+        let running = ConversationProjection.project(state)
+        #expect(running.items.count == 3)
+        #expect(running.timelines.map { $0.events.map(\.id) } == [["gw-thread-turn-before", "gw-thread-turn-after"]])
+        #expect(!running.timelines.contains(where: \.isLive))
+        let photos = running.items.compactMap { item -> [String]? in
+            guard case .viewedImages(_, let images) = item else { return nil }
+            return images.map(\.itemID)
+        }
+        #expect(photos == [["before", "after"]])
+        #expect(dividers(running).map(\.compaction.itemID) == ["retry"])
+        let retry = try #require(dividers(running).first)
+        #expect(running.items.last?.id == retry.id)
+        #expect(retry.compaction.phase == .running)
+
+        state.apply(try event("item/completed", item: .contextCompaction(id: "retry"), ordinal: 4))
+        let completed = ConversationProjection.project(state)
+        #expect(dividers(completed).map(\.id) == [retry.id])
+        #expect(dividers(completed).map(\.compaction.phase) == [.completed])
+        #expect(completed.timelines.last?.isLive == true)
+
+        var reopened = ConversationState(conversationID: state.conversationID, threadID: "thread")
+        reopened.restore(state.checkpoint)
+        #expect(reopened.turns["turn"]?.items["unfinished"]?.completed == false)
+        #expect(dividers(ConversationProjection.project(reopened)).map(\.id) == [retry.id])
+    }
+
     @Test func sequenceEpochResetKeepsExactTurnRecoveryAvailable() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         _ = state.beginCompaction(UUID())
@@ -212,5 +256,34 @@ struct ConversationCompactionTests: ConversationHistoryFixtures {
         let row = try #require(ConversationProjection.project(state).items.first)
         guard case .compaction(let marker) = row else { Issue.record("Missing history divider"); return }
         #expect(marker.compaction.phase == .unconfirmed)
+    }
+
+    @Test func olderPageKeepsUnresolvedAttemptsForTheirOwnTurnsWithoutAnimatingThem() throws {
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        let earlier = CodexAppServerV2.ThreadItemsListResponse.Entry(turnId: "earlier",
+            item: .contextCompaction(id: "stopped"), startedAtOrdinal: 1, startedAtMs: 1000, isComplete: false)
+        let current = CodexAppServerV2.ThreadItemsListResponse.Entry(turnId: "turn",
+            item: .contextCompaction(id: "unfinished"), startedAtOrdinal: 2, startedAtMs: 1000, isComplete: false)
+        let turns = [summary("turn"), summary("earlier", status: .interrupted)]
+        state.merge(.fixture(wire: [current, earlier], turns: turns))
+        state.activity(turnID: "turn", active: true)
+        state.apply(try event("item/started", item: current.item, ordinal: 2))
+        var memo = ConversationProjection.Memo()
+        let tail = ConversationProjection.project(state, memo: &memo)
+        #expect(dividers(tail).map(\.compaction.phase) == [.interrupted, .running])
+
+        state.merge(.fixture(wire: [current, earlier], turns: turns, newer: "next", placement: .reset))
+        #expect(state.turns["turn"]?.isActive == true)
+        let older = ConversationProjection.project(state, memo: &memo)
+        #expect(dividers(older).map(\.compaction.itemID) == ["stopped", "unfinished"])
+        #expect(dividers(older).map(\.compaction.phase) == [.interrupted, .unconfirmed])
+        #expect(older.timelines.isEmpty)
+    }
+
+    private func dividers(_ snapshot: ConversationSnapshot) -> [CompactionMarker] {
+        snapshot.items.compactMap { item in
+            guard case .compaction(let marker) = item else { return nil }
+            return marker
+        }
     }
 }

@@ -288,10 +288,13 @@ enum ConversationProjection {
         var hasQuestions = false
         let ids = orderedVisibleIDs(in: turn, state: state)
         var latestPublication: [Data: String] = [:]
+        var lastCompactionID: String?
         var publications: [PublishedVisual] = []
         var visualIndices: [Int] = []
         for id in ids {
-            guard let publication = turn.items[id]?.value.publishedVisual else { continue }
+            guard let item = turn.items[id]?.value else { continue }
+            if case .contextCompaction = item { lastCompactionID = id }
+            guard let publication = item.publishedVisual else { continue }
             latestPublication[Data(publication.title.utf8)] = id
             publications.append(PublishedVisual(title: publication.title, version: VisualVersion(
                 reference: publication.reference, itemID: id)))
@@ -437,12 +440,13 @@ enum ConversationProjection {
                 collect(image, from: record)
                 endsWithRunningCompaction = false
             } else if case .contextCompaction(let itemID) = record.value {
+                guard record.completed || id == lastCompactionID else { continue }
                 flush(before: record.date, terminal: false)
                 let phase: ConversationCompaction.Phase
                 if record.completed { phase = .completed }
                 else if turn.terminalStatus == .failed { phase = .failed(turn.terminalError ?? "Compaction failed. Try again.") }
                 else if turn.terminalStatus == .interrupted { phase = .interrupted }
-                else { phase = turn.isActive ? .running : .unconfirmed }
+                else { phase = showsLiveTail ? .running : .unconfirmed }
                 let marker = CompactionMarker(id: "compaction-\(jobID)-\(itemID)",
                     compaction: ConversationCompaction(turnID: turnID, itemID: itemID, phase: phase, turnFinished: turn.terminal))
                 append(.compaction(marker), from: record)
