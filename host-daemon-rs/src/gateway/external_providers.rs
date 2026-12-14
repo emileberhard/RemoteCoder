@@ -104,13 +104,22 @@ impl Gateway {
             claude_rows
         );
         let mut listing = listing.map_err(|error| native_error(&error))?;
-        if listing["nextCursor"].is_null()
-            && let Some(models) = listing["data"].as_array_mut()
-        {
-            if let Some(external) = self.external_providers.as_deref() {
-                models.extend(external.model_rows());
+        let supports_dictation = self.codex_supports_dictation().await;
+        let final_page = listing["nextCursor"].is_null();
+        if let Some(models) = listing["data"].as_array_mut() {
+            if final_page {
+                if let Some(external) = self.external_providers.as_deref() {
+                    models.extend(external.model_rows());
+                }
+                models.extend(claude);
             }
-            models.extend(claude);
+            for model in models.iter_mut().filter(|model| model.is_object()) {
+                let direct = supports_dictation
+                    && model["inputModalities"]
+                        .as_array()
+                        .is_some_and(|values| values.iter().any(|value| value == "audio"));
+                model["dictationInput"] = json!(if direct { "direct" } else { "text" });
+            }
         }
         Ok(listing)
     }

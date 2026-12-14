@@ -42,7 +42,7 @@ mod wire;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
@@ -454,6 +454,13 @@ async fn run(
         .cluster_link()
         .await?
         .configure_routes(settings.cluster_routes.clone())?;
+    if !recovery_only {
+        let uploads = UploadStore::open_in(settings.host_paths.state("uploads"))?;
+        gateway.configure_device_photos(
+            uploads.clone(),
+            settings.host_paths.home().join("Pictures/RemoteCoder"),
+        )?;
+    }
     if !recovery_only && let Some(antigravity) = settings.antigravity.clone() {
         gateway.install_antigravity(antigravity).await?;
     }
@@ -557,11 +564,10 @@ async fn serve_http(
             }
         }
     };
-    let uploads = UploadStore::open_in(settings.host_paths.state("uploads"))?;
-    gateway.configure_device_photos(
-        uploads.clone(),
-        settings.host_paths.home().join("Pictures/RemoteCoder"),
-    )?;
+    let uploads = gateway
+        .uploads()
+        .context("Upload store unavailable")?
+        .clone();
     let full_disk_access = platform::macos::full_disk_access::probe(
         std::path::Path::new(platform::macos::full_disk_access::SYSTEM_TCC_DATABASE),
         config::host_profile::FullDiskAccessRequirement::for_this_host()?,

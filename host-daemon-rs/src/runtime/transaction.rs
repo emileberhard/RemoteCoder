@@ -329,6 +329,7 @@ impl<'a> RecoveryTransaction<'a> {
         );
         let env = env_file.context("runtime rollback requires a gateway env file")?;
         require_gateway_env(env)?;
+        super::dictation_rollback::guard(self.app_server, swap)?;
         stop_desktop(self.app_server, "rollback").await?;
         unload_gateway_launchagent().await?;
         let journal = self.store.load()?.context("rollback journal disappeared")?;
@@ -344,6 +345,7 @@ impl<'a> RecoveryTransaction<'a> {
         } else {
             bail!("rollback requires a completed or prepared Codex recovery generation");
         };
+        super::dictation_rollback::guard(self.app_server, swap)?;
         let journal = restore_previous_runtime(self.store, &generation_id, &paths)?;
         let source_server = CodexAppServer::for_runtime(
             paths.current.join("bin/codex"),

@@ -4,6 +4,7 @@ pub(crate) mod antigravity;
 pub(crate) mod child_env;
 pub mod claude;
 pub mod codex;
+pub(crate) mod dictation;
 pub(crate) mod external;
 pub(crate) mod input;
 pub(crate) mod queued_messages;

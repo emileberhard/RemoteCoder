@@ -66,9 +66,14 @@ impl Gateway {
         response
     }
 
-    async fn queue_add(&self, client_id: u64, params: Value) -> RpcResult {
+    async fn queue_add(&self, client_id: u64, mut params: Value) -> RpcResult {
         let thread = codex_thread(&params)?;
         let client_user_message_id = required_str(&params, "clientUserMessageId")?.to_owned();
+        let mut projected = json!({"input": params["input"]});
+        let supports_dictation = self.codex_supports_dictation().await;
+        let changed_input = self
+            .project_codex_dictation(&mut projected, supports_dictation)
+            .await?;
         if let Some(accepted) = self
             .job_read_codex_acceptance(&thread, &client_user_message_id)
             .await
@@ -85,7 +90,12 @@ impl Gateway {
             .await
             .map_err(RpcError::from)?
         {
-            if !same_codex_input(&queued["input"], &params["input"]) {
+            let expected = if changed_input && !supports_dictation {
+                &projected["input"]
+            } else {
+                &params["input"]
+            };
+            if !same_codex_input(&queued["input"], expected) {
                 return Err(RpcError::new(
                     RpcCode::Conflict,
                     "this clientUserMessageId already identifies different queued input",
@@ -164,9 +174,17 @@ impl Gateway {
                 error.context("Persisting the queued message failed"),
             ));
         }
-        let outcome = self
+        if changed_input {
+            params["input"] = projected["input"].take();
+        }
+        let mut outcome = self
             .run_native_mutation("thread/queue/add", params, &thread)
             .await;
+        if let Ok(response) = &mut outcome
+            && let Some(entry) = response.get_mut("queuedSubmission")
+        {
+            self.restore_codex_queue_input(entry);
+        }
         let changed = {
             let mut core = self.core.lock().await;
             core.turns.finish_queue_add(&thread);
@@ -290,7 +308,9 @@ impl Gateway {
                 .iter()
                 .find(|entry| entry["clientUserMessageId"].as_str() == Some(input))
             {
-                return Ok(Some(queued.clone()));
+                let mut queued = queued.clone();
+                self.restore_codex_queue_input(&mut queued);
+                return Ok(Some(queued));
             }
             cursor = page["nextCursor"].as_str().map(str::to_owned);
             match &cursor {
@@ -359,12 +379,15 @@ pub(super) fn same_codex_input(left: &Value, right: &Value) -> bool {
         let mut value = value.clone();
         if let Some(inputs) = value.as_array_mut() {
             for input in inputs {
-                if let Some(input) = input.as_object_mut()
-                    && input
-                        .get("text_elements")
-                        .is_some_and(|value| value.as_array().is_some_and(Vec::is_empty))
-                {
-                    input.remove("text_elements");
+                if let Some(input) = input.as_object_mut() {
+                    for field in ["text_elements", "textElements"] {
+                        if input
+                            .get(field)
+                            .is_some_and(|value| value.as_array().is_some_and(Vec::is_empty))
+                        {
+                            input.remove(field);
+                        }
+                    }
                 }
             }
         }

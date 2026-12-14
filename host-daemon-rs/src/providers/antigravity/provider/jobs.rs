@@ -160,6 +160,7 @@ impl Antigravity {
             text: prompt.to_owned(),
             image_count: 0,
             prompt: vec![json!({"type": "text", "text": prompt})],
+            dictations: None,
             session_context,
             coordination_socket: Some(coordination_socket),
             client_id: Some(input_id.to_owned()),
@@ -351,6 +352,7 @@ mod tests {
             AntigravitySettings::for_test(&fake_agent(root, "normal"), root),
             events,
             crate::agents::mcp::McpTokens::default(),
+            None,
             None,
             None,
         )

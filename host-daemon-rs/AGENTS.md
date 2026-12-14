@@ -912,6 +912,26 @@ The app caches this credential per host in its device-only Keychain and sends
 native dictation directly to the public router. The speech relay remains for
 web and already installed native builds.
 
+## Dictation input
+
+- The relay forwards the serving client's optional eligibility decision. A
+  successful transcript alone is no evidence that the whole recording is safe
+  to send as audio.
+- Incoming dictations identify completed host uploads by UUID and digest. An
+  expired binding falls back to its text. Paths come only from the upload store.
+  Codex receives the typed reference only after its matched runtime advertises
+  `dictationAudioV1`. Its queue keeps the compact reference and the gateway
+  restores UUID-based parts for queue reads and repeat admissions.
+  Runtime rollback and stopped restore inspect the native queue before
+  replacing a different executable. A queued `DictatedUserInput` fences
+  that restore until the entry is sent or removed.
+- Antigravity keeps its display text apart from the ACP prompt. File mode
+  requires the verified agy reader and exact model evidence for the selected
+  launch. A router route must support audio across its chain. A native launch
+  requires the exact underlying catalog row. Steers use the running launch,
+  queued sends select at drain, and restart uses the saved model-facing text
+  when a file reference replaced a passage.
+
 ## Speech relay (`src/voice/speech/`)
 
 - `/speech/<provider>/<upstream path>` relays SpeechKit's HTTP and WebSocket

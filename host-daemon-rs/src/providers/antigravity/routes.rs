@@ -49,6 +49,8 @@ pub(super) struct RouterModel {
     pub(super) window_tokens: u64,
     pub(super) output_tokens: u64,
     pub(super) thinking: bool,
+    pub(super) audio: bool,
+    pub(super) catalog_audio: bool,
 }
 
 pub(super) type RouterModels = BTreeMap<String, RouterModel>;
@@ -61,6 +63,10 @@ struct ViaModel {
     input_token_limit: u64,
     output_token_limit: u64,
     thinking: bool,
+    #[serde(default)]
+    input_modalities: Vec<String>,
+    #[serde(default)]
+    catalog_input_modalities: Vec<String>,
 }
 
 struct CachedModels {
@@ -154,6 +160,11 @@ impl GeminiRouter {
                         window_tokens: model.input_token_limit,
                         output_tokens: model.output_token_limit,
                         thinking: model.thinking,
+                        audio: model.input_modalities.iter().any(|mode| mode == "audio"),
+                        catalog_audio: model
+                            .catalog_input_modalities
+                            .iter()
+                            .any(|mode| mode == "audio"),
                     },
                 ))
             })
@@ -256,6 +267,8 @@ mod tests {
                 window_tokens: 200000,
                 output_tokens: 8192,
                 thinking: true,
+                audio: false,
+                catalog_audio: false,
             },
         )]);
         assert_eq!(warm.auto_models().await.unwrap(), expected);

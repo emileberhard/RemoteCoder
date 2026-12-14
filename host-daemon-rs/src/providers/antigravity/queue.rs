@@ -170,8 +170,13 @@ impl Antigravity {
         id: &str,
         input: Value,
     ) -> Result<QueuedMessage, QueueAddError> {
-        TurnRequest::from_params(&json!({"threadId":thread,"input":input}))
+        let request = TurnRequest::from_params(&json!({"threadId":thread,"input":input}))
             .map_err(|error| QueueAddError::Invalid(error.message))?;
+        if let Some(dictations) = request.dictations {
+            self.validate_dictations(dictations)
+                .await
+                .map_err(|error| QueueAddError::Invalid(error.message))?;
+        }
         check_entry(&input).map_err(|error| QueueAddError::Failed(error.into()))?;
         let _mutation = self.queue_mutation.lock().await;
         if !self.owns_thread(thread) {

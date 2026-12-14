@@ -85,14 +85,15 @@ pub(in crate::runtime) async fn restore(recovery: RecoveryTransaction<'_>) -> Re
         "runtime restore requires an exact stopped handoff"
     );
     let paths = RuntimePaths::load()?;
-    if journal.runtime_swap.is_none() {
+    let Some(swap) = &journal.runtime_swap else {
         journal
             .package_identity
             .as_ref()
             .context("prepared source identity is missing")?
             .verify(&paths.current.join("bin/codex"))?;
         return Ok(());
-    }
+    };
+    crate::runtime::dictation_rollback::guard(recovery.app_server, swap)?;
     restore_previous_runtime(recovery.store, &journal.generation_id, &paths)?;
     Ok(())
 }

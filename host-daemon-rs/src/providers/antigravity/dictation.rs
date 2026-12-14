@@ -1,0 +1,219 @@
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
+
+use super::store::MAX_PROMPT_BYTES;
+use crate::files::upload::UploadStore;
+use crate::providers::dictation::{
+    Delivery, Dictation, WavStatus, has_parts, upload_unavailable, verified_wav,
+};
+use crate::rpc::RpcError;
+
+const READ_FILE_INSTRUCTION: &str = "First open each numbered dictation with read_file. Listen in message order alongside my written text. Ignore background speech. If any clip is unavailable, tell me before acting.";
+const MAX_CLIP_BYTES: u64 = 44 + 30 * 60 * 16_000 * 2;
+const MAX_REQUEST_BYTES: u64 = 64 * 1024 * 1024;
+const VERIFIED_VERSION: &str = "1.5.25";
+
+enum Part {
+    Text(String),
+    Clip(Dictation),
+}
+
+pub(super) struct Dictations {
+    parts: Vec<Part>,
+    pub(super) fingerprint: String,
+}
+
+#[derive(Default)]
+pub(super) struct Projection {
+    pub(super) text: Option<String>,
+    pub(super) delivery: Vec<Delivery>,
+}
+
+impl Dictations {
+    pub(super) fn parse(input: &Value) -> Result<Option<Self>, RpcError> {
+        let Some(items) = input.as_array().filter(|items| has_parts(items)) else {
+            return Ok(None);
+        };
+        let parts = items
+            .iter()
+            .filter_map(|part| {
+                if part["type"] == "rcDictation" {
+                    Some(Dictation::parse(part).map(Part::Clip))
+                } else if part["type"].is_null() || part["type"] == "text" {
+                    part["text"]
+                        .as_str()
+                        .map(|text| Ok(Part::Text(text.to_owned())))
+                } else {
+                    None
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let encoded = serde_json::to_vec(input).map_err(|_| upload_unavailable())?;
+        let fingerprint = crate::ids::lower_hex(&Sha256::digest(encoded));
+        Ok(Some(Self { parts, fingerprint }))
+    }
+
+    pub(super) fn validate(&self, store: Option<&UploadStore>) -> Result<(), RpcError> {
+        for part in &self.parts {
+            if let Part::Clip(clip) = part {
+                clip.resolve(store)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn project(
+        &self,
+        store: Option<&UploadStore>,
+        file_reader: bool,
+        max_text: usize,
+    ) -> Result<Projection, RpcError> {
+        let mut projection = Projection::default();
+        let mut text = String::new();
+        let mut remaining = MAX_REQUEST_BYTES;
+        for part in &self.parts {
+            let Part::Clip(clip) = part else {
+                if let Part::Text(fragment) = part {
+                    text.push_str(fragment);
+                }
+                continue;
+            };
+            let ordinal = projection.delivery.len();
+            let upload = clip.resolve(store)?;
+            let fallback = match upload {
+                None => "uploadUnavailable",
+                Some(_) if !file_reader => "unsupportedRoute",
+                Some(upload) if upload.bytes > remaining || upload.bytes > MAX_CLIP_BYTES => {
+                    "providerLimit"
+                }
+                Some(upload) => match upload.path.to_str() {
+                    Some(path) if path.to_ascii_lowercase().ends_with(".wav") => {
+                        match verified_wav(&upload)? {
+                            WavStatus::Missing => "uploadUnavailable",
+                            WavStatus::Unsupported => "unsupportedFormat",
+                            WavStatus::Verified => {
+                                remaining -= upload.bytes;
+                                text.push_str(&format!(
+                                    "[Dictation {}: {}]",
+                                    ordinal + 1,
+                                    json!(path)
+                                ));
+                                projection.delivery.push(Delivery::file(ordinal));
+                                continue;
+                            }
+                        }
+                    }
+                    _ => "unsupportedFormat",
+                },
+            };
+            text.push_str(&clip.text);
+            projection.delivery.push(Delivery::text(ordinal, fallback));
+        }
+        if remaining < MAX_REQUEST_BYTES {
+            let model_text = format!("{READ_FILE_INSTRUCTION}\n\n{text}");
+            if serde_json::to_vec(&model_text)
+                .is_ok_and(|bytes| bytes.len() <= max_text.min(MAX_PROMPT_BYTES))
+            {
+                projection.text = Some(model_text);
+            } else {
+                for (ordinal, delivery) in projection.delivery.iter_mut().enumerate() {
+                    delivery.apply_limit(ordinal);
+                }
+            }
+        }
+        Ok(projection)
+    }
+}
+
+pub(super) async fn verified_reader(binary: &Path) -> bool {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut child = tokio::process::Command::new(binary)
+            .arg("--version")
+            .kill_on_drop(true)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut output = String::new();
+        child
+            .stdout
+            .take()?
+            .take(4096)
+            .read_to_string(&mut output)
+            .await
+            .ok()?;
+        let status = child.wait().await.ok()?;
+        Some(status.success() && output.split_whitespace().last() == Some(VERIFIED_VERSION))
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::dictation::store_fixture;
+
+    #[tokio::test]
+    async fn dictation_file_prompt_preserves_order_and_excludes_the_alternate() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UploadStore::open_in(dir.path().join("uploads")).unwrap();
+        let bytes = b"RIFF\x04\x00\x00\x00WAVE";
+        let (clip, upload) = store_fixture(&store, bytes).await;
+        let (mut expired, removed) = store_fixture(&store, bytes).await;
+        expired["text"] = json!("speak this");
+        std::fs::remove_file(removed.path).unwrap();
+        let input = json!([
+            {"type":"text","text":"🙂 Before "}, clip, {"type":"text","text":" then "},
+            expired, {"type":"text","text":" after."}
+        ]);
+        let parsed = Dictations::parse(&input).unwrap().unwrap();
+        let projection = parsed
+            .project(Some(&store), true, MAX_PROMPT_BYTES)
+            .unwrap();
+        assert_eq!(
+            projection.text.unwrap(),
+            format!(
+                "{READ_FILE_INSTRUCTION}\n\n🙂 Before [Dictation 1: {}] then speak this after.",
+                json!(upload.path),
+            )
+        );
+        assert_eq!(
+            json!(projection.delivery),
+            json!([
+                {"ordinal":0,"mode":"file"},
+                {"ordinal":1,"mode":"text","reason":"uploadUnavailable"}
+            ])
+        );
+
+        let text_only = parsed
+            .project(Some(&store), false, MAX_PROMPT_BYTES)
+            .unwrap();
+        assert!(text_only.text.is_none());
+        assert_eq!(
+            json!(text_only.delivery[0]),
+            json!({
+                "ordinal":0,"mode":"text","reason":"unsupportedRoute"
+            })
+        );
+        let display = crate::providers::input::UserInput::from_input_items(Some(&input)).unwrap();
+        assert_eq!(
+            display.text,
+            "🙂 Before private alternate then speak this after."
+        );
+
+        std::fs::write(&upload.path, b"RIFF\x08\x00\x00\x00WAVE").unwrap();
+        assert!(
+            parsed
+                .project(Some(&store), true, MAX_PROMPT_BYTES)
+                .is_err()
+        );
+    }
+}

@@ -70,6 +70,12 @@ pub(super) struct TurnRecord {
     pub(super) agent_item_id: String,
     pub(super) client_id: Option<String>,
     pub(super) input: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) dictation_model_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) dictation_delivery: Vec<crate::providers::dictation::Delivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) dictation_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "no_images")]
     pub(super) image_count: u8,
     pub(super) reply: String,
@@ -200,6 +206,12 @@ pub(super) enum StepKind {
         input: String,
         image_count: u8,
         client_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dictation_model_text: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dictation_delivery: Vec<crate::providers::dictation::Delivery>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dictation_fingerprint: Option<String>,
     },
     Thought {
         text: String,
@@ -572,6 +584,7 @@ impl std::error::Error for StoreFull {}
 pub(super) fn turn_reservation(prompt_bytes: usize) -> u64 {
     JSON_ESCAPE_FACTOR
         * (prompt_bytes + MAX_REPLY_BYTES + MAX_TITLE_BYTES + MAX_THOUGHT_BYTES) as u64
+        + MAX_PROMPT_BYTES as u64
         + STEP_BUDGET_BYTES as u64
         + MAX_STEER_BYTES as u64
         + TURN_OVERHEAD_BYTES
@@ -1182,6 +1195,9 @@ mod tests {
                 agent_item_id: format!("agent-{turn}"),
                 client_id: None,
                 input: "edit".into(),
+                dictation_model_text: None,
+                dictation_delivery: Vec::new(),
+                dictation_fingerprint: None,
                 image_count: 0,
                 reply: "done".into(),
                 status: TurnStatus::Completed,

@@ -29,6 +29,7 @@ impl Gateway {
             self.mcp_tokens().clone(),
             self.tool_media.clone(),
             self.inference_router.get().cloned(),
+            self.uploads().cloned(),
         )
         .await
         {

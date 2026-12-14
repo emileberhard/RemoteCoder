@@ -834,6 +834,17 @@ impl Gateway {
                 .map(|_| ());
         }
 
+        if matches!(
+            method,
+            ClaudeMethod::TurnStart | ClaudeMethod::TurnSteer | ClaudeMethod::QueueAdd
+        ) && let Err(error) = self.validate_text_dictations(&params["input"]).await
+        {
+            return self
+                .respond(out_tx, req_id, Err(error), rpc_method)
+                .await
+                .map(|_| ());
+        }
+
         let response = match method {
             ClaudeMethod::Status => self.claude_status().await,
             ClaudeMethod::ThreadStart => self.claude_thread_start(&params).await,

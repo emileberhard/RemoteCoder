@@ -49,10 +49,10 @@ pub(super) async fn append_upload(
     body: Body,
 ) -> Response {
     let Some(id) = UploadId::parse(&raw_id) else {
-        return upload_failed(&state, &raw_id, "", &UploadError::InvalidId);
+        return upload_failed(&state, &raw_id, &UploadError::InvalidId);
     };
     let Ok(Query(query)) = query else {
-        return upload_failed(&state, id.as_str(), "", &UploadError::InvalidName);
+        return upload_failed(&state, id.as_str(), &UploadError::InvalidName);
     };
     let number = |name: &str| header_value(&headers, name).parse::<u64>().ok();
     let (Some(content_length), Some(offset), Some(length)) = (
@@ -88,14 +88,12 @@ pub(super) async fn append_upload(
                 "stored",
                 json!({
                     "id": id.as_str(),
-                    "name": query.name,
-                    "path": stored.path,
                     "bytes": stored.bytes,
                 }),
             );
             (StatusCode::CREATED, Json(receipt(&stored))).into_response()
         }
-        Err(error) => upload_failed(&state, id.as_str(), &query.name, &error),
+        Err(error) => upload_failed(&state, id.as_str(), &error),
     }
 }
 
@@ -107,7 +105,7 @@ pub(super) async fn upload_status(
     Path(raw_id): Path<String>,
 ) -> Response {
     let Some(id) = UploadId::parse(&raw_id) else {
-        return upload_failed(&state, &raw_id, "", &UploadError::InvalidId);
+        return upload_failed(&state, &raw_id, &UploadError::InvalidId);
     };
     match state.uploads.status(&id) {
         Ok(UploadStatus::Absent) => Json(json!({ "offset": 0 })).into_response(),
@@ -117,7 +115,7 @@ pub(super) async fn upload_status(
         Ok(UploadStatus::Stored(stored)) => {
             Json(json!({ "offset": stored.bytes, "file": receipt(&stored) })).into_response()
         }
-        Err(error) => upload_failed(&state, id.as_str(), "", &error),
+        Err(error) => upload_failed(&state, id.as_str(), &error),
     }
 }
 
@@ -160,7 +158,7 @@ pub(super) async fn discard_upload(
     Path(raw_id): Path<String>,
 ) -> Response {
     let Some(id) = UploadId::parse(&raw_id) else {
-        return upload_failed(&state, &raw_id, "", &UploadError::InvalidId);
+        return upload_failed(&state, &raw_id, &UploadError::InvalidId);
     };
     match state.uploads.discard(&id).await {
         Ok(()) => {
@@ -169,7 +167,7 @@ pub(super) async fn discard_upload(
                 .upload("discarded", json!({ "id": id.as_str() }));
             StatusCode::NO_CONTENT.into_response()
         }
-        Err(error) => upload_failed(&state, id.as_str(), "", &error),
+        Err(error) => upload_failed(&state, id.as_str(), &error),
     }
 }
 
@@ -207,7 +205,7 @@ pub(super) async fn download_file(
 
 /// Answers an append that kept its bytes but ended early as `paused`, so the
 /// client continues later, and any other failure as `rejected`.
-fn upload_failed(state: &HttpState, id: &str, name: &str, error: &UploadError) -> Response {
+fn upload_failed(state: &HttpState, id: &str, error: &UploadError) -> Response {
     let (status, paused) = match error {
         UploadError::InvalidId
         | UploadError::InvalidName
@@ -241,11 +239,10 @@ fn upload_failed(state: &HttpState, id: &str, name: &str, error: &UploadError) -
             json!({ "id": id, "offset": offset, "reason": reason }),
         );
     } else {
-        warn!(id, name, %reason, "rejected upload");
-        state.journal.upload(
-            "rejected",
-            json!({ "id": id, "name": name, "reason": reason }),
-        );
+        warn!(id, %reason, "rejected upload");
+        state
+            .journal
+            .upload("rejected", json!({ "id": id, "reason": reason }));
     }
     (status, Json(json!({ "error": reason }))).into_response()
 }

@@ -60,10 +60,17 @@ pub(super) fn user_item(turn: &TurnRecord) -> Value {
         &turn.input,
         turn.image_count,
         turn.client_id.as_deref(),
+        &turn.dictation_delivery,
     )
 }
 
-fn input_item(id: &str, text: &str, image_count: u8, client_id: Option<&str>) -> Value {
+fn input_item(
+    id: &str,
+    text: &str,
+    image_count: u8,
+    client_id: Option<&str>,
+    delivery: &[crate::providers::dictation::Delivery],
+) -> Value {
     let mut item = json!({
         "type": "userMessage",
         "id": id,
@@ -76,6 +83,9 @@ fn input_item(id: &str, text: &str, image_count: u8, client_id: Option<&str>) ->
     }
     if let Some(client_id) = client_id {
         item["clientId"] = json!(client_id);
+    }
+    if !delivery.is_empty() {
+        item["rcDictationDelivery"] = json!(delivery);
     }
     item
 }
@@ -91,7 +101,15 @@ pub(super) fn step_item(turn: &TurnRecord, index: usize) -> Value {
             input,
             image_count,
             client_id,
-        } => input_item(&step.id, input, *image_count, client_id.as_deref()),
+            dictation_delivery,
+            ..
+        } => input_item(
+            &step.id,
+            input,
+            *image_count,
+            client_id.as_deref(),
+            dictation_delivery,
+        ),
         StepKind::Thought { text } => {
             let summary: Vec<&str> = (!text.is_empty())
                 .then_some(text.as_str())
