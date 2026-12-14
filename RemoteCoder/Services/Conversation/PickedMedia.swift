@@ -25,6 +25,6 @@ private struct PickedMedia: Transferable, Sendable {
 
     private static func copy(_ received: ReceivedTransferredFile) throws -> PickedMedia {
         // Photos owns the supplied URL only for this import callback.
-        PickedMedia(url: try DeferredImportFile.scratchCopy(of: received.file))
+        PickedMedia(url: try DeferredImportFile.scratchCopy(of: received.file, named: received.file.lastPathComponent))
     }
 }

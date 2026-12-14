@@ -17,27 +17,18 @@ enum Pasteboard {
         #endif
     }
 
-    static func composerPaste() -> ComposerPaste<PastedImage> {
-        #if os(iOS)
-        ComposerPaste(fileURLs: [], images: images(on: .general), string: UIPasteboard.general.string)
-        #else
-        composerPaste(from: .general)
-        #endif
-    }
-
     #if os(iOS)
-    private static func images(on pasteboard: UIPasteboard) -> [PastedImage] {
-        (0..<pasteboard.numberOfItems).compactMap { index in
-            let item = IndexSet(integer: index)
-            let types = (pasteboard.types(forItemSet: item)?.first ?? []).compactMap { UTType($0) }
-            guard let type = AgentImageFiles.preferredType(among: types),
-                  let data = pasteboard.data(forPasteboardType: type.identifier, inItemSet: item)?.first else { return nil }
-            return PastedImage(data: data, type: type)
-        }
+    @MainActor
+    static func composerPaste() -> Content {
+        Content(UIPasteboard.general.itemProviders)
     }
-    #endif
+    #else
+    typealias Content = ComposerPaste<PastedImage>
 
-    #if os(macOS)
+    static func composerPaste() -> Content {
+        composerPaste(from: .general)
+    }
+
     static func composerPaste(from pasteboard: NSPasteboard) -> ComposerPaste<PastedImage> {
         ComposerPaste(fileURLs: fileURLs(on: pasteboard), images: images(on: pasteboard),
                       string: pasteboard.string(forType: .string))

@@ -66,6 +66,9 @@ final class ComposerDocument {
     }
     @ObservationIgnored private var editors: [UUID: MountedEditor] = [:]
     @ObservationIgnored private var pending: [(request: Request, revision: Int)] = []
+    @ObservationIgnored private var queuedPastes: [@MainActor () async -> Void] = []
+    private var pasteTask: Task<Void, Never>?
+    var isPasting: Bool { pasteTask != nil }
     @ObservationIgnored private var lastComposing = false
     @ObservationIgnored private var activeEditor: UUID?
     @ObservationIgnored private var nonWhitespaceCount: Int
@@ -195,9 +198,28 @@ final class ComposerDocument {
         }
     }
 
+    func enqueuePaste(_ load: @escaping @MainActor () async -> Void) {
+        guard !isRetired else { return }
+        guard queuedPastes.count < 16 else {
+            errorMessage = EditError.pendingLimit.localizedDescription
+            return
+        }
+        queuedPastes.append(load)
+        guard pasteTask == nil else { return }
+        pasteTask = Task { [weak self] in
+            guard let self else { return }
+            defer { pasteTask = nil }
+            while !queuedPastes.isEmpty && !Task.isCancelled {
+                await queuedPastes.removeFirst()()
+            }
+        }
+    }
+
     func retire() {
         guard !isRetired else { return }
         isRetired = true
+        pasteTask?.cancel()
+        queuedPastes.removeAll()
         for editor in Array(editors.values) { editor.retire() }
         buffer = Self.attributed(content)
         editors.removeAll()

@@ -1117,10 +1117,14 @@ entrypoint linked above.
   - The multi-line field is the `ComposerTextInput` seam: a `UITextView` on iOS
     and an `NSTextView` bridge on the Mac, because the Mac field editor consumes
     ⌘V and marked IME text before SwiftUI can act on them.
-  - `ComposerPaste` (Core) is the one paste policy for ⌘V, the attachment
-    menu's Paste from Clipboard and drops. File URLs become file attachments
-    through the Choose File path and suppress everything else. Otherwise images
-    attach, and text of `ComposerPastedText.attachmentThreshold` (1,500) or more
+  - On iOS, the keyboard and Paste from Clipboard both use `Pasteboard.Content`.
+    Choose one representation per item provider. Admit files immediately to
+    the draft’s deferred import queue and preserve independent text and links.
+    `ComposerDocument` serializes pasted text at the selection and blocks
+    submission until the pending loads finish. Retiring it cancels the queue.
+    Mac drops and iOS paste share the provider file loader. On Mac,
+    `ComposerPaste` gives file URLs precedence over images and text.
+    On both platforms, text of `ComposerPastedText.attachmentThreshold` (1,500) or more
     trimmed characters becomes an inline pasted-text chip at the selection;
     shorter text remains ordinary inline text. `ComposerDocument` owns the
     ordered main-actor buffer and all range edits, adopting native TextKit 2

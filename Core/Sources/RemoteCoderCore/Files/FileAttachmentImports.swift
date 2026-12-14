@@ -541,8 +541,8 @@ struct DeferredImportFile {
         try scratchFile(named: name) { try data.write(to: $0) }
     }
 
-    static func scratchCopy(of file: URL) throws -> URL {
-        try scratchFile(named: file.lastPathComponent) { try FileManager.default.copyItem(at: file, to: $0) }
+    static func scratchCopy(of file: URL, named name: String) throws -> URL {
+        try scratchFile(named: name) { try FileManager.default.copyItem(at: file, to: $0) }
     }
 
     private static func scratchFile(named name: String, writing write: (URL) throws -> Void) throws -> URL {

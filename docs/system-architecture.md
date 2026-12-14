@@ -1015,7 +1015,7 @@ Receipts expire only by age, after the recordings' own 7-day retention.
 
 Every attachment except pasted text is a file on the host. The Photos library
 picker has no selection cap and accepts images and videos; camera photos,
-pasted and dropped images and files shared from other apps join the same
+pasted files, dropped images and files shared from other apps join the same
 bounded `FileAttachmentImports` queue as deferred imports. `PickedMedia`
 imports a file representation, copying the Photos-owned URL before its callback
 returns, and the temporary copy is removed after durable staging, so photo and

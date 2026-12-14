@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import Testing
 import UIKit
+import UniformTypeIdentifiers
 @testable import RemoteCoder
 
 @MainActor
@@ -154,6 +155,130 @@ struct ComposerEditingTests {
             self.content = content
         }
         var isReleased: Bool { view == nil && manager == nil && content == nil }
+    }
+
+    @Test func keyboardPasteImportsEachItemOnceAndReportsUnreadableContent() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let screen = try #require(fixture.workspace.selectedScreen)
+        try #require(await screen.prepareDraft())
+        let document = try #require(screen.composerDocument)
+        let recording = Data("recording".utf8)
+        let memo = NSItemProvider()
+        memo.suggestedName = "Recording 2.0"
+        memo.registerDataRepresentation(for: .fileURL) { completion in
+            completion(URL(filePath: "/other/container/voice.m4a").dataRepresentation, nil)
+            return nil
+        }
+        memo.registerDataRepresentation(for: try #require(UTType(filenameExtension: "m4a"))) { completion in
+            completion(recording, nil)
+            return nil
+        }
+        memo.registerDataRepresentation(for: .png) { completion in
+            completion(Data("preview".utf8), nil)
+            return nil
+        }
+        let pdf = NSItemProvider()
+        pdf.suggestedName = "Report.pdf"
+        pdf.registerDataRepresentation(for: .pdf) { completion in
+            completion(Data("%PDF".utf8), nil)
+            return nil
+        }
+        let link = try #require(URL(string: "https://example.org/"))
+        try await withComposer(document, attach: { _ = screen.attachPastedContent($0) }) { view in
+            let items = [memo, pdf, NSItemProvider(object: "  Note" as NSString),
+                         NSItemProvider(object: link as NSURL), NSItemProvider()]
+            #expect(view.canPaste(items))
+            view.paste(itemProviders: items)
+            #expect(screen.isStagingFiles)
+            #expect(screen.alert != nil)
+            try #require(await waitUntil { !screen.isStagingFiles && document.hasContent })
+            let files = screen.composerAttachments.compactMap(\.file)
+            #expect(files.map(\.name) == ["Recording 2.0.m4a", "Report.pdf"])
+            let file = try #require(files.first)
+            let url = try #require(screen.target.fileImports.stagedCopy(of: file))
+            #expect(try Data(contentsOf: url) == recording)
+            #expect(document.content.expandedText == "  Note\nhttps://example.org/")
+        }
+    }
+
+    @Test func repeatedPastesPreserveRichTextAndTypedDocuments() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let screen = try #require(fixture.workspace.selectedScreen)
+        try #require(await screen.prepareDraft())
+        let document = try #require(screen.composerDocument)
+        let board = UIPasteboard.general
+        let saved = board.items
+        defer { board.items = saved }
+        board.string = "One"
+        let selection = NSItemProvider()
+        selection.registerDataRepresentation(for: .webArchive) { completion in
+            completion(Data("web archive".utf8), nil)
+            return nil
+        }
+        selection.registerDataRepresentation(for: .utf8PlainText) { completion in
+            completion(Data("Two".utf8), nil)
+            return nil
+        }
+        let source = NSItemProvider()
+        source.suggestedName = "example.swift"
+        source.registerDataRepresentation(for: .swiftSource) { completion in
+            completion(Data("let value = 1".utf8), nil)
+            return nil
+        }
+        try await withComposer(document, attach: { _ = screen.attachPastedContent($0) }) { view in
+            #expect(view.canPerformAction(#selector(UIResponderStandardEditActions.paste(_:)), withSender: nil))
+            view.paste(nil)
+            view.paste(itemProviders: [selection, source])
+            #expect(screen.composerSendState == .blocked)
+            try #require(await waitUntil { !document.isPasting && !screen.isStagingFiles })
+            #expect(document.content.expandedText == "OneTwo")
+            #expect(screen.composerAttachments.compactMap { $0.file?.name } == ["example.swift"])
+            view.isEditable = false
+            #expect(!view.canPaste([source]))
+            view.paste(itemProviders: [source])
+            #expect(!screen.isStagingFiles)
+        }
+    }
+
+    @Test func fileURLPasteBorrowsTheFileEvenWhenAWebLinkComesFirst() async throws {
+        let source = try DeferredImportFile.scratchFile(named: "receipt.pdf", containing: Data("receipt".utf8))
+        defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(for: .url) { completion in
+            completion(Data("https://example.org/".utf8), nil)
+            return nil
+        }
+        provider.registerDataRepresentation(for: .fileURL) { completion in
+            completion(source.dataRepresentation, nil)
+            return nil
+        }
+        let paste = Pasteboard.Content([provider])
+        #expect(paste.text.isEmpty)
+        let file = try #require(paste.files.first)
+        #expect(try await file.load() == source)
+    }
+
+    @Test func clipboardMenuImportsCopiedFilesAndKeepsLongTextAsAChip() async throws {
+        let fixture = await WorkspaceFixture()
+        defer { await fixture.cleanUp() }
+        let screen = try #require(fixture.workspace.selectedScreen)
+        try #require(await screen.prepareDraft())
+        let board = UIPasteboard.general
+        let saved = board.items
+        defer { board.items = saved }
+        let bytes = Data("archive".utf8)
+        board.setData(bytes, forPasteboardType: UTType.zip.identifier)
+        #expect(screen.handlePasteFromClipboard(Pasteboard.composerPaste()))
+        try #require(await waitUntil { !screen.isStagingFiles })
+        let file = try #require(screen.composerAttachments.first?.file)
+        let url = try #require(screen.target.fileImports.stagedCopy(of: file))
+        #expect(try Data(contentsOf: url) == bytes)
+        let text = String(repeating: "line\n", count: 310)
+        board.string = text
+        _ = screen.handlePasteFromClipboard(Pasteboard.composerPaste())
+        #expect(await waitUntil { screen.composerDocument?.content.pasted.first?.text == text })
     }
 
     @Test func inlinePasteSelectionCopyDeleteAndViewerEditShareNativeUndo() async throws {
@@ -513,10 +638,11 @@ struct ComposerEditingTests {
         return view.subviews.flatMap(allTextViews)
     }
 
-    private func withComposer(_ document: ComposerDocument, check: (UITextView) async throws -> Void) async throws {
+    private func withComposer(_ document: ComposerDocument, attach: @escaping @MainActor (Pasteboard.Content) -> Void = { _ in },
+                              check: (UITextView) async throws -> Void) async throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let hosted = HostedWindow(scene: scene)
-        let controller = UIHostingController(rootView: ComposerFixture(document: document).environment(AppThemeStore()))
+        let controller = UIHostingController(rootView: ComposerFixture(document: document, attach: attach).environment(AppThemeStore()))
         hosted.show(controller)
         defer { hosted.close() }
         var textView: UITextView?
@@ -585,12 +711,13 @@ private struct PlainTextControl: UIViewRepresentable {
 
 private struct ComposerFixture: View {
     let document: ComposerDocument
+    var attach: @MainActor (Pasteboard.Content) -> Void = { _ in }
     @State private var focus = false
 
     var body: some View {
         ComposerTextInput(document: document, prompt: "Message", focus: $focus,
             actions: ComposerInputActions(send: { Issue.record("Editing must not send") }, lastSentPrompt: { nil },
-                stop: { false }, attach: { _ in }, openPastedText: { _ in }, dropTargetChanged: { _ in }), maximumLines: 6)
+                stop: { false }, attach: attach, openPastedText: { _ in }, dropTargetChanged: { _ in }), maximumLines: 6)
             .frame(width: 320)
             .padding()
     }
