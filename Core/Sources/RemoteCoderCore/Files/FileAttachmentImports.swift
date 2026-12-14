@@ -101,6 +101,24 @@ final class FileAttachmentImports {
         self.continuation = continuation
     }
 
+    func uploadDictation(id: UUID, fileName: String, sha256: String) async throws -> DictationUploadReference {
+        guard let file = drafts.stagedDictationURL(id: id, fileName: fileName) else {
+            throw GatewayUploadError.rejected("The recording is unavailable.")
+        }
+        let upload = try await GatewayUpload.prepare(id: id, file: file, name: fileName)
+        guard upload.sha256 == sha256 else { throw GatewayUploadError.rejected("The recording changed.") }
+        for attempt in 1...3 {
+            try Task.checkCancellation()
+            do {
+                _ = try await client.upload(upload, to: host, progress: { _ in })
+                return .init(uploadId: id.uuidString.lowercased(), sha256: upload.sha256)
+            } catch GatewayUploadError.interrupted where attempt < 3 {
+                try await Task.sleep(for: Self.backoff(after: attempt))
+            }
+        }
+        throw GatewayUploadError.interrupted("The recording upload did not finish.")
+    }
+
     func isStaging(draftID: UUID) -> Bool { pendingCount(for: draftID) > 0 }
 
     func stagedCopy(of file: ComposerFileAttachment) -> URL? { staging.url(for: file) }

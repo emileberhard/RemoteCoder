@@ -112,7 +112,7 @@ struct ConversationState: Sendable {
             private enum CodingKeys: String, CodingKey { case submissionID }
         }
         var message: ChatMessage
-        var input: String
+        let input: ConversationInput
         var turnID: String
         var status: Status = .submitting
         var queue: Queue?
@@ -156,8 +156,8 @@ struct ConversationState: Sendable {
                 guard !local.items.isEmpty else { return nil }
                 local.order = turn.order.filter { local.items[$0] != nil }
                 for (id, var item) in local.items where !item.isLocal {
-                    if case .userMessage(_, _, let clientID, let mergedClientIDs) = item.value {
-                        item.value = .userMessage(id: id, content: [], clientId: clientID, mergedClientIds: mergedClientIDs)
+                    if case .userMessage(_, _, let clientID, let mergedClientIDs, let delivery) = item.value {
+                        item.value = .userMessage(id: id, content: [], clientId: clientID, mergedClientIds: mergedClientIDs, dictationDelivery: delivery)
                         item.detailed = false
                         item.encodedBytes = 0
                         local.items[id] = item
@@ -368,7 +368,7 @@ struct ConversationState: Sendable {
                 if var item = turn.items[itemID] {
                     if item.localMessage == nil, let message = savedItem.localMessage {
                         item.localMessage = message
-                        if case .userMessage(_, let content, _, _) = item.value {
+                        if case .userMessage(_, let content, _, _, _) = item.value {
                             item.retainLocalPresentation(content)
                         }
                         turn.items[itemID] = item
@@ -445,16 +445,17 @@ struct ConversationState: Sendable {
         "turn/plan/updated", "turn/diff/updated",
     ]
 
-    mutating func submit(_ message: ChatMessage, input: String? = nil) {
+    mutating func submit(_ message: ChatMessage, input: ConversationInput? = nil) {
         clearFinishedCompaction()
         let turnID = message.canonicalTurnID.map(resolvedTurnID) ?? Self.localTurnID(message.id)
-        submissions[message.id] = Submission(message: message, input: input ?? message.text, turnID: turnID,
-            questionEntries: message.questionReplies == nil ? nil : QuestionReplyEnvelope.parse(input ?? message.text),
+        let input = input ?? ConversationInput(message.text)
+        submissions[message.id] = Submission(message: message, input: input, turnID: turnID,
+            questionEntries: message.questionReplies == nil ? nil : QuestionReplyEnvelope.parse(input.text),
             questionEpoch: message.questionReplies == nil ? nil : questions?.epoch)
         var turn = ensureTurn(turnID)
         let id = message.id.uuidString
         // The canonical content is what the agent receives; the local message keeps the display text.
-        turn.items[id] = Item(value: .userMessage(id: id, content: [.text(text: input ?? message.text, textElements: [])], clientId: id),
+        turn.items[id] = Item(value: .userMessage(id: id, content: input.parts, clientId: id),
                               placedAfter: latestPosition, date: message.date, completed: false, detailed: true, isLocal: true,
                               localMessage: message)
         if !turn.order.contains(id) { turn.order.append(id) }
@@ -462,7 +463,7 @@ struct ConversationState: Sendable {
         markPersistedChange()
     }
 
-    mutating func submitToQueue(_ message: ChatMessage, input: String) {
+    mutating func submitToQueue(_ message: ChatMessage, input: ConversationInput) {
         submit(message, input: input)
         submissions[message.id]?.queue = Submission.Queue()
         guard let turnID = submissions[message.id]?.turnID else { return }
@@ -641,13 +642,16 @@ struct ConversationState: Sendable {
             .filter { $0.message.wasSteered && $0.status == .accepted && $0.turnID == turnID } ?? []
         guard steers.count > 1 else { return steers.first }
         let parts = steers.map { submission in
-            AttachedFilesPromptBlock.parse(submission.input) ?? (body: submission.input, paths: [])
+            AttachedFilesPromptBlock.parse(submission.input.text) ?? (body: submission.input.text, paths: [])
         }
         let parsed = parts.map { InlinePastedText.parse($0.body) }
         let visualContexts = parsed.compactMap { $0?.visualContexts }.flatMap { $0 }
         var toDrop = max(0, visualContexts.count - VisualContext.maximumPerMessage)
-        let bodies = zip(parts, parsed).map { part, parsed in
-            guard let parsed, !parsed.visualContexts.isEmpty else { return part.body }
+        let bodies = zip(zip(parts, parsed), steers).map { entry, steer in
+            let (part, parsed) = entry
+            guard let parsed, !parsed.visualContexts.isEmpty else {
+                return steer.input.retainingDictation(in: part.body, removing: [])
+            }
             let removed = parsed.visualContextRanges.prefix(toDrop)
             toDrop -= removed.count
             var cursor = part.body.startIndex
@@ -657,10 +661,17 @@ struct ConversationState: Sendable {
                 cursor = range.upperBound
             }
             body += part.body[cursor...]
-            return body.replacing(/[ \t\r\n]+$/, with: "")
+            return steer.input.retainingDictation(in: body.replacing(/[ \t\r\n]+$/, with: ""), removing: Array(removed))
         }
-        let input = AttachedFilesPromptBlock.append(to: bodies.filter { !$0.isEmpty }.joined(separator: "\n"),
-                                                   paths: parts.flatMap(\.paths))
+        var ordered: [CodexAppServerV2.UserInput] = []
+        for body in bodies where !body.parts.isEmpty {
+            if !ordered.isEmpty { ordered.append(.text(text: "\n", textElements: [])) }
+            ordered += body.parts
+        }
+        let body = ordered.compactMap(\.displayText).joined()
+        let full = AttachedFilesPromptBlock.append(to: body, paths: parts.flatMap(\.paths))
+        if full != body { ordered.append(.text(text: String(full.dropFirst(body.count)), textElements: [])) }
+        let input = ConversationInput(parts: ordered)
         let message = ChatMessage(role: .user, text: steers.map(\.message.text).joined(separator: "\n"),
                                   attachments: steers.flatMap(\.message.attachments),
                                   visualContexts: Array(visualContexts.suffix(VisualContext.maximumPerMessage)))
@@ -1033,7 +1044,7 @@ struct ConversationState: Sendable {
     }
 
     private mutating func reconcile(_ item: inout Item, in turn: inout Turn) -> Bool {
-        guard case .userMessage(_, let content, let clientID, _) = item.value else { return true }
+        guard case .userMessage(_, let content, let clientID, _, _) = item.value else { return true }
         let primaryID = clientID.flatMap(UUID.init(uuidString:))
         let isMerged = item.value.carriesMergedSends
         let previous = turn.items[item.value.id]

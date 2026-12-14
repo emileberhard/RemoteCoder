@@ -49,30 +49,40 @@ final class DictationSession {
     }
 
     @discardableResult
-    func finish(feedback: ((HapticEvent) -> Void)? = nil) async -> DictationArrival {
+    func finish(feedback: ((HapticEvent) -> Void)? = nil, captureInterrupted: Bool = false) async -> DictationArrival {
         guard drafts.acceptsInput, !isRetired else { return .nothing }
         var arrival = DictationArrival.nothing
         let task = ownedTasks.start(.finish) { [weak self] in
-            if let self { arrival = await self.finishCapture(feedback: feedback) }
+            if let self { arrival = await self.finishCapture(feedback: feedback, captureInterrupted: captureInterrupted) }
         }
         await task.value
         return arrival
     }
 
-    private func finishCapture(feedback: ((HapticEvent) -> Void)?) async -> DictationArrival {
+    private func finishCapture(feedback: ((HapticEvent) -> Void)?, captureInterrupted: Bool) async -> DictationArrival {
         guard let voice = host?.voice else { return .nothing }
         let draft = captureDraft
         captureDraft = nil
         do {
             try await voice.stopRecording(onCaptureEnded: { feedback?(.commit) })
             let dictation: Dictation
-            do { dictation = try await voice.transcribe() }
+            do { dictation = try await voice.transcribe(prepareAudio: !captureInterrupted) }
             catch {
                 if !(error is CancellationError), let draft, let failed = voice.failedTranscription?.id { dictatedDrafts[failed] = draft }
                 throw error
             }
             guard !isRetired, let draft else { return .nothing }
-            try await receive(dictation.transcript, recordingID: dictation.recordingID, recording: dictation.recording, into: draft)
+            var clip: ComposerDictationClip?
+            if dictation.audioEligible, !captureInterrupted {
+                if let audio = dictation.preparedAudio {
+                    do { clip = try await drafts.stageDictation(audio.data, fileName: audio.fileName) }
+                    catch is DictationStaging.Failure { clip = .unavailable("Dictation audio storage is full.") }
+                    catch { clip = .unavailable("The recording could not be saved for sending.") }
+                } else {
+                    clip = .unavailable("The recording could not be prepared for sending.")
+                }
+            }
+            try await receive(dictation.transcript, recordingID: dictation.recordingID, recording: dictation.recording, clip: clip, into: draft)
             let spoke = !dictation.transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             return spoke && !draft.isDiscarded ? .spoken(into: draft) : .nothing
         } catch {
@@ -95,7 +105,7 @@ final class DictationSession {
         guard let voice = host?.voice, voice.isRecording else { return }
         voice.markStopRequested()
         ownedTasks.start(.handOff) { [weak self] in
-            await self?.finish()
+            await self?.finish(captureInterrupted: true)
         }
     }
 
@@ -186,17 +196,22 @@ final class DictationSession {
     }
 
     private func receive(_ transcript: DictationTranscript, recordingID: UUID, recording: DictationRecording<ExecutionTarget>?,
-                         into draft: ComposerDraft) async throws {
+                         clip: ComposerDictationClip? = nil, into draft: ComposerDraft) async throws {
         do {
-            let delivery: ComposerDictationDelivery = transcript.removedVoices
-                ? .filtered(transcript.text, everyone: transcript.everyone) : .unfiltered(transcript.text)
+            let delivery: ComposerDictationDelivery
+            if transcript.removedVoices { delivery = .filtered(transcript.text, everyone: transcript.everyone) }
+            else if let clip { delivery = .recorded(transcript.text, clip) }
+            else { delivery = .unfiltered(transcript.text) }
             try await drafts.appendDictation(delivery, recordingID: recordingID, to: draft)
+        } catch {
+            if let id = clip?.stagedID { await drafts.releaseUnreferencedDictation(id, in: draft) }
+            throw DictationError.notAddedToDraft(error)
         }
-        catch { throw DictationError.notAddedToDraft(error) }
         recoverable.removeAll { $0.id == recordingID }
         forgetRetry(recordingID)
-        guard await drafts.flush(), let recording, let voice = host?.voice else { return }
-        await voice.discard(recording)
+        guard await drafts.flush() else { return }
+        if let id = clip?.stagedID { await drafts.releaseUnreferencedDictation(id, in: draft) }
+        if let recording { await host?.voice.discard(recording) }
     }
 
     private func apply(_ saved: [DictationRecording<ExecutionTarget>], voice: VoiceInputController) async {

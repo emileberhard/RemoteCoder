@@ -81,15 +81,48 @@ struct ComposerDocumentContent: Sendable, Codable, Equatable {
         }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    var prompt: String {
-        runs.map { run in
+    var editorLength: Int {
+        runs.reduce(0) { count, run in
             switch run {
-            case .text(let text): InlinePastedText.encodeText(text)
-            case .paste(let entry):
-                "\(InlinePastedText.start)\(entry.id.uuidString)\" bytes=\"\(entry.text.utf8.count)\">\n\(entry.text)\(InlinePastedText.end)"
+            case .text(let text): count + text.utf16.count
+            case .paste: count + 1
             }
-        }.joined()
+        }
     }
+
+    var prompt: String { runs.map(Self.encodeRun).joined() }
+
+    func prompt(in range: Range<Int>) -> String {
+        var cursor = 0
+        var fragments: [String] = []
+        for run in runs {
+            switch run {
+            case .text(let text):
+                let end = cursor + text.utf16.count
+                let start = max(cursor, range.lowerBound)
+                let stop = min(end, range.upperBound)
+                if start < stop {
+                    let fragment = (text as NSString).substring(with: NSRange(location: start - cursor, length: stop - start))
+                    fragments.append(InlinePastedText.encodeText(fragment, forcesLiteral: InlinePastedText.needsLiteral(text)))
+                }
+                cursor = end
+            case .paste:
+                if range.contains(cursor) { fragments.append(Self.encodeRun(run)) }
+                cursor += 1
+            }
+            if cursor >= range.upperBound { break }
+        }
+        return fragments.joined()
+    }
+
+    private static func encodeRun(_ run: Run) -> String {
+        switch run {
+        case .text(let text): InlinePastedText.encodeText(text)
+        case .paste(let entry):
+            "\(InlinePastedText.start)\(entry.id.uuidString)\" bytes=\"\(entry.text.utf8.count)\">\n\(entry.text)\(InlinePastedText.end)"
+        }
+    }
+
 }
 
 enum InlinePastedText {
@@ -109,9 +142,13 @@ enum InlinePastedText {
         let visualContextRanges: [Range<String.Index>]
     }
 
-    fileprivate static func encodeText(_ text: String) -> String {
-        guard ["<remotecoder_pasted_text_v1>", "<remotecoder_pasted_text_v2", "<remotecoder_literal_text_v2",
-               "<remotecoder_visual_reply_v1", "<remotecoder_visual_v1", AttachedFilesPromptBlock.render([])].contains(where: text.contains) else { return text }
+    fileprivate static func needsLiteral(_ text: String) -> Bool {
+        ["<remotecoder_pasted_text_v1>", "<remotecoder_pasted_text_v2", "<remotecoder_literal_text_v2",
+         "<remotecoder_visual_reply_v1", "<remotecoder_visual_v1", AttachedFilesPromptBlock.render([])].contains(where: text.contains)
+    }
+
+    fileprivate static func encodeText(_ text: String, forcesLiteral: Bool = false) -> String {
+        guard forcesLiteral || needsLiteral(text) else { return text }
         return "\(literalStart)\(text.utf8.count)\">\n\(text)\(literalEnd)"
     }
 

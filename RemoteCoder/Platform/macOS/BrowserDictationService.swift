@@ -63,7 +63,8 @@ final class BrowserDictationService {
                 let result = try await controller.transcribe()
                 let transcript = result.transcript
                 return BrowserDictationOutput(text: transcript.text, model: transcript.model,
-                                              everyone: transcript.removedVoices ? transcript.everyone : nil)
+                                              everyone: transcript.removedVoices ? transcript.everyone : nil,
+                                              audioEligible: result.audioEligible)
             } onCancel: {
                 Task { @MainActor in controller.beginQuiescing() }
             }

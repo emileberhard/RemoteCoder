@@ -744,6 +744,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
         let content: Content
         let fileAttachments: [UploadedFile]
+        var dictations: [ComposerDictationRestore] = []
     }
 
     private struct SendHeld: Error {}
@@ -837,20 +838,25 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let feedback = target.feedbackForCurrentConversation()
         let conversationID = currentConversationID
         let visualContext = captureVisualContext(pins: draft.attachments.compactMap(\.visualPin))
+        let revision = draft.revision
+        let model = selectedModel
         try await connectOnceForSend()
+        let dictation = try await prepareDictations(resolved, for: model, draft: draft, revision: revision)
+        try requirePreparedDraft(draft, revision: revision, model: model, hasDictations: dictation != nil)
         guard let outgoing = drafts.beginSending(draft) else { throw CancellationError() }
         var saved = false
         defer { if !saved { drafts.returnToComposer(outgoing) } }
         let visualBatch = await visualContexts(from: visualContext)
         let contexts = visualBatch.contexts
-        let prepared = await Self.prepareDispatch(resolved, contexts: contexts)
+        let prepared = await Self.prepareDispatch(resolved, contexts: contexts, dictation: dictation)
         let userMessage = ChatMessage(role: .user, text: prepared.body,
-                                      attachments: prepared.attachments, inlineContent: prepared.inline, visualContexts: contexts)
+                                      attachments: prepared.attachments, inlineContent: prepared.inline, visualContexts: contexts,
+                                      dictationDelivery: dictation?.fallbacks, dictationOrdinals: dictation?.ordinals)
         let session = await conversations.session(conversationID: conversationID, threadID: threadID)
         try Task.checkCancellation()
         guard target.acceptsWork else { throw CancellationError() }
         if currentConversationID == conversationID { observe(session) }
-        do { await publish(try await session.submitToQueue(userMessage, input: prepared.text)) }
+        do { await publish(try await session.submitToQueue(userMessage, input: prepared.input)) }
         catch { throw MessageSaveError(underlying: error) }
         try await committed(userMessage, in: session, conversationID: conversationID, feedback: feedback)
         do { try await session.persistSubmission(userMessage.id) }
@@ -861,7 +867,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         try await requireDispatchAdmission(userMessage.id, in: session)
         if currentConversationID == conversationID { observe(session) }
         target.dispatcher.queue(messageID: userMessage.id, conversationID: conversationID, threadID: threadID,
-                                input: prepared.text)
+                                input: prepared.input)
     }
 
     func sendQueuedMessageNow(_ message: ChatMessage) {
@@ -1074,7 +1080,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             return (turn: turn, context: context)
         }
         let isSteering = steering != nil
+        let revision = draft.revision
         try await connectOnceForSend()
+        let dictation = try await prepareDictations(resolved, for: settings.model, draft: draft, revision: revision)
+        try requirePreparedDraft(draft, revision: revision, model: settings.model, hasDictations: dictation != nil)
         var outgoing: ComposerDraftStore.OutgoingMessage?
         if case .composed = resolved.content {
             guard let message = drafts.beginSending(draft) else { throw CancellationError() }
@@ -1085,7 +1094,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         defer { if !saved, let outgoing { drafts.returnToComposer(outgoing) } }
         let visualBatch = await visualContexts(from: visualContext)
         let contexts = visualBatch.contexts
-        let prepared = await Self.prepareDispatch(resolved, contexts: contexts)
+        let prepared = await Self.prepareDispatch(resolved, contexts: contexts, dictation: dictation)
         let userMessage = ChatMessage(
             role: .user,
             text: prepared.body,
@@ -1094,13 +1103,15 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             wasSteered: isSteering,
             canonicalTurnID: steering?.turn.turnID,
             questionReplies: prepared.questionReplies,
-            visualContexts: contexts
+            visualContexts: contexts,
+            dictationDelivery: dictation?.fallbacks,
+            dictationOrdinals: dictation?.ordinals
         )
         let session = await conversations.session(conversationID: conversationID, threadID: sessionID)
         try Task.checkCancellation()
         guard target.acceptsWork else { throw CancellationError() }
         if currentConversationID == conversationID { observe(session) }
-        do { await publish(try await session.submit(userMessage, input: prepared.text, expectedQuestionVersion: expectedQuestionVersion)) }
+        do { await publish(try await session.submit(userMessage, input: prepared.input, expectedQuestionVersion: expectedQuestionVersion)) }
         catch { throw MessageSaveError(underlying: error) }
         let shown = ContinuousClock.now
         try await committed(userMessage, in: session, conversationID: conversationID, feedback: feedback)
@@ -1114,7 +1125,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         if currentConversationID == conversationID { observe(session) }
 
         let submission = TurnDispatcher.Submission(
-            draft: draft, conversationID: conversationID, userMessageID: userMessage.id, input: prepared.text,
+            draft: draft, conversationID: conversationID, userMessageID: userMessage.id, input: prepared.input,
             interactionMode: interactionMode, settings: settings)
         if let steering {
             target.dispatcher.steer(submission, activeTurn: steering.turn, context: steering.context)
@@ -1138,11 +1149,85 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private func resolvedMessageForDispatch() -> ResolvedDispatchMessage {
         let files = composerAttachments.compactMap { $0.file?.uploaded }
         return ResolvedDispatchMessage(content: .composed(composerDocument?.content ?? .init(runs: [])),
-                                      fileAttachments: files)
+                                      fileAttachments: files, dictations: composerDocument?.dictationRestores ?? [])
+    }
+
+    private struct PreparedDictations: Sendable {
+        let input: ConversationInput
+        let fallbacks: [DictationDelivery]
+        let ordinals: [Int]
+    }
+
+    private func requirePreparedDraft(_ draft: ComposerDraft, revision: Int, model: ModelOption?, hasDictations: Bool) throws {
+        if hasDictations {
+            try Task.checkCancellation()
+            guard currentDraft === draft, draft.revision == revision, selectedModel == model, target.acceptsWork else {
+                throw CancellationError()
+            }
+        }
+    }
+
+    private func prepareDictations(_ resolved: ResolvedDispatchMessage, for model: ModelOption?,
+                                   draft: ComposerDraft, revision: Int) async throws -> PreparedDictations? {
+        guard case .composed(let content) = resolved.content, resolved.dictations.contains(where: { $0.clip != nil }) else { return nil }
+        let mode = model?.dictationInput
+        let supportsAudio = await target.gatewayClient.supportsDictationAudio && (mode == .direct || mode == .file)
+        let fragments = await Self.splitDictations(content, ranges: resolved.dictations)
+        var parts: [CodexAppServerV2.UserInput] = []
+        var fallbacks: [DictationDelivery] = []
+        var ordinals: [Int] = []
+        var ordinal = 0
+        for fragment in fragments {
+            try requirePreparedDraft(draft, revision: revision, model: model, hasDictations: true)
+            guard let clip = fragment.clip else {
+                parts.append(.text(text: fragment.text, textElements: []))
+                continue
+            }
+            let reason: String
+            if case .unavailable(let failure) = clip {
+                reason = failure
+            } else if supportsAudio {
+                do {
+                    let reference: DictationUploadReference
+                    switch clip {
+                    case .staged(let id, let name, let digest):
+                        reference = try await target.fileImports.uploadDictation(id: id, fileName: name, sha256: digest)
+                    case .uploaded(let stored):
+                        reference = stored
+                    case .unavailable:
+                        preconditionFailure("An unavailable recording cannot be uploaded.")
+                    }
+                    parts.append(.dictation(text: fragment.text, reference: reference))
+                    ordinals.append(ordinal)
+                    ordinal += 1
+                    continue
+                } catch {
+                    try Task.checkCancellation()
+                    reason = "The recording upload did not finish."
+                }
+            } else {
+                reason = "Audio input is unavailable for this destination."
+            }
+            fallbacks.append(.init(ordinal: ordinal, mode: .text, reason: reason))
+            parts.append(.text(text: fragment.text, textElements: []))
+            ordinal += 1
+        }
+        let input = ordinals.isEmpty ? ConversationInput(await Self.encodeComposer(content)) : ConversationInput(parts: parts)
+        return .init(input: input, fallbacks: fallbacks, ordinals: ordinals)
     }
 
     @concurrent
-    private static func prepareDispatch(_ resolved: ResolvedDispatchMessage, contexts: [VisualContext]) async -> (text: String, body: String,
+    private static func splitDictations(_ content: ComposerDocumentContent,
+                                        ranges: [ComposerDictationRestore]) async -> [(text: String, clip: ComposerDictationClip?)] {
+        ComposerDocumentFragment(content: content, dictations: ranges).dispatchParts()
+    }
+
+    @concurrent
+    private static func encodeComposer(_ content: ComposerDocumentContent) async -> String { content.prompt }
+
+    @concurrent
+    private static func prepareDispatch(_ resolved: ResolvedDispatchMessage, contexts: [VisualContext],
+                                        dictation: PreparedDictations?) async -> (input: ConversationInput, body: String,
         attachments: [MessageAttachment], inline: InlineMessageContent?, questionReplies: [QuestionReply]?) {
         let prompt: String
         let body: String
@@ -1151,7 +1236,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         var questionReplies: [QuestionReply]?
         switch resolved.content {
         case .composed(let content):
-            prompt = content.prompt
+            prompt = dictation?.input.text ?? content.prompt
             body = content.runs.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined()
             pasted = content.pasted.map { MessageAttachment(id: $0.id, content: .text($0.text)) }
             inline = pasted.isEmpty ? nil : InlineMessageContent(content)
@@ -1169,7 +1254,15 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let attachments = pasted + resolved.fileAttachments.map {
                 MessageAttachment(id: ChatMessage.deterministicID(for: "file:\($0.path)"), content: .file($0))
             }
-        return (text, body, attachments, inline, questionReplies)
+        let input: ConversationInput
+        if let dictation, !dictation.ordinals.isEmpty {
+            var parts = dictation.input.parts
+            if text != prompt { parts.append(.text(text: String(decoding: text.utf8.dropFirst(prompt.utf8.count), as: UTF8.self), textElements: [])) }
+            input = .init(parts: parts)
+        } else {
+            input = .init(text)
+        }
+        return (input, body, attachments, inline, questionReplies)
     }
 
     private func isDispatchable(_ resolved: ResolvedDispatchMessage) -> Bool {

@@ -547,6 +547,7 @@ enum ConversationProjection {
                     }
                 }
                 return value
+            case .dictation(let text, _): return text
             case .image(let reference):
                 attachments.append(MessageAttachment(id: ChatMessage.deterministicID(for: "\(id)|image:\(index)"), content: .image(reference)))
                 return nil
@@ -556,7 +557,8 @@ enum ConversationProjection {
             case .skill(let name, let path), .mention(let name, let path): return "@\(name) (\(path))"
             }
         }
-        let prepared = UserMessageText(parts.joined(separator: "\n\n"))
+        let hasDictation = content.contains { if case .dictation = $0 { true } else { false } }
+        let prepared = UserMessageText(parts.joined(separator: hasDictation ? "" : "\n\n"))
         var text = prepared.body
         attachments += prepared.filePaths.map {
             MessageAttachment(id: ChatMessage.deterministicID(for: "file:\($0)"), content: .fileReference(path: $0))
@@ -583,8 +585,15 @@ enum ConversationProjection {
         let questionReplies: [QuestionReply]?
         let visualContexts: [VisualContext]
         let inline: InlineMessageContent?
+        let dictationDelivery: [DictationDelivery]?
         switch record.value {
-        case .userMessage(_, let content, let clientId, _):
+        case .userMessage(_, let content, let clientId, _, let delivery):
+            let ordinals = record.localMessage?.dictationOrdinals ?? []
+            let canonical = (delivery ?? []).map { item in
+                let ordinal = ordinals.indices.contains(item.ordinal) ? ordinals[item.ordinal] : item.ordinal
+                return DictationDelivery(ordinal: ordinal, mode: item.mode, reason: item.reason)
+            }
+            dictationDelivery = (record.localMessage?.dictationDelivery ?? []) + canonical
             role = .user
             clientID = clientId.flatMap(UUID.init(uuidString:))
             if let local = record.localMessage, !local.text.isEmpty || !local.attachments.isEmpty {
@@ -612,6 +621,7 @@ enum ConversationProjection {
             }
         case .agentMessage(_, let value, _, _, _):
             role = .codex
+            dictationDelivery = nil
             text = value
             clientID = nil
             attachments = []
@@ -631,6 +641,7 @@ enum ConversationProjection {
                            canonicalItemID: record.completed ? record.value.id : nil,
                            questionReplies: questionReplies,
                            visualContexts: visualContexts,
+                           dictationDelivery: dictationDelivery?.isEmpty == false ? dictationDelivery : nil,
                            isStreaming: role == .codex && !record.completed)
     }
 }

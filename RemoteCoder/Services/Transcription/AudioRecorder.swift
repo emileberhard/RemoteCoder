@@ -28,6 +28,7 @@ final class AudioRecorder {
     private let levelMeter = AudioLevelMeter()
     private let pcm16Sink = PCM16CaptureSink()
 
+    private(set) var captureWasInterrupted = false
     private var isRecording = false
     private var shouldMaintainRecording = false
     private var pausedForRouteLoss = false
@@ -84,6 +85,7 @@ final class AudioRecorder {
         let generation = UUID()
         self.generation = generation
         isRecording = true
+        captureWasInterrupted = false
         shouldMaintainRecording = true
         pausedForRouteLoss = false
         let previous = captureWork
@@ -174,6 +176,7 @@ final class AudioRecorder {
 
     private func handleAudioSessionInterruption() {
         guard shouldMaintainRecording else { return }
+        captureWasInterrupted = true
         reactivationTask?.cancel()
         afterCaptureWork { [logger] engine in
             if await engine.pause() {
@@ -201,6 +204,7 @@ final class AudioRecorder {
         try? session.preferBuiltInInput(context: "route change")
 
         if inputLost {
+            captureWasInterrupted = true
             reactivationTask?.cancel()
             pausedForRouteLoss = true
             afterCaptureWork { [logger] engine in

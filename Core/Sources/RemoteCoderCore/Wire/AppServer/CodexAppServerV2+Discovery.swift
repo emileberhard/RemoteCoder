@@ -17,6 +17,7 @@ extension CodexAppServerV2 {
         let isDefault: Bool
         let modelProvider: ModelProvider?
         let agentProvider: AgentProvider
+        private(set) var dictationInput: DictationInputMode? = nil
     }
 
     struct ModelProvider: Sendable, Hashable {
@@ -84,6 +85,7 @@ extension CodexAppServerV2.Model: Codable {
         case modelProvider
         case modelProviderName
         case agentProvider
+        case dictationInput
     }
 
     init(from decoder: Decoder) throws {
@@ -97,6 +99,7 @@ extension CodexAppServerV2.Model: Codable {
         self.additionalSpeedTiers = try container.decodeIfPresent([String].self, forKey: .additionalSpeedTiers) ?? []
         self.serviceTiers = try container.decodeIfPresent([CodexAppServerV2.ModelServiceTier].self, forKey: .serviceTiers) ?? []
         self.availableAccessPrograms = try container.decodeIfPresent(CodexAppServerV2.ModelAccessPrograms.self, forKey: .availableAccessPrograms)
+        self.dictationInput = try container.decodeIfPresent(String.self, forKey: .dictationInput).flatMap(DictationInputMode.init(rawValue:))
         self.hidden = try container.decode(Bool.self, forKey: .hidden)
         self.isDefault = try container.decode(Bool.self, forKey: .isDefault)
         self.agentProvider = try container.decodeIfPresent(AgentProvider.self, forKey: .agentProvider) ?? .codex
@@ -117,6 +120,7 @@ extension CodexAppServerV2.Model: Codable {
         try container.encodeIfPresent(availableAccessPrograms, forKey: .availableAccessPrograms)
         try container.encode(hidden, forKey: .hidden)
         try container.encode(isDefault, forKey: .isDefault)
+        try container.encodeIfPresent(dictationInput, forKey: .dictationInput)
         try container.encode(agentProvider, forKey: .agentProvider)
         try container.encodeIfPresent(modelProvider?.id, forKey: .modelProvider)
         try container.encodeIfPresent(modelProvider?.name, forKey: .modelProviderName)

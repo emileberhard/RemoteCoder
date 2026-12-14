@@ -1401,7 +1401,7 @@ private struct DictationRestoreControl: View {
     let document: ComposerDocument
 
     var body: some View {
-        if !document.dictationRestores.isEmpty {
+        if document.dictationRestores.contains(where: { $0.everyone != nil }) {
             HStack {
                 Button("Restore Everyone", systemImage: "person.2.wave.2") { document.restoreEveryone() }
                     .buttonStyle(.plain)

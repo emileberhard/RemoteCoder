@@ -39,8 +39,8 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
         var state = try runningState()
         let first = ChatMessage(role: .user, text: "First")
         let second = ChatMessage(role: .user, text: "Second")
-        state.submitToQueue(first, input: first.text)
-        state.submitToQueue(second, input: second.text)
+        state.submitToQueue(first, input: ConversationInput(first.text))
+        state.submitToQueue(second, input: ConversationInput(second.text))
         var memo = ConversationProjection.Memo()
         #expect(ConversationProjection.project(state, memo: &memo).messages.map(\.delivery) == [nil, .queueing, .queueing])
 
@@ -71,7 +71,7 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
     @Test func canonicalDeliveryBeforeTheQueueAcknowledgementWins() throws {
         var state = try runningState()
         let message = ChatMessage(role: .user, text: "Next")
-        state.submitToQueue(message, input: message.text)
+        state.submitToQueue(message, input: ConversationInput(message.text))
         state.apply(try completed("turn"))
         state.apply(try user(message, turnID: "turn-next", ordinal: 1))
         state.queued(message.id, submission: queued(message, as: "q1"))
@@ -85,7 +85,7 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
     @Test func aRelaunchedReceiptIsUnconfirmedUntilTheQueueListsIt() throws {
         var state = try runningState()
         let message = ChatMessage(role: .user, text: "Later")
-        state.submitToQueue(message, input: message.text)
+        state.submitToQueue(message, input: ConversationInput(message.text))
         state.queued(message.id, submission: queued(message, as: "q1"))
 
         let saved = try JSONDecoder().decode(ConversationState.Checkpoint.self, from: JSONEncoder().encode(state.checkpoint))
@@ -104,7 +104,7 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
     @Test func absenceOnlyUnconfirmsAfterAnIdleReadThatStartedAfterTheReceipt() throws {
         var state = try runningState()
         let message = ChatMessage(role: .user, text: "Later")
-        state.submitToQueue(message, input: message.text)
+        state.submitToQueue(message, input: ConversationInput(message.text))
         let stale = state.beginQueueRead()
         state.queued(message.id, submission: queued(message, as: "q1"))
 
@@ -130,7 +130,7 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
         let second = ChatMessage(role: .user, text: "Second")
         let third = ChatMessage(role: .user, text: "Third")
         for (message, id) in [(first, "q1"), (second, "q2"), (third, "q3")] {
-            state.submitToQueue(message, input: message.text)
+            state.submitToQueue(message, input: ConversationInput(message.text))
             state.queued(message.id, submission: queued(message, as: id))
         }
         _ = state.queueActionFailed(first.id, reason: "Open in another client")
@@ -152,7 +152,7 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
     @Test func anUncertainAddIsConfirmedByItsClientMessageID() throws {
         var state = try runningState()
         let message = ChatMessage(role: .user, text: "Later")
-        state.submitToQueue(message, input: message.text)
+        state.submitToQueue(message, input: ConversationInput(message.text))
         state.submissionFailed(message.id, failure: .uncertain("The request timed out."))
         #expect(ConversationProjection.project(state).messages.last?.delivery == .unconfirmed)
 
@@ -168,7 +168,7 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
     @Test func removingAQueuedMessageDropsItsRowAndPlaceholderTurn() throws {
         var state = try runningState()
         let message = ChatMessage(role: .user, text: "Later")
-        state.submitToQueue(message, input: message.text)
+        state.submitToQueue(message, input: ConversationInput(message.text))
         state.queued(message.id, submission: queued(message, as: "q1"))
         let removed = state.queueRemoved(message.id)
 
@@ -182,7 +182,7 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
         var state = try runningState()
         state.apply(try completed("turn"))
         let message = ChatMessage(role: .user, text: "Resume")
-        state.submitToQueue(message, input: message.text)
+        state.submitToQueue(message, input: ConversationInput(message.text))
         state.queued(message.id, submission: queued(message, as: "q1"))
         state.accepted(message.id, turnID: "turn-resumed")
 
@@ -196,7 +196,7 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
     @Test func aFailedQueueActionShowsWhyOnTheQueuedRow() throws {
         var state = try runningState()
         let message = ChatMessage(role: .user, text: "Later")
-        state.submitToQueue(message, input: message.text)
+        state.submitToQueue(message, input: ConversationInput(message.text))
         state.queued(message.id, submission: queued(message, as: "q1"))
         let recorded = state.queueActionFailed(message.id, reason: "Open in another client")
         #expect(recorded)
@@ -209,7 +209,7 @@ struct ConversationQueueTests: ConversationHistoryFixtures {
     @Test func aQueueAddConfirmedAfterATimeoutReturnsBelowNewerTurns() throws {
         var state = try runningState()
         let message = ChatMessage(role: .user, text: "Later")
-        state.submitToQueue(message, input: message.text)
+        state.submitToQueue(message, input: ConversationInput(message.text))
         state.submissionFailed(message.id, failure: .uncertain("Timed out"))
         state.apply(try completed("turn"))
         let other = ChatMessage(role: .user, text: "From another device")

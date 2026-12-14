@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Owns the local copies of picked files until the gateway has them. The
@@ -76,5 +77,73 @@ struct UploadStaging: Sendable {
 
     func remove(id: UUID) {
         try? FileManager.default.removeItem(at: directory.appending(path: id.uuidString, directoryHint: .isDirectory))
+    }
+}
+
+extension UploadStaging {
+    func putDictation(_ data: Data, fileName: String, id: UUID) throws -> StagedFile {
+        try stage(id: id) { target in
+            let file = target.appending(path: fileName)
+            try data.write(to: file)
+            return file
+        }
+    }
+
+    func dictationURL(id: UUID, fileName: String) -> URL {
+        directory.appending(path: id.uuidString, directoryHint: .isDirectory).appending(path: fileName)
+    }
+}
+
+actor DictationStaging {
+    static let shared = DictationStaging()
+    static let maximumBytes = 100 * 1024 * 1024
+
+    struct Location: Sendable {
+        let root: URL
+        let hostID: UUID
+
+        var staging: UploadStaging { UploadStaging(directory: root.appending(path: hostID.uuidString, directoryHint: .isDirectory)) }
+    }
+
+    enum Failure: LocalizedError {
+        case full
+        var errorDescription: String? { "Dictation audio storage is full." }
+    }
+
+    func adopt(_ data: Data, fileName: String, in location: Location) throws -> ComposerDictationClip {
+        let manager = FileManager.default
+        var used = 0
+        if manager.fileExists(atPath: location.root.path) {
+            let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+            var listingError: (any Error)?
+            let files = manager.enumerator(at: location.root, includingPropertiesForKeys: keys, errorHandler: { _, error in
+                listingError = error
+                return false
+            })
+            guard let files else { throw Failure.full }
+            for case let file as URL in files {
+                let values = try file.resourceValues(forKeys: Set(keys))
+                if values.isRegularFile == true { used += values.fileSize ?? Self.maximumBytes }
+                guard used <= Self.maximumBytes - data.count else { throw Failure.full }
+            }
+            if let listingError { throw listingError }
+        }
+        guard data.count <= Self.maximumBytes - used else { throw Failure.full }
+        let id = UUID()
+        let staged = try location.staging.putDictation(data, fileName: fileName, id: id)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return .staged(id: id, fileName: staged.fileName, sha256: digest)
+    }
+
+    func reconcile(_ location: Location, retaining live: Set<UUID>) {
+        let staging = location.staging
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: staging.directory, includingPropertiesForKeys: nil) else { return }
+        for entry in entries {
+            if let id = UUID(uuidString: entry.lastPathComponent), !live.contains(id) { staging.remove(id: id) }
+        }
+    }
+
+    func release(_ ids: Set<UUID>, in location: Location) {
+        for id in ids { location.staging.remove(id: id) }
     }
 }

@@ -18,6 +18,11 @@ protocol VoiceInputRecording: AnyObject {
     func start(output: PCM16CaptureOutput) async throws
     func stop()
     func levels() -> AsyncStream<[Float]>
+    var captureWasInterrupted: Bool { get }
+}
+
+extension VoiceInputRecording {
+    var captureWasInterrupted: Bool { false }
 }
 
 extension AudioRecorder: VoiceInputRecording {}
@@ -58,6 +63,7 @@ final class VoiceInputController {
         let configuration: TranscriptionConfiguration
         let archive: SharedDictationLibrary.Capture?
         let stopRequested: ContinuousClock.Instant
+        let captureWasInterrupted: Bool
         let recognition: DictationVoiceSession
     }
 
@@ -172,6 +178,7 @@ final class VoiceInputController {
             guard active != nil else { throw CancellationError() }
         }
         recorder.stop()
+        let captureWasInterrupted = recorder.captureWasInterrupted
         guard let active else {
             // Stopping without a recording must still stop capture and release its
             // haptic suppression; otherwise every later control stays silent.
@@ -210,7 +217,7 @@ final class VoiceInputController {
         isRecording = false
         recordingStartTime = nil
         stopped = StoppedDictation(recordingID: active.writer.id, audio: audio, live: active.live, configuration: active.configuration,
-                                   archive: active.archive, stopRequested: stopRequested,
+                                   archive: active.archive, stopRequested: stopRequested, captureWasInterrupted: captureWasInterrupted,
                                    recognition: active.recognition)
         await recordAttempt(recordingID: active.writer.id, audio: audio, outcome: "stopped")
         VoiceModeDiagnostics.log("recording segment stopped")
@@ -245,7 +252,7 @@ final class VoiceInputController {
 
     func resumeAfterTermination() { acceptsCapture = true }
 
-    func transcribe() async throws -> Dictation {
+    func transcribe(prepareAudio: Bool = false) async throws -> Dictation {
         guard let stopped else { throw DictationError.noStoppedRecording }
         self.stopped = nil
         isTranscribing = true
@@ -254,8 +261,16 @@ final class VoiceInputController {
             if inFlightRecordingID == stopped.recordingID { inFlightRecordingID = nil }
         }
         defer { captureAccountMonitor?.cancel(); captureAccountMonitor = nil }
+        let preparation = prepareAudio && !stopped.captureWasInterrupted ? Self.prepareAudio(stopped.audio) : nil
+        defer { preparation?.cancel() }
         do {
-            let result = try await withAccount(stopped.archive?.account) { [self] in try await transcribe(stopped) }
+            var result = try await withAccount(stopped.archive?.account) { [self] in try await transcribe(stopped) }
+            if result.audioEligible, let preparation {
+                result.preparedAudio = await withTaskCancellationHandler {
+                    await preparation.value
+                } onCancel: { preparation.cancel() }
+                try Task.checkCancellation()
+            }
             if failedTranscription?.id == stopped.recordingID { failedTranscription = nil }
             await recordAttempt(recordingID: stopped.recordingID, audio: stopped.audio, outcome: "text")
             return result
@@ -275,6 +290,13 @@ final class VoiceInputController {
         }
     }
 
+    private static func prepareAudio(_ audio: SavedAudio) -> Task<TranscriptionAudio?, Never>? {
+        guard case .complete(let recording) = audio, !recording.wasInterrupted else { return nil }
+        return Task {
+            try? await recording.transcriptionAudio(maximumByteCount: 50 * 1024 * 1024)
+        }
+    }
+
     private func transcribe(_ stopped: StoppedDictation) async throws -> Dictation {
         VoiceModeDiagnostics.log("transcription started")
         if let live = stopped.live {
@@ -282,9 +304,9 @@ final class VoiceInputController {
                 let raw = try await live.dictation.finish()
                 let model = stopped.configuration.model.libraryID
                 let result = try await resolveVoices(DictationTranscript(text: raw, model: model), stopped: stopped)
-                let transcript = archiveResult(result, recordingID: stopped.recordingID, plan: stopped.archive?.plan)
+                let transcript = archiveResult(result.transcript, recordingID: stopped.recordingID, plan: stopped.archive?.plan)
                 Self.logTranscribed(stopped, route: "realtime", model: transcript.model, characters: transcript.text.count)
-                return Dictation(transcript: transcript, recordingID: stopped.recordingID, recording: stopped.audio.recording)
+                return captureResult(transcript, stopped: stopped, voiceEligible: result.eligible)
             } catch let error as RealtimeDictationError {
                 try await access.refreshIfUnauthorized(error)
                 let explained = access.explain(error, provider: live.provider)
@@ -300,19 +322,31 @@ final class VoiceInputController {
         }
         let raw = try await transcribe(recording, configuration: stopped.configuration)
         let result = try await resolveVoices(raw, stopped: stopped)
-        let transcript = archiveResult(result, recordingID: recording.id, plan: stopped.archive?.plan)
+        let transcript = archiveResult(result.transcript, recordingID: recording.id, plan: stopped.archive?.plan)
         Self.logTranscribed(stopped, route: route, model: transcript.model, characters: transcript.text.count)
-        return Dictation(transcript: transcript, recordingID: recording.id, recording: recording)
+        return captureResult(transcript, stopped: stopped, voiceEligible: result.eligible)
     }
 
-    private func resolveVoices(_ original: DictationTranscript, stopped: StoppedDictation) async throws -> DictationTranscript {
+    private func captureResult(_ transcript: DictationTranscript, stopped: StoppedDictation, voiceEligible: Bool) -> Dictation {
+        let eligible: Bool
+        if case .complete(let recording) = stopped.audio {
+            eligible = !recording.wasInterrupted && !stopped.captureWasInterrupted
+                && (stopped.configuration.voices != .onlyMine || voiceEligible)
+                && !transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        } else {
+            eligible = false
+        }
+        return .init(transcript: transcript, recordingID: stopped.recordingID, recording: stopped.audio.recording, audioEligible: eligible)
+    }
+
+    private func resolveVoices(_ original: DictationTranscript, stopped: StoppedDictation) async throws -> (transcript: DictationTranscript, eligible: Bool) {
         let recognition = stopped.recognition
         do {
             let result = try await recognition.resolve(original)
             switch result.check {
             case .success(let check): voices.checked(check, hostID: owner.hostID)
             case .failure(let error): voices.failed(error, stage: .filter, hostID: owner.hostID)
-            case nil: return result.transcript
+            case nil: return (result.transcript, result.audioEligible)
             }
             let upload = result.upload.map { String(Self.milliseconds($0)) } ?? "unknown"
             let check = try? result.check?.get()
@@ -320,10 +354,10 @@ final class VoiceInputController {
             let trigger = check?.labelRequest?.rawValue ?? "none"
             VoiceModeDiagnostics.log("dictation voice check outcome=\(result.transcript.outcome?.path.rawValue ?? "unknown") labels_trigger=\(trigger) upload_ms=\(upload) labelled_reply_ms=\(completion) added_wait_ms=\(Self.milliseconds(result.wait))")
             await recognition.cancel()
-            return result.transcript
+            return (result.transcript, result.audioEligible)
         } catch is CancellationError where !Task.isCancelled {
             await recognition.cancel()
-            return original
+            return (original, false)
         } catch {
             await recognition.cancel()
             throw error

@@ -195,7 +195,7 @@ struct StopContinuationTests {
         var entries = [remote]
         if hasLocalReceipt {
             let local = ChatMessage(role: .user, text: "Local later")
-            _ = try await fixture.session.submitToQueue(local, input: local.text)
+            _ = try await fixture.session.submitToQueue(local, input: ConversationInput(local.text))
             let receipt = CodexAppServerV2.QueuedSubmission(id: "local-later", clientUserMessageId: local.id.uuidString)
             await fixture.session.queued(local.id, submission: receipt)
             entries.append(receipt)
@@ -250,7 +250,7 @@ struct StopContinuationTests {
         let fixture = try await StopFixture.open(threadID: "claude_rolled_back")
         fixture.claudeQueue = claudeQueue
         let local = ChatMessage(role: .user, text: "Later")
-        _ = try await fixture.session.submitToQueue(local, input: local.text)
+        _ = try await fixture.session.submitToQueue(local, input: ConversationInput(local.text))
         await fixture.session.queued(local.id, submission: .init(id: local.id.uuidString, clientUserMessageId: local.id.uuidString))
         fixture.dispatcher.reconcileQueue(threadID: "claude_rolled_back")
         await fixture.dispatcher.drain()
@@ -429,7 +429,7 @@ final class StopFixture: TurnDispatchHost {
     }
 
     func steer(_ message: ChatMessage, input: String) {
-        dispatcher.steer(.init(draft: draft, conversationID: conversationID, userMessageID: message.id, input: input,
+        dispatcher.steer(.init(draft: draft, conversationID: conversationID, userMessageID: message.id, input: ConversationInput(input),
             interactionMode: .text, settings: settings), activeTurn: .init(threadID: turn.threadID, turnID: turn.turnID, jobID: "thread|turn"), context: SteerContext.note(shownText: nil))
     }
 

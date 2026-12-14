@@ -103,6 +103,10 @@ private extension ChatBubble {
                 userContent
             }
 
+            if let delivery = message.dictationDelivery, !delivery.isEmpty {
+                DictationDeliveryChips(delivery: delivery)
+            }
+
             ForEach(Array(message.visualContexts.enumerated()), id: \.offset) { _, context in
                 VisualContextChip(context: context)
             }
@@ -142,6 +146,46 @@ private extension ChatBubble {
     func isPastedText(_ attachment: MessageAttachment) -> Bool {
         if case .text = attachment.content { return true }
         return false
+    }
+}
+
+private struct DictationDeliveryChips: View {
+    let delivery: [DictationDelivery]
+    @State private var selected: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(delivery.sorted { $0.ordinal < $1.ordinal }.enumerated()), id: \.offset) { index, item in
+                Button {
+                    selected = selected == index ? nil : index
+                } label: {
+                    switch item.mode {
+                    case .text: Label("Sent as text", systemImage: "text.alignleft")
+                    case .audio, .file: Label("Dictation \(item.ordinal + 1)", systemImage: "waveform")
+                    }
+                }
+                .buttonStyle(.plain)
+                .scaledFont(.caption)
+                if selected == index { detail(item) }
+            }
+        }
+        .foregroundStyle(.secondary)
+    }
+
+    private func detail(_ item: DictationDelivery) -> some View {
+        Group {
+            switch item.mode {
+            case .audio: Text("Recording attached to the request.")
+            case .file: Text("Recording linked in the request.")
+            case .text:
+                if let reason = item.reason {
+                    Text("Dictation \(item.ordinal + 1): \(reason)")
+                } else {
+                    Text("The request used the transcript for dictation \(item.ordinal + 1).")
+                }
+            }
+        }
+        .scaledFont(.caption)
     }
 }
 

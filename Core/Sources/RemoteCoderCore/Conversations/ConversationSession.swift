@@ -312,17 +312,17 @@ actor ConversationSession {
         projectionPause = nil
     }
 
-    func submit(_ message: ChatMessage, input: String? = nil, expectedQuestionVersion: QuestionVersion? = nil) async throws -> ConversationSnapshot {
+    func submit(_ message: ChatMessage, input: ConversationInput? = nil, expectedQuestionVersion: QuestionVersion? = nil) async throws -> ConversationSnapshot {
         try await restore()
         try Task.checkCancellation()
         if let successor { return try await successor.submit(message, input: input, expectedQuestionVersion: expectedQuestionVersion) }
-        try state.validateQuestionSubmission(message, input: input, expectedVersion: expectedQuestionVersion)
+        try state.validateQuestionSubmission(message, input: input?.text, expectedVersion: expectedQuestionVersion)
         state.submit(message, input: input)
         scheduleProjection()
         return await snapshot()
     }
 
-    func submitToQueue(_ message: ChatMessage, input: String) async throws -> ConversationSnapshot {
+    func submitToQueue(_ message: ChatMessage, input: ConversationInput) async throws -> ConversationSnapshot {
         try await restore()
         try Task.checkCancellation()
         if let successor { return try await successor.submitToQueue(message, input: input) }
@@ -364,6 +364,12 @@ actor ConversationSession {
     func queuedSubmissionID(for messageID: UUID) async -> String? {
         if let successor { return await successor.queuedSubmissionID(for: messageID) }
         return state.queuedSubmissionID(for: messageID)
+    }
+
+    func queuedInput(for messageID: UUID) async -> ConversationInput? {
+        if let successor { return await successor.queuedInput(for: messageID) }
+        guard state.queuedSubmissionID(for: messageID) != nil else { return nil }
+        return state.submissions[messageID]?.input
     }
 
     func hasQueueReceipts() async -> Bool {

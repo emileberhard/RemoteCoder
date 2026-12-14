@@ -182,3 +182,57 @@ struct ComposerDocumentTests {
         #expect(document.buffer !== storage)
     }
 }
+
+@MainActor
+struct ComposerDictationAudioTests {
+    private let first = DictationUploadReference(uploadId: "11111111-1111-4111-8111-111111111111", sha256: String(repeating: "a", count: 64))
+    private let second = DictationUploadReference(uploadId: "22222222-2222-4222-8222-222222222222", sha256: String(repeating: "b", count: 64))
+
+    @Test func editingOneDictationKeepsTheOtherInPlaceAcrossUnicodeAndPaste() {
+        let paste = PastedTextPromptBlock.Entry(id: UUID(), text: "literal pasted code")
+        let doc = ComposerDocument(content: .init(runs: [.text("🪄 lead"), .paste(paste), .text("tail")])) {}
+        doc.selection = NSRange(location: 8, length: 0)
+        doc.edit(.recordedDictation("First.", .uploaded(first)))
+        doc.selection = NSRange(location: doc.length, length: 0)
+        doc.edit(.recordedDictation("Second.", .uploaded(second)))
+        doc.edit(.replace(NSRange(location: 0, length: 0), .init(runs: [.text("é")])))
+
+        let firstSpan = (doc.buffer.string as NSString).range(of: "First.")
+        doc.edit(.replace(NSRange(location: firstSpan.location + 1, length: 1), .init(runs: [.text("X")])))
+        doc.edit(.replace(NSRange(location: firstSpan.location + 1, length: 1), .init(runs: [.text("i")])))
+        doc.edit(.replace(NSRange(location: doc.length - 7, length: 0), .init(runs: [.text("[")])))
+        doc.edit(.replace(NSRange(location: doc.length, length: 0), .init(runs: [.text("]")])))
+
+        let parts = doc.fragment.dispatchParts()
+        #expect(parts.compactMap(\.clip) == [.uploaded(second)])
+        #expect(parts.map(\.text).joined() == doc.content.prompt)
+        #expect(parts.last?.text == "]")
+        #expect(parts.first?.text.hasSuffix("[") == true)
+        #expect(parts.dropFirst().first?.text == "Second.")
+    }
+
+    @Test func queueReceiptRestoresTheBindingAndLegacyStringsStillDecode() throws {
+        let draft = ComposerDocument(content: .init(runs: [.text("Typed")])) {}
+        draft.selection = NSRange(location: draft.length, length: 0)
+        draft.edit(.recordedDictation("spoken", .uploaded(first)))
+        let input = ConversationInput(parts: [.text(text: "Typed ", textElements: []), .dictation(text: "spoken", reference: first)])
+        let decoded = try JSONDecoder().decode(ConversationInput.self, from: JSONEncoder().encode(input))
+        #expect(decoded == input)
+        #expect(decoded.wireInput(supportsAudio: true) == input.parts)
+        #expect(decoded.wireInput(supportsAudio: false) == [.text(text: "Typed spoken", textElements: [])])
+        let recovered = decoded.restoreDictations(in: draft.content)
+        #expect(recovered.dictations == draft.dictationRestores)
+        let legacy = try JSONDecoder().decode(ConversationInput.self, from: Data(#""Legacy prompt""#.utf8))
+        #expect(legacy.parts == [.text(text: "Legacy prompt", textElements: [])])
+    }
+
+    @Test func restoringFilteredTextLeavesIndependentAudioInPlace() {
+        let doc = ComposerDocument(content: .init(runs: [])) {}
+        doc.edit(.filteredDictation("Kept", everyone: "Kept both"))
+        doc.edit(.recordedDictation("Clip", .uploaded(first)))
+        doc.restoreEveryone()
+        #expect(doc.content.expandedText == "Kept both Clip")
+        #expect(doc.fragment.dispatchParts().compactMap(\.clip) == [.uploaded(first)])
+        #expect(doc.fragment.dispatchParts().last?.text == "Clip")
+    }
+}

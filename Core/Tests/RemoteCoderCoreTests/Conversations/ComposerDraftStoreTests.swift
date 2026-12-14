@@ -21,6 +21,37 @@ struct ComposerDraftStoreTests {
         #expect(await reopened.flush())
     }
 
+    @Test func aSealedRecordingSurvivesReopeningUntilItsWordsAreEdited() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let location = DictationStaging.Location(root: directory.appending(path: "clips"), hostID: UUID())
+        let store = ComposerDraftStore(directory: directory, dictationStaging: location)
+        let draft = try #require(await store.draft(for: .newChatFixture))
+        let clip = try await store.stageDictation(Data([0, 1, 2]), fileName: "dictation.wav")
+        let orphan = try await store.stageDictation(Data([3, 4, 5]), fileName: "dictation.wav")
+        let id = try #require(clip.stagedID)
+        let file = try #require(store.stagedDictationURL(id: id, fileName: "dictation.wav"))
+        let orphanFile = try #require(store.stagedDictationURL(id: try #require(orphan.stagedID), fileName: "dictation.wav"))
+        let recordingID = UUID()
+        try await store.appendDictation(.recorded("Spoken", clip), recordingID: recordingID, to: draft)
+        #expect(await store.flush())
+        #expect(await store.retire())
+
+        let reopened = ComposerDraftStore(directory: directory, dictationStaging: location)
+        let restored = try #require(await reopened.draft(for: .newChatFixture))
+        let document = reopened.document(for: restored)
+        #expect(try await reopened.hasSavedReceipt(for: recordingID))
+        #expect(document.dictationRestores.first?.clip == clip)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(!FileManager.default.fileExists(atPath: orphanFile.path))
+
+        document.edit(.replace(NSRange(location: 1, length: 1), .init(runs: [.text("m")])))
+        #expect(await reopened.flush())
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(document.content.expandedText == "Smoken")
+        #expect(document.dictationRestores.isEmpty)
+    }
+
     @Test func legacyTextAttachmentsRestoreExactWhitespaceAndUsefulPasteIdentity() async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

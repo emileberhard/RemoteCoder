@@ -72,7 +72,7 @@ struct QuestionLifecycleTests {
     func deliveryOverlayIsPerSlotAndDoesNotInventResolution(status: ConversationState.Submission.Status) throws {
         var state = try pendingState()
         let message = answer(index: 0)
-        state.submit(message, input: envelope(index: 0))
+        state.submit(message, input: ConversationInput(envelope(index: 0)))
         state.submissions[message.id]?.status = status
         let projected = ConversationProjection.project(state)
         let prompt = try #require(projected.pendingQuestion)
@@ -83,7 +83,7 @@ struct QuestionLifecycleTests {
     @Test func acceptedReceiptSurvivesDisconnectAndCheckpointRestore() throws {
         var state = try pendingState()
         let message = answer(index: 0)
-        state.submit(message, input: envelope(index: 0))
+        state.submit(message, input: ConversationInput(envelope(index: 0)))
         state.accepted(message.id, turnID: "turn")
         state.submissionFailed(message.id, failure: .uncertain("test lost connection"))
         #expect(state.submissions[message.id]?.status == .accepted)
@@ -99,7 +99,7 @@ struct QuestionLifecycleTests {
     @Test func interruptedLocalSubmissionRestoresAsUncertainNeverAsAnAutomaticRetry() throws {
         var state = try pendingState()
         let message = answer(index: 0)
-        state.submit(message, input: envelope(index: 0))
+        state.submit(message, input: ConversationInput(envelope(index: 0)))
         var restored = ConversationState(conversationID: state.conversationID, threadID: "thread")
         restored.restore(state.checkpoint)
         #expect(restored.submissions[message.id]?.status == .uncertain)
@@ -111,7 +111,7 @@ struct QuestionLifecycleTests {
         var state = try pendingState()
         let first = answer(index: 0)
         try state.validateQuestionSubmission(first, input: envelope(index: 0), expectedVersion: .init(epoch: "fixture-epoch", revision: 1))
-        state.submit(first, input: envelope(index: 0))
+        state.submit(first, input: ConversationInput(envelope(index: 0)))
         #expect(throws: (any Error).self) { try state.validateQuestionSubmission(answer(index: 0), input: envelope(index: 0), expectedVersion: .init(epoch: "fixture-epoch", revision: 1)) }
         #expect(throws: ConversationState.QuestionSubmissionError.stale) { try state.validateQuestionSubmission(answer(index: 1), input: envelope(index: 1), expectedVersion: .init(epoch: "different-history", revision: 1)) }
         try state.validateQuestionSubmission(answer(index: 1), input: envelope(index: 1), expectedVersion: .init(epoch: "fixture-epoch", revision: 1))
@@ -121,7 +121,7 @@ struct QuestionLifecycleTests {
     @Test func oldReceiptsDoNotSuppressQuestionsInAReplacementHistory() throws {
         var state = try pendingState()
         let message = answer(index: 0)
-        state.submit(message, input: envelope(index: 0))
+        state.submit(message, input: ConversationInput(envelope(index: 0)))
         state.accepted(message.id, turnID: "turn")
         try state.questions?.merge(.init(threadId: "thread", epoch: "replacement", revision: 1, coverage: .ready,
             reason: nil, records: [record()], pendingItemIds: ["q"], missingItemIds: []))

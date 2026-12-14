@@ -47,7 +47,7 @@ final class ComposerDraftStore {
     struct OutgoingMessage {
         fileprivate let id = UUID()
         fileprivate let draft: ComposerDraft
-        fileprivate let content: ComposerDocumentContent
+        fileprivate let fragment: ComposerDocumentFragment
         fileprivate let attachments: [ComposerAttachment]
     }
 
@@ -138,7 +138,10 @@ final class ComposerDraftStore {
     @ObservationIgnored private var state = State.active
     @ObservationIgnored private var retirementTask: Task<Bool, Never>?
 
-    init(directory: URL) {
+    private let dictationStaging: DictationStaging.Location?
+
+    init(directory: URL, dictationStaging: DictationStaging.Location? = nil) {
+        self.dictationStaging = dictationStaging
         self.directory = directory
     }
 
@@ -189,7 +192,8 @@ final class ComposerDraftStore {
                 pendingReceipts = pendingReceipts.filter { $0.value.draftID != draft.id }
                 forget(destination.key)
             }
-            try await backing.delete(destination: destination.key)
+            let released = try await backing.delete(destination: destination.key)
+            if let dictationStaging { await DictationStaging.shared.release(released, in: dictationStaging) }
             unsentDrafts.removeAll { $0.id == id }
             if let draft { release(draft) }
         } catch {
@@ -370,6 +374,27 @@ final class ComposerDraftStore {
         document.edit(.dictation(text))
     }
 
+    func stageDictation(_ data: Data, fileName: String) async throws -> ComposerDictationClip {
+        _ = try await open()
+        guard let dictationStaging else { throw ComposerDraftPersistence.Failure.retired }
+        return try await DictationStaging.shared.adopt(data, fileName: fileName, in: dictationStaging)
+    }
+
+    func stagedDictationURL(id: UUID, fileName: String) -> URL? {
+        dictationStaging?.staging.dictationURL(id: id, fileName: fileName)
+    }
+
+    func releaseUnreferencedDictation(_ id: UUID, in draft: ComposerDraft) async {
+        let fragments = (outgoing[draft.id] ?? []).map(\.fragment) + [document(for: draft).fragment]
+        guard !fragments.contains(where: { $0.dictations.contains { $0.clip?.stagedID == id } }) else { return }
+        await releaseUnusedDictation(id)
+    }
+
+    func releaseUnusedDictation(_ id: UUID) async {
+        guard let dictationStaging else { return }
+        await DictationStaging.shared.release([id], in: dictationStaging)
+    }
+
     func appendDictation(_ delivery: ComposerDictationDelivery, recordingID: UUID, to draft: ComposerDraft) async throws {
         try requireActive()
         guard pendingReceipts[recordingID] == nil else { return }
@@ -386,19 +411,24 @@ final class ComposerDraftStore {
         let text = delivery.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let document = document(for: draft)
+        let edit: ComposerDocument.Edit
         switch delivery {
-        case .unfiltered: try await document.apply(.dictation(text))
-        case .filtered(_, let everyone): try await document.apply(.filteredDictation(text, everyone: everyone))
+        case .unfiltered: edit = .dictation(text)
+        case .filtered(_, let everyone): edit = .filteredDictation(text, everyone: everyone)
+        case .recorded(_, let clip): edit = .recordedDictation(text, clip)
+        }
+        try await document.apply(edit) {
+            guard self.state == .active || self.state == .retiring, !draft.isDiscarded else { return }
+            self.pendingReceipts[recordingID] = .init(draftID: draft.id, requiredRevision: draft.revision, receivedAt: .now)
         }
         guard state == .active || state == .retiring else { throw ComposerDraftPersistence.Failure.retired }
-        guard !draft.isDiscarded else { return }
-        pendingReceipts[recordingID] = .init(draftID: draft.id, requiredRevision: draft.revision, receivedAt: .now)
     }
 
-    func restoreMessage(_ content: ComposerDocumentContent, pins: [VisualPin], to draft: ComposerDraft) async throws {
+    func restoreMessage(_ content: ComposerDocumentContent, input: ConversationInput? = nil, pins: [VisualPin], to draft: ComposerDraft) async throws {
         try requireActive()
         guard !draft.isDiscarded else { throw DraftSaveError(message: "The draft was discarded.") }
-        try await document(for: draft).apply(.appendParagraph(content))
+        let fragment = input?.restoreDictations(in: content) ?? .init(content: content)
+        try await document(for: draft).apply(.restoreParagraph(fragment))
         try requireActive()
         guard !draft.isDiscarded else { throw DraftSaveError(message: "The draft was discarded.") }
         if !pins.isEmpty {
@@ -437,7 +467,7 @@ final class ComposerDraftStore {
     /// durably holds the message, saves keep it in the draft, so a crash loses nothing.
     func beginSending(_ draft: ComposerDraft) -> OutgoingMessage? {
         guard acceptsChanges() else { return nil }
-        let message = OutgoingMessage(draft: draft, content: document(for: draft).content, attachments: draft.attachments)
+        let message = OutgoingMessage(draft: draft, fragment: document(for: draft).fragment, attachments: draft.attachments)
         outgoing[draft.id, default: []].append(message)
         applyContent(.init(runs: []), in: draft)
         draft.attachments = []
@@ -480,7 +510,7 @@ final class ComposerDraftStore {
         }
         guard acceptsChanges() else { return }
         unsent.subtract(ids)
-        document(for: draft).restore(Self.joined(messages, ahead: .init(runs: []))) { [weak self, weak draft] restored in
+        document(for: draft).restore(Self.joined(messages, ahead: .init(content: .init(runs: [])))) { [weak self, weak draft] restored in
             guard let self, let draft else { return }
             guard restored else { unsent.formUnion(ids); return }
             for message in messages { settle(message) }
@@ -495,14 +525,18 @@ final class ComposerDraftStore {
         if outgoing[message.draft.id]?.isEmpty == true { outgoing[message.draft.id] = nil }
     }
 
-    private static func joined(_ messages: [OutgoingMessage], ahead current: ComposerDocumentContent) -> ComposerDocumentContent {
+    private static func joined(_ messages: [OutgoingMessage], ahead current: ComposerDocumentFragment) -> ComposerDocumentFragment {
         guard !messages.isEmpty else { return current }
         var runs: [ComposerDocumentContent.Run] = []
-        for part in messages.map(\.content) + [current] where !part.runs.isEmpty {
-            if !runs.isEmpty { runs.append(.text("\n")) }
-            runs += part.runs
+        var dictations: [ComposerDictationRestore] = []
+        var offset = 0
+        for part in messages.map(\.fragment) + [current] where !part.content.runs.isEmpty {
+            if !runs.isEmpty { runs.append(.text("\n")); offset += 1 }
+            runs += part.content.runs
+            dictations += part.dictations.map { $0.shifted(by: offset) }
+            offset += part.content.editorLength
         }
-        return ComposerDocumentContent(runs: runs)
+        return .init(content: .init(runs: runs), dictations: dictations)
     }
 
     @discardableResult
@@ -645,21 +679,26 @@ final class ComposerDraftStore {
             while !pendingDocuments.isEmpty || !pendingReceipts.isEmpty {
                 let snapshots = pendingDocuments.values.prefix(ComposerDraftPersistence.batchLimit).map { draft in
                     let sending = outgoing[draft.id] ?? []
+                    let fragment = Self.joined(sending, ahead: document(for: draft).fragment)
                     return ComposerDraftSnapshot(id: draft.id, destination: draft.destination, revision: draft.revision,
-                        content: Self.joined(sending, ahead: document(for: draft).content),
+                        content: fragment.content,
                         attachments: sending.flatMap(\.attachments) + draft.attachments,
                         modifiedAt: draft.modifiedAt, newChat: draft.newChat,
-                        dictationRestores: sending.isEmpty ? document(for: draft).dictationRestores : [])
+                        dictationRestores: fragment.dictations)
                 }
                 if snapshots.contains(where: { Destination.threadID(for: $0.destination) == nil }) { changesUnsentDrafts = true }
                 let included = Set(snapshots.map(\.id))
                 let receipts = pendingReceipts.filter { included.contains($0.value.draftID) || pendingDocuments[$0.value.draftID] == nil }
                 let saved = try await backing.save(snapshots, receipts: receipts)
+                if let dictationStaging {
+                    await DictationStaging.shared.release(Set(saved.flatMap(\.releasedClips)), in: dictationStaging)
+                }
                 for receipt in saved {
                     guard let draft = pendingDocuments[receipt.id], draft.revision == receipt.revision,
                           let snapshot = snapshots.first(where: { $0.id == receipt.id }),
                           draft.destination == snapshot.destination else { continue }
                     draft.documentContent = snapshot.content
+                    draft.dictationRestores = snapshot.dictationRestores
                     draft.text = receipt.text
                     pendingDocuments[receipt.id] = nil
                 }
@@ -762,7 +801,14 @@ final class ComposerDraftStore {
         let operation: (id: UUID, task: Task<ComposerDraftPersistence, Error>)
         if let opening { operation = opening }
         else {
-            operation = (UUID(), Task { try await ComposerDraftPersistence.open(directory: directory) })
+            operation = (UUID(), Task {
+                let backing = try await ComposerDraftPersistence.open(directory: directory)
+                if let dictationStaging {
+                    let live = try await backing.liveDictationClips()
+                    await DictationStaging.shared.reconcile(dictationStaging, retaining: live)
+                }
+                return backing
+            })
             opening = operation
         }
         do {

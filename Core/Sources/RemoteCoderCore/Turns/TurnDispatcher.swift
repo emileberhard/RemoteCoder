@@ -63,7 +63,7 @@ final class TurnDispatcher {
         let draft: ComposerDraft
         let conversationID: UUID
         let userMessageID: UUID
-        let input: String
+        let input: ConversationInput
         let interactionMode: CodexInteractionMode
         let settings: Settings
     }
@@ -291,7 +291,7 @@ final class TurnDispatcher {
         }
     }
 
-    func queue(messageID: UUID, conversationID: UUID, threadID: String, input: String) {
+    func queue(messageID: UUID, conversationID: UUID, threadID: String, input: ConversationInput) {
         guard let host, !isClosed else { return }
         let feedback = host.feedbackForCurrentConversation()
         changeQueue(threadID: threadID) { [self] in
@@ -398,23 +398,24 @@ final class TurnDispatcher {
     }
 
     func removeQueued(messageID: UUID, conversationID: UUID, threadID: String) {
-        deleteQueued(messageID: messageID, conversationID: conversationID, threadID: threadID) {}
+        deleteQueued(messageID: messageID, conversationID: conversationID, threadID: threadID) { _ in }
     }
 
     func editQueued(messageID: UUID, conversationID: UUID, threadID: String,
                     content: ComposerDocumentContent, pins: [VisualPin], into draft: ComposerDraft) {
-        deleteQueued(messageID: messageID, conversationID: conversationID, threadID: threadID) { [drafts] in
-            try await drafts.restoreMessage(content, pins: pins, to: draft)
+        deleteQueued(messageID: messageID, conversationID: conversationID, threadID: threadID) { [drafts] input in
+            try await drafts.restoreMessage(content, input: input, pins: pins, to: draft)
         }
     }
 
     private func deleteQueued(messageID: UUID, conversationID: UUID, threadID: String,
-                              keep: @escaping @MainActor () async throws -> Void) {
+                              keep: @escaping @MainActor (ConversationInput?) async throws -> Void) {
         guard let host, !isClosed else { return }
         let feedback = host.feedbackForCurrentConversation()
         changeQueue(threadID: threadID) { [self] in
             let session = await conversations.session(conversationID: conversationID, threadID: threadID)
             guard let queuedSubmissionID = await session.queuedSubmissionID(for: messageID) else { return }
+            let input = await session.queuedInput(for: messageID)
             let deleted: Bool
             do {
                 deleted = try await gateway.deleteQueuedMessage(threadID: threadID, queuedSubmissionID: queuedSubmissionID)
@@ -432,7 +433,7 @@ final class TurnDispatcher {
                 return
             }
             do {
-                try await keep()
+                try await keep(input)
                 await session.queueRemoved(messageID)
             } catch {
                 feedback(.error)

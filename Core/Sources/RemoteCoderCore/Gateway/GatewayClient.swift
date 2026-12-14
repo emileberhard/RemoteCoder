@@ -153,6 +153,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         guard case .daemonReady(let ready) = connectionReady?.server else { return nil }
         return ready
     }
+    var supportsDictationAudio: Bool { daemonReady?.dictationAudioV1 == true }
     var supportsConversationRoutes: Bool { daemonReady?.conversationRoutes == true }
 
     static let providerOptIn = "antigravity, antigravity-routes"
@@ -1503,6 +1504,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     private func sendBrowserDictationResult(_ result: BrowserDictationResult, generation: UUID) async {
         var result = result
         if daemonReady?.dictationEveryone != true { result.everyone = nil }
+        if !supportsDictationAudio { result.audioEligible = nil }
         for attempt in 0..<3 {
             guard generation == connectionGeneration, webSocket != nil, !Task.isCancelled else { return }
             do {
