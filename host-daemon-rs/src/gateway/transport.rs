@@ -1091,13 +1091,11 @@ impl Gateway {
                 else {
                     return Ok(false);
                 };
-                Ok::<_, anyhow::Error>(
-                    self.jobs
-                        .store()
-                        .await?
-                        .has_thread_metadata(conversation)
-                        .await?,
-                )
+                self.jobs
+                    .store()
+                    .await?
+                    .has_thread_metadata(conversation)
+                    .await
             }
             .await;
             match indexed {
