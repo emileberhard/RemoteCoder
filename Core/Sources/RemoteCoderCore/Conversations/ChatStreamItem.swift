@@ -2,6 +2,7 @@ import Foundation
 
 enum ChatStreamItem: Identifiable, Sendable, Equatable {
     case message(ChatMessage)
+    case agentInput(AgentInputRow)
     case question(QuestionPrompt)
     case timeline(JobTimeline)
     case activity(JobTimelineEvent)
@@ -33,6 +34,7 @@ enum ChatStreamItem: Identifiable, Sendable, Equatable {
     var id: String {
         switch self {
         case .historyEdge(let edge): return edge.id
+        case .agentInput(let row): return row.id
         case .message(let message):
             return "message-\(message.id.uuidString)"
         case .question(let prompt):

@@ -32,13 +32,14 @@ impl Gateway {
         origin: NotificationOrigin,
     ) -> Option<u64> {
         let during_voice = self.received_completion_during_voice(message);
-        let compacted = match compact_notification(raw, message, self.tool_media.as_ref()).await {
-            Ok(compacted) => compacted,
-            Err(error) => {
-                warn!(%error, "failed to encode notification for replay");
-                return None;
-            }
-        };
+        let compacted =
+            match compact_notification(self, raw, message, self.tool_media.as_ref()).await {
+                Ok(compacted) => compacted,
+                Err(error) => {
+                    warn!(%error, "failed to encode notification for replay");
+                    return None;
+                }
+            };
         let history_raw = compacted
             .as_ref()
             .map_or(Some(raw), |(frame, _)| frame.text());
@@ -124,7 +125,7 @@ impl Gateway {
         origin: NotificationOrigin,
     ) -> Result<ClientFrame> {
         let during_voice = self.received_completion_during_voice(message);
-        let compacted = compact_notification(raw, message, self.tool_media.as_ref()).await?;
+        let compacted = compact_notification(self, raw, message, self.tool_media.as_ref()).await?;
         let (frame, client_message) = match compacted {
             Some((frame, compacted)) => (frame, Some(compacted)),
             None => (ClientFrame::from_raw(raw), None),
@@ -140,6 +141,7 @@ impl Gateway {
     pub(crate) async fn ingest_agent_notification(self: &Arc<Self>, mut message: Value) {
         let during_voice = self.received_completion_during_voice(&message);
         self.forward_voice_agent_notification(&message).await;
+        self.project_notification(&mut message).await;
         let frame = match ClientFrame::prepare(&mut message, self.tool_media.as_ref()).await {
             Ok(frame) => frame,
             Err(error) => {
@@ -233,14 +235,21 @@ impl Gateway {
 }
 
 pub(super) async fn compact_notification(
+    gateway: &Gateway,
     raw: &str,
     message: &Value,
     media: Option<&ToolMediaStore>,
 ) -> Result<Option<(ClientFrame, Value)>> {
-    if !may_carry_tool_media(raw) {
+    if !may_carry_tool_media(raw) && !raw.contains("userMessage") {
         return Ok(None);
     }
     let mut compacted = message.clone();
+    if gateway.project_notification(&mut compacted).await {
+        return Ok(Some((
+            ClientFrame::prepare(&mut compacted, media).await?,
+            compacted,
+        )));
+    }
     Ok(ClientFrame::compact(&mut compacted, media)
         .await?
         .map(|frame| (frame, compacted)))

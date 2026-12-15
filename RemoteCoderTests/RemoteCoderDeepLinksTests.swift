@@ -7,7 +7,7 @@ struct RemoteCoderDeepLinksTests {
     private let accountID = UUID()
 
     @Test func legacyEnrollmentLinksResolveToTheirHostAndThread() throws {
-        let link = RemoteCoderConversationLink(hostID: hostID, threadID: "thread/1 a")
+        let link = RemoteCoderConversationLink(hostID: hostID, destination: .thread("thread/1 a"))
         let url = RemoteCoderDeepLinks.url(for: link)
         #expect(RemoteCoderDeepLinks.conversation(from: url) == link)
         var components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
@@ -17,10 +17,10 @@ struct RemoteCoderDeepLinksTests {
 
     @Test func aSearchLinkRoundTripsItsExactItemKeyAndRejectsDuplicateIdentities() throws {
         let itemKey = "host:claude:home:thread@item:1/2 & 3"
-        let link = RemoteCoderConversationLink(hostID: hostID, threadID: "thread/1 a", itemKey: itemKey)
+        let link = RemoteCoderConversationLink(hostID: hostID, destination: .thread("thread/1 a", itemKey: itemKey))
         let url = RemoteCoderDeepLinks.url(for: link)
         #expect(url.path == "/conversation")
-        #expect(ExternalEvent(url: url) == .openConversation(.init(hostID: hostID, threadID: link.threadID),
+        #expect(ExternalEvent(url: url) == .openConversation(.init(hostID: hostID, threadID: "thread/1 a"),
             opening: .init(itemKey: itemKey, findTerm: nil)))
         var components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
         components.path = "/open"
@@ -31,12 +31,23 @@ struct RemoteCoderDeepLinksTests {
     }
 
     @Test func conversationDraftIsDecodedOnceAndCannotBeRepeated() throws {
-        let link = RemoteCoderConversationLink(hostID: hostID, threadID: "one", itemKey: "two", draft: "C++ & å\n%26")
+        let link = RemoteCoderConversationLink(hostID: hostID, destination: .thread("one", itemKey: "two"), draft: "C++ & å\n%26")
         #expect(RemoteCoderDeepLinks.conversation(from: RemoteCoderDeepLinks.url(for: link)) == link)
         let url = try #require(URL(string: "remotecoder://chat/conversation?host=\(hostID)&thread=one&item=two&draft=C%2B+%20%26%20%C3%A5%0A%2526"))
         #expect(ExternalEvent(url: url) == .openConversation(.init(hostID: hostID, threadID: "one"),
             opening: .init(itemKey: "two", findTerm: nil), draft: link.draft))
         #expect(ExternalEvent(url: url.appending(queryItems: [.init(name: "draft", value: "extra")])) == nil)
+    }
+
+    @Test func newDraftLinksRequireOneAbsoluteDirectoryAndNoThreadOrItem() throws {
+        let link = RemoteCoderConversationLink(hostID: hostID, destination: .newChat(workingDirectory: "/work/a & b"), draft: "Why?")
+        let url = RemoteCoderDeepLinks.url(for: link)
+        #expect(ExternalEvent(url: url) == .newConversation(hostID: hostID, workingDirectory: "/work/a & b", draft: "Why?"))
+        for key in ["cwd", "thread", "item"] {
+            #expect(ExternalEvent(url: url.appending(queryItems: [.init(name: key, value: "/other")])) == nil)
+        }
+        let relative = try #require(URL(string: "remotecoder://chat/conversation?host=\(hostID)&cwd=relative"))
+        #expect(ExternalEvent(url: relative) == nil)
     }
 
     @Test func aVoiceCallLinkPresentsOnlyThatCall() {
@@ -62,8 +73,8 @@ struct RemoteCoderDeepLinksTests {
         }
         #expect(Set(rows.map(\.id)).count == 2)
         #expect(rows.map { attributes.url(for: $0).flatMap(RemoteCoderDeepLinks.conversation(from:)) } == [
-            RemoteCoderConversationLink(hostID: hostID, threadID: "same-thread"),
-            RemoteCoderConversationLink(hostID: otherHostID, threadID: "same-thread"),
+            RemoteCoderConversationLink(hostID: hostID, destination: .thread("same-thread")),
+            RemoteCoderConversationLink(hostID: otherHostID, destination: .thread("same-thread")),
         ])
     }
 
@@ -82,7 +93,7 @@ struct RemoteCoderDeepLinksTests {
                                        completedAtUnixSeconds: nil)
 
         #expect(RemoteCoderDeepLinks.conversation(from: attributes.tapURL(for: state([lead, next])))
-            == RemoteCoderConversationLink(hostID: hostID, threadID: "lead"))
+            == RemoteCoderConversationLink(hostID: hostID, destination: .thread("lead")))
         #expect(attributes.tapURL(for: state(nil)) == RemoteCoderDeepLinks.openApp)
         #expect(attributes.tapURL(for: state([])) == RemoteCoderDeepLinks.openApp)
         #expect(attributes.tapURL(for: state([hostless])) == RemoteCoderDeepLinks.openApp)

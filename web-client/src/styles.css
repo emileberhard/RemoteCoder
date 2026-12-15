@@ -6264,3 +6264,67 @@ details.automation-group {
   white-space: nowrap;
   margin: 0;
 }
+
+.agent-input {
+  margin-inline-start: auto;
+  max-width: calc(100% - 24px);
+  width: fit-content;
+  border-radius: 14px;
+  padding-inline: 12px;
+  font-size: 0.88em;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  overflow-wrap: anywhere;
+}
+.agent-input > summary,
+.agent-input footer {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  cursor: pointer;
+}
+.agent-input > summary::-webkit-details-marker {
+  display: none;
+}
+.agent-input > summary svg {
+  flex: none;
+}
+.agent-input > summary :is(strong, span) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-input > summary strong {
+  max-width: 48%;
+  flex-shrink: 0;
+}
+.agent-input > summary span {
+  opacity: 0.78;
+}
+.agent-input[open] > summary span {
+  display: none;
+}
+.agent-input[open] > summary svg:last-child {
+  transform: rotate(180deg);
+}
+.agent-input[open] {
+  padding-bottom: 10px;
+}
+.agent-input div,
+.agent-input code {
+  white-space: pre-wrap;
+  user-select: text;
+}
+.agent-input footer {
+  justify-content: space-between;
+}
+.agent-input footer button,
+.agent-input details summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+@media (max-width: 20em) {
+  .agent-input > summary :is(strong, span) {
+    white-space: normal;
+  }
+}

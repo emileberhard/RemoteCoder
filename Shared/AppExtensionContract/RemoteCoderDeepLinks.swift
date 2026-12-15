@@ -34,9 +34,13 @@ struct RemoteCoderVoiceConfiguration: Codable, Equatable, Sendable {
 }
 
 struct RemoteCoderConversationLink: Equatable, Sendable {
+    enum Destination: Equatable, Sendable {
+        case thread(String, itemKey: String? = nil)
+        case newChat(workingDirectory: String)
+    }
+
     let hostID: UUID
-    let threadID: String
-    var itemKey: String? = nil
+    let destination: Destination
     var draft: String? = nil
 }
 
@@ -56,11 +60,14 @@ enum RemoteCoderDeepLinks {
         components.scheme = "remotecoder"
         components.host = "chat"
         components.path = conversationPath
-        components.queryItems = [
-            URLQueryItem(name: "host", value: link.hostID.uuidString),
-            URLQueryItem(name: "thread", value: link.threadID),
-        ]
-        if let itemKey = link.itemKey { components.queryItems?.append(URLQueryItem(name: "item", value: itemKey)) }
+        components.queryItems = [URLQueryItem(name: "host", value: link.hostID.uuidString)]
+        switch link.destination {
+        case .thread(let id, let itemKey):
+            components.queryItems?.append(URLQueryItem(name: "thread", value: id))
+            if let itemKey { components.queryItems?.append(URLQueryItem(name: "item", value: itemKey)) }
+        case .newChat(let directory):
+            components.queryItems?.append(URLQueryItem(name: "cwd", value: directory))
+        }
         if let draft = link.draft { components.queryItems?.append(URLQueryItem(name: "draft", value: draft)) }
         guard let url = components.url else {
             preconditionFailure("Invalid RemoteCoder conversation URL")
@@ -98,15 +105,22 @@ enum RemoteCoderDeepLinks {
         guard url.scheme == "remotecoder", url.host == "chat", url.path == conversationPath,
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let hostID = items.first(where: { $0.name == "host" })?.value.flatMap(UUID.init(uuidString:)),
-              let threadID = items.first(where: { $0.name == "thread" })?.value, !threadID.isEmpty else { return nil }
-        guard items.filter({ $0.name == "host" }).count == 1,
-              items.filter({ $0.name == "thread" }).count == 1,
-              items.filter({ $0.name == "item" }).count <= 1,
-              items.filter({ $0.name == "draft" }).count <= 1 else { return nil }
-        let itemKey = items.first { $0.name == "item" }?.value
-        guard itemKey?.isEmpty != true else { return nil }
+              items.count(where: { $0.name == "host" }) == 1,
+              items.count(where: { $0.name == "thread" || $0.name == "cwd" }) == 1,
+              items.count(where: { $0.name == "item" }) <= 1,
+              items.count(where: { $0.name == "draft" }) <= 1 else { return nil }
+        let item = items.first { $0.name == "item" }
         let draft = items.first { $0.name == "draft" }?.value
-        return RemoteCoderConversationLink(hostID: hostID, threadID: threadID, itemKey: itemKey, draft: draft)
+        let destination: RemoteCoderConversationLink.Destination
+        if let path = items.first(where: { $0.name == "cwd" })?.value {
+            guard item == nil, path.hasPrefix("/"), !path.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
+            destination = .newChat(workingDirectory: path)
+        } else {
+            guard let id = items.first(where: { $0.name == "thread" })?.value, !id.isEmpty,
+                  item?.value?.isEmpty != true else { return nil }
+            destination = .thread(id, itemKey: item?.value)
+        }
+        return RemoteCoderConversationLink(hostID: hostID, destination: destination, draft: draft)
     }
 
     static func request(from url: URL) -> RemoteCoderQuickActionRequest? {

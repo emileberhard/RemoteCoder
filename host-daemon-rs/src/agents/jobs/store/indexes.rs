@@ -385,6 +385,7 @@ impl Inner {
             self.indexes.remove_job(previous);
         }
         self.indexes.insert_job(&job);
+        self.inputs.job(&job);
         if previous != next {
             if let Some((host, ..)) = previous {
                 self.indexes.wake(&host);

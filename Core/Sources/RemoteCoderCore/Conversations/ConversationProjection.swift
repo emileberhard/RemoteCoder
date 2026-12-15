@@ -319,7 +319,7 @@ enum ConversationProjection {
         var firstEvent: ConversationState.Item?
         var queuedSteers: [ChatMessage] = []
         var precedingBoundary: (id: String, date: Date)?
-        var userCount = 0
+        var hasInput = false
         var hasReply = false
         var hasCompaction = false
         var endsWithRunningCompaction = false
@@ -376,8 +376,18 @@ enum ConversationProjection {
 
         for (index, id) in ids.enumerated() {
             guard let record = turn.items[id] else { continue }
+            if case .userMessage(_, let content, _, _, _, let input?) = record.value,
+               content.count == 1, case .text(let original, _) = content.first {
+                flush(before: record.date, terminal: false)
+                hasInput = true
+                endsWithRunningCompaction = false
+                let row = AgentInputRow(itemID: id, threadID: threadID, turnID: turnID, input: input, original: original)
+                append(.agentInput(row), from: record)
+                precedingBoundary = (row.id, record.date ?? .distantPast)
+                continue
+            }
             let projectedMessage = message(record, threadID: threadID, turnID: turnID,
-                wasSteered: userCount > 0, userContents: &userContents)
+                wasSteered: hasInput, userContents: &userContents)
             if record.localMessage == nil, let voiceMessages = userContents[id]?.voiceMessages {
                 for (offset, voice) in voiceMessages.enumerated() {
                     let endsCall = if case .transcriptTail = voice { true } else { false }
@@ -399,10 +409,10 @@ enum ConversationProjection {
                 }
                 var boundaryDate = message.date
                 if message.role == .user {
-                    userCount += 1
+                    hasInput = true
                     let wasSent = !record.isLocal
                         || deliveries[message.id].map { $0.status == .accepted || $0.status == .confirmed } ?? true
-                    if forks, userCount == 1, !message.wasSteered, wasSent, message.canonicalTurnID != nil,
+                    if forks, !message.wasSteered, wasSent, message.canonicalTurnID != nil,
                        message.restorableComposerContent != nil, let base = state.editBase(ofTurn: turnID) {
                         editCandidate = Memo.EditCandidate(messageID: message.id, base: base)
                     }
@@ -663,7 +673,7 @@ enum ConversationProjection {
         var playbackIDs: [String]?
         let dictationDelivery: [DictationDelivery]?
         switch record.value {
-        case .userMessage(_, let content, let clientId, let merged, let delivery):
+        case .userMessage(_, let content, let clientId, let merged, let delivery, _):
             if delivery?.isEmpty == false {
                 var seen = Set<String>()
                 let ids = ((merged ?? []) + [clientId].compactMap { $0 }).filter {

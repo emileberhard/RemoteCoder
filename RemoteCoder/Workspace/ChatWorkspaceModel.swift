@@ -1380,7 +1380,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         }
         let didOpen: @MainActor (ChatScreenModel) -> Void = { [weak self, weak targetWindow] destination in
             guard let self, let targetWindow, let draft else { return }
-            self.appendToDraft(draft, at: address, on: destination, in: targetWindow)
+            self.appendToDraft(draft, at: .thread(address.threadID), on: destination, in: targetWindow)
         }
         let alreadyOpen = screen.openThreadID == address.threadID
         select(target: address.target, in: targetWindow)
@@ -1515,14 +1515,15 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     func openDeepLink(_ url: URL) -> Bool {
         guard let event = ExternalEvent(url: url) else { return false }
         logger.notice("Received deep link")
-        if case .openConversation(let address, let opening, let draft) = event {
-            guard let hostID = hostIDForConversationLink(address.hostID) else {
-                externalEventError = "This link doesn't name a unique configured host."
-                return true
-            }
+        switch event {
+        case .openConversation(let address, let opening, let draft):
+            guard let hostID = hostIDForConversationLink(address.hostID) else { return true }
             let resolved = ConversationAddress(hostID: hostID, threadID: address.threadID)
             events.receive(.openConversation(resolved, opening: opening, draft: draft))
-        } else {
+        case .newConversation(let id, let directory, let draft):
+            guard let hostID = hostIDForConversationLink(id) else { return true }
+            events.receive(.newConversation(hostID: hostID, workingDirectory: directory, draft: draft))
+        default:
             events.receive(event)
         }
         return true
@@ -1532,7 +1533,11 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         let matches = settings.hosts.filter {
             $0.id == id || $0.configuration.gatewayID == id || $0.configuration.legacyIDs.contains(id)
         }
-        return matches.count == 1 ? matches.first?.id : nil
+        guard matches.count == 1 else {
+            externalEventError = "This link doesn't name a unique configured host."
+            return nil
+        }
+        return matches.first?.id
     }
 
     func isShowingConversation(at address: ConversationAddress, on screen: ChatScreenModel?) -> Bool {
@@ -1550,7 +1555,17 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         return nil
     }
 
-    private func appendToDraft(_ insertion: DraftInsertion, at address: ConversationAddress,
+    func openNewConversation(on hostID: UUID, directory: String, draft: DraftInsertion?, in window: ChatWindowModel) {
+        guard let screen = window.screen(for: .init(hostID: hostID)), screen.target.acceptsWork else {
+            externalEventError = "This conversation's host is unavailable."
+            return
+        }
+        screen.startNewConversation(in: directory)
+        select(target: screen.executionTarget, in: window)
+        if let draft { appendToDraft(draft, at: screen.newChatDestination, on: screen, in: window) }
+    }
+
+    private func appendToDraft(_ insertion: DraftInsertion, at destination: ComposerDraftStore.Destination,
                                on screen: ChatScreenModel, in window: ChatWindowModel) {
         let generation = navigationGeneration
         conversationSwitch = Task { [weak self, weak screen, weak window] in
@@ -1558,24 +1573,26 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             defer { if navigationGeneration == generation { conversationSwitch = nil } }
             if screen.currentDraft == nil { _ = await screen.prepareDraft() }
             guard navigationIsCurrent(generation), window.selectedScreen === screen,
-                  screen.openAddress == address, screen.target.acceptsWork else { return }
-            guard let header = screen.activeConversation, header.id == address.threadID, header.acceptsDirectInput else {
-                externalEventError = "This conversation doesn’t accept messages."
-                return
+                  screen.draftDestination == destination, screen.target.acceptsWork else { return }
+            if case .thread(let id) = destination {
+                guard screen.openThreadID == id, let header = screen.activeConversation, header.id == id, header.acceptsDirectInput else {
+                    externalEventError = "This conversation doesn’t accept messages."
+                    return
+                }
             }
             guard !refusesSwitchWhileDictating(in: window) else {
                 externalEventError = "Finish dictating before adding text."
                 return
             }
             guard screen.acceptsConversationInput, let draft = screen.currentDraft,
-                  draft.destination == ComposerDraftStore.Destination.thread(address.threadID).key else {
+                  draft.destination == destination.key else {
                 externalEventError = screen.draftErrorMessage ?? "Couldn’t open this conversation’s draft."
                 return
             }
             do {
                 let document = screen.drafts.document(for: draft)
                 try await document.apply(.append(.init(runs: [.text((document.isEmpty ? "" : "\n\n") + insertion.text)])))
-                guard navigationIsCurrent(generation), window.selectedScreen === screen, screen.openAddress == address else { return }
+                guard navigationIsCurrent(generation), window.selectedScreen === screen, screen.draftDestination == destination else { return }
                 window.requestComposerFocus(for: screen, insertion.focus)
             } catch {
                 if navigationIsCurrent(generation) { externalEventError = error.localizedDescription }
@@ -1696,7 +1713,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
               navigationGeneration == generation else { throw CancellationError() }
         guard let destination, destination.acceptsWork else {
             if case .presentVoiceCall = event { throw CancellationError() }
-            if case .openConversation = event {
+            if event.conversationHostID != nil {
                 throw WindowEventUnavailable(message: "This conversation's host is unavailable.")
             }
             if let failure = draftRetirementFailure(for: window.selectedTarget) {
@@ -1714,8 +1731,8 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     }
 
     private func readyTarget(for event: ExternalEvent, in window: ChatWindowModel) -> ChatTargetModel? {
-        if case .openConversation(let address, _, _) = event {
-            guard let target = model(for: address.hostID), target.acceptsWork else { return nil }
+        if let hostID = event.conversationHostID {
+            guard let target = model(for: hostID), target.acceptsWork else { return nil }
             return target
         }
         if case .presentVoiceCall(let callID) = event {

@@ -493,6 +493,7 @@ struct HistoryServiceTests {
         case .activity(let event): "activity:\(event.title)"
         case .historyEdge(let edge): "edge:\(edge.id)"
         case .replyEdits(let edits): "edits:\(edits.turnID)"
+        case .agentInput(let row): row.id
         case .turnOutcome(let outcome): "outcome:\(outcome.turnID)"
         case .viewedImages(_, let images): "viewed-media:\(images.map(\.path).joined(separator: ","))"
         case .viewedDocument(let media): "viewed-media:\(media.path)"

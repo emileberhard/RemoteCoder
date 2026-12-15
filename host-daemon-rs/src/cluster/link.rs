@@ -377,10 +377,19 @@ impl Link {
                     Ok(json!(connection.hello))
                 } else {
                     let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-                    let request = crate::wire::json::encode(
-                        &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
-                    )
-                    .map_err(|error| LinkError::local(ErrorClass::Usage, error))?;
+                    let mut body = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+                    if method == "agent/jobs/deliver"
+                        && !connection
+                            .hello
+                            .capabilities
+                            .iter()
+                            .any(|c| c == crate::wire::cluster::INPUT_ORIGIN)
+                        && let Some(object) = body["params"].as_object_mut()
+                    {
+                        object.remove("source");
+                    }
+                    let request = crate::wire::json::encode(&body)
+                        .map_err(|error| LinkError::local(ErrorClass::Usage, error))?;
                     let crate::wire::json::EncodedJson::Text(request) = request else {
                         *cached = Some(connection);
                         return Err(LinkError::local(

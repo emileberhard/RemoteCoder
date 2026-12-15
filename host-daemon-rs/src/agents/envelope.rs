@@ -1,3 +1,4 @@
+pub(crate) mod display;
 use std::fmt;
 
 use super::jobs::model::{GitSnapshot, JobId, JobOutcome, Provider, ResultEvidence};

@@ -32,7 +32,7 @@ extension CodexAppServerV2 {
     }
 
     enum ThreadItem: Sendable, Equatable {
-        case userMessage(id: String, content: [UserInput], clientId: String? = nil, mergedClientIds: [String]? = nil, dictationDelivery: [DictationDelivery]? = nil)
+        case userMessage(id: String, content: [UserInput], clientId: String? = nil, mergedClientIds: [String]? = nil, dictationDelivery: [DictationDelivery]? = nil, agentInput: AgentInput? = nil)
         case hookPrompt(id: String, fragments: [HookPromptFragment])
         case agentMessage(
             id: String,
@@ -386,6 +386,7 @@ private enum ThreadItemPayload {
         let clientId: String?
         let mergedClientIds: [String]?
         let rcDictationDelivery: [DictationDelivery]?
+        let rcAgentInput: AgentInput?
     }
 
     struct HookPrompt: Codable {
@@ -495,6 +496,18 @@ private enum ThreadItemPayload {
     struct Empty: Codable {}
 }
 
+extension ThreadItemPayload.UserMessage {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        content = try fields.decode([CodexAppServerV2.UserInput].self, forKey: .content)
+        clientId = try fields.decodeIfPresent(String.self, forKey: .clientId)
+        mergedClientIds = try fields.decodeIfPresent([String].self, forKey: .mergedClientIds)
+        rcDictationDelivery = try fields.decodeIfPresent([DictationDelivery].self, forKey: .rcDictationDelivery)
+        let input = try? fields.decodeIfPresent(AgentInput.self, forKey: .rcAgentInput)
+        rcAgentInput = input?.isComplete == true ? input : nil
+    }
+}
+
 extension CodexAppServerV2.ThreadItem: Codable {
     init(from decoder: Decoder) throws {
         typealias Payload = ThreadItemPayload
@@ -504,7 +517,7 @@ extension CodexAppServerV2.ThreadItem: Codable {
         switch header.type {
         case "userMessage":
             let payload = try Payload.UserMessage(from: decoder)
-            self = .userMessage(id: id, content: payload.content, clientId: payload.clientId, mergedClientIds: payload.mergedClientIds, dictationDelivery: payload.rcDictationDelivery)
+            self = .userMessage(id: id, content: payload.content, clientId: payload.clientId, mergedClientIds: payload.mergedClientIds, dictationDelivery: payload.rcDictationDelivery, agentInput: payload.rcAgentInput)
         case "hookPrompt":
             self = .hookPrompt(id: id, fragments: try Payload.HookPrompt(from: decoder).fragments)
         case "agentMessage":
@@ -575,8 +588,8 @@ extension CodexAppServerV2.ThreadItem: Codable {
             try Payload.Tagged(type: type, id: id, fields: fields).encode(to: encoder)
         }
         switch self {
-        case .userMessage(let id, let content, let clientId, let mergedClientIds, let dictationDelivery):
-            try write("userMessage", id, Payload.UserMessage(content: content, clientId: clientId, mergedClientIds: mergedClientIds, rcDictationDelivery: dictationDelivery))
+        case .userMessage(let id, let content, let clientId, let mergedClientIds, let dictationDelivery, let agentInput):
+            try write("userMessage", id, Payload.UserMessage(content: content, clientId: clientId, mergedClientIds: mergedClientIds, rcDictationDelivery: dictationDelivery, rcAgentInput: agentInput))
         case .hookPrompt(let id, let fragments):
             try write("hookPrompt", id, Payload.HookPrompt(fragments: fragments))
         case .agentMessage(let id, let text, let phase, let delivery, let questions):
@@ -663,19 +676,19 @@ extension CodexAppServerV2.ThreadItem {
     }
 
     var userSendIDs: [UUID] {
-        guard case .userMessage(_, _, let primary, let merged, _) = self else { return [] }
+        guard case .userMessage(_, _, let primary, let merged, _, _) = self else { return [] }
         let id = primary.flatMap(UUID.init(uuidString:))
         return (id.map { [$0] } ?? []) + (merged?.compactMap(UUID.init(uuidString:)) ?? [])
     }
 
     var carriesMergedSends: Bool {
-        guard case .userMessage(_, _, _, let merged, _) = self else { return false }
+        guard case .userMessage(_, _, _, let merged, _, _) = self else { return false }
         return merged?.isEmpty == false
     }
 
     var id: String {
         switch self {
-        case .userMessage(let id, _, _, _, _), .hookPrompt(let id, _), .agentMessage(let id, _, _, _, _),
+        case .userMessage(let id, _, _, _, _, _), .hookPrompt(let id, _), .agentMessage(let id, _, _, _, _),
              .turnDiff(let id, _), .plan(let id, _), .imageView(let id, _, _), .enteredReviewMode(let id, _),
              .exitedReviewMode(let id, _), .contextCompaction(let id): id
         case .reasoning(let id, _, _), .fileChange(let id, _, _),

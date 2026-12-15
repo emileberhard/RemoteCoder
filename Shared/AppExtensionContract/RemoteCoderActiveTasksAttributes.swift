@@ -33,6 +33,6 @@ struct RemoteCoderActiveTasksAttributes: ActivityAttributes {
     func url(for attention: ContentState.Attention) -> URL? {
         guard let hostID = attention.hostID else { return nil }
         return RemoteCoderDeepLinks.url(for: RemoteCoderConversationLink(
-            hostID: hostID, threadID: attention.threadID))
+            hostID: hostID, destination: .thread(attention.threadID)))
     }
 }

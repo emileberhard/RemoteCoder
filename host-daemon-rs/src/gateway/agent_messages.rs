@@ -286,6 +286,15 @@ impl Gateway {
                         &record.delivery_id,
                         text,
                         &record.delivery_state,
+                        match &record.sender {
+                            Origin::Parent { conversation } => {
+                                Some(crate::agents::jobs::store::inputs::Source {
+                                    thread_id: conversation.thread_id.clone(),
+                                    form: crate::agents::jobs::store::inputs::Form::Message,
+                                })
+                            }
+                            _ => None,
+                        },
                     )
                     .await
                     .map(|state| json!({"deliveryState":state}))

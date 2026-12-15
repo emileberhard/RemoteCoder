@@ -486,10 +486,15 @@ impl Gateway {
             if self.is_draining() {
                 return Ok(None);
             }
+            let mut page = page;
+            self.project_inputs(thread, &mut page).await;
             let entries = page["data"]
                 .as_array()
                 .context("review items unavailable")?;
             for entry in entries {
+                if entry["item"].get("rcAgentInput").is_some() {
+                    continue;
+                }
                 if entry["item"]["type"] == "userMessage" {
                     latest_user_goal = None;
                 }

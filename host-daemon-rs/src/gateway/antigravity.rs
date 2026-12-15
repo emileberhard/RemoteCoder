@@ -201,6 +201,7 @@ impl Gateway {
             self.add_antigravity_voice_feature(&mut message["params"]);
         }
         self.forward_voice_agent_notification(&message).await;
+        self.project_notification(&mut message).await;
         let frame = match ClientFrame::prepare(&mut message, self.tool_media.as_ref()).await {
             Ok(frame) => frame,
             Err(error) => {
@@ -311,6 +312,15 @@ impl Gateway {
                 )),
             },
         };
+        let mut response = response;
+        if matches!(
+            rpc_method,
+            Some("thread/read" | "thread/resume" | "thread/items/list" | "thread/turns/list")
+        ) && let Some(thread) = params["threadId"].as_str()
+            && let Ok(page) = &mut response
+        {
+            self.project_inputs(thread, page).await;
+        }
         self.respond(out, id, response, rpc_method)
             .await
             .map(|_| ())

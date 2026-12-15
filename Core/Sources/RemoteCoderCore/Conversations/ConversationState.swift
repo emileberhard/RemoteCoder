@@ -156,7 +156,7 @@ struct ConversationState: Sendable {
                 guard !local.items.isEmpty else { return nil }
                 local.order = turn.order.filter { local.items[$0] != nil }
                 for (id, var item) in local.items where !item.isLocal {
-                    if case .userMessage(_, _, let clientID, let mergedClientIDs, let delivery) = item.value {
+                    if case .userMessage(_, _, let clientID, let mergedClientIDs, let delivery, _) = item.value {
                         item.value = .userMessage(id: id, content: [], clientId: clientID, mergedClientIds: mergedClientIDs, dictationDelivery: delivery)
                         item.detailed = false
                         item.encodedBytes = 0
@@ -368,7 +368,7 @@ struct ConversationState: Sendable {
                 if var item = turn.items[itemID] {
                     if item.localMessage == nil, let message = savedItem.localMessage {
                         item.localMessage = message
-                        if case .userMessage(_, let content, _, _, _) = item.value {
+                        if case .userMessage(_, let content, _, _, _, _) = item.value {
                             item.retainLocalPresentation(content)
                         }
                         turn.items[itemID] = item
@@ -1075,7 +1075,7 @@ struct ConversationState: Sendable {
     }
 
     private mutating func reconcile(_ item: inout Item, in turn: inout Turn) -> Bool {
-        guard case .userMessage(_, let content, let clientID, _, _) = item.value else { return true }
+        guard case .userMessage(_, let content, let clientID, _, _, _) = item.value else { return true }
         let primaryID = clientID.flatMap(UUID.init(uuidString:))
         let isMerged = item.value.carriesMergedSends
         let previous = turn.items[item.value.id]

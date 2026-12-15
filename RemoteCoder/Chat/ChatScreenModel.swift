@@ -1609,6 +1609,12 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         showNewChatDraft()
     }
 
+    func startNewConversation(in directory: String) {
+        openUnsentDraft(UUID())
+        workingDirectory = directory
+        chooseNewChatSetup()
+    }
+
     func releaseNewChatDraft() {
         let wasShown = shownNewChatDraft != nil
         newChatDraftID = UUID()

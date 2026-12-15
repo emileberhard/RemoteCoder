@@ -897,6 +897,8 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         #endif
         case .message(let message):
             messageRow(message).modifier(actionStrip(for: item))
+        case .agentInput(let row):
+            AgentInputView(row: row)
         case .question(let prompt):
             questionCard(prompt)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1448,13 +1450,14 @@ struct TranscriptRow: Identifiable, Equatable {
     }
 
     var startsTurn: Bool {
+        if case .content(.agentInput) = kind { return true }
         if case .content(.message(let message)) = kind { return message.role == .user }
         return false
     }
 
     var isReadingTarget: Bool {
         switch kind {
-        case .activity, .content(.activity), .content(.message), .content(.question), .content(.compaction), .content(.visual): true
+        case .activity, .content(.activity), .content(.message), .content(.agentInput), .content(.question), .content(.compaction), .content(.visual): true
         default: false
         }
     }
