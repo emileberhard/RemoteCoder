@@ -25,6 +25,22 @@ struct AgentInput: Codable, Equatable, Sendable {
     let reason: String?
     let effects: String?
 
+    var isComplete: Bool {
+        guard !sender.threadId.isEmpty else { return false }
+        switch kind {
+        case .message, .notice: return body != nil && outcome == nil && result == nil
+        case .completion:
+            guard let outcome, let result, body == nil else { return false }
+            if outcome == .failed, reason == nil { return false }
+            if outcome == .stopped, effects != "mayHaveRun", effects != "notStarted" { return false }
+            switch result.state {
+            case .available: return result.text != nil && result.truncated != nil
+            case .unavailable: return result.reason != nil
+            case .expired: return true
+            }
+        }
+    }
+
     var text: String {
         if let body { return body }
         if result?.state == .expired { return "Result expired" }

@@ -854,7 +854,10 @@ impl Gateway {
             ClaudeMethod::ThreadFork => self.claude_thread_fork(&params).await,
             ClaudeMethod::ThreadRead => self.claude_thread_read(&params).await,
             ClaudeMethod::ThreadResume => {
-                let response = self.claude_thread_resume(&params).await;
+                let mut response = self.claude_thread_resume(&params).await;
+                if let (Ok(page), Some(thread)) = (&mut response, params["threadId"].as_str()) {
+                    self.project_inputs(thread, page).await;
+                }
                 let replay = match (&response, params.get("threadId").and_then(Value::as_str)) {
                     (Ok(_), Some(thread_id)) => self.claude_token_usage_replay(thread_id).await,
                     _ => None,
@@ -911,7 +914,7 @@ impl Gateway {
             }
         }
         let mut response = response;
-        if matches!(rpc_method, Some("thread/read" | "thread/resume"))
+        if matches!(method, ClaudeMethod::ThreadRead)
             && let Some(thread) = obj["params"]["threadId"].as_str()
             && let Ok(page) = &mut response
         {

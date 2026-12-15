@@ -5,17 +5,19 @@ struct AgentInputView: View {
     @Environment(\.agentConversationOpener) private var opener
     @Environment(\.transcriptRowPresentation) private var presentation
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var localExpanded = false
     @State private var showsOriginal = false
 
     var body: some View {
-        let expanded = presentation?.timelineExpanded == true
+        let expanded = presentation?.timelineExpanded ?? localExpanded
         let sender = opener?.resolve(row.input.sender)
         let callback = sender?.hostID == opener?.hostID && sender?.threadID == row.threadID
         let name = callback ? "Callback" : sender.flatMap { opener?.title($0) } ?? "Agent"
         let label = row.input.status ?? name
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                presentation?.timelineExpanded = !expanded
+                if let presentation { presentation.timelineExpanded = !expanded }
+                else { localExpanded.toggle() }
             } label: {
                 HStack(spacing: 7) {
                     Image(systemName: callback ? "arrow.uturn.backward" : "arrow.down.left")

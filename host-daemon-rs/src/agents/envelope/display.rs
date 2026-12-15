@@ -35,6 +35,13 @@ impl Cursor<'_> {
     }
 }
 
+fn document(text: &str) -> Option<&str> {
+    let (payload, tail) = text.rsplit_once("\n  <instructions>")?;
+    let instructions = tail.strip_suffix("</instructions>\n</agent_message>")?;
+    (!instructions.is_empty() && valid_xml(instructions) && !instructions.contains(['<', '>', '&']))
+        .then_some(payload)
+}
+
 pub(crate) fn body(text: &str) -> Option<String> {
     let mut xml = Cursor(text);
     xml.take("<agent_message")?;
@@ -52,7 +59,7 @@ pub(crate) fn body(text: &str) -> Option<String> {
     };
     xml.take(" />\n  <body>")?;
     let body = xml.text()?;
-    (message(&id, &sender, &body).ok()? == text).then_some(body)
+    (document(&message(&id, &sender, &body).ok()?)? == document(text)?).then_some(body)
 }
 
 pub(crate) fn result(text: &str) -> Option<Value> {
@@ -125,17 +132,18 @@ pub(crate) fn result(text: &str) -> Option<Value> {
         "message_agent" => CompletionFollowup::Message,
         _ => return None,
     };
-    if completion(
-        &job,
-        job.provider(),
-        &host,
-        &outcome,
-        &evidence,
-        &git,
-        followup,
-    )
-    .ok()?
-        != text
+    if document(
+        &completion(
+            &job,
+            job.provider(),
+            &host,
+            &outcome,
+            &evidence,
+            &git,
+            followup,
+        )
+        .ok()?,
+    )? != document(text)?
     {
         return None;
     }
@@ -168,6 +176,8 @@ mod tests {
         let wire = message("x & y", &sender, original).unwrap();
         assert_eq!(body(&wire).as_deref(), Some(original));
         assert!(body(&format!("{wire} extra")).is_none());
+        let historical = wire.replace("Use the reply tool", "Use this exact reply tool");
+        assert_eq!(body(&historical).as_deref(), Some(original));
         let job = JobId::for_mutation(Provider::Claude, "test").unwrap();
         for evidence in [
             ResultEvidence::Available {

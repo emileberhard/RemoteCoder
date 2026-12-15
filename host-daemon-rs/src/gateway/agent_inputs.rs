@@ -1,6 +1,6 @@
 use super::Gateway;
 use crate::notifications::notification_thread_id;
-use crate::providers::codex::daemon::MAX_WEBSOCKET_BYTES;
+use crate::rpc::HISTORY_PAGE_RESPONSE_BUDGET;
 use serde_json::Value;
 
 fn visit(value: &mut Value, visit_item: &mut impl FnMut(&mut Value)) {
@@ -29,12 +29,13 @@ fn input(item: &Value) -> Option<(Vec<String>, String)> {
     if part["type"] != "text" {
         return None;
     }
-    let mut ids = vec![item["clientId"].as_str()?.to_owned()];
+    let mut ids = Vec::new();
     if let Some(merged) = item.get("mergedClientIds") {
         for id in merged.as_array()? {
             ids.push(id.as_str()?.to_owned())
         }
     }
+    ids.push(item["clientId"].as_str()?.to_owned());
     Some((ids, part["text"].as_str()?.to_owned()))
 }
 
@@ -91,7 +92,9 @@ impl Gateway {
                 item["rcAgentInput"] = value
             }
         });
-        if serde_json::to_vec(page).is_ok_and(|bytes| bytes.len() <= MAX_WEBSOCKET_BYTES - 4096) {
+        if crate::wire::json::encoded_len_at_most(page, HISTORY_PAGE_RESPONSE_BUDGET - 4096)
+            .is_ok_and(|len| len.is_some())
+        {
             return true;
         }
         visit(page, &mut |item| {
@@ -100,5 +103,48 @@ impl Gateway {
             }
         });
         stripped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::agents::jobs::store::inputs::{Form, Source};
+    use crate::providers::claude::conversation_index::delivery_uuid;
+    use crate::test_support::TestGateway;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn envelope_projection_checks_claude_order_and_mixed_sends() {
+        let gateway = TestGateway::new();
+        let thread = "claude_019e0b6a-b5cb-7b62-bd89-4c58f82fd1a7";
+        let target = gateway.agent_conversation(thread).unwrap();
+        let store = gateway.jobs.store().await.unwrap();
+        for (id, text) in [("first", "Check the build"), ("second", "Run the tests")] {
+            store
+                .remote_input(
+                    &target,
+                    id,
+                    text,
+                    "remote",
+                    Source {
+                        thread_id: "parent".into(),
+                        form: Form::Prompt,
+                    },
+                )
+                .await;
+        }
+        let item = json!({"type":"userMessage","clientId":delivery_uuid(thread,"second"),"mergedClientIds":[delivery_uuid(thread,"first")],"content":[{"type":"text","text":"Check the build\nRun the tests"}]});
+        let mut page = json!({"data":[{"item":item}]});
+        assert!(gateway.project_inputs(thread, &mut page).await);
+        assert_eq!(
+            page["data"][0]["item"]["rcAgentInput"]["body"],
+            "Check the build\nRun the tests"
+        );
+        let mut live = json!({"method":"item/completed","params":{"threadId":thread,"item":item}});
+        assert!(gateway.project_notification(&mut live).await);
+        assert_eq!(live["params"]["item"], page["data"][0]["item"]);
+        live["params"]["item"]["mergedClientIds"] = json!(["human"]);
+        assert!(gateway.project_notification(&mut live).await);
+        assert!(live["params"]["item"].get("rcAgentInput").is_none());
     }
 }

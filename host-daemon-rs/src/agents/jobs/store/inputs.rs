@@ -39,7 +39,7 @@ struct Binding {
 #[derive(Default)]
 pub(super) struct Inputs(HashMap<ConversationIdentity, HashMap<String, Option<Proof>>>);
 
-fn delivery(target: &ConversationIdentity, id: &str) -> String {
+pub(super) fn delivery(target: &ConversationIdentity, id: &str) -> String {
     match target.provider {
         Provider::Claude => delivery_uuid(&target.thread_id, id),
         _ => id.to_owned(),
@@ -69,7 +69,9 @@ impl Proof {
             return None;
         }
         let mut value = match self.source.form {
-            Form::Prompt => json!({"kind":"message","body":text}),
+            Form::Prompt => {
+                json!({"kind":"message","body":display::body(text).as_deref().unwrap_or(text)})
+            }
             Form::Message => json!({"kind":"message","body":display::body(text)?}),
             Form::Notice => json!({"kind":"notice","body":display::body(text)?}),
             Form::Completion => display::result(text)?,
@@ -217,6 +219,22 @@ impl Inner {
         Ok(())
     }
 
+    pub(super) fn retain_input(&self, target: &ConversationIdentity, input: String) -> Result<u64> {
+        let Some(Some(proof)) = self
+            .inputs
+            .0
+            .get(target)
+            .and_then(|index| index.get(&input))
+        else {
+            return Ok(0);
+        };
+        self.save_origin(&Binding {
+            target: target.clone(),
+            input,
+            proof: proof.clone(),
+        })
+    }
+
     fn remember(&mut self, binding: Binding) -> Result<()> {
         let Binding {
             target,
@@ -227,24 +245,47 @@ impl Inner {
             ensure!(existing.as_ref() == Some(proof), "conflicting input origin");
             return Ok(());
         }
-        let bytes = serde_json::to_vec(&binding)?;
+        self.save_origin(&binding)?;
+        self.inputs
+            .put(&binding.target, binding.input, binding.proof);
+        Ok(())
+    }
+
+    fn save_origin(&self, binding: &Binding) -> Result<u64> {
+        let key = fingerprint(&serde_json::to_vec(&(&binding.target, &binding.input))?);
+        let dir = self.root.join("input-origins");
+        let path = dir.join(format!("{key}.json"));
+        if path.try_exists()? {
+            let retained: Binding = read(&path, MAX_AGENT_BYTES)?;
+            ensure!(
+                retained.target == binding.target
+                    && retained.input == binding.input
+                    && retained.proof == binding.proof,
+                "conflicting retained input origin"
+            );
+            return Ok(0);
+        }
+        let bytes = serde_json::to_vec(binding)?;
         ensure!(
             bytes.len() as u64 <= MAX_AGENT_BYTES
                 && self.accounted_bytes()? + bytes.len() as u64 + MUTATION_RESERVE
                     <= MAX_STORE_BYTES,
             "agent input evidence budget exhausted"
         );
-        let dir = self.root.join("input-origins");
         private_state::ensure_private_directory(&dir)?;
-        let key = fingerprint(&serde_json::to_vec(&(target, input))?);
-        private_state::replace(&dir.join(format!("{key}.json")), &bytes)?;
-        self.inputs
-            .put(&binding.target, binding.input, binding.proof);
-        Ok(())
+        private_state::replace(&path, &bytes)?;
+        Ok(bytes.len() as u64)
     }
 }
 
 impl JobStore {
+    pub(crate) async fn has_thread_metadata(&self, target: ConversationIdentity) -> Result<bool> {
+        self.access(move |inner| {
+            Ok(inner.parents.contains_key(&target) || inner.inputs.0.contains_key(&target))
+        })
+        .await
+    }
+
     async fn remember(&self, binding: Binding) {
         if let Err(error) = self.access(move |inner| inner.remember(binding)).await {
             tracing::warn!(%error,"agent input attribution unavailable")

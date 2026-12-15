@@ -414,6 +414,13 @@ impl JobStore {
             let uncertain_notice = job.notices.iter().any(|notice| matches!(notice.delivery,
                 DeliveryState::Uncertain { .. } | DeliveryState::Sending { .. } | DeliveryState::Submitted { .. }));
             if frozen || uncertain_notice {return Ok(job);}
+            if let Recipient::Conversation{conversation}=&job.recipient{
+                for notice in &job.notices{
+                    if let Some(id)=notice.payload.delivery_id() && let Err(error)=inner.retain_input(conversation,super::inputs::delivery(conversation,id)){
+                        tracing::warn!(%error,"cannot retain notice attribution on parent change");
+                    }
+                }
+            }
             job.recipient=agent.parent_recipient.context("moved agent has no receiver identity")?;
             job.parent_revision=agent.parent_revision;
             let at_ms=job.updated_at_ms;

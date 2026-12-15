@@ -7,6 +7,9 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         let wire = #"{"type":"userMessage","id":"a","clientId":"delivery","content":[{"type":"text","text":"original","textElements":[]}],"rcAgentInput":{"kind":"message","sender":{"hostId":"00000000-0000-0000-0000-000000000001","threadId":"thread"},"body":"browser exited 0"}}"#
         let item = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: Data(wire.utf8))
         let restored = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: JSONEncoder().encode(item))
+        let unknown = wire.replacingOccurrences(of: #""kind":"message""#, with: #""kind":"future""#)
+        let fallback = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: Data(unknown.utf8))
+        guard case .userMessage(_, _, _, _, _, nil) = fallback else { Issue.record("Lost ordinary input"); return }
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.merge(.fixture(wire: entries([restored, .userMessage(id: "b", content: [.text(text: "mine", textElements: [])])], turnID: "turn"), placement: .reset))
         let rows = ConversationProjection.project(state).items

@@ -192,7 +192,14 @@ export function item(value: unknown): Item {
   if (type === "userMessage") {
     inputParts(record.content);
     dictationDeliveries(record.rcDictationDelivery);
-    agentInput(record.rcAgentInput);
+    if (record.rcAgentInput != null) {
+      try {
+        agentInput(record.rcAgentInput);
+      } catch {
+        const { rcAgentInput: _, ...original } = record;
+        return original as Item;
+      }
+    }
   }
   if (type === "reasoning") {
     for (const text of array(record.summary, 128)) string(text);

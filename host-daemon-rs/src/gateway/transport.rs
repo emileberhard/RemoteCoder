@@ -1092,13 +1092,11 @@ impl Gateway {
                     return Ok(false);
                 };
                 Ok::<_, anyhow::Error>(
-                    !self
-                        .jobs
+                    self.jobs
                         .store()
                         .await?
-                        .parent_tags(vec![conversation])
-                        .await?
-                        .is_empty(),
+                        .has_thread_metadata(conversation)
+                        .await?,
                 )
             }
             .await;

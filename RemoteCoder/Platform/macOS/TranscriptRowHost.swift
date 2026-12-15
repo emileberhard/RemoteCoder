@@ -97,6 +97,7 @@ final class TranscriptLogicalRow {
         } else {
             switch inputs.row.kind {
             case .activity, .content(.activity): height = 56 * scale
+            case .content(.agentInput): height = 40 * scale
             case .content(.question): height = 260 * scale
             case .content(.viewedImages(_, let images)):
                 height = PhotoStripMetrics(count: images.count, width: width, scale: scale).height

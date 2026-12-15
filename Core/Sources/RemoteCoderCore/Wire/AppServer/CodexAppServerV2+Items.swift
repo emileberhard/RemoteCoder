@@ -494,6 +494,18 @@ private enum ThreadItemPayload {
     struct Empty: Codable {}
 }
 
+extension ThreadItemPayload.UserMessage {
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        content = try fields.decode([CodexAppServerV2.UserInput].self, forKey: .content)
+        clientId = try fields.decodeIfPresent(String.self, forKey: .clientId)
+        mergedClientIds = try fields.decodeIfPresent([String].self, forKey: .mergedClientIds)
+        rcDictationDelivery = try fields.decodeIfPresent([DictationDelivery].self, forKey: .rcDictationDelivery)
+        let input = try? fields.decodeIfPresent(AgentInput.self, forKey: .rcAgentInput)
+        rcAgentInput = input?.isComplete == true ? input : nil
+    }
+}
+
 extension CodexAppServerV2.ThreadItem: Codable {
     init(from decoder: Decoder) throws {
         typealias Payload = ThreadItemPayload
