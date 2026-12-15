@@ -1,6 +1,6 @@
 import { ChevronRight, Maximize2 } from "lucide-react";
 import { useState } from "react";
-import type { ChangeLineTotals } from "../../../workspace/conversation-changes";
+import { type ChangeLineTotals, editOriginLabel } from "../../../workspace/conversation-changes";
 import type { ReplyEdits } from "../../../workspace/reply-edits";
 
 function Counts({ value }: { value: ChangeLineTotals }) {
@@ -15,6 +15,7 @@ function Preview({ file }: { file: ReplyEdits["files"][number] }) {
   const more = file.additions + file.deletions - file.lines.length;
   return (
     <>
+      {editOriginLabel(file.origin) && <small>{editOriginLabel(file.origin)}</small>}
       {file.count > 1 && (
         <small>
           Edit {file.count} of {file.count}
@@ -63,8 +64,10 @@ export function ReplyEditsRow({
   const more = edits.totals.files - edits.files.length;
   const summary = edits.interrupted
     ? "Edits before interruption"
-    : edits.incomplete
-      ? "Some edits unavailable"
+    : edits.observed
+      ? one
+        ? "1 file changed during reply"
+        : `${edits.totals.files} files changed during reply`
       : (one?.label ?? `${edits.totals.files} files edited`);
   return (
     <section className="reply-edits">
@@ -122,12 +125,16 @@ export function ReplyEditsRow({
               And {more} more {more === 1 ? "file" : "files"}
             </small>
           )}
-          {edits.commands > 0 && (
-            <small>
-              {edits.commands === 1
-                ? "1 command ran. Any edits it made are excluded."
-                : `${edits.commands} commands ran. Any edits they made are excluded.`}
-            </small>
+          {edits.incomplete ? (
+            <small>Some edits may be missing.</small>
+          ) : (
+            edits.commands > 0 && (
+              <small>
+                {edits.commands === 1
+                  ? "1 command ran. Some changes may be missing."
+                  : `${edits.commands} commands ran. Some changes may be missing.`}
+              </small>
+            )
           )}
           <button type="button" className="reply-review" onClick={() => review(one?.path ?? selected)}>
             {one || edits.incomplete ? "Review changes" : `Review all ${edits.totals.files} files`}

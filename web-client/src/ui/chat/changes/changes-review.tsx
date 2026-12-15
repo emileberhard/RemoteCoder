@@ -8,6 +8,7 @@ import {
   changesPillLabel,
   changesStartPoints,
   type DiffLine,
+  editOriginLabel,
   formatSinceTime,
   type ReviewNote,
   readChangeSummary,
@@ -322,8 +323,8 @@ export const ChangesReview = memo(function ChangesReview({
                         {" "}
                         ·{" "}
                         {result.scope.commands === 1
-                          ? "1 command ran. Any edits it made are excluded."
-                          : `${result.scope.commands} commands ran. Any edits they made are excluded.`}
+                          ? "1 command ran. Some changes may be missing."
+                          : `${result.scope.commands} commands ran. Some changes may be missing.`}
                       </span>
                     )}
                   </>
@@ -721,6 +722,7 @@ const ChangeFileSection = memo(function ChangeFileSection({
               )}
               <strong>{path.slice(slash + 1)}</strong>
             </span>
+            {editOriginLabel(file.origin) && <small>{editOriginLabel(file.origin)}</small>}
             {file.editPosition && <small>{file.editPosition}</small>}
           </span>
           {noteCount > 0 && (

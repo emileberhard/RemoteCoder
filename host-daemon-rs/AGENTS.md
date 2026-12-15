@@ -802,6 +802,10 @@ Provider failures must leave any retained reading visibly stale.
   results are cached per directory (2,048 entries, 10 minutes). A directory
   whose Git call times out or cannot run is left out of the reply and not
   cached, so the client keeps it unresolved and asks again later.
+- `src/changes/capture` owns the bounded per-turn shell record and passive
+  Git hooks. Keep process proof on the existing coordination socket. Never
+  assume an observed filesystem change proves authorship. Shell annotations
+  preserve provider item IDs, ordinals and history boundaries.
 - `changes/read` (`{directory, source}`) reads one Git comparison of a working
   folder as bounded per-file patches (`src/changes/`). It never writes the
   repository: untracked files go through a private index copy and object

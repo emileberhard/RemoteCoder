@@ -111,6 +111,7 @@ struct TurnChanges: Decodable, Sendable {
         let change: ChangeSnapshot.File
         var editId: String?
         var originalPath: String?
+        var origin: String?
     }
 
     let window: Window
@@ -169,7 +170,7 @@ struct TurnChanges: Decodable, Sendable {
 
 extension TurnChanges.File: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case root, editId, originalPath
+        case root, editId, originalPath, origin
     }
 
     init(from decoder: any Decoder) throws {
@@ -177,6 +178,7 @@ extension TurnChanges.File: Decodable {
         root = try container.decode(String.self, forKey: .root)
         editId = try container.decodeIfPresent(String.self, forKey: .editId)
         originalPath = try container.decodeIfPresent(String.self, forKey: .originalPath)
+        origin = try container.decodeIfPresent(String.self, forKey: .origin)
         change = try ChangeSnapshot.File(from: decoder)
     }
 }

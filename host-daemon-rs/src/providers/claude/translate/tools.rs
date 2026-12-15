@@ -289,7 +289,7 @@ fn command_execution_item(
             .or_else(|| result_text.clone()),
         _ => None,
     };
-    CommandExecution {
+    let mut item = CommandExecution {
         id: tool_use_id,
         command: input["command"].as_str().unwrap_or_default(),
         cwd,
@@ -299,7 +299,87 @@ fn command_execution_item(
         exit_code: None,
         duration_ms: outcome.duration_ms(),
     }
-    .item()
+    .item();
+    if let ToolOutcome::Finished {
+        tool_use_result: Some(result),
+        ..
+    } = outcome
+        && let Some(diff) = result.get("bashEditDiff")
+        && let Some(edits) = bash_edits(diff)
+    {
+        item["rcBashEdits"] = edits;
+    }
+    item
+}
+
+fn bash_edits(diff: &Value) -> Option<Value> {
+    let files = diff["files"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let paths = diff["changedFiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let mut incomplete = diff["unavailable"] == true || diff["moreFiles"].as_u64().unwrap_or(0) > 0;
+    let mut seen = std::collections::HashSet::new();
+    let mut changes = Vec::new();
+    let mut remaining = 256 * 1024usize;
+    for (path, file) in files
+        .iter()
+        .filter_map(|file| Some((file["filePath"].as_str()?, file)))
+        .chain(paths.map(|path| (path, &Value::Null)))
+    {
+        if path.is_empty() || !seen.insert(path) {
+            continue;
+        }
+        if changes.len() >= 128 {
+            incomplete = true;
+            break;
+        }
+        let listed = |name: &str| {
+            diff[name]
+                .as_array()
+                .is_some_and(|paths| paths.iter().any(|p| p == path))
+        };
+        let kind = if file["created"] == true || listed("createdFiles") {
+            "add"
+        } else if file["deleted"] == true || listed("deletedFiles") {
+            "delete"
+        } else {
+            "update"
+        };
+        let mut body = None;
+        if diff["screened"] != true
+            && file["screened"] != true
+            && diff["unavailable"] != true
+            && let Some(hunks) = file["hunks"].as_array().filter(|h| !h.is_empty())
+        {
+            body = if kind == "update" {
+                structured_patch(hunks)
+            } else {
+                let marker = if kind == "add" { '+' } else { '-' };
+                hunks.iter().try_fold(String::new(), |mut text, h| {
+                    for line in h["lines"].as_array()? {
+                        text.push_str(line.as_str()?.strip_prefix(marker)?);
+                        text.push('\n');
+                    }
+                    Some(text)
+                })
+            };
+        }
+        if let Some(text) = &body {
+            if text.len() > remaining {
+                body = None;
+                incomplete = true
+            } else {
+                remaining -= text.len()
+            }
+        }
+        changes.push(json!({"path":path,"kind":{"type":kind},"diff":body,"rcOrigin":"bash"}));
+    }
+    (!changes.is_empty() || incomplete).then(|| json!({"changes":changes,"incomplete":incomplete}))
 }
 
 fn aggregated_shell_output(tool_use_result: &Value) -> Option<String> {
@@ -384,8 +464,12 @@ fn recorded_diff(created: bool, outcome: &ToolOutcome) -> Option<String> {
     if created {
         return result.get("content")?.as_str().map(str::to_owned);
     }
+    structured_patch(result.get("structuredPatch")?.as_array()?)
+}
+
+fn structured_patch(hunks: &[Value]) -> Option<String> {
     let mut diff = String::new();
-    for hunk in result.get("structuredPatch")?.as_array()? {
+    for hunk in hunks {
         let range = |start: &str, count: &str| -> Option<String> {
             Some(format!(
                 "{},{}",
@@ -564,6 +648,18 @@ fn tool_result_text(block: &Value) -> Option<String> {
 mod tests {
     use super::super::tests::{methods, translator};
     use super::*;
+
+    #[test]
+    fn bash_edits_respect_screening_and_report_missing_files() {
+        let mut diff = json!({"changedFiles":["/a","/b"],"screened":true,"moreFiles":2,
+            "files":[{"filePath":"/a","created":true,"hunks":[{"lines":["+a"]}]}]});
+        let edits = bash_edits(&diff).unwrap();
+        assert_eq!(edits["changes"].as_array().unwrap().len(), 2);
+        assert!(edits["changes"][0]["diff"].is_null());
+        assert_eq!(edits["incomplete"], true);
+        diff["screened"] = json!(false);
+        assert_eq!(bash_edits(&diff).unwrap()["changes"][0]["diff"], "a\n");
+    }
 
     #[test]
     fn failed_tool_result_marks_the_item_failed() {

@@ -58,8 +58,11 @@ try {
             userModified: false, replaceAll: false }),
         tool("a2", 3, "toolu_write", "Write", { file_path: todo, content: "# Todo\n" }),
         result("r2", 4, "toolu_write", { type: "create", filePath: todo, content: "# Todo\n", structuredPatch: [], originalFile: null }),
-        tool("a3", 5, "toolu_bash", "Bash", { command: "ls" }),
-        result("r3", 6, "toolu_bash", { stdout: "notes", stderr: "", interrupted: false }),
+        tool("a3", 5, "toolu_bash", "Bash", { command: "python3 update.py" }),
+        result("r3", 6, "toolu_bash", { stdout: "notes", stderr: "", interrupted: false,
+            bashEditDiff: { screened: false, moreFiles: 0, changedFiles: [join(repository, "generated.txt")],
+                files: [{ filePath: join(repository, "generated.txt"), created: true,
+                    hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 1, lines: ["+result"] }] }] } }),
         record("assistant", "a4", 7, { id: "m-a4", role: "assistant", content: [{ type: "text", text: "Done." }] }),
     ].join("\n") + "\n");
 
@@ -94,6 +97,7 @@ try {
     assert.deepEqual(turn.result.files.map(file => [file.root, file.patch]), [
         [repository, "diff --git a/src/app.swift b/src/app.swift\n--- a/src/app.swift\n+++ b/src/app.swift\n@@ -1,2 +1,2 @@\n let a = 1\n-let b = 3\n+let b = 4\n"],
         [lab.path("notes"), "diff --git a/todo.md b/todo.md\nnew file mode 100644\n--- /dev/null\n+++ b/todo.md\n@@ -0,0 +1 @@\n+# Todo\n"],
+        [repository, "diff --git a/generated.txt b/generated.txt\nnew file mode 100644\n--- /dev/null\n+++ b/generated.txt\n@@ -0,0 +1 @@\n+result\n"],
     ]);
     assert.deepEqual([turn.result.commands, turn.result.omittedAgents, turn.result.complete], [1, 0, true]);
     const checkouts = await call("changes/checkouts", { threadId: thread, directory: lab.root });
@@ -107,8 +111,9 @@ try {
     const reply = await call("changes/turn", { threadId: thread, turnId });
     assert.equal(reply.result?.replyId, turnId, JSON.stringify(reply));
     assert.deepEqual(reply.result.files.map(file => file.patch), turn.result.files.map(file => file.patch));
-    assert.deepEqual(reply.result.files.map(file => file.originalPath), [app, todo]);
-    assert.equal(new Set(reply.result.files.map(file => file.editId)).size, 2);
+    assert.deepEqual(reply.result.files.map(file => file.originalPath), [app, todo, join(repository, "generated.txt")]);
+    assert.equal(reply.result.files.at(-1).origin, "bash");
+    assert.equal(new Set(reply.result.files.map(file => file.editId)).size, 3);
     assert.deepEqual([reply.result.commands, reply.result.complete], [1, true]);
     const ambiguous = await call("changes/turn", { threadId: thread, turnId, since: { turnId, boundary: "end" } });
     assert.equal(ambiguous.error?.code, -32602);

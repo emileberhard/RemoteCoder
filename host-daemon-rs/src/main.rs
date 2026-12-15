@@ -62,6 +62,12 @@ use crate::push::PushService;
 const JOURNAL_DRAIN_DEADLINE: Duration = Duration::from_secs(2);
 
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(changes::capture::hook::ARGUMENT))
+    {
+        changes::capture::hook::invoke();
+        return Ok(());
+    }
     // Parse args before tracing init so we can optionally bootstrap logging from the env-file.
     let args = Args::parse();
     if args.version {

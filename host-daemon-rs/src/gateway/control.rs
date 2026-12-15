@@ -735,6 +735,7 @@ impl Gateway {
             .await
             .map_err(|error| super::external_providers::admission_failure(&error))?;
         self.add_conversation_links(method, &mut params).await;
+        crate::changes::capture::hook::configure_thread(method, &mut params);
         self.send_control_call(method, params).await
     }
 

@@ -1,10 +1,20 @@
 import Foundation
 
+func editOriginLabel(_ origin: String?) -> String? {
+    switch origin {
+    case "commit": "Committed during this reply"
+    case "observed": "Changed during this reply"
+    case "bash": "Reported by Claude Code"
+    default: nil
+    }
+}
+
 struct ReplyEdits: Sendable, Equatable {
     struct File: Identifiable, Sendable, Equatable {
         let path: String
         let label: String
         let edits: Int
+        let origin: String?
         let preview: EditPreview
         var id: String { path }
     }
@@ -20,26 +30,40 @@ struct ReplyEdits: Sendable, Equatable {
     let files: [File]
     let totals: ChangeTotals
     let missing: Int
+    let observed: Bool
 
     init?(threadID: String, turn: ConversationState.Turn, ids: [String], prompt: String?, incomplete: Bool) {
         var changes: [String: (last: CodexAppServerV2.FileUpdateChange, count: Int)] = [:]
         var paths: [String] = []
         var commands = 0
         var missing = 0
+        var partial = incomplete
+        func record(_ files: [CodexAppServerV2.FileUpdateChange]) {
+            for file in files {
+                let count = changes[file.path]?.count ?? 0
+                if count == 0 { paths.append(file.path) }
+                changes[file.path] = (file, count + 1)
+                if file.diff == nil && file.rcPreviewOmitted != true { missing += 1 }
+            }
+        }
         for id in ids {
             switch turn.items[id]?.value {
             case .fileChange(_, let files, .completed):
-                for file in files {
-                    let count = changes[file.path]?.count ?? 0
-                    if count == 0 { paths.append(file.path) }
-                    changes[file.path] = (file, count + 1)
-                    if file.diff == nil { missing += 1 }
-                }
-            case .commandExecution(_, _, _, let status, _, _, _, _) where status != .declined:
+                record(files)
+            case .commandExecution(_, _, _, let status, _, _, _, _, let edits) where status != .declined:
                 commands += 1
+                if let edits {
+                    record(edits.changes)
+                    partial = partial || edits.incomplete
+                }
             default: break
             }
         }
+        if let captured = turn.shellEdits {
+            record(captured.changes)
+            partial = partial || captured.incomplete
+        }
+        observed = changes.values.contains { $0.last.rcOrigin == "observed" }
         guard !paths.isEmpty else { return nil }
         let names = Dictionary(grouping: paths, by: { ($0 as NSString).lastPathComponent })
         var files: [File] = []
@@ -61,7 +85,7 @@ struct ReplyEdits: Sendable, Equatable {
             if case .update(let moved?) = change.last.kind {
                 label += " → " + (moved as NSString).lastPathComponent
             }
-            files.append(File(path: path, label: label, edits: change.count, preview: preview))
+            files.append(File(path: path, label: label, edits: change.count, origin: change.last.rcOrigin, preview: preview))
         }
         self.threadID = threadID
         turnID = turn.id
@@ -69,11 +93,11 @@ struct ReplyEdits: Sendable, Equatable {
         title = text.isEmpty ? "Reply edits" : text
         date = turn.completedAt ?? turn.startedAt
         interrupted = turn.terminalStatus == .interrupted || turn.terminalStatus == .failed
-        self.incomplete = incomplete
+        self.incomplete = partial
         self.commands = commands
         self.paths = paths
         self.files = files
-        totals = ChangeTotals(counted: lines, unlistedFiles: 0, isComplete: !incomplete)
+        totals = ChangeTotals(counted: lines, unlistedFiles: 0, isComplete: !partial)
         self.missing = missing
     }
 }
@@ -88,7 +112,7 @@ struct EditPreview: Equatable, Sendable {
         let diff = change.diff ?? ""
         let clipped = diff.count >= CodexAppServerV2.FileUpdateChange.previewLimit
         self.clipped = clipped
-        isMissing = change.diff == nil
+        isMissing = change.diff == nil && change.rcPreviewOmitted != true
         var additions = 0
         var deletions = 0
         var excerpt: [DiffLine] = []
@@ -129,7 +153,7 @@ struct EditPreview: Equatable, Sendable {
             }
         }
         lines = excerpt
-        counts = !clipped && !isMissing && hasCounts ? .init(additions: additions, deletions: deletions) : nil
+        counts = !clipped && change.diff != nil && hasCounts ? .init(additions: additions, deletions: deletions) : nil
     }
 }
 

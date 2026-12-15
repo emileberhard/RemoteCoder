@@ -1058,6 +1058,7 @@ impl Gateway {
             return Ok(());
         }
         selected |= self.add_conversation_links(&method, &mut params).await;
+        selected |= crate::changes::capture::hook::configure_thread(&method, &mut params);
         let playback = matches!(method.as_str(), "turn/start" | "turn/steer")
             .then(|| crate::files::dictation_playback::Binding::from_params(&params))
             .flatten();

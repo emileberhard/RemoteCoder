@@ -376,6 +376,9 @@ impl Gateway {
         let recorded = match method {
             "thread/deleted" => {
                 self.forget_finished_turn(thread_id).await;
+                if let Err(error) = self.shell_edits.store.forget(thread.clone()).await {
+                    warn!(%error,"forgetting shell edits failed");
+                }
                 if let Some(store) = &self.visual_state
                     && let Err(error) = store.forget_thread(thread_id).await
                 {

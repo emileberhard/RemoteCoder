@@ -203,7 +203,9 @@ capacity-aware page admission. A send requiring a tail refresh needs explicit
 refresh success and a ready, current observation. Local submissions retain their
 receipt protection and release their counted bytes when removed.
 
-`reply-edits.ts` projects completed writes per turn. The reply review requests
+`reply-edits.ts` projects completed writes per turn. Keep `rcBashEdits` on
+the command and use at most one `rcShellEdits` per turn across pages and live
+notifications. Never infer authorship from observed paths. The reply review requests
 that exact turn and keeps its drafts apart by turn and edit identity. It never
 selects a stored comparison or follows a later turn.
 `conversation-changes.ts` owns native changes decoding, patch positions and

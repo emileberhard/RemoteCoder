@@ -159,6 +159,40 @@ view shows that entry at once until the first read replaces it.
 - Opening the review reads full patches again, so its state can be newer than
   the pill. On the Mac the toolbar's Changes button and ⇧⌘D also remain available.
 
+## Shell capture
+
+The gateway owns evidence by exact thread and turn. Claude Bash's recorded
+`bashEditDiff` becomes `rcBashEdits` on its command in live and historical
+items. Screened content is never copied. File tools and Bash take precedence
+over Git for the same path. An agent process can commit earlier staged work.
+A committed patch says what was committed, not who wrote the lines.
+
+Process-local additive Git hooks report new checkouts and commits through the
+existing caller-proof socket. The gateway checks the active turn and command
+(Codex) or a supervised Claude process during a command. It retains the common
+Git directory and old and new object IDs so a removed linked worktree still
+has a reviewable patch. The previous reflog tip avoids replaying an amended
+commit. Merges and disposable repositories under temporary directories are
+excluded. Git installations without configured hooks, stripped environments
+and unavailable provenance lose this extra source. No global hooks are installed.
+
+A bounded background baseline and completion check cover uncommitted changes
+in the starting checkout and discovered new worktrees. Only these boundaries
+scan status. A recursive watcher would also see build output and cannot prove
+who wrote a file. Dirty text at start has a 512 KiB allowance, with a 256 KiB
+individual limit. Observations are labeled even for a single active agent.
+Large or ambiguous changes can be incomplete. Checkout removal without a
+recorded edit or surviving commit, changes before the baseline, and a host
+restart before capture finishes can leave no record.
+
+The private host store keeps up to 256 MiB of patches and 32 MiB of summaries
+(10,000 turns). Oldest patches expire before summary eviction. A thread deletion
+removes its records. `item/shellEdits` supplies the preview asynchronously.
+History adds `rcShellEdits` to an existing entry per turn per page, preserving
+all item identities and cursors. Clients merge it once per turn and fetch full
+patches only through exact reply review. Observations never change saved
+comparisons or attribute another agent's time window to this reply.
+
 ## Edits under an answer
 
 A completed file change belongs to its exact thread and turn. The transcript
@@ -167,8 +201,8 @@ count, and up to three disclosures with at most six changed lines each.
 Repeated edits show the last occurrence and omit the combined counts.
 A missing diff stays visible by name. Clipped previews and partial windows
 do not establish totals. An interrupted turn retains successful edits.
-Only confirmed writes count. A plan, aggregate diff, failed attempt or command
-cannot add an edit. Activities name the active write, then return to the
+A command by itself, a plan, an aggregate diff or a failed attempt is not evidence
+of a file change. Activities name the active write, then return to the
 ordinary elapsed-time disclosure.
 
 Review opens a fixed request in the same reader as the composer pill. This
@@ -231,7 +265,7 @@ Gemini patches retain their original format.
   `git diff --no-index` on private temporary files. If the file no longer
   matches its records, each edit is shown as recorded. A file whose edits
   cancel out is left out.
-- Commands' changes are not listed; `commands` counts the commands that ran.
+- Recorded Bash patches are listed. `commands` counts the commands that ran.
   `omittedAgents` counts agents active since the turn started whose edits
   could not be read, such as Claude subagents, agents on other hosts or agents
   beyond the 16 most recent. `latest` is false when later turns made no edits.

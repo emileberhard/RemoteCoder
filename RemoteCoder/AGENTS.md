@@ -740,6 +740,8 @@ entrypoint linked above.
   bounds them when the agent received it (`completedAtMs`), not when it was
   sent. Missing timestamps stay unknown.
 - Reply edit disclosures come from ConversationProjection's settled turn.
+  Merge `rcBashEdits` by command and `rcShellEdits` once per turn, including
+  late `item/shellEdits` on a settled turn. Neither reactivates a turn.
   The row owns expansion. ChangeReviewModel opens the exact recorded reply
   without changing the saved comparison, and isolates drafts by reply and edit.
   See [Change review](../docs/change-review.md#edits-under-an-answer).

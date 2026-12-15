@@ -416,6 +416,11 @@ impl Gateway {
         let budget = AtomicUsize::new(MAXIMUM_RECORDED_EDIT_BYTES);
         let mut reader =
             HistoryReader::<turn::ReplyEdits>::new(thread, Some(&id), CONVERSATION_PAGES);
+        if let Some(edits) = self.shell_edits.store.read(thread, &id).await? {
+            reader
+                .collected
+                .record(&shell_item(&format!("shell-{id}"), &edits), &budget);
+        }
         self.read_back(&mut reader, None, &budget).await?;
         admission
             .blocking(move || reader.collected.finish(id, reader.exhausted))
@@ -635,7 +640,19 @@ impl Gateway {
                     );
                 }
                 let at_ms = entry["startedAtMs"].as_i64();
-                if !reader.collected.collect(at_ms, &entry["item"], budget) {
+                let item = &entry["item"];
+                let recorded = reader.collected.collect(at_ms, item, budget);
+                if item["type"] == "commandExecution"
+                    && let Some(edits) = item.get("rcBashEdits")
+                    && let Some(id) = item["id"].as_str()
+                    && !reader
+                        .collected
+                        .collect(at_ms, &shell_item(id, edits), budget)
+                {
+                    reader.pages = 0;
+                    return Ok(());
+                }
+                if !recorded {
                     reader.pages = 0;
                     return Ok(());
                 }
@@ -823,6 +840,10 @@ fn range_of(newest_through_anchor: &[ListedTurn], boundary: Boundary) -> Option<
 
 fn active_since(last_active_seconds: Option<i64>, since_ms: i64) -> bool {
     last_active_seconds.is_none_or(|seconds| (seconds + 1) * 1000 > since_ms)
+}
+
+fn shell_item(id: &str, edits: &Value) -> Value {
+    json!({"id":id,"type":"fileChange","status":"completed","changes":edits["changes"],"incomplete":edits["incomplete"]})
 }
 
 fn activity_kind(item: &Value) -> Option<ActivityKind> {

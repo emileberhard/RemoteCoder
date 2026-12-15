@@ -142,7 +142,7 @@ enum GatewayNotificationRouting {
         case .threadClosed, .questionsChanged, .daemonReady, .callChanged, .transportError, .unknown:
             return nil
         case .turnStarted, .turnCompleted, .itemStarted, .itemCompleted, .agentMessageDelta, .reasoningSummaryDelta,
-             .reasoningTextDelta, .planDelta, .turnPlanUpdated, .turnDiffUpdated, .turnScoped, .malformed:
+             .reasoningTextDelta, .planDelta, .turnPlanUpdated, .turnDiffUpdated, .shellEdits, .turnScoped, .malformed:
             guard let address = note.server.turnAddress else { return nil }
             return .turnEvent(
                 TurnScopedGatewayEvent(

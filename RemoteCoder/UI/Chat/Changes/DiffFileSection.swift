@@ -54,6 +54,9 @@ private struct DiffFileHeader: View {
                     statusBadge
                     VStack(alignment: .leading, spacing: 2) {
                         path
+                        if let label = editOriginLabel(file.origin) {
+                            Text(label).scaledFont(.caption).foregroundStyle(.secondary)
+                        }
                         if let position = file.editPosition {
                             Text(position).scaledFont(.caption).foregroundStyle(.secondary)
                         }

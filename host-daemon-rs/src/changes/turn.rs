@@ -79,6 +79,8 @@ pub(crate) fn recorded_edits(item: &Value) -> Vec<Edit> {
 
 struct RecordedFile {
     index: usize,
+    root: Option<String>,
+    origin: Option<String>,
     path: String,
     change: Change,
     missing: bool,
@@ -114,6 +116,8 @@ fn recorded_files(item: &Value) -> impl Iterator<Item = RecordedFile> + '_ {
             };
             Some(RecordedFile {
                 index,
+                root: file["rcRoot"].as_str().map(str::to_owned),
+                origin: file["rcOrigin"].as_str().map(str::to_owned),
                 path: path.to_owned(),
                 change,
                 missing: diff.is_none(),
@@ -125,6 +129,7 @@ fn recorded_files(item: &Value) -> impl Iterator<Item = RecordedFile> + '_ {
 pub(crate) struct ReplyEdits {
     items: Vec<(String, Vec<RecordedFile>)>,
     commands: usize,
+    partial: bool,
     unlisted: u64,
 }
 
@@ -144,6 +149,8 @@ pub(crate) struct ReplyChanges {
 #[serde(rename_all = "camelCase")]
 struct ReplyFile {
     edit_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
     original_path: String,
     #[serde(flatten)]
     file: TurnFile,
@@ -157,6 +164,7 @@ impl ReplyEdits {
         if item["type"] != "fileChange" || item["status"] != "completed" {
             return true;
         }
+        self.partial |= item["incomplete"] == true;
         let edits: Vec<_> = recorded_files(item).collect();
         let total = item["changes"].as_array().map_or(0, Vec::len);
         let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
@@ -193,7 +201,11 @@ impl ReplyEdits {
                     continue;
                 }
                 let path = Path::new(&edit.path);
-                let (root, relative) = if path.is_absolute() {
+                let (root, relative) = if let Some(root) = edit.root.as_ref()
+                    && let Ok(relative) = path.strip_prefix(root)
+                {
+                    (root.clone(), relative.to_string_lossy().into_owned())
+                } else if path.is_absolute() {
                     locate(&mut roots, path)
                 } else {
                     (".".to_owned(), edit.path.clone())
@@ -225,6 +237,7 @@ impl ReplyEdits {
                 budgets.hunk_bytes = budgets.hunk_bytes.saturating_sub(file.patch.len());
                 files.push(ReplyFile {
                     edit_id,
+                    origin: edit.origin,
                     original_path: edit.path,
                     file: TurnFile { root, file },
                 });
@@ -236,7 +249,7 @@ impl ReplyEdits {
             commands: self.commands,
             files,
             unlisted_files: unlisted,
-            complete: exhausted && unlisted == 0,
+            complete: exhausted && unlisted == 0 && !self.partial,
             captured_at_ms: crate::time::unix_millis(),
         }
     }
@@ -584,7 +597,11 @@ fn reverse(text: &str, diff: &str) -> Option<String> {
     Some(lines.concat())
 }
 
-async fn net_patch(relative: &str, before: Option<&str>, after: Option<&str>) -> Option<String> {
+pub(super) async fn net_patch(
+    relative: &str,
+    before: Option<&str>,
+    after: Option<&str>,
+) -> Option<String> {
     let directory = tempfile::tempdir().ok()?;
     let mut sides = Vec::with_capacity(2);
     for (name, content) in [("before", before), ("after", after)] {

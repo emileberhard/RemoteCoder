@@ -434,8 +434,8 @@ private struct ChangeReviewNotices: View {
                     Text("Later turns made no edits.")
                 }
                 if modelShowsCommandNote(window), commands > 0 {
-                    Text(commands == 1 ? "Also ran 1 command; files it changed aren’t listed."
-                                       : "Also ran \(commands) commands; files they changed aren’t listed.")
+                    Text(commands == 1 ? "1 command ran. Some changes may be missing."
+                                       : "\(commands) commands ran. Some changes may be missing.")
                 }
                 if omittedAgents > 0 {
                     Text(omittedAgents == 1 ? "Edits by 1 agent aren’t included." : "Edits by \(omittedAgents) agents aren’t included.")

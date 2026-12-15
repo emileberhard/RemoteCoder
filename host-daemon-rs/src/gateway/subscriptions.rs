@@ -106,6 +106,11 @@ fn audience(message: &Value) -> Audience<'_> {
     if method == "gateway/warning" && thread.is_none() {
         return Audience::Global;
     }
+    if method == "item/shellEdits"
+        && thread.is_some_and(|id| !id.is_empty() && session_uuid_from_thread_id(id).is_none())
+    {
+        return Audience::Global;
+    }
     if method.starts_with("item/")
         || matches!(
             method,

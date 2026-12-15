@@ -288,6 +288,9 @@ impl ClaudeSupervisor {
             Some(&request.thread_id),
         )?;
         launch.apply_env(&mut command);
+        if let Some(vars) = crate::changes::capture::hook::configuration() {
+            command.envs(vars);
+        }
         command.env(SEND_USER_MESSAGE_ENV, "1");
         if !self.settings.mcp_endpoint.is_empty() {
             let endpoint =

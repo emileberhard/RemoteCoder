@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type Item, item } from "../src/protocol/boundary";
+import { entry, type Item, item } from "../src/protocol/boundary";
 import { editHeading, unresolvedEdits } from "../src/ui/chat/transcript/timeline";
 import {
   photoGroupAnchor,
@@ -230,6 +230,44 @@ test("an earlier concurrent tool completing preserves the photo strip anchor", (
   const anchor = (rows: Row[]) => shape(rows, true).find((key) => key.startsWith("photos:"));
   expect(anchor(pending)).toBe("photos:t1:prompt");
   expect(anchor(finished)).toBe(anchor(pending));
+});
+
+test("shell summaries apply once per turn across page edges and keep the original command", () => {
+  const command = row("r", "commandExecution", "one");
+  const answer = row("r", "agentMessage", "answer");
+  const rcShellEdits = {
+    changes: [{ path: "/b", kind: { type: "add" }, diff: "two\n", rcOrigin: "observed" }],
+    incomplete: true,
+  };
+  command.entry = entry({
+    turnId: "r",
+    rcShellEdits,
+    item: {
+      id: "one",
+      type: "commandExecution",
+      command: "run",
+      cwd: "/repo",
+      status: "completed",
+      rcBashEdits: {
+        changes: [{ path: "/a", kind: { type: "add" }, diff: "one\n", rcOrigin: "bash" }],
+        incomplete: false,
+      },
+    },
+  });
+  answer.entry = entry({ ...answer.entry, rcShellEdits });
+  const projected = createReplyProjection()({
+    rows: [command, answer],
+    turns: new Map([["r", { status: "completed", observedLive: true }]]),
+    older: null,
+    newer: null,
+    historyReloadRequired: false,
+    activeTurnId: null,
+  }).get("r");
+  expect(projected?.paths).toEqual(["/a", "/b"]);
+  expect(projected?.commands).toBe(1);
+  expect(projected?.observed).toBe(true);
+  expect(projected?.files[1]?.count).toBe(1);
+  expect(projected?.totals.lines).toBeUndefined();
 });
 
 test("only terminal edits appear, retaining the latest repeated change and omitting false totals", () => {

@@ -1,9 +1,9 @@
-import type { Item } from "../protocol/boundary";
+import type { ShellChange } from "../protocol/boundary";
 import { changeTotals, type DiffLine, diffLines } from "./conversation-changes";
 import type { Conversation, Row } from "./conversation-session";
 import { userMessageText } from "./user-message-text";
 
-type Change = Extract<Item, { type: "fileChange" }>["changes"][number];
+type Change = ShellChange;
 export type ReplyReview = {
   turnId: string;
   title: string;
@@ -46,7 +46,8 @@ function preview(change: Change) {
   return {
     lines: shown,
     clipped,
-    missing: change.diff == null,
+    missing: change.diff == null && !change.rcPreviewOmitted,
+    origin: change.rcOrigin,
     additions,
     deletions,
     hasLineCounts: !clipped && change.diff != null && (kind === "add" || kind === "delete" || first >= 0),
@@ -59,7 +60,15 @@ function reply(turnId: string, rows: Row[], interrupted: boolean, incomplete: bo
     missing = 0;
   let title = "",
     date: number | undefined;
+  let captured: Row["entry"]["rcShellEdits"];
+  const record = (changes: Change[]) => {
+    for (const change of changes) {
+      edits.set(change.path, { change, count: (edits.get(change.path)?.count ?? 0) + 1 });
+      if (change.diff == null && !change.rcPreviewOmitted) missing++;
+    }
+  };
   for (const { entry } of rows) {
+    captured = entry.rcShellEdits ?? captured;
     const item = entry.item;
     date = entry.completedAtMs ?? entry.startedAtMs ?? date;
     if (item.type === "userMessage" && !title)
@@ -67,12 +76,18 @@ function reply(turnId: string, rows: Row[], interrupted: boolean, incomplete: bo
         .flatMap((input) => (input.type === "text" ? [userMessageText(input.text).body] : []))
         .join(" ")
         .trim();
-    if (item.type === "commandExecution" && item.status !== "declined") commands++;
-    if (item.type !== "fileChange" || item.status !== "completed") continue;
-    for (const change of item.changes) {
-      edits.set(change.path, { change, count: (edits.get(change.path)?.count ?? 0) + 1 });
-      if (change.diff == null) missing++;
+    if (item.type === "commandExecution" && item.status !== "declined") {
+      commands++;
+      if (item.rcBashEdits) {
+        record(item.rcBashEdits.changes);
+        incomplete ||= item.rcBashEdits.incomplete;
+      }
     }
+    if (item.type === "fileChange" && item.status === "completed") record(item.changes);
+  }
+  if (captured) {
+    record(captured.changes);
+    incomplete ||= captured.incomplete;
   }
   if (!edits.size) return;
   const paths = [...edits.keys()];
@@ -103,6 +118,7 @@ function reply(turnId: string, rows: Row[], interrupted: boolean, incomplete: bo
     interrupted,
     incomplete,
     missing,
+    observed: files.some((file) => file.origin === "observed"),
     paths,
     files: files.slice(0, 3),
     totals: changeTotals(files, 0, !incomplete),
@@ -116,10 +132,10 @@ type Window = Pick<
 >;
 
 export function createReplyProjection() {
-  let previous = new Map<string, { rows: Row[]; edits: ReplyEdits }>();
+  let previous = new Map<string, { rows: Row[]; edits: ReplyEdits; incomplete: boolean }>();
   let summaries = new Map<string, ReplyEdits>();
   return (conversation: Window) => {
-    const next = new Map<string, { rows: Row[]; edits: ReplyEdits }>();
+    const next = new Map<string, { rows: Row[]; edits: ReplyEdits; incomplete: boolean }>();
     let changed = false;
     for (const [turnId, rows] of Map.groupBy(conversation.rows, (row) => row.entry.turnId)) {
       const turn = conversation.turns.get(turnId);
@@ -127,7 +143,12 @@ export function createReplyProjection() {
         !turn ||
         turnId === conversation.activeTurnId ||
         (conversation.newer && conversation.rows.at(-1)?.entry.turnId === turnId) ||
-        !rows.some((row) => row.entry.item.type === "fileChange" && row.entry.item.status === "completed")
+        !rows.some(
+          ({ entry }) =>
+            entry.rcShellEdits ||
+            (entry.item.type === "commandExecution" && entry.item.rcBashEdits) ||
+            (entry.item.type === "fileChange" && entry.item.status === "completed"),
+        )
       )
         continue;
       const interrupted = turn.status !== "completed";
@@ -140,7 +161,7 @@ export function createReplyProjection() {
       const prior = previous.get(turnId);
       if (
         prior &&
-        prior.edits.incomplete === incomplete &&
+        prior.incomplete === incomplete &&
         prior.edits.interrupted === interrupted &&
         prior.rows.length === rows.length &&
         rows.every((row, i) => row === prior.rows[i])
@@ -148,7 +169,7 @@ export function createReplyProjection() {
         next.set(turnId, prior);
       } else {
         const edits = reply(turnId, rows, interrupted, incomplete);
-        if (edits) next.set(turnId, { rows, edits });
+        if (edits) next.set(turnId, { rows, edits, incomplete });
         changed = true;
       }
     }

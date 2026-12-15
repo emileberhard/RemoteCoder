@@ -554,6 +554,21 @@ impl Gateway {
         peer: ProcessInstance,
         request: ScopedRequest,
     ) -> RpcResult {
+        if let ScopedRequest::GitChange {
+            directory,
+            checkout,
+        } = request
+        {
+            tokio::time::timeout(std::time::Duration::from_millis(240), async {
+                if let Some(owner) = self.find_job_process_context(peer).await? {
+                    self.observe_git(owner, directory, checkout).await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .context("git capture deadline")??;
+            return Ok(Value::Null);
+        }
         let proven = self.job_process_context(peer).await?;
         let request = match request {
             ScopedRequest::Legacy { socket, request } => {
@@ -584,7 +599,7 @@ impl Gateway {
             ));
         }
         match request {
-            ScopedRequest::Legacy { .. } => Err(RpcError::new(
+            ScopedRequest::Legacy { .. } | ScopedRequest::GitChange { .. } => Err(RpcError::new(
                 RpcCode::InvalidParams,
                 "nested scoped migration is not permitted",
             )),

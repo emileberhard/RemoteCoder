@@ -363,6 +363,7 @@ pub(crate) struct Gateway {
     preferences: Option<crate::user_preferences::UserPreferencesStore>,
     projects: Arc<crate::conversation_projects::ProjectResolver>,
     changes: crate::changes::ChangeReader,
+    pub(crate) shell_edits: crate::changes::capture::Capture,
     session_catalog: sessions::CatalogConfig,
     session_runtime: tokio::sync::OnceCell<Arc<sessions::Runtime>>,
     request_budgets: Arc<transport::RequestBudgets>,
@@ -619,6 +620,9 @@ impl Gateway {
             apns_live_activity_task: Mutex::new(None),
             live_activity_title_invalidations: std::sync::Mutex::new(Some(HashSet::new())),
             next_client_id,
+            shell_edits: crate::changes::capture::Capture::new(
+                turn_state_path.as_deref().and_then(Path::parent),
+            ),
             turn_state_path,
             turn_state_write_lock: Arc::new(Mutex::new(())),
             shutdown_receipt: recovery_path.as_ref().map(|path| {

@@ -2,7 +2,20 @@ import { RpcError } from "../gateway";
 import { array, identifier, object, optionalString, string } from "../protocol/boundary";
 import type { ChangesView } from "./conversation-marks";
 
+export function editOriginLabel(origin?: string) {
+  switch (origin) {
+    case "commit":
+      return "Committed during this reply";
+    case "observed":
+      return "Changed during this reply";
+    case "bash":
+      return "Reported by Claude Code";
+    default:
+      return undefined;
+  }
+}
 export type ChangeFile = {
+  origin?: string;
   replyId?: string;
   editId?: string;
   originalPath?: string;
@@ -351,6 +364,7 @@ export async function readReplyChanges(
     file.replyId = reply.turnId;
     file.editId = id;
     file.originalPath = string(entry.originalPath);
+    if (entry.origin != null) file.origin = string(entry.origin);
     file.laterAt = reply.later.get(file.originalPath);
     if (file.omitted === "notRecorded") file.hasLineCounts = false;
     const group = paths.get(file.originalPath) ?? [];
@@ -641,8 +655,8 @@ export function changeNotices(read: Extract<ChangeRead, { status: "ready" }>): s
     if (scope.window.kind !== "reply" && scope.commands > 0)
       notices.push(
         scope.commands === 1
-          ? "Also ran 1 command; files it changed aren’t listed."
-          : `Also ran ${scope.commands} commands; files they changed aren’t listed.`,
+          ? "1 command ran. Some changes may be missing."
+          : `${scope.commands} commands ran. Some changes may be missing.`,
       );
     if (scope.omittedAgents > 0)
       notices.push(

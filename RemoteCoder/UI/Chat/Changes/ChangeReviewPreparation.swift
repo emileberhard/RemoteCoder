@@ -49,6 +49,7 @@ struct ReviewedFile: Identifiable, Sendable, Equatable {
     let rows: [DiffRow]
     var editID: String?
     var originalPath: String?
+    var origin: String?
     var editPosition: String?
     var previousEdit: String?
     var nextEdit: String?
@@ -147,6 +148,7 @@ enum ChangeReviewPreparation {
                                         isFirstInRoot: reviewed.last?.root != root, revision: revision, omission: omission)
             prepared.editID = record.editId
             prepared.originalPath = record.originalPath
+            prepared.origin = record.origin
             if let edits = byPath[location], edits.count > 1 {
                 prepared.editPosition = "Edit \(occurrence + 1) of \(edits.count)"
                 if occurrence > 0 { prepared.previousEdit = edits[occurrence - 1].editId }

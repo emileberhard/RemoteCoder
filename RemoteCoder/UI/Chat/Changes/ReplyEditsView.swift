@@ -29,7 +29,7 @@ struct ReplyEditsView: View {
 
     private var summary: String {
         if edits.interrupted { return "Edits before interruption" }
-        if edits.incomplete { return "Some edits unavailable" }
+        if edits.observed { return edits.totals.files == 1 ? "1 file changed during reply" : "\(edits.totals.files) files changed during reply" }
         if edits.totals.files == 1, let file = edits.files.first { return file.label }
         return "\(edits.totals.files) files edited"
     }
@@ -111,7 +111,8 @@ struct ReplyEditsView: View {
             }
             let more = edits.totals.files - edits.files.count
             if more > 0 { note(more == 1 ? "And 1 more file" : "And \(more) more files") }
-            if edits.commands > 0 {
+            if edits.incomplete { note("Some edits may be missing.") }
+            else if edits.commands > 0 {
                 CommandScopeNote(count: edits.commands).padding(.horizontal, 12).padding(.vertical, 6)
             }
             Divider()
@@ -146,7 +147,7 @@ struct CommandScopeNote: View {
     let count: Int
 
     var body: some View {
-        Text(count == 1 ? "1 command ran. Any edits it made are excluded." : "\(count) commands ran. Any edits they made are excluded.")
+        Text(count == 1 ? "1 command ran. Some changes may be missing." : "\(count) commands ran. Some changes may be missing.")
             .scaledFont(.caption)
             .foregroundStyle(.secondary)
     }
@@ -159,6 +160,7 @@ private struct FileEditPreview: View {
     var body: some View {
         let preview = file.preview
         VStack(alignment: .leading, spacing: 0) {
+            if let label = editOriginLabel(file.origin) { note(label) }
             if file.edits > 1 { note("Edit \(file.edits) of \(file.edits)") }
             if preview.isMissing { note("Diff unavailable") }
             else if preview.lines.isEmpty { note("No lines to preview") }

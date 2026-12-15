@@ -278,6 +278,10 @@ pub(crate) struct SetTitleParams {
     deny_unknown_fields
 )]
 pub(crate) enum ScopedRequest {
+    GitChange {
+        directory: std::path::PathBuf,
+        checkout: bool,
+    },
     Capture {},
     Legacy {
         socket: std::path::PathBuf,

@@ -54,6 +54,7 @@ struct ConversationState: Sendable {
         var terminalError: String?
         var completionObservedLive: Bool?
         var hasDiscardedLiveItems = false
+        var shellEdits: CodexAppServerV2.ShellEdits?
 
         var reportsOutcome: Bool {
             guard terminal, !isActive else { return false }
@@ -745,6 +746,13 @@ struct ConversationState: Sendable {
             if replaySequenceOrder.count > 4096 { replaySequences.remove(replaySequenceOrder.removeFirst()) }
         }
         let turnID = resolvedTurnID(event.turnID)
+        if case .shellEdits(_, let edits) = event.note.server {
+            guard var turn = turns[turnID], turn.shellEdits != edits else { return }
+            turn.shellEdits = edits
+            turns[turnID] = turn
+            markPersistedChange()
+            return
+        }
         observeCompaction(event, replay: replay, turnID: turnID)
         let knownTurnCount = order.count
         var turn = ensureTurn(turnID)
@@ -977,6 +985,7 @@ struct ConversationState: Sendable {
             }
             if rereadsTail { turn.hasDiscardedLiveItems = false }
             for entry in observed.entries {
+                if let edits = entry.rcShellEdits { turn.shellEdits = edits }
                 let value = entry.item
                 let previous = turn.items[value.id]
                 let complete = entry.isComplete ?? true

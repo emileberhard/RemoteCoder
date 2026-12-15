@@ -20,6 +20,7 @@ import {
   type QueuedSubmission,
   questions,
   type Receipt,
+  shellEdits,
   string,
 } from "../protocol/boundary";
 import type { MarkdownBlocks } from "../rendering";
@@ -88,7 +89,9 @@ export type Renderer = {
 };
 const source = (item: Item) => (item.type === "agentMessage" || item.type === "plan" ? item.text : undefined);
 const renderKey = (address: Address, id: string) => `${JSON.stringify(address)}\u0000${id}`;
-const itemSize = (value: Item) => JSON.stringify(value).length * 2;
+const entrySize = (value: Entry) =>
+  (JSON.stringify(value.item).length + (value.rcShellEdits ? JSON.stringify(value.rcShellEdits).length : 0)) *
+  2;
 
 type HistoryPage = { ids: Set<string>; older: string | null; newer: string | null };
 
@@ -583,8 +586,8 @@ export class ConversationSession {
     }
   }
   private pageFits(values: Entry[], retained: Entry[]) {
-    const bytes = new Map(values.map((value) => [value.item.id, itemSize(value.item)]));
-    for (const value of retained) bytes.set(value.item.id, itemSize(value.item));
+    const bytes = new Map(values.map((value) => [value.item.id, entrySize(value)]));
+    for (const value of retained) bytes.set(value.item.id, entrySize(value));
     for (const row of this.state.rows) if (this.protected(row)) bytes.set(row.entry.item.id, row.bytes);
     return [...bytes.values()].reduce((sum, value) => sum + value, 0) <= 8 * 1024 * 1024;
   }
@@ -763,7 +766,7 @@ export class ConversationSession {
     const index = conversation.rows.findIndex((row) => row.entry.item.id === value.item.id);
     const old = index >= 0 ? conversation.rows[index] : previous;
     const revision = (old?.revision ?? 0) + 1;
-    const bytes = delta !== undefined && old ? old.bytes + delta.length * 2 : itemSize(value.item);
+    const bytes = delta !== undefined && old ? old.bytes + delta.length * 2 : entrySize(value);
     const row: Row = {
       steer: false,
       bytes,
@@ -906,7 +909,7 @@ export class ConversationSession {
       const value = receipt.steer.entry;
       const row: Row = {
         steer: true,
-        bytes: itemSize(value.item),
+        bytes: entrySize(value),
         entry: value,
         revision: 1,
         delivery: receipt.steer.acknowledged ? "admitted" : "uncertain",
@@ -1113,6 +1116,17 @@ export class ConversationSession {
     } else if (notification.method === "thread/tokenUsage/updated") {
       conversation.usage = threadTokenUsage(params.tokenUsage);
       this.publish(true);
+    } else if (notification.method === "item/shellEdits") {
+      const turnId = identifier(params.turnId);
+      const index = conversation.rows.findLastIndex((row) => row.entry.turnId === turnId);
+      const row = conversation.rows[index];
+      if (!row) return;
+      const updated = { ...row.entry, rcShellEdits: shellEdits(params.edits) };
+      const bytes = entrySize(updated);
+      conversation.bytes += bytes - row.bytes;
+      conversation.rows[index] = { ...row, entry: updated, bytes };
+      this.trimRows();
+      this.publish();
     } else if (notification.method === "turn/diff/updated") {
       conversation.diff = string(params.diff);
       this.publish(true);

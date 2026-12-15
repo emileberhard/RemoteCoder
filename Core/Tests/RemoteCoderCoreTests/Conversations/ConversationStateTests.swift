@@ -18,6 +18,27 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(activity.heading(live: true) == "Creating a")
     }
 
+    @Test func shellChangesSurviveHistoryWithoutFabricatingToolItems() throws {
+        let wire = #"{"type":"commandExecution","id":"bash","command":"python3 run.py","cwd":"/repo","status":"completed","commandActions":[],"rcBashEdits":{"changes":[{"path":"/repo/a","kind":{"type":"add"},"diff":"one\n","rcOrigin":"bash"}],"incomplete":false}}"#
+        let command = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: Data(wire.utf8))
+        var rows = entries([command, .agentMessage(id: "reply", text: "Done")], turnID: "turn")
+        let observed = CodexAppServerV2.FileUpdateChange(path: "/repo/b", kind: .add, diff: "two\n", rcOrigin: "observed")
+        rows[0].rcShellEdits = .init(changes: [observed], incomplete: true)
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        state.merge(.fixture(wire: rows, turns: [summary("turn", status: .completed)]))
+        let snapshot = ConversationProjection.project(state)
+        guard case .message(let answer) = snapshot.items.last else {
+            Issue.record("Missing reply")
+            return
+        }
+        let edits = try #require(answer.replyEdits)
+        #expect(edits.paths == ["/repo/a", "/repo/b"])
+        #expect(edits.observed && edits.incomplete)
+        #expect(edits.commands == 1)
+        #expect(edits.totals.lines == nil)
+        #expect(snapshot.timelines.first?.events.count == 1)
+    }
+
     @Test func retryAfterCommentaryResolvesEarlierActivity() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         let file = CodexAppServerV2.FileUpdateChange(path: "/a", kind: .add, diff: "a")

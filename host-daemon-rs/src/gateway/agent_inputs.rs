@@ -57,7 +57,7 @@ impl Gateway {
 
     pub(super) async fn project_inputs(&self, thread: &str, page: &mut Value) -> bool {
         let mut queries = Vec::new();
-        let mut stripped = false;
+        let mut stripped = self.shell_edits.store.project(thread, page).await;
         visit(page, &mut |item| {
             if let Some(object) = item.as_object_mut() {
                 stripped |= object.remove("rcAgentInput").is_some();

@@ -1,3 +1,4 @@
+pub(crate) mod capture;
 pub(crate) mod checkouts;
 mod patch;
 pub(crate) mod turn;
