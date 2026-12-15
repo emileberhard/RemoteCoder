@@ -3,6 +3,34 @@ import Testing
 @testable import RemoteCoderCore
 
 struct ConversationStateTests: ConversationHistoryFixtures {
+    @Test func editActivityOnlyClearsTheRetriedFailureAndCountsDistinctWrites() {
+        let a = CodexAppServerV2.FileUpdateChange(path: "/a", kind: .add, diff: "a")
+        let b = CodexAppServerV2.FileUpdateChange(path: "/b", kind: .add, diff: "b")
+        var activity = EditActivity()
+        activity.record([a], status: .failed)
+        activity.record([b], status: .completed)
+        #expect(activity.heading(live: false) == "Couldn’t edit a")
+        activity.record([a], status: .completed)
+        #expect(activity.heading(live: false) == nil)
+        activity.record([], status: .inProgress)
+        #expect(activity.heading(live: true) == "Editing files")
+        activity.record([a, a], status: .inProgress)
+        #expect(activity.heading(live: true) == "Creating a")
+    }
+
+    @Test func retryAfterCommentaryResolvesEarlierActivity() throws {
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        let file = CodexAppServerV2.FileUpdateChange(path: "/a", kind: .add, diff: "a")
+        state.merge(history(items: [
+            .fileChange(id: "first", changes: [file], status: .failed),
+            .agentMessage(id: "comment", text: "Retrying"),
+            .fileChange(id: "second", changes: [file], status: .completed)
+        ], status: .completed))
+        let groups = ConversationProjection.project(state).timelines
+        #expect(groups.count == 2)
+        #expect(groups.allSatisfy { $0.editHeading == nil })
+    }
+
     @Test func replyEditsPreserveLastOccurrenceAndDoNotCountAttemptsOrAggregateDiffs() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         let first = CodexAppServerV2.FileUpdateChange(path: "/app/Retry.swift", kind: .update(movePath: nil), diff: "@@ -1 +1 @@\n-1\n+3\n")

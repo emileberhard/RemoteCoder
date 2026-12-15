@@ -309,6 +309,12 @@ enum ConversationProjection {
         }
         var pendingVisuals: [String: VisualRow] = [:]
         var events: [JobTimelineEvent] = []
+        var latestWrites: [String: Int] = [:]
+        for (index, id) in ids.enumerated() {
+            if case .fileChange(_, let files, .completed) = turn.items[id]?.value {
+                for file in files { latestWrites[file.path] = index }
+            }
+        }
         var edits = EditActivity()
         var firstEvent: ConversationState.Item?
         var queuedSteers: [ChatMessage] = []
@@ -467,7 +473,10 @@ enum ConversationProjection {
                 }
                 if events.isEmpty { firstEvent = record }
                 if case .fileChange(let itemID, let changes, let status) = record.value {
-                    edits.record(changes, status: status)
+                    if status == .failed || status == .declined {
+                        let unresolved = changes.filter { latestWrites[$0.path, default: -1] < index }
+                        if changes.isEmpty || !unresolved.isEmpty { edits.record(unresolved, status: status) }
+                    } else { edits.record(changes, status: status) }
                     if changes.count > 1 {
                         for (offset, change) in changes.enumerated() {
                             let part = offset == 0 ? itemID : "\(itemID)-file-\(offset)"
@@ -518,7 +527,8 @@ enum ConversationProjection {
            !(state.window?.newer != nil && state.window?.turns.last?.id == turnID),
            let reply = ReplyEdits(threadID: threadID, turn: turn, ids: ids,
                                   prompt: messages.first(where: { $0.role == .user })?.text,
-                                  incomplete: turn.hasDiscardedLiveItems || (state.window?.older != nil && state.window?.turns.first?.id == turnID)) {
+                                  incomplete: turn.hasDiscardedLiveItems || (state.window?.older != nil &&
+                                      state.window?.turns.first?.id == turnID && messages.first?.role != .user)) {
             switch rows.last?.item {
             case .message(var message) where message.role == .codex:
                 message.replyEdits = reply

@@ -155,7 +155,8 @@ struct TurnChanges: Decodable, Sendable {
         files = try container.decode([File].self, forKey: .files)
         unlistedFiles = try container.decode(Int.self, forKey: .unlistedFiles)
         commands = try container.decode(Int.self, forKey: .commands)
-        omittedAgents = try container.decodeIfPresent(Int.self, forKey: .omittedAgents) ?? 0
+        if case .reply = window { omittedAgents = 0 }
+        else { omittedAgents = try container.decode(Int.self, forKey: .omittedAgents) }
         complete = try container.decode(Bool.self, forKey: .complete)
         capturedAtMs = try container.decode(Int64.self, forKey: .capturedAtMs)
     }

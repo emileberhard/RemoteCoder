@@ -3,6 +3,17 @@ import Testing
 @testable import RemoteCoderCore
 
 struct UnifiedDiffTests {
+    @Test func historicalCommentsKeepTheirEditAfterCheckoutRemovalWithoutDisplayingInternalIDs() throws {
+        let anchor = ReviewNote.Anchor(comparison: .reply("private-turn"), root: "/repo", path: "src/a", line: 2,
+                                       side: .addition, excerpt: "content", editID: "private-tool", editPosition: "Edit 2 of 3")
+        let reloaded = ReviewNote.Anchor(comparison: .reply("private-turn"), root: "/repo/src", path: "a", line: 2,
+                                         side: .addition, excerpt: "content", editID: "private-tool")
+        #expect(Set([anchor, reloaded]).count == 1)
+        let prompt = try #require(ReviewNote.prompt([ReviewNote(anchor: anchor, text: "Why?")]) { _ in "Retry" })
+        #expect(prompt.contains("src/a:2 (edit 2 of 3)"))
+        #expect(!prompt.contains("private-"))
+    }
+
     private func file(_ patch: String, additions: Int = 0, deletions: Int = 0) -> ChangeSnapshot.File {
         ChangeSnapshot.File(patch: patch, additions: additions, deletions: deletions, omitted: nil, replacedInvalidUtf8: false)
     }

@@ -33,6 +33,7 @@ private struct ChangeReviewContent: View {
                     if model.reply != nil {
                         ContentUnavailableView("Reply Edits Unavailable", systemImage: "doc.badge.ellipsis",
                                                description: Text("This reply’s edit record couldn’t be found."))
+                            .frame(maxHeight: .infinity)
                     } else {
                         ContentUnavailableView(model.view.emptyTitle, systemImage: "checkmark.circle",
                                                description: Text(model.view.emptyDescription))
@@ -65,7 +66,12 @@ private struct ChangeReviewContent: View {
                             if case .conversation = review.scope, file.isFirstInRoot {
                                 ChangeReviewRootHeader(root: file.root, remoteHomePath: remoteHomePath)
                             }
-                            DiffFileSection(model: model, file: file).id(file.id)
+                            DiffFileSection(model: model, file: file) { edit in
+                                guard let target = review.files.first(where: { $0.editID == edit }) else { return }
+                                if model.isCollapsed(target) { model.toggleCollapsed(target) }
+                                reader.scrollTo(target.id, anchor: .top)
+                            }
+                            .id(file.id)
                         }
                         ChangeReviewFooter(model: model, review: review, remoteHomePath: remoteHomePath)
                     }
@@ -102,7 +108,7 @@ private struct ChangeReviewContent: View {
         case .failed(let message):
             ChangeReviewMessage(model: model, review: nil, remoteHomePath: remoteHomePath) {
                 ContentUnavailableView {
-                    Label("Couldn’t Read Changes", systemImage: "exclamationmark.triangle")
+                    Label(model.reply == nil ? "Couldn’t Read Changes" : "Couldn’t load this reply’s edits", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(message)
                 } actions: {
@@ -166,7 +172,8 @@ private struct ReviewNotesOutsideComparison: View {
     }
 
     private func location(of anchor: ReviewNote.Anchor) -> String {
-        "\(model.title(of: anchor.comparison)) · \((anchor.root as NSString).lastPathComponent) · \(anchor.path):\(anchor.line)"
+        let position = anchor.editPosition.map { " · \($0)" } ?? ""
+        return "\(model.title(of: anchor.comparison)) · \((anchor.root as NSString).lastPathComponent) · \(anchor.path):\(anchor.line)\(position)"
     }
 }
 
@@ -194,9 +201,9 @@ private struct ChangeReviewHeader: View {
     var body: some View {
         if let reply = model.reply {
             VStack(alignment: .leading, spacing: 6) {
-                #if os(macOS)
-                Text(reply.edits.title).scaledFont(.headline).lineLimit(2)
-                #endif
+                if reply.edits.title != "Reply edits" {
+                    Text(reply.edits.title).scaledFont(.headline).lineLimit(2)
+                }
                 HStack {
                     if let date = reply.edits.date {
                         Text("Reply · \(date.formatted(date: .abbreviated, time: .shortened))")
@@ -209,13 +216,13 @@ private struct ChangeReviewHeader: View {
                     }
                 }
                 if let review {
-                    ChangeReviewSummary(totals: review.totals)
+                    if !review.files.isEmpty { ChangeReviewSummary(totals: review.totals) }
                     if model.refreshFailed {
                         Text("Couldn’t refresh · \(review.capturedAt.formatted(date: .abbreviated, time: .shortened))")
                     }
                     if !review.isComplete { Text("Some edits unavailable") }
-                    if let path = reply.path, !review.files.contains(where: { $0.originalPath == path }) {
-                        Text("Diff unavailable · \(path)")
+                    if !review.files.isEmpty, let path = reply.path, !review.files.contains(where: { $0.originalPath == path }) {
+                        Text("Diff unavailable · \((path as NSString).lastPathComponent)")
                     }
                     if case .conversation(_, let commands, _) = review.scope, commands > 0 {
                         CommandScopeNote(count: commands)
@@ -443,7 +450,7 @@ private struct ChangeReviewNotices: View {
                     Text("This comparison is too large to read completely.")
                 }
             }
-            Text(detail).foregroundStyle(.tertiary)
+            if let detail { Text(detail).foregroundStyle(.tertiary) }
         }
         .scaledFont(.footnote)
         .foregroundStyle(.secondary)
@@ -465,7 +472,7 @@ private struct ChangeReviewNotices: View {
         }
     }
 
-    private var detail: String {
+    private var detail: String? {
         let time = review.capturedAt.formatted(date: .omitted, time: .shortened)
         switch review.scope {
         case .git(let source, let root, let branch, let base):
@@ -473,7 +480,7 @@ private struct ChangeReviewNotices: View {
             let branch = branch ?? "Detached HEAD"
             let against = source == .branch ? base.map { " against \($0)" } ?? "" : ""
             return "\(branch)\(against) · \(root) · \(time)"
-        case .conversation(.reply, _, _): return "Reply edits · \(time)"
+        case .conversation(.reply, _, _): return nil
         case .conversation(.turn(let turn), _, _):
             let start = ChangesView.formattedTime(turn.startedAt)
             return turn.running ? "Turn started \(start), still running · \(time)" : "Turn started \(start) · \(time)"

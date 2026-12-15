@@ -3,6 +3,7 @@ import SwiftUI
 struct DiffFileSection: View, Equatable {
     let model: ChangeReviewModel
     let file: ReviewedFile
+    let jump: (String) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model && lhs.file == rhs.file
@@ -28,7 +29,7 @@ struct DiffFileSection: View, Equatable {
                 }
             }
         } header: {
-            DiffFileHeader(file: file, isCollapsed: collapsed, noteCount: model.noteCount(in: file)) {
+            DiffFileHeader(file: file, isCollapsed: collapsed, noteCount: model.noteCount(in: file), jump: jump) {
                 model.toggleCollapsed(file)
             }
         }
@@ -39,6 +40,7 @@ private struct DiffFileHeader: View {
     let file: ReviewedFile
     let isCollapsed: Bool
     let noteCount: Int
+    let jump: (String) -> Void
     let toggle: () -> Void
 
     var body: some View {
@@ -75,6 +77,12 @@ private struct DiffFileHeader: View {
             .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
 
             AppMenu(trigger: .icon) {
+                if let previous = file.previousEdit {
+                    Button("Previous Edit", systemImage: "chevron.up") { jump(previous) }
+                }
+                if let next = file.nextEdit {
+                    Button("Next Edit", systemImage: "chevron.down") { jump(next) }
+                }
                 Button("Copy Path", systemImage: "doc.on.doc") { HapticService.shared.copy(file.path) }
                 Button(isCollapsed ? "Expand" : "Collapse", systemImage: isCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical",
                        action: toggle)

@@ -66,7 +66,7 @@ struct ReplyEditsView: View {
             .buttonStyle(ResponsiveButtonStyle(feedback: .disclosure, pressedScale: 0.99))
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("reply-edits-\(edits.turnID)")
-            if !expanded && edits.missing > 0 {
+            if edits.missing > 0 && (!expanded || edits.missing > edits.files.count(where: { $0.preview.isMissing })) {
                 Text(edits.missing == 1 ? "1 diff unavailable" : "\(edits.missing) diffs unavailable")
                     .scaledFont(.caption).foregroundStyle(.secondary)
             }
@@ -154,7 +154,7 @@ struct CommandScopeNote: View {
 
 private struct FileEditPreview: View {
     let file: ReplyEdits.File
-    @State private var rows: [DiffRow] = []
+    @State private var highlighted: (file: ReplyEdits.File, rows: [DiffRow])?
 
     var body: some View {
         let preview = file.preview
@@ -163,6 +163,7 @@ private struct FileEditPreview: View {
             if preview.isMissing { note("Diff unavailable") }
             else if preview.lines.isEmpty { note("No lines to preview") }
             else {
+                let rows = displayedRows
                 let digits = String(rows.compactMap { $0.newNumber ?? $0.oldNumber }.max() ?? 0).count
                 ForEach(rows) { row in
                     if case .line(let kind) = row.kind {
@@ -178,8 +179,13 @@ private struct FileEditPreview: View {
         }
         .task(id: file) {
             let prepared = await ChangeReviewPreparation.preview(preview.lines, path: file.path)
-            if !Task.isCancelled { rows = prepared }
+            if !Task.isCancelled { highlighted = (file, prepared) }
         }
+    }
+
+    private var displayedRows: [DiffRow] {
+        if let highlighted, highlighted.file == file { return highlighted.rows }
+        return ChangeReviewPreparation.plainPreview(file.preview.lines)
     }
 
     private func note(_ text: String) -> some View {

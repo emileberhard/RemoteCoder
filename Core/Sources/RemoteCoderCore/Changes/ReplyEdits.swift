@@ -134,22 +134,35 @@ struct EditPreview: Equatable, Sendable {
 }
 
 struct EditActivity {
-    private var writing: [CodexAppServerV2.FileUpdateChange] = []
+    private var writing: [String: CodexAppServerV2.FileUpdateChange] = [:]
+    private var applying = false
     private var written = Set<String>()
-    private var failure: String?
+    private var failures: [String: (sequence: Int, title: String)] = [:]
+    private var sequence = 0
 
     mutating func record(_ changes: [CodexAppServerV2.FileUpdateChange], status: CodexAppServerV2.PatchApplyStatus) {
         switch status {
-        case .inProgress: writing.append(contentsOf: changes)
-        case .completed: written.formUnion(changes.map(\.path))
-        case .failed, .declined: failure = Self.title(changes, status: status)
+        case .inProgress:
+            applying = true
+            for change in changes { writing[change.path] = change }
+        case .completed:
+            for change in changes {
+                written.insert(change.path)
+                failures[change.path] = nil
+            }
+        case .failed, .declined:
+            if changes.isEmpty { failures[""] = (sequence, Self.title([], status: status)) }
+            for change in changes {
+                failures[change.path] = (sequence, Self.title([change], status: status))
+                sequence += 1
+            }
         }
     }
 
     func heading(live: Bool) -> String? {
-        if live, !writing.isEmpty { return Self.title(writing, status: .inProgress) }
-        if written.isEmpty { return failure }
-        guard live else { return nil }
+        if live, applying { return Self.title(Array(writing.values), status: .inProgress) }
+        if let latest = failures.values.max(by: { $0.sequence < $1.sequence }) { return latest.title }
+        guard live, !written.isEmpty else { return nil }
         return written.count == 1 ? "Thinking · 1 file edited" : "Thinking · \(written.count) files edited"
     }
 

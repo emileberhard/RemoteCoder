@@ -16,6 +16,22 @@ struct ReviewNote: Equatable, Sendable {
         let side: DiffLine.Kind
         let excerpt: String
         var editID: String?
+        var editPosition: String?
+
+        private struct Identity: Hashable {
+            let comparison: ReviewComparison
+            let file: String
+            let line: Int
+            let side: DiffLine.Kind
+            let excerpt: String
+        }
+
+        private var identity: Identity {
+            Identity(comparison: comparison, file: editID ?? root + "\0" + path, line: line, side: side, excerpt: excerpt)
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.identity == rhs.identity }
+        func hash(into hasher: inout Hasher) { hasher.combine(identity) }
     }
 
     let anchor: Anchor
@@ -40,7 +56,7 @@ struct ReviewNote: Equatable, Sendable {
 
     private static func location(of anchor: Anchor) -> String {
         let location = anchor.side == .deletion ? "\(anchor.path):\(anchor.line) (removed line)" : "\(anchor.path):\(anchor.line)"
-        return anchor.editID.map { "\(location) (edit \($0))" } ?? location
+        return anchor.editPosition.map { "\(location) (\($0.lowercased()))" } ?? location
     }
 
     private static func marker(of anchor: Anchor) -> String {

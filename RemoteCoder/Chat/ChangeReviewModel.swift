@@ -219,10 +219,21 @@ final class ChangeReviewModel {
             } catch is CancellationError {
                 return
             } catch {
-                result = .failed(error.localizedDescription)
+                if reply == nil {
+                    result = .failed(error.localizedDescription)
+                } else if let clientError = error as? GatewayClient.ClientError,
+                          case .serverError(_, let code) = clientError, code == -32602 || code == -32601 {
+                    result = .failed("Update RemoteCoder on this host to review older replies.")
+                } else {
+                    result = .failed("Try refreshing the edit record.")
+                }
             }
             guard let self, self.revision == revision, !Task.isCancelled else { return }
-            if case .git = view, self.root == nil, let resolved { self.root = resolved }
+            if case .loading = self.state, case .ready(let review) = result,
+               let path = reply?.path, let target = review.files.last(where: { $0.originalPath == path }) {
+                self.collapsedFiles[target.id] = false
+            }
+            if reply == nil, case .git = view, self.root == nil, let resolved { self.root = resolved }
             if case .failed(let message) = result { self.logger.notice("Reading changes failed: \(message)") }
             if case .ready(let review) = result, case .conversation(.since(let since), _, _) = review.scope { self.since = since }
             if case .failed = result, reply != nil, case .ready = self.state {
@@ -273,7 +284,7 @@ final class ChangeReviewModel {
     var hasDrafts: Bool { notes.values.contains(where: \.isWritten) }
 
     func noteCount(in file: ReviewedFile) -> Int {
-        notes.keys.count(where: { $0.comparison == file.comparison && $0.root == file.root && $0.path == file.path && $0.editID == file.editID })
+        notes.keys.count(where: file.matches)
     }
 
     func comment(on anchor: ReviewNote.Anchor) {
@@ -298,15 +309,15 @@ final class ChangeReviewModel {
     func commentsPrompt() -> String? {
         let order: [String: Int]
         if case .ready(let review) = state {
-            order = Dictionary(review.files.enumerated().map { (Self.location($1.root, $1.path), $0) }, uniquingKeysWith: { first, _ in first })
+            order = Dictionary(review.files.enumerated().map { ($1.editID ?? Self.location($1.root, $1.path), $0) }, uniquingKeysWith: { first, _ in first })
         } else {
             order = [:]
         }
         let sorted = notes.values.filter { inScope($0.anchor) }.map { ReviewNote(anchor: $0.anchor, text: $0.text) }.sorted {
             let left = (Self.rank($0.anchor.comparison), Self.turnStart($0.anchor.comparison),
-                        order[Self.location($0.anchor.root, $0.anchor.path)] ?? .max, $0.anchor.root, $0.anchor.path, $0.anchor.line)
+                        order[$0.anchor.editID ?? Self.location($0.anchor.root, $0.anchor.path)] ?? .max, $0.anchor.root, $0.anchor.path, $0.anchor.line)
             let right = (Self.rank($1.anchor.comparison), Self.turnStart($1.anchor.comparison),
-                         order[Self.location($1.anchor.root, $1.anchor.path)] ?? .max, $1.anchor.root, $1.anchor.path, $1.anchor.line)
+                         order[$1.anchor.editID ?? Self.location($1.anchor.root, $1.anchor.path)] ?? .max, $1.anchor.root, $1.anchor.path, $1.anchor.line)
             return left < right
         }
         return ReviewNote.prompt(sorted, scope: scope(of:))
@@ -337,7 +348,10 @@ final class ChangeReviewModel {
             } else {
                 "this branch's changes"
             }
-        case .reply(let id): "the recorded edits for reply \(id)"
+        case .reply:
+            if let edits = reply?.edits {
+                "the reply to “\(edits.title)”" + (edits.date.map { " (\($0.formatted(date: .abbreviated, time: .shortened)))" } ?? "")
+            } else { "the reply’s edits" }
         case .turn(_, let startedAt): "the edits of the turn that started at \(ChangesView.formattedTime(startedAt))"
         case .since(_, let at): at.map { "the edits made since \(ChangesView.formattedTime($0))" } ?? "the edits made since the start point"
         }

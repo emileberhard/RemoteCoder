@@ -25,7 +25,7 @@ struct ChangeReview: Sendable {
 
     func contains(_ anchor: ReviewNote.Anchor) -> Bool {
         anchor.comparison == scope.comparison && files.contains { file in
-            file.root == anchor.root && file.path == anchor.path && file.rows.contains { file.anchor(for: $0) == anchor }
+            file.matches(anchor) && file.rows.contains { file.anchor(for: $0) == anchor }
         }
     }
 }
@@ -50,10 +50,19 @@ struct ReviewedFile: Identifiable, Sendable, Equatable {
     var editID: String?
     var originalPath: String?
     var editPosition: String?
+    var previousEdit: String?
+    var nextEdit: String?
+
+    func matches(_ anchor: ReviewNote.Anchor) -> Bool {
+        guard comparison == anchor.comparison else { return false }
+        if let editID { return editID == anchor.editID }
+        return root == anchor.root && path == anchor.path
+    }
 
     func anchor(for row: DiffRow) -> ReviewNote.Anchor? {
         guard case .line(let side) = row.kind, let line = side == .deletion ? row.oldNumber : row.newNumber else { return nil }
-        return ReviewNote.Anchor(comparison: comparison, root: root, path: path, line: line, side: side, excerpt: row.plain, editID: editID)
+        return ReviewNote.Anchor(comparison: comparison, root: root, path: path, line: line, side: side, excerpt: row.plain,
+                                 editID: editID, editPosition: editPosition)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id && lhs.revision == rhs.revision }
@@ -111,8 +120,13 @@ enum ChangeReviewPreparation {
         var remainingRows = maximumRows
         var reviewed: [ReviewedFile] = []
         var counted: [ChangeTotals.Lines?] = []
-        let repetitions = Dictionary(grouping: files.compactMap(\.originalPath), by: { $0 }).mapValues(\.count)
-        for record in files {
+        let byPath = Dictionary(grouping: files.filter { $0.originalPath != nil }, by: \.originalPath)
+        let grouped: [TurnChanges.File]
+        if case .conversation(.reply, _, _) = scope {
+            let checkouts = Dictionary(grouping: files, by: \.root)
+            grouped = checkouts.keys.sorted().flatMap { checkouts[$0] ?? [] }
+        } else { grouped = files }
+        for record in grouped {
             let root = record.root
             let file = record.change
             guard !Task.isCancelled else { break }
@@ -125,13 +139,18 @@ enum ChangeReviewPreparation {
             occurrences[location] = occurrence + 1
             let omission = fits ? diff.omission : diff.omission ?? ChangeSnapshot.Omission(reason: .responseBudget,
                                                                                              patchBytes: file.patch.utf8.count)
-            let id = record.editId ?? (occurrence == 0 ? location : "\(location)#\(occurrence)")
+            let id: String
+            if case .conversation(.reply(let turn), _, _) = scope, let edit = record.editId {
+                id = "\(turn)\0\(edit)"
+            } else { id = occurrence == 0 ? location : "\(location)#\(occurrence)" }
             var prepared = reviewedFile(diff, id: id, comparison: scope.comparison, root: root,
                                         isFirstInRoot: reviewed.last?.root != root, revision: revision, omission: omission)
             prepared.editID = record.editId
             prepared.originalPath = record.originalPath
-            if let count = repetitions[location], count > 1 {
-                prepared.editPosition = "Edit \(occurrence + 1) of \(count)"
+            if let edits = byPath[location], edits.count > 1 {
+                prepared.editPosition = "Edit \(occurrence + 1) of \(edits.count)"
+                if occurrence > 0 { prepared.previousEdit = edits[occurrence - 1].editId }
+                if occurrence + 1 < edits.count { prepared.nextEdit = edits[occurrence + 1].editId }
             }
             reviewed.append(prepared)
             if occurrence == 0 || record.editId == nil {
@@ -149,11 +168,17 @@ enum ChangeReviewPreparation {
         )
     }
 
+    static func plainPreview(_ lines: [DiffLine]) -> [DiffRow] {
+        lines.enumerated().map { index, line in
+            lineRow(id: index, revision: 0, line: line, shown: line.text, language: nil, emphasis: nil)
+        }
+    }
+
     @concurrent static func preview(_ lines: [DiffLine], path: String) async -> [DiffRow] {
         let emphasis = changedRanges(in: lines.map { ($0.kind, $0.text) })
         let language = language(forPath: path)
         return lines.enumerated().map { index, line in
-            lineRow(id: index, revision: 0, line: line, shown: line.text, language: language, emphasis: emphasis[index])
+            lineRow(id: index, revision: 1, line: line, shown: line.text, language: language, emphasis: emphasis[index])
         }
     }
 
