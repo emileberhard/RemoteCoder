@@ -75,7 +75,7 @@ impl Gateway {
                             crate::cluster::link::LinkError::local(ErrorClass::Unavailable, error)
                         })
                     } else {
-                        link.call(&host, "agent/cluster/inventory", request).await
+                        Box::pin(link.call(&host, "agent/cluster/inventory", request)).await
                     };
                     (host, page)
                 }

@@ -169,7 +169,7 @@ impl Gateway {
                 !matches!(grant, Grant::Peer { .. }),
                 "cluster fan-out cannot be forwarded recursively"
             );
-            return self.list_cluster_agents(params).await;
+            return Box::pin(self.list_cluster_agents(params)).await;
         }
         if method == "agent/cluster/dispatch" {
             ensure!(
