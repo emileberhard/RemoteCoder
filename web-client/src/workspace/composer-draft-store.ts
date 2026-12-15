@@ -178,7 +178,7 @@ function shiftedClips(previous: Draft, text: string, pastes: readonly DraftPaste
   return updated.length ? updated : undefined;
 }
 
-function serializeDictationDrafts(drafts: ReadonlyMap<string, Draft>) {
+function serializeDrafts(drafts: ReadonlyMap<string, Draft>) {
   if (
     drafts.size > maximumDraftCount ||
     [...drafts.values()].some((draft) => draft.text.length > maximumDraftTextLength)
@@ -327,8 +327,20 @@ export class ComposerDraftStore {
       },
       key,
     );
+    this.commit(candidate);
+  }
+  appendLink(text: string, key: string, cwd?: string) {
+    const previous = this.drafts.get(key)?.text ?? "";
+    if (cwd === undefined && (previous === text || previous.endsWith(`\n\n${text}`))) return;
+    const change = {
+      text: previous ? `${previous}\n\n${text}` : text,
+      ...(cwd === undefined ? {} : { cwd }),
+    };
+    this.commit(this.candidate(change, key, { start: previous.length, end: previous.length }));
+  }
+  private commit(candidate: Map<string, Draft>) {
     if (!this.storage) throw new Error("Browser draft storage is unavailable. Keep this tab open.");
-    const serialized = serializeDictationDrafts(candidate);
+    const serialized = serializeDrafts(candidate);
     try {
       this.storage.setItem(draftStorageKey, serialized);
     } catch {

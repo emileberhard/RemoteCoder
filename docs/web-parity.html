@@ -38,7 +38,7 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 <h1>Web client parity</h1>
 <p class="lead">Every known gap between the browser client (<code>web-client/</code>) and the native iOS/macOS app, ranked by usefulness to a daily user of rc.esmadil.se: how often you hit it, then how badly it breaks the task (wrong or broken before missing), then smaller first.</p>
 <div class="links"><span>2026-12-01</span><a href="https://github.com/emileberhard/tracker/issues/1393">tracker #1393</a><a href="https://github.com/emileberhard/RemoteCoder/blob/main/AGENTS.md">AGENTS.md “Client parity” rule</a></div>
-<p><span class="badge open" data-count="open">open 1</span> <span class="badge in-progress" data-count="in-progress">in-progress 0</span> <span class="badge shipped" data-count="shipped">shipped 69</span> <span class="lead">of 70</span></p>
+<p><span class="badge open" data-count="open">open 1</span> <span class="badge in-progress" data-count="in-progress">in-progress 0</span> <span class="badge shipped" data-count="shipped">shipped 70</span> <span class="lead">of 71</span></p>
 <section class="agents"><h2>For agents</h2><ol>
 <li>Take the first <code>open</code> item in the list that nobody has claimed. List order is the rank; WP numbers are stable IDs, not ranks.</li>
 <li>Implement it in <code>web-client/</code>, mirroring the named native owner and contract; keep the AGENTS.md invariants.</li>
@@ -56,6 +56,10 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 </article>
 <h2 class="tier" id="later">Later</h2>
 <h2 class="tier" id="shipped">Shipped</h2>
+<article id="WP-071" data-status="shipped" data-area="composer" data-size="small" data-gateway="ready">
+<header><span class="id"><a href="#WP-071">WP-071</a></span><h3>Open conversation links with an editable draft</h3><span class="badge shipped">shipped</span></header>
+<p class="impact"><a href="../web-client/README.md#incoming-conversation-links">Browser fragments</a> open an exact thread or a fresh draft in a host directory, including after unlock. Linked text stays unsent.</p>
+</article>
 <article id="WP-002" data-status="shipped" data-area="composer" data-size="small" data-gateway="ready">
 <header><span class="id"><a href="#WP-002">WP-002</a></span><h3>Keep Stop reachable while drafting, with a Stopping state</h3><span class="badge shipped">shipped</span></header>
 <p class="meta"><span>composer</span><span>small</span><span class="gw ready">Gateway ready</span></p>

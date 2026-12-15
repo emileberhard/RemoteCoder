@@ -11,6 +11,7 @@ export function gatewayUuid(value: unknown) {
 }
 
 type SearchInfo = Readonly<{
+  gatewayId?: string;
   ownerId?: string;
   keyword: boolean;
   meaning: boolean;
@@ -80,7 +81,7 @@ export class GatewayIdentities {
     const entry = this.searchGateways.get(host);
     if (!entry || entry.read || host.controller.signal.aborted) return;
     const read = this.readSearchInfo(host)
-      .then(({ info, gatewayId }) => {
+      .then((info) => {
         if (
           this.searchGateways.get(host) !== entry ||
           entry.read !== read ||
@@ -88,6 +89,7 @@ export class GatewayIdentities {
           (host.connection && host.status !== "connected")
         )
           return;
+        const { gatewayId } = info;
         entry.info = info;
         entry.online = true;
         if (gatewayId && this.retained.get(host.host.id)?.[1] !== gatewayId) {
@@ -123,11 +125,9 @@ export class GatewayIdentities {
         : gatewayUuid(value.hostId);
     return {
       gatewayId,
-      info: {
-        ownerId,
-        keyword: value.conversationSearch === true,
-        meaning: value.conversationSearchByMeaning === true,
-      },
+      ownerId,
+      keyword: value.conversationSearch === true,
+      meaning: value.conversationSearchByMeaning === true,
     };
   }
 
@@ -143,6 +143,18 @@ export class GatewayIdentities {
         return this.searchGateways.get(host)?.read;
       }),
     );
+  }
+
+  async prepareLink() {
+    await Promise.all([this.prepareSearch(), ...this.searchCatalogs.map(({ read }) => read)]);
+  }
+
+  linkedHost(id: string) {
+    const host = this.resolve(id);
+    const entry = host && this.searchGateways.get(host);
+    if (!host || !entry?.online || entry.info?.gatewayId !== id || this.isOffline(host))
+      throw new Error("This link needs a unique, connected gateway. Check your hosts and reopen the link.");
+    return host;
   }
 
   retainedId(host: HostState) {

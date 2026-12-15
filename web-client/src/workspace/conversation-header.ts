@@ -108,6 +108,8 @@ export function retainHeaderKnowledge(
   if (!previous) return header;
   return {
     ...header,
+    canAcceptDirectInput:
+      header.canAcceptDirectInput ?? (previous.canAcceptDirectInput === false ? false : null),
     lastTurnCompletedAt:
       header.lastTurnCompletedAt === null
         ? previous.lastTurnCompletedAt

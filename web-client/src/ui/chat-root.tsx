@@ -36,7 +36,7 @@ import { DeploymentUpdate } from "./deployment-update";
 import { DiagramThemeContext, useDarkAppearance, visualTheme } from "./design-system/appearance";
 import { IconButton } from "./design-system/icon-button";
 import { DirectoryPicker } from "./directory-picker/directory-picker";
-import { enterWorkspace, savedSelection, saveSelection } from "./selection-restore";
+import { WorkspaceEntry } from "./selection-restore";
 import { SettingsDialog, type SettingsTab } from "./settings/settings-dialog";
 import { UnlockScreen } from "./unlock-screen";
 import { useRun, useSnapshot, useWorkspace } from "./workspace-context";
@@ -63,8 +63,21 @@ export function ChatRoot() {
   const [modal, setModal] = useState<Modal>();
   const close = useCallback(() => setModal(undefined), []);
   const [inspector, setInspector] = useState(false);
-  const [restored, setRestored] = useState(false);
-  const storedSelection = useRef(savedSelection);
+  const [focusKey, setFocusKey] = useState<string>();
+  const [entry] = useState(
+    () =>
+      new WorkspaceEntry(workspace, window, (key) => {
+        setDrawer(false);
+        setModal(undefined);
+        setFocusKey(key);
+      }),
+  );
+  useLayoutEffect(() => {
+    const capture = () => run(() => entry.capture());
+    window.addEventListener("hashchange", capture);
+    capture();
+    return () => window.removeEventListener("hashchange", capture);
+  }, [entry, run]);
   const theme = useSyncExternalStore(workspace.subscribe, () => workspace.selectedThemeID);
   const dark = useDarkAppearance();
   useEffect(() => {
@@ -74,16 +87,8 @@ export function ChatRoot() {
     return () => query.removeEventListener("change", update);
   }, []);
   useEffect(() => {
-    if (session !== "ready" || !restored) return;
-    const { threadId, ...target } = snapshot.selected ?? { threadId: undefined };
-    const draftKey = workspace.draftKey;
-    const value = JSON.stringify(
-      threadId ? { target, threadId } : snapshot.drafts.has(draftKey) ? { draft: draftKey } : null,
-    );
-    if (value === storedSelection.current) return;
-    storedSelection.current = value;
-    saveSelection(value);
-  }, [session, restored, snapshot, workspace]);
+    entry.saveSelection(snapshot);
+  }, [snapshot, entry]);
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
     browserVisuals.setTheme(visualTheme(dark));
@@ -97,7 +102,7 @@ export function ChatRoot() {
         }
         if (!result.authenticated) await api("/api/session", { method: "POST", body: "{}" });
         setSession("ready");
-        await enterWorkspace(workspace, () => setRestored(true));
+        await entry.enterWorkspace();
       })
       .catch((error) => {
         setLoginError(error.message);
@@ -107,7 +112,7 @@ export function ChatRoot() {
       workspace.dispose();
       browserDiagrams.dispose();
     };
-  }, [workspace]);
+  }, [workspace, entry]);
   const conversation = workspace.selectedConversation;
   const currentAddress = conversation && addressKey(conversation.address);
   const reviewReply = useCallback(
@@ -121,6 +126,11 @@ export function ChatRoot() {
   }, [currentAddress, modal, close]);
   const host = workspace.selectedHost;
   const composer = useRef<ComposerHandle>(null);
+  useLayoutEffect(() => {
+    if (!focusKey) return;
+    if (focusKey === workspace.draftKey) composer.current?.focus();
+    setFocusKey(undefined);
+  }, [focusKey, workspace]);
   const transcript = useRef<TranscriptHandle>(null);
   const statusPills = useRef<StatusPillsHandle>(null);
   const reveal = snapshot.reveal;
@@ -219,7 +229,7 @@ export function ChatRoot() {
           try {
             await api("/api/session", { method: "POST", body: JSON.stringify({ key }) });
             setSession("ready");
-            await enterWorkspace(workspace, () => setRestored(true));
+            await entry.enterWorkspace();
           } catch (error) {
             setLoginError(error instanceof Error ? error.message : "Unlock failed");
           }

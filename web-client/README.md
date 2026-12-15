@@ -51,6 +51,29 @@ Maintainers: immutable service deployment, private DNS, ingress, retained
 releases, read-only smoke checks and the activation boundary live in the private
 [RemoteCoder-deploy operations entrypoint](https://github.com/emileberhard/RemoteCoder-deploy/blob/main/AGENTS.md).
 
+## Incoming conversation links
+
+Use the browser origin with one of these fragments. Encode each value separately
+with `encodeURIComponent`. A literal plus remains a plus.
+
+```text
+/#/chat/conversation?host=10000000-0000-4000-8000-000000000001&thread=claude_example&draft=From%20dashboard
+/#/chat/conversation?host=10000000-0000-4000-8000-000000000001&cwd=%2Fwork%2Fexample
+```
+
+The host is the gateway UUID reported by `host/info`. Keep the exact provider
+thread ID. An optional `item` on a thread requests the same best-effort reveal as
+search. Use an absolute host directory for a fresh local draft. Both destinations
+accept an optional plain-text `draft`. Label its source in the text itself. The
+browser appends one paragraph, keeps an identical trailing paragraph intact and
+never sends linked text. A new directory link opens a separate draft each time.
+
+A fragment keeps the payload out of HTTP requests and works on static hosting.
+Links can still be copied or recorded by the browser. Omit secrets. The tab
+removes the fragment before authentication, keeps one pending link in session
+storage through unlock or reload, then restores the selected conversation or
+draft on subsequent reloads. Reopen the link to retry a failed lookup.
+
 ## Browser bridge contract
 
 For loopback or explicitly trusted-proxy no-key deployments, an initial `GET /` creates the private browser session. `GET /api/session` returns `{authenticated,loginRequired,fixture}` and reuses or renews that no-key session after expiry or a bridge restart. An access-key deployment remains unauthenticated until a valid `POST /api/session` with `{key}`; `DELETE /api/session` closes that session's sockets and HTTP relays. The session owns every upstream connection and expires after twelve hours. Socket bootstrap reads the session first, coalesces simultaneous callers, and cancels its HTTP owner on connection retirement. A key-required response directs the person to sign in again.

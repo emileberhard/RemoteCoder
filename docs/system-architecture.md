@@ -3435,7 +3435,14 @@ opens a fresh draft on that host. It cannot specify an `item`. The workspace
 allocates a distinct draft even on cold launch when existing content may still
 be loading. The directory belongs to that draft. Host selection and text
 insertion use the same path as an existing conversation, with no host fallback.
-The browser client has no handler for this OS URL scheme.
+Web uses the same fields in an
+[HTTPS fragment](../web-client/README.md#incoming-conversation-links) so static
+hosting needs no redirect, server parsing or draft storage. The browser handles
+initial entry and hash changes through the same tab-local owner. It clears the
+fragment before unlock and resolves the gateway UUID to a unique connected
+browser host through `GatewayIdentities`. A cached identity alone cannot authorize
+insertion. The workspace shares the navigation fence and item reveal with ordinary
+selection and search. Like other browser drafts this assumes one active workspace.
 
 ## Agent input rows
 

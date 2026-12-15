@@ -131,6 +131,10 @@ offline transcript caching would require revisiting selection and retention.
   failed pins at the earliest cooldown and cancels on retirement or disposal.
   Overflow and unavailable headers report separate recovery coverage. History
   coverage is ready only when every requested provider list succeeds.
+- `WorkspaceEntry` owns the tab's pending conversation fragment and saved
+  selection. Explicit links supersede restoration. `Workspace` fences navigation
+  and checks the live gateway identity and direct input before draft insertion.
+  Never dispatch linked content or substitute a host, enrollment or parent.
 - Agent parent/child navigation belongs to `Workspace`. It commits after the
   child loads; failed or superseded nested opens preserve the committed route.
   Other selections clear it on commit. Check navigation fences again after

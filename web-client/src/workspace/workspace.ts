@@ -65,6 +65,7 @@ import {
   conversationHeader,
   isDelegatedAgent,
 } from "./conversation-header";
+import { conversationLink } from "./conversation-link";
 import type { ChangesView } from "./conversation-marks";
 import { isPinned } from "./conversation-marks";
 import {
@@ -798,6 +799,40 @@ export class Workspace {
       return false;
     }
   }
+  async openConversationLink(fragment: string) {
+    const fence = this.supersedePendingNavigation();
+    const current = () => fence === this.selection && !this.disposed;
+    const link = conversationLink(fragment);
+    await this.gateways.prepareLink();
+    if (!current()) return;
+    const host = this.gateways.linkedHost(link.gatewayId);
+    if ("cwd" in link) {
+      this.selectHost(host.host.id);
+      this.drafts.appendLink(link.draft, this.draftKey, link.cwd);
+      return this.draftKey;
+    }
+    const address = conversationAddress(host.target, link.threadId);
+    const ready = await this.loadNavigationConversation(address, fence);
+    if (!current()) return;
+    const conversation = this.sessions.get(address)?.snapshot;
+    if (
+      !ready ||
+      this.gateways.linkedHost(link.gatewayId) !== host ||
+      conversation?.header.id !== address.threadId
+    )
+      throw new Error("The linked conversation is unavailable.");
+    if (link.draft && !acceptsDirectInput(conversation.header))
+      throw new Error("This conversation doesn’t accept messages.");
+    this.presentConversation(address, undefined);
+    const key = addressKey(address);
+    if (!this.drafts.get(key)) this.seedConversationDraft(address);
+    if (link.draft) this.drafts.appendLink(link.draft, key);
+    if (link.itemKey)
+      void this.revealItem(host, address, link.itemKey, fence).catch((error) => {
+        if (current()) this.report(error);
+      });
+    return key;
+  }
   async openAgentConversation(child: Address, parent: Address) {
     child = conversationAddress(child, child.threadId);
     parent = conversationAddress(parent, parent.threadId);
@@ -1332,9 +1367,13 @@ export class Workspace {
     const address = this.state.selected;
     if (!address || addressKey(address) !== addressKey(row.openingAddress)) return false;
     if (!row.itemKey) return true;
+    return this.revealItem(host, address, row.itemKey, fence);
+  }
+  private async revealItem(host: HostState, address: Address, itemKey: string, fence: number) {
+    const current = () => fence === this.selection && this.hosts.present(host);
     let location: Awaited<ReturnType<typeof locateSearchItem>>;
     try {
-      location = await locateSearchItem(host, row.itemKey);
+      location = await locateSearchItem(host, itemKey);
     } catch {
       return current();
     }
