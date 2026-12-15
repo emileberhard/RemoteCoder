@@ -3430,4 +3430,9 @@ single main window. The optional `item` uses the same locate path. The configure
 resolve uniquely. An optional `draft` carries percent-encoded plain text. The native
 iOS and Mac apps append it as a new paragraph in that exact conversation’s editable
 draft and focus the composer. They never submit it or redirect it to a parent.
+A link with an absolute, percent-encoded host path in `cwd` instead of `thread`
+opens a fresh draft on that host. It cannot specify an `item`. The workspace
+allocates a distinct draft even on cold launch when existing content may still
+be loading. The directory belongs to that draft. Host selection and text
+insertion use the same path as an existing conversation, with no host fallback.
 The browser client has no handler for this OS URL scheme.

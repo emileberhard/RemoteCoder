@@ -2309,7 +2309,9 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
     is the single owner of `remotecoder://` URL resolution, used by both
     `ChatRootView.onOpenURL` and `ConversationTranscriptView`'s `openURL`
     action so in-app conversation links switch in the current window without
-    bouncing through LaunchServices. The router holds the
+    bouncing through LaunchServices. A conversation link selects one thread
+    or a fresh draft in an absolute host directory (`cwd`). Resolve the host
+    uniquely, preserve other drafts and never submit linked text. The router holds the
     latest event in memory for at most 60 s and delivers it once to the
     registered active main screen while separately tracking `keyScreenID` for
     `QuickEntry`.

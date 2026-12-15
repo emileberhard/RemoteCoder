@@ -122,7 +122,7 @@ struct ChatRootView: View {
         let admittedGeneration = workspace.navigationGeneration
         switch event {
         case .completionNotificationTap: break
-        case .quickAction, .presentVoiceCall, .openConversation, .sharedItems:
+        case .quickAction, .presentVoiceCall, .openConversation, .newConversation, .sharedItems:
             if let screen = window.selectedScreen, let perform = eventPresenter.handler(for: screen) {
                 perform(event)
                 return
@@ -425,6 +425,10 @@ private struct ChatScreen: View {
         #endif
         case .openConversation(let address, let opening, let draft):
             selectConversation(address, opening: opening, draft: draft)
+        case .newConversation(let hostID, let directory, let draft):
+            guard !workspace.refusesSwitchWhileDictating else { return presentDictationRefusal() }
+            dismissNewChatOverlays()
+            workspace.openNewConversation(on: hostID, directory: directory, draft: draftInsertion(draft), in: window)
         case .sharedItems(let id):
             openNewChatWithKeyboard()?.receiveSharedItems(id)
         case .completionNotificationTap(let payloadJSON):
@@ -437,8 +441,7 @@ private struct ChatScreen: View {
         Task { await destination.updateWorkingDirectoryToRemoteHome() }
     }
 
-    @discardableResult
-    private func openNewChatWithKeyboard() -> ChatScreenModel? {
+    private func dismissNewChatOverlays() {
         closeHistoryDrawer()
         #if os(iOS)
         composerPresentations.camera = nil
@@ -446,7 +449,11 @@ private struct ChatScreen: View {
         #endif
         showDirectoryPicker = false
         closeSettingsSheet()
+    }
 
+    @discardableResult
+    private func openNewChatWithKeyboard() -> ChatScreenModel? {
+        dismissNewChatOverlays()
         guard let destination = workspace.startNewConversation(onHostID: screen.hostID, in: window) else { return nil }
 
         // If we were in voice mode, give the cover a moment to dismiss before focusing.
@@ -855,6 +862,14 @@ private struct ChatScreen: View {
         }
     }
 
+    private func draftInsertion(_ text: String?) -> ChatWorkspaceModel.DraftInsertion? {
+        guard let text, !text.isEmpty else { return nil }
+        return .init(text: text) {
+            guard !blocksComposerFocus else { return }
+            inputFocused = true
+        }
+    }
+
     @discardableResult
     private func selectConversation(_ address: ConversationAddress, opening: ConversationSearchOpening? = nil,
                                     draft: String? = nil, feedback: HapticEvent? = .selection) -> ChatWorkspaceModel.ConversationSwitchOutcome {
@@ -863,14 +878,7 @@ private struct ChatScreen: View {
         PerfHarness.shared.willSelectRow(address)
         #endif
         #endif
-        let insertion = draft.flatMap { text -> ChatWorkspaceModel.DraftInsertion? in
-            guard !text.isEmpty else { return nil }
-            return .init(text: text) {
-                guard !blocksComposerFocus else { return }
-                inputFocused = true
-            }
-        }
-        let outcome = workspace.switchConversation(to: address, opening: opening, in: window, draft: insertion)
+        let outcome = workspace.switchConversation(to: address, opening: opening, in: window, draft: draftInsertion(draft))
         #if RC_PERF_HARNESS
         #if os(iOS)
         if outcome != .changed { PerfHarness.shared.cancelRowSelection() }

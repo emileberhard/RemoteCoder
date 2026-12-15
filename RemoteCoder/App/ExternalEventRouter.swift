@@ -6,8 +6,17 @@ enum ExternalEvent: Equatable, Sendable {
     case quickAction(RemoteCoderQuickActionRequest)
     case presentVoiceCall(UUID)
     case openConversation(ConversationAddress, opening: ConversationSearchOpening? = nil, draft: String? = nil)
+    case newConversation(hostID: UUID, workingDirectory: String, draft: String?)
     case sharedItems(UUID)
     case completionNotificationTap(payloadJSON: String)
+
+    var conversationHostID: UUID? {
+        switch self {
+        case .openConversation(let address, _, _): address.hostID
+        case .newConversation(let hostID, _, _): hostID
+        default: nil
+        }
+    }
 
     var expires: Bool {
         if case .completionNotificationTap = self { return false }
@@ -133,9 +142,13 @@ final class ExternalEventRouter {
 extension ExternalEvent {
     init?(url: URL) {
         if let link = RemoteCoderDeepLinks.conversation(from: url) {
-            self = .openConversation(ConversationAddress(hostID: link.hostID, threadID: link.threadID),
-                                     opening: link.itemKey.map { ConversationSearchOpening(itemKey: $0, findTerm: nil) },
-                                     draft: link.draft)
+            switch link.destination {
+            case .thread(let id, let itemKey):
+                self = .openConversation(.init(hostID: link.hostID, threadID: id),
+                                         opening: itemKey.map { .init(itemKey: $0, findTerm: nil) }, draft: link.draft)
+            case .newChat(let directory):
+                self = .newConversation(hostID: link.hostID, workingDirectory: directory, draft: link.draft)
+            }
         } else if let request = RemoteCoderDeepLinks.request(from: url) {
             self = .quickAction(request)
         } else if let id = RemoteCoderDeepLinks.sharedItems(from: url) {

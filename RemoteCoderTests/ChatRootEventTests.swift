@@ -66,7 +66,7 @@ struct ChatRootEventTests {
         book.input = "In progress"
         book.composerAttachments = [file]
         let link = RemoteCoderDeepLinks.url(for: RemoteCoderConversationLink(hostID: address.hostID,
-            threadID: address.threadID, draft: "Second paragraph"))
+            destination: .thread(address.threadID), draft: "Second paragraph"))
 
         #expect(workspace.openDeepLink(link))
         #expect(await waitUntil { workspace.isShowingConversation(at: address, on: window.selectedScreen) })
@@ -76,7 +76,23 @@ struct ChatRootEventTests {
         #expect(await waitUntil { composer(in: controller.view)?.isFirstResponder == true })
         #expect(workspace.externalEventError == nil)
 
-        let unknownHostLink = RemoteCoderDeepLinks.url(for: RemoteCoderConversationLink(hostID: UUID(), threadID: "missing"))
+        let mini = try #require(window.screen(for: .init(hostID: fixture.mini.id)))
+        try #require(await mini.prepareDraft())
+        let previous = try #require(mini.shownNewChatDraft)
+        mini.input = "Keep this"
+        let fresh = try #require(URL(string: "remotecoder://chat/conversation?host=\(fixture.mini.id)&cwd=%2Fwork%2Fproject&draft=New%20question"))
+        #expect(workspace.openDeepLink(fresh))
+        try #require(await waitUntil { window.selectedScreen === mini && mini.input == "New question" })
+        #expect(mini.shownNewChatDraft != nil)
+        #expect(mini.shownNewChatDraft != previous)
+        #expect(mini.workingDirectory == "/work/project")
+        #expect(mini.currentDraft?.newChat?.workingDirectory == "/work/project")
+        #expect(mini.activeSessionID == nil)
+        #expect(book.composerAttachments == [file])
+        mini.openUnsentDraft(previous)
+        #expect(await waitUntil { mini.input == "Keep this" })
+
+        let unknownHostLink = RemoteCoderDeepLinks.url(for: RemoteCoderConversationLink(hostID: UUID(), destination: .thread("missing")))
         #expect(workspace.openDeepLink(unknownHostLink))
         #expect(workspace.externalEventError != nil)
 
@@ -266,7 +282,7 @@ struct ChatRootEventTests {
         mainMini.resumeConversation(chatA)
         try #require(mainMini.activeSessionID == "chat-a")
 
-        let link = RemoteCoderDeepLinks.url(for: RemoteCoderConversationLink(hostID: fixture.mini.id, threadID: "chat-b"))
+        let link = RemoteCoderDeepLinks.url(for: RemoteCoderConversationLink(hostID: fixture.mini.id, destination: .thread("chat-b")))
         #expect(workspace.openDeepLink(link))
         await gateway.waitForHeldThreadRead()
 
