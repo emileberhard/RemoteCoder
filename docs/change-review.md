@@ -190,10 +190,14 @@ Older gateways reject the additional field. Never substitute Last Turn.
 The gateway renders recorded patches even if the current checkout has
 changed or disappeared. Root discovery is for display. It never uses the
 current file to reconstruct a historical reply. Consecutive changes to a
-path are individually reviewable, so a reversal stays visible. Comments
-include the original turn and edit identity and remain separate from other
-drafts. Dismissing review keeps drafts and adding them to a message never
-sends it.
+path are individually reviewable, so a reversal stays visible. Relative
+paths stay relative to `.` and never resolve against the gateway's directory.
+The reader groups files by checkout and preserves edit order within each.
+The transcript only has paths, so checkout counts belong in the reader.
+Draft anchors use turn and edit identity even if a checkout disappears.
+The message quotes the request, time when known and repeated edit position
+instead of internal IDs. Dismissing review keeps drafts and adding them to
+a message never sends it.
 
 ## Last turn
 

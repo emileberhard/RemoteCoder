@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { type Item, item } from "../src/protocol/boundary";
+import { editHeading, unresolvedEdits } from "../src/ui/chat/transcript/timeline";
 import {
   photoGroupAnchor,
   segmentAnchor,
   timelineSegments,
 } from "../src/ui/chat/transcript/timeline-segments";
 import type { Row } from "../src/workspace/conversation-session";
-import { replyEdits } from "../src/workspace/reply-edits";
+import { createReplyProjection } from "../src/workspace/reply-edits";
 
 const row = (turnId: string, type: string, id: string, steer = false): Row => ({
   steer,
@@ -251,9 +252,35 @@ test("only terminal edits appear, retaining the latest repeated change and omitt
     newer: null,
     historyReloadRequired: false,
   };
+  const replyEdits = createReplyProjection();
   expect(replyEdits({ ...conversation, activeTurnId: "reply" }).size).toBe(0);
   const summary = replyEdits({ ...conversation, activeTurnId: null }).get("reply");
+  expect(replyEdits({ ...conversation, activeTurnId: null }).get("reply")).toBe(summary);
+  rows.pop();
+  expect(replyEdits({ ...conversation, activeTurnId: null }).get("reply")).not.toBe(summary);
   expect(summary?.totals).toEqual({ files: 1, lines: undefined });
   expect(summary?.files[0]?.count).toBe(2);
   expect(summary?.files[0]?.lines.map((line) => line.text)).toEqual(["3", "5"]);
+});
+
+test("failed activity resolves only for a later successful write to the same path and turn", () => {
+  const write = (id: string, status: string, paths: string[]) => {
+    const r = row("one", "fileChange", id);
+    r.entry.item = item({
+      type: "fileChange",
+      id,
+      status,
+      changes: paths.map((path) => ({ path, kind: { type: "add" }, diff: "x" })),
+    });
+    return r;
+  };
+  const failed = write("first", "failed", ["a"]);
+  const done = write("second", "completed", ["b"]);
+  const retry = write("retry", "completed", ["a"]);
+  expect(editHeading([failed, done], false, unresolvedEdits([failed, done]))).toBe("Couldn’t edit a");
+  expect(
+    editHeading([failed], false, unresolvedEdits([failed, row("one", "agentMessage", "message"), retry])),
+  ).toBeUndefined();
+  expect(editHeading([write("same", "inProgress", ["a", "a"])], true, new Map())).toBe("Creating a");
+  expect(editHeading([write("empty", "inProgress", [])], true, new Map())).toBe("Editing files");
 });

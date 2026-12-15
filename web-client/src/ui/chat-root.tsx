@@ -109,6 +109,16 @@ export function ChatRoot() {
     };
   }, [workspace]);
   const conversation = workspace.selectedConversation;
+  const currentAddress = conversation && addressKey(conversation.address);
+  const reviewReply = useCallback(
+    (reply: ReplyReview) => {
+      if (currentAddress) setModal({ kind: "changes", reply, address: currentAddress });
+    },
+    [currentAddress],
+  );
+  useEffect(() => {
+    if (modal?.kind === "changes" && modal.address && modal.address !== currentAddress) close();
+  }, [currentAddress, modal, close]);
   const host = workspace.selectedHost;
   const composer = useRef<ComposerHandle>(null);
   const transcript = useRef<TranscriptHandle>(null);
@@ -282,13 +292,7 @@ export function ChatRoot() {
             )}
             {conversation ? (
               <DiagramThemeContext.Provider value={dark}>
-                <Transcript
-                  ref={transcript}
-                  conversation={conversation}
-                  reviewReply={(reply) =>
-                    setModal({ kind: "changes", reply, address: addressKey(conversation.address) })
-                  }
-                />
+                <Transcript ref={transcript} conversation={conversation} reviewReply={reviewReply} />
               </DiagramThemeContext.Provider>
             ) : (
               <EmptyConversation

@@ -12,7 +12,11 @@ import {
 import { providerTraits } from "../../../protocol/agent-provider";
 import { addressKey } from "../../../protocol/boundary";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
-import { type ReplyReview, replyEdits, reviewReply as reviewSelection } from "../../../workspace/reply-edits";
+import {
+  createReplyProjection,
+  type ReplyReview,
+  reviewReply as reviewSelection,
+} from "../../../workspace/reply-edits";
 import { FilePreview } from "../../files/preview";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { MessageRow } from "../bubbles/message-row";
@@ -33,7 +37,7 @@ import { PhotoGallery } from "./photo-gallery";
 import { type GalleryStart, PhotoStrip } from "./photo-group";
 import { decodedAspect, PhotoImages } from "./photo-images";
 import { ReplyEditsRow } from "./reply-edits";
-import { Timeline } from "./timeline";
+import { Timeline, unresolvedEdits } from "./timeline";
 import {
   type PhotoGroup,
   type PlacedVisual,
@@ -332,8 +336,28 @@ export function Transcript({
   const segments = timelineSegments(conversation.rows, typeof conversation.activeTurnId === "string");
   segmentsRef.current = segments;
   const outcomes = turnOutcomes(conversation);
-  const changes = replyEdits(conversation);
+  const failures = unresolvedEdits(conversation.rows);
+  const [project] = useState(createReplyProjection);
+  const changes = project(conversation);
   const drafts = workspace.keptReviewNotes(conversation.address);
+  const currentDrafts = drafts.length ? drafts : undefined;
+  const changeRows = useMemo(
+    () =>
+      new Map(
+        [...changes].map(([turnId, summary]) => [
+          turnId,
+          <ReplyEditsRow
+            key={`edits-${turnId}`}
+            edits={summary}
+            drafts={
+              currentDrafts?.filter((note) => note.anchor.replyId === turnId && note.text.trim()).length ?? 0
+            }
+            review={(path) => reviewReply(reviewSelection(changes, summary, path))}
+          />,
+        ]),
+      ),
+    [changes, currentDrafts, reviewReply],
+  );
   const lastSegment = new Map(
     segments.flatMap((segment, index) => {
       const turnId = segmentTurn(segment);
@@ -559,15 +583,7 @@ export function Transcript({
               const turnId = segmentTurn(segment);
               const last = turnId && lastSegment.get(turnId) === index;
               const outcome = last ? outcomes.get(turnId) : undefined;
-              const summary = last ? changes.get(turnId) : undefined;
-              const changeRow = summary && (
-                <ReplyEditsRow
-                  key={`edits-${turnId}`}
-                  edits={summary}
-                  drafts={drafts.filter((note) => note.anchor.replyId === turnId && note.text.trim()).length}
-                  review={(path) => reviewReply(reviewSelection(changes, summary, path))}
-                />
-              );
+              const changeRow = last ? changeRows.get(turnId) : undefined;
               const inline =
                 segment.kind === "row" &&
                 segment.row.entry.item.type === "agentMessage" &&
@@ -578,7 +594,12 @@ export function Transcript({
                     key={segment.rows[0]?.entry.item.id ?? "live"}
                     data-transcript-anchor={segment.rows[0]?.entry.item.id}
                   >
-                    <Timeline rows={segment.rows} live={segment.live} renderRow={renderRow} />
+                    <Timeline
+                      failures={failures}
+                      rows={segment.rows}
+                      live={segment.live}
+                      renderRow={renderRow}
+                    />
                   </div>
                 ) : segment.kind === "photos" ? (
                   <div

@@ -135,14 +135,27 @@ export const ChangesReview = memo(function ChangesReview({
   const roots = [...new Set(result?.files.map((file) => file.root))];
 
   const container = useRef<HTMLDivElement>(null);
-  const focusedFile = useRef(false);
+  const [focus, setFocus] = useState<string>();
+  const target =
+    result?.files.findLastIndex((file) =>
+      focus ? file.editId === focus : reply?.path !== undefined && file.originalPath === reply.path,
+    ) ?? -1;
   useEffect(() => {
-    if (!reply?.path || !prepared.files || focusedFile.current) return;
-    const target = result?.files.findLastIndex((file) => file.originalPath === reply.path);
-    if (target === undefined || target < 0) return;
-    focusedFile.current = true;
-    container.current?.querySelectorAll(".change-file")[target]?.scrollIntoView({ block: "start" });
-  }, [prepared.files, reply, result]);
+    if (target >= 0 && prepared.files)
+      container.current?.querySelectorAll(".change-file")[target]?.scrollIntoView({ block: "start" });
+  }, [prepared.files, target]);
+  const jump = (id: string) => {
+    const index = result?.files.findIndex((file) => file.editId === id);
+    if (index === undefined || index < 0) return;
+    const file = result?.files[index];
+    if (!file) return;
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      next.delete(fileKey(file, index));
+      return next;
+    });
+    setFocus(id);
+  };
   const lineMenu = useContextMenu<{ file: ChangeFile; line: DiffLine }>();
   const [lineLimit, setLineLimit] = useState(lineStep);
   const comment = (file: ChangeFile, line: DiffLine) => {
@@ -251,7 +264,14 @@ export const ChangesReview = memo(function ChangesReview({
             Refresh
           </button>
         </div>
-        <ReadStatus loading={read.loading} error={read.error} />
+        <ReadStatus
+          loading={read.loading}
+          error={
+            reply && read.error && result?.capturedAtMs !== undefined
+              ? "Couldn’t refresh · Last read " + formatSinceTime(result.capturedAtMs)
+              : read.error
+          }
+        />
         {inventory.error && <p className="subtle">Checkout inventory unavailable: {inventory.error}</p>}
         {inventory.value?.complete === false && <p className="subtle">Some checkouts could not be read.</p>}
         {read.value?.status === "unavailable" && (
@@ -280,33 +300,42 @@ export const ChangesReview = memo(function ChangesReview({
         )}
         {result && (
           <>
-            <p className="subtle">
-              {reply ? (
-                <>
-                  {result.files.length
-                    ? replySummary(result.files, result.complete)
-                    : "Reply edits unavailable"}
-                  {reply.path && !result.files.some((file) => file.originalPath === reply.path) && (
-                    <span> · Diff unavailable · {reply.path}</span>
-                  )}
-                  {result.scope?.kind === "conversation" && result.scope.commands > 0 && (
-                    <span>
-                      {" "}
-                      ·{" "}
-                      {result.scope.commands === 1
-                        ? "1 command ran. Any edits it made are excluded."
-                        : `${result.scope.commands} commands ran. Any edits they made are excluded.`}
-                    </span>
-                  )}
-                </>
-              ) : result.files.length ? (
-                `${result.label} · ${result.files.length} ${result.complete ? (result.files.length === 1 ? "file" : "files") : "loaded files"} · ${result.files.every((file) => file.hasLineCounts) ? `+${result.files.reduce((sum, file) => sum + file.additions, 0)} −${result.files.reduce((sum, file) => sum + file.deletions, 0)}` : "Line counts unavailable"}`
-              ) : result.complete ? (
-                "No changes"
-              ) : (
-                "Change coverage is incomplete"
-              )}
-            </p>
+            {reply && result.files.length === 0 && result.unlisted === 0 ? (
+              <div className="changes-message" role="status">
+                <h3>Reply Edits Unavailable</h3>
+                <p>This reply’s edit record couldn’t be found.</p>
+              </div>
+            ) : (
+              <p className="subtle">
+                {reply ? (
+                  <>
+                    {result.files.length
+                      ? replySummary(result.files, result.complete)
+                      : "Reply edits unavailable"}
+                    {result.files.length > 0 &&
+                      reply.path &&
+                      !result.files.some((file) => file.originalPath === reply.path) && (
+                        <span> · Diff unavailable · {reply.path.split("/").at(-1)}</span>
+                      )}
+                    {result.scope?.kind === "conversation" && result.scope.commands > 0 && (
+                      <span>
+                        {" "}
+                        ·{" "}
+                        {result.scope.commands === 1
+                          ? "1 command ran. Any edits it made are excluded."
+                          : `${result.scope.commands} commands ran. Any edits they made are excluded.`}
+                      </span>
+                    )}
+                  </>
+                ) : result.files.length ? (
+                  `${result.label} · ${result.files.length} ${result.complete ? (result.files.length === 1 ? "file" : "files") : "loaded files"} · ${result.files.every((file) => file.hasLineCounts) ? `+${result.files.reduce((sum, file) => sum + file.additions, 0)} −${result.files.reduce((sum, file) => sum + file.deletions, 0)}` : "Line counts unavailable"}`
+                ) : result.complete ? (
+                  "No changes"
+                ) : (
+                  "Change coverage is incomplete"
+                )}
+              </p>
+            )}
             {reply && roots.length > 1 && (
               <label className="panel-fields">
                 Checkout
@@ -352,7 +381,12 @@ export const ChangesReview = memo(function ChangesReview({
             {result.files.length > 0 && (
               <div className="change-files">
                 {(() => {
-                  let remaining = lineLimit;
+                  const focused = target >= 0 ? result.files[target] : undefined;
+                  const reserved =
+                    !focused || collapsed.has(fileKey(focused, target))
+                      ? 0
+                      : Math.min(lineStep, prepared.files?.[target]?.rows.length ?? 0);
+                  let remaining = lineLimit - reserved;
                   let hidden = 0;
                   const shownNotes = new Set<string>();
 
@@ -361,8 +395,9 @@ export const ChangesReview = memo(function ChangesReview({
                     const preparation = prepared.files?.[index];
                     const folded = collapsed.has(key);
                     const rows = folded || !preparation ? 0 : preparation.rows.length;
-                    const shown = Math.max(0, Math.min(rows, remaining));
-                    remaining -= shown;
+                    const reservedHere = index === target ? reserved : 0;
+                    const shown = Math.min(rows, remaining + reservedHere);
+                    remaining -= shown - reservedHere;
                     hidden += rows - shown;
                     for (const row of preparation?.rows.slice(0, folded ? undefined : shown) ?? []) {
                       const anchor = row.kind === "line" && reviewAnchor(file, row.line, result.comparison);
@@ -380,6 +415,11 @@ export const ChangesReview = memo(function ChangesReview({
                         }
                         collapsed={folded}
                         shownRows={shown}
+                        jump={jump}
+                        showLines={() => {
+                          setLineLimit((limit) => limit + lineStep);
+                          if (file.editId) setFocus(file.editId);
+                        }}
                         toggle={() =>
                           setCollapsed((previous) => {
                             const next = new Set(previous);
@@ -456,7 +496,7 @@ export const ChangesReview = memo(function ChangesReview({
               )}
             </ContextMenu>
             <div className="changes-notices">
-              {changeNotices(reply ? { ...result, scope: undefined } : result).map((notice) => (
+              {changeNotices(result).map((notice) => (
                 <p key={notice}>{notice}</p>
               ))}
               {changeDetail(result, displayPath) && (
@@ -483,6 +523,14 @@ export const ChangesReview = memo(function ChangesReview({
             className="primary"
             onClick={() =>
               run(() => {
+                if (reply && result) {
+                  const order = new Map(result.files.map((file, i) => [file.editId, i]));
+                  written.sort(
+                    (a, b) =>
+                      (order.get(a.anchor.editId) ?? Infinity) - (order.get(b.anchor.editId) ?? Infinity) ||
+                      a.anchor.line - b.anchor.line,
+                  );
+                }
                 const prompt = reviewCommentsPrompt(written);
                 if (!prompt) return;
                 workspace.appendReviewComment(address, prompt);
@@ -602,6 +650,8 @@ const ChangeFileSection = memo(function ChangeFileSection({
   rootLabel,
   collapsed,
   shownRows,
+  jump,
+  showLines,
   toggle,
   comment,
   comparison,
@@ -614,6 +664,8 @@ const ChangeFileSection = memo(function ChangeFileSection({
   rootLabel: string | undefined;
   collapsed: boolean;
   shownRows: number;
+  jump(id: string): void;
+  showLines(): void;
   toggle(): void;
   comment(file: ChangeFile, line: DiffLine): void;
   comparison: string;
@@ -630,12 +682,12 @@ const ChangeFileSection = memo(function ChangeFileSection({
       ? statusBadges[status.kind]
       : ["", ""];
   const rows = preparation?.rows.slice(0, shownRows) ?? [];
-  const noteCount = [...noteProps.notes.values()].filter(
-    (note) =>
-      note.anchor.comparison === comparison &&
-      note.anchor.root === file.root &&
-      note.anchor.path === file.path &&
-      note.anchor.editId === file.editId,
+  const noteCount = [...noteProps.notes.values()].filter((note) =>
+    file.editId
+      ? note.anchor.replyId === file.replyId && note.anchor.editId === file.editId
+      : note.anchor.comparison === comparison &&
+        note.anchor.root === file.root &&
+        note.anchor.path === file.path,
   ).length;
   const digits = String(
     Math.max(0, ...rows.map((row) => (row.kind === "line" ? (lineNumber(row.line) ?? 0) : 0))),
@@ -643,9 +695,6 @@ const ChangeFileSection = memo(function ChangeFileSection({
   return (
     <section className="change-file">
       {rootLabel && <p className="change-root">{rootLabel}</p>}
-      {file.laterAt !== undefined && (
-        <p className="change-notice">Edited again {formatSinceTime(file.laterAt)}</p>
-      )}
       <header className="change-file-header">
         <button
           type="button"
@@ -661,9 +710,18 @@ const ChangeFileSection = memo(function ChangeFileSection({
             </span>
           )}
           <span className="change-path">
-            {slash >= 0 && <span>{path.slice(0, slash + 1)}</span>}
-            <strong>{path.slice(slash + 1)}</strong>
-            {file.editPosition && <span> · {file.editPosition}</span>}
+            <span className="change-basename">
+              {slash >= 0 && (
+                <>
+                  <span className="change-directory">
+                    <bdi>{path.slice(0, slash)}</bdi>
+                  </span>
+                  <span className="change-slash">/</span>
+                </>
+              )}
+              <strong>{path.slice(slash + 1)}</strong>
+            </span>
+            {file.editPosition && <small>{file.editPosition}</small>}
           </span>
           {noteCount > 0 && (
             <span
@@ -682,6 +740,12 @@ const ChangeFileSection = memo(function ChangeFileSection({
           )}
         </button>
         <Menu label="File actions" icon={<MoreHorizontal size={16} />}>
+          {file.previousEdit && (
+            <MenuItem onSelect={() => file.previousEdit && jump(file.previousEdit)}>Previous Edit</MenuItem>
+          )}
+          {file.nextEdit && (
+            <MenuItem onSelect={() => file.nextEdit && jump(file.nextEdit)}>Next Edit</MenuItem>
+          )}
           {file.path && (
             <MenuItem
               icon={<Copy size={16} />}
@@ -701,11 +765,18 @@ const ChangeFileSection = memo(function ChangeFileSection({
           </MenuItem>
         </Menu>
       </header>
+      {!collapsed && file.laterAt !== undefined && (
+        <p className="change-notice">Edited again {formatSinceTime(file.laterAt)}</p>
+      )}
       {!collapsed &&
         (!preparation ? (
           <p className="change-notice">Preparing…</p>
         ) : !preparation.rows.length ? (
           <p className="change-notice">{fileNotice(file, preparation)}</p>
+        ) : !rows.length ? (
+          <button type="button" className="change-more" onClick={showLines}>
+            Show lines
+          </button>
         ) : (
           <div
             className="change-rows"
@@ -846,7 +917,9 @@ function NotesOutside({ entries, ...noteProps }: NoteProps & { entries: readonly
         return (
           <div key={key}>
             <p className="subtle">
-              {comparison} · {root.split("/").filter(Boolean).at(-1) ?? root} · {path}:{line}
+              {note.anchor.replyId ? "Reply edits" : comparison} ·{" "}
+              {root.split("/").filter(Boolean).at(-1) ?? root} · {path}:{line}
+              {note.anchor.editPosition && " · " + note.anchor.editPosition}
             </p>
             <code>{excerpt.trim()}</code>
             <NoteEditor noteKey={key} note={note} {...noteProps} />

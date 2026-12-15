@@ -110,31 +110,55 @@ function reply(turnId: string, rows: Row[], interrupted: boolean, incomplete: bo
 }
 
 export type ReplyEdits = NonNullable<ReturnType<typeof reply>>;
-export function replyEdits(
-  conversation: Pick<
-    Conversation,
-    "rows" | "turns" | "newer" | "older" | "activeTurnId" | "historyReloadRequired"
-  >,
-) {
-  const groups = Map.groupBy(conversation.rows, (row) => row.entry.turnId);
-  const result = new Map<string, ReplyEdits>();
-  for (const [turnId, rows] of groups) {
-    const turn = conversation.turns.get(turnId);
-    if (
-      !turn ||
-      turnId === conversation.activeTurnId ||
-      (conversation.newer && conversation.rows.at(-1)?.entry.turnId === turnId)
-    )
-      continue;
-    const summary = reply(
-      turnId,
-      rows,
-      turn.status !== "completed",
-      Boolean((conversation.older && rows[0] === conversation.rows[0]) || conversation.historyReloadRequired),
-    );
-    if (summary) result.set(turnId, summary);
-  }
-  return result;
+type Window = Pick<
+  Conversation,
+  "rows" | "turns" | "newer" | "older" | "activeTurnId" | "historyReloadRequired"
+>;
+
+export function createReplyProjection() {
+  let previous = new Map<string, { rows: Row[]; edits: ReplyEdits }>();
+  let summaries = new Map<string, ReplyEdits>();
+  return (conversation: Window) => {
+    const next = new Map<string, { rows: Row[]; edits: ReplyEdits }>();
+    let changed = false;
+    for (const [turnId, rows] of Map.groupBy(conversation.rows, (row) => row.entry.turnId)) {
+      const turn = conversation.turns.get(turnId);
+      if (
+        !turn ||
+        turnId === conversation.activeTurnId ||
+        (conversation.newer && conversation.rows.at(-1)?.entry.turnId === turnId) ||
+        !rows.some((row) => row.entry.item.type === "fileChange" && row.entry.item.status === "completed")
+      )
+        continue;
+      const interrupted = turn.status !== "completed";
+      const incomplete = Boolean(
+        conversation.historyReloadRequired ||
+          (conversation.older &&
+            rows[0] === conversation.rows[0] &&
+            rows[0]?.entry.item.type !== "userMessage"),
+      );
+      const prior = previous.get(turnId);
+      if (
+        prior &&
+        prior.edits.incomplete === incomplete &&
+        prior.edits.interrupted === interrupted &&
+        prior.rows.length === rows.length &&
+        rows.every((row, i) => row === prior.rows[i])
+      ) {
+        next.set(turnId, prior);
+      } else {
+        const edits = reply(turnId, rows, interrupted, incomplete);
+        if (edits) next.set(turnId, { rows, edits });
+        changed = true;
+      }
+    }
+    const ids = [...summaries.keys()];
+    if (changed || next.size !== summaries.size || [...next.keys()].some((id, i) => id !== ids[i])) {
+      summaries = new Map([...next].map(([id, value]) => [id, value.edits]));
+      previous = next;
+    }
+    return summaries;
+  };
 }
 
 export function reviewReply(

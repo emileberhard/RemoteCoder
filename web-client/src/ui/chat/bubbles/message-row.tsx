@@ -426,24 +426,24 @@ export const MessageRow = memo(function MessageRow({
         <pre>{item.aggregatedOutput ?? "Output unavailable"}</pre>
       </TimelineEventRow>
     );
-  if (item.type === "fileChange" && event)
-    return (
-      <TimelineEventRow row={row} event={event}>
-        {item.changes.map((change, index) => (
-          <div key={JSON.stringify([change.path, index])}>
-            <button
-              type="button"
-              className="file-path"
-              onClick={() => run(() => downloadFile(hostId, change.path, cwd))}
-            >
-              <File size={13} />
-              {change.path}
-            </button>
-            {change.diff == null ? <p className="subtle">Diff unavailable</p> : <Diff text={change.diff} />}
-          </div>
-        ))}
+  if (item.type === "fileChange" && event && item.changes.length)
+    return item.changes.map((change, index) => (
+      <TimelineEventRow
+        key={JSON.stringify([change.path, index])}
+        row={row}
+        event={timelineEvent({ ...item, changes: [change] }) ?? event}
+      >
+        <button
+          type="button"
+          className="file-path"
+          onClick={() => run(() => downloadFile(hostId, change.path, cwd))}
+        >
+          <File size={13} />
+          {change.path}
+        </button>
+        {change.diff == null ? <p className="subtle">Diff unavailable</p> : <Diff text={change.diff} />}
       </TimelineEventRow>
-    );
+    ));
   if ((item.type === "mcpToolCall" || item.type === "dynamicToolCall") && event)
     return (
       <TimelineEventRow row={row} event={event} durationMs={item.durationMs}>

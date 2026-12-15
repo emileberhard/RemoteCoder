@@ -1,3 +1,4 @@
+import { RpcError } from "../gateway";
 import { array, identifier, object, optionalString, string } from "../protocol/boundary";
 import type { ChangesView } from "./conversation-marks";
 
@@ -6,6 +7,8 @@ export type ChangeFile = {
   editId?: string;
   originalPath?: string;
   editPosition?: string;
+  previousEdit?: string;
+  nextEdit?: string;
   laterAt?: number;
   hasLineCounts: boolean;
   root: string;
@@ -318,7 +321,14 @@ export async function readReplyChanges(
   reply: import("./reply-edits").ReplyReview,
   signal: AbortSignal,
 ) {
-  const raw = object(await reader.request("changes/turn", { threadId, turnId: reply.turnId }, { signal }));
+  const raw = object(
+    await reader.request("changes/turn", { threadId, turnId: reply.turnId }, { signal }).catch((error) => {
+      if (error instanceof RpcError && (error.code === -32602 || error.code === -32601))
+        throw new Error("Update RemoteCoder on this host to review older replies.");
+      if (signal.aborted) throw error;
+      throw new Error("Couldn’t load this reply’s edits.");
+    }),
+  );
   if (raw.replyId !== reply.turnId || raw.status !== "ready" || raw.snapshot || raw.turn || raw.since)
     throw new Error("Couldn’t load this reply’s edits.");
   const read = decodeChangeRead(raw, "Reply edits");
@@ -326,7 +336,13 @@ export async function readReplyChanges(
   const source = array(raw.files, 2000);
   const seen = new Set<string>();
   const paths = new Map<string, ChangeFile[]>();
-  read.comparison = `reply ${reply.turnId}`;
+  const time =
+    reply.date === undefined
+      ? ""
+      : " (" +
+        new Date(reply.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) +
+        ")";
+  read.comparison = "the reply to “" + reply.title + "”" + time;
   for (const [index, file] of read.files.entries()) {
     const entry = object(source[index]);
     const id = string(entry.editId);
@@ -343,13 +359,19 @@ export async function readReplyChanges(
   }
   for (const group of paths.values())
     if (group.length > 1)
-      for (const [index, file] of group.entries()) file.editPosition = `Edit ${index + 1} of ${group.length}`;
+      for (const [index, file] of group.entries()) {
+        file.editPosition = "Edit " + (index + 1) + " of " + group.length;
+        file.previousEdit = group[index - 1]?.editId;
+        file.nextEdit = group[index + 1]?.editId;
+      }
+  read.files.sort((a, b) => (a.root < b.root ? -1 : a.root > b.root ? 1 : 0));
   return read;
 }
 
 export type ReviewAnchor = Readonly<{
   replyId?: string;
   editId?: string;
+  editPosition?: string;
   comparison: string;
   root: string;
   path: string;
@@ -361,9 +383,9 @@ export type ReviewAnchor = Readonly<{
 export type ReviewNote = Readonly<{ anchor: ReviewAnchor; text: string }>;
 export const reviewAnchorKey = (anchor: ReviewAnchor) =>
   JSON.stringify([
-    anchor.comparison,
-    anchor.root,
-    anchor.path,
+    anchor.replyId ?? anchor.comparison,
+    anchor.editId ? null : anchor.root,
+    anchor.editId ? null : anchor.path,
     anchor.side,
     anchor.line,
     anchor.editId,
@@ -374,7 +396,7 @@ export function reviewAnchor(file: ChangeFile, line: DiffLine, comparison: strin
   if (!file.path || number === undefined || line.kind === "header") return;
   return {
     comparison,
-    ...(file.editId ? { editId: file.editId, replyId: file.replyId } : {}),
+    ...(file.editId ? { editId: file.editId, replyId: file.replyId, editPosition: file.editPosition } : {}),
     root: file.root,
     path: file.path,
     side: line.kind === "deletion" ? "old" : "new",
@@ -397,7 +419,7 @@ export function reviewCommentsPrompt(notes: readonly ReviewNote[]): string | und
       const comments = group.map(({ anchor, text }) => {
         const excerpt = [...anchor.excerpt];
         const quoted = excerpt.length > 200 ? `${excerpt.slice(0, 200).join("")}…` : anchor.excerpt;
-        return `${anchor.path}:${anchor.line}${anchor.editId ? ` (edit ${anchor.editId})` : ""}${anchor.side === "old" ? " (removed line)" : ""}\n> ${anchor.marker} ${quoted}\n${text.trim()}`;
+        return `${anchor.path}:${anchor.line}${anchor.editPosition ? " (" + anchor.editPosition.toLowerCase() + ")" : ""}${anchor.side === "old" ? " (removed line)" : ""}\n> ${anchor.marker} ${quoted}\n${text.trim()}`;
       });
       return `Review comments on ${first?.comparison} in ${first?.root}:\n\n${comments.join("\n\n")}`;
     })
@@ -616,7 +638,7 @@ export function changeNotices(read: Extract<ChangeRead, { status: "ready" }>): s
   const scope = read.scope;
   if (scope?.kind === "conversation") {
     if (scope.window.kind === "turn" && !scope.window.latest) notices.push("Later turns made no edits.");
-    if (scope.commands > 0)
+    if (scope.window.kind !== "reply" && scope.commands > 0)
       notices.push(
         scope.commands === 1
           ? "Also ran 1 command; files it changed aren’t listed."
@@ -655,7 +677,7 @@ export function changeDetail(
     return `${scope.branch ?? "Detached HEAD"}${against} · ${displayPath(scope.root)} · ${time}`;
   }
   const window = scope.window;
-  if (window.kind === "reply") return `Reply edits · ${time}`;
+  if (window.kind === "reply") return;
   if (window.kind === "turn") {
     const start = formatSinceTime(window.startedAtMs, now);
     return window.running

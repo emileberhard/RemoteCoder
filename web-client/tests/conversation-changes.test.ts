@@ -289,5 +289,20 @@ test("reply review refuses other turns and separates identical lines from two ed
     return reviewAnchorKey(anchor);
   });
   expect(new Set(keys).size).toBe(2);
+  const first = result.files[0];
+  if (!first) throw new Error("Missing file");
+  const anchor = reviewAnchor(first, line, result.comparison);
+  if (!anchor) throw new Error("Missing anchor");
+  expect(reviewAnchorKey({ ...anchor, root: "/deleted", path: "other" })).toEqual(reviewAnchorKey(anchor));
+  const prompt = reviewCommentsPrompt([{ anchor, text: "Why?" }]);
+  expect(prompt).toContain("Retry");
+  expect(prompt).toContain("edit 1 of 2");
+  expect(prompt).not.toContain("original");
+  expect(prompt).not.toContain("(edit a)");
+  expect(changeDetail({ ...result, capturedAtMs: 1 }, (s) => s)).toBeUndefined();
+  if (result.scope?.kind !== "conversation") throw new Error("Missing scope");
+  expect(changeNotices({ ...result, scope: { ...result.scope, commands: 2 }, complete: false })).toEqual([
+    "Some history couldn’t be read, so edits may be missing.",
+  ]);
   expect(result.files.map((file) => file.editPosition)).toEqual(["Edit 1 of 2", "Edit 2 of 2"]);
 });

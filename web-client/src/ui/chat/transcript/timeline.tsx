@@ -13,35 +13,58 @@ export function timelineLabel(rows: Row[]) {
   }
   return rows.length === 1 ? "Thought through 1 action" : `Thought through ${rows.length} actions`;
 }
-function editHeading(rows: Row[], live: boolean) {
+type FileItem = Extract<Row["entry"]["item"], { type: "fileChange" }>;
+
+export function unresolvedEdits(rows: Row[]) {
+  const resolved = new Set<string>();
+  const failed = new Map<Row, string>();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (!row) continue;
+    const { turnId, item } = row.entry;
+    if (item.type !== "fileChange") continue;
+    if (item.status === "completed") {
+      for (const change of item.changes) resolved.add(turnId + "\0" + change.path);
+    } else if (item.status === "failed" || item.status === "declined") {
+      const changes = item.changes.filter((change) => !resolved.has(turnId + "\0" + change.path));
+      if (!item.changes.length || changes.length) failed.set(row, editTitle({ ...item, changes }));
+    }
+  }
+  return failed;
+}
+
+export function editHeading(rows: Row[], live: boolean, failed: ReadonlyMap<Row, string>) {
   const written = new Set<string>();
-  const writing = [];
+  const writing = new Map<string, FileItem["changes"][number]>();
+  let active: FileItem | undefined;
   let failure: string | undefined;
-  for (const {
-    entry: { item },
-  } of rows) {
+  for (const row of rows) {
+    const item = row.entry.item;
     if (item.type !== "fileChange") continue;
     if (item.status === "completed") for (const file of item.changes) written.add(file.path);
-    else if (item.status === "inProgress") writing.push(item);
-    else failure = editTitle(item);
+    else if (item.status === "inProgress") {
+      active = item;
+      for (const file of item.changes) writing.set(file.path, file);
+    } else failure = failed.get(row) ?? failure;
   }
-  if (live && writing.length === 1 && writing[0]) return editTitle(writing[0]);
-  if (live && writing.length)
-    return `Editing ${writing.reduce((n, item) => n + item.changes.length, 0)} files`;
-  if (!written.size) return failure;
-  if (live) return `Thinking · ${written.size}${written.size === 1 ? " file edited" : " files edited"}`;
+  if (live && active) return editTitle({ ...active, changes: [...writing.values()] });
+  if (failure) return failure;
+  if (live && written.size)
+    return "Thinking · " + written.size + (written.size === 1 ? " file edited" : " files edited");
 }
 export function Timeline({
   rows,
   live,
   renderRow,
+  failures,
 }: {
+  failures: ReadonlyMap<Row, string>;
   rows: Row[];
   live: boolean;
   renderRow(row: Row): ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const heading = editHeading(rows, live);
+  const heading = editHeading(rows, live, failures);
   return (
     <section className={`timeline ${expanded ? "expanded" : ""}`}>
       <button

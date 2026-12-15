@@ -82,11 +82,12 @@ export function ReplyEditsRow({
           </span>
         )}
       </button>
-      {!expanded && edits.missing > 0 && (
-        <small>
-          {edits.missing} {edits.missing === 1 ? "diff" : "diffs"} unavailable
-        </small>
-      )}
+      {edits.missing > 0 &&
+        (!expanded || edits.missing > edits.files.filter((file) => file.missing).length) && (
+          <small>
+            {edits.missing} {edits.missing === 1 ? "diff" : "diffs"} unavailable
+          </small>
+        )}
       {expanded && (
         <div className="reply-preview">
           {one ? (
