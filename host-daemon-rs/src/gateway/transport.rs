@@ -1348,6 +1348,15 @@ impl Gateway {
                         self.note_client_fork(source, result, end).await;
                     }
                     let history_method = request.as_ref().map(|request| request.method);
+                    if matches!(
+                        history_method,
+                        Some("thread/start" | "thread/fork" | "thread/read" | "thread/resume")
+                    ) && let Some(header) = parsed
+                        .as_ref()
+                        .and_then(|frame| frame.pointer("/result/thread"))
+                    {
+                        self.shell_edits.observe_header(header);
+                    }
                     let tagged = parsed
                         .as_ref()
                         .zip(request.as_ref())

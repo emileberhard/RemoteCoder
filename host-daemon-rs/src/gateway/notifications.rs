@@ -92,6 +92,10 @@ impl Gateway {
         {
             self.forward_voice_agent_notification(message).await;
         }
+        if recorded.is_new && method == "thread/started" {
+            self.shell_edits
+                .observe_header(&message["params"]["thread"]);
+        }
         self.review.ingest(message, recorded.is_new);
         if recorded.is_new && method == "thread/name/updated" {
             self.invalidate_live_activity_title(thread_id.as_deref());

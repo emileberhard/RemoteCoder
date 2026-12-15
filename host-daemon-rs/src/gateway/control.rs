@@ -735,7 +735,9 @@ impl Gateway {
             .await
             .map_err(|error| super::external_providers::admission_failure(&error))?;
         self.add_conversation_links(method, &mut params).await;
-        self.configure_shell_capture(method, &mut params).await;
+        if method != "thread/resume" || !params["config"].is_null() {
+            crate::changes::capture::hook::configure_thread(method, &mut params);
+        }
         self.send_control_call(method, params).await
     }
 

@@ -264,17 +264,7 @@ impl Gateway {
                     let mut core = self.core.lock().await;
                     let key = note_turn_started(&mut core, params, now)?;
                     let cwd = core.turns.thread_cwd(key.thread_id());
-                    let owner = Arc::downgrade(self);
-                    let thread = key.thread_id().to_owned();
-                    let persistent = self.turn_state_path.is_some();
-                    self.shell_edits.start(key.clone(), async move {
-                        if cwd.is_some() || !persistent {
-                            return cwd;
-                        }
-                        let header = owner.upgrade()?.review_header(&thread).await.ok()?;
-                        (header["thread"]["id"] == thread)
-                            .then(|| header["thread"]["cwd"].as_str().map(str::to_owned))?
-                    });
+                    self.shell_edits.start(key.clone(), cwd);
                     let live_activity = active_tasks_live_activity_snapshot(&core);
                     (key, live_activity)
                 };

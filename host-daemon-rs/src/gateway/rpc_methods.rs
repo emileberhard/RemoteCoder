@@ -736,17 +736,17 @@ impl Gateway {
             )
             .await
             .map_err(|error| native_error(&error))?;
+        self.shell_edits.observe_header(&thread["thread"]);
         if thread
             .pointer("/thread/status/type")
             .and_then(Value::as_str)
             == Some("notLoaded")
         {
-            self.call_control(
-                "thread/resume",
-                json!({"threadId": thread_id, "excludeTurns": true}),
-            )
-            .await
-            .map_err(|error| native_error(&error))?;
+            let mut params = json!({"threadId":thread_id,"excludeTurns":true});
+            crate::changes::capture::hook::configure_thread("thread/resume", &mut params);
+            self.call_control("thread/resume", params)
+                .await
+                .map_err(|error| native_error(&error))?;
         }
         Ok(())
     }

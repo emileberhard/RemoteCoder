@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use crate::tasks::owned_tasks::OwnedTasks;
+use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
@@ -177,6 +178,7 @@ impl Active {
 
 pub(crate) struct Capture {
     active: Mutex<HashMap<TurnKey, Active>>,
+    directories: Mutex<IndexMap<String, String>>,
     starts: Arc<Semaphore>,
     slots: Arc<Semaphore>,
     pending: Arc<Semaphore>,
@@ -187,6 +189,7 @@ impl Capture {
     pub(crate) fn new(directory: Option<&Path>) -> Self {
         Self {
             active: Mutex::default(),
+            directories: Mutex::default(),
             starts: Arc::new(Semaphore::new(4)),
             slots: Arc::new(Semaphore::new(4)),
             pending: Arc::new(Semaphore::new(MAX_ACTIVE)),
@@ -194,11 +197,20 @@ impl Capture {
         }
     }
 
-    pub(crate) fn start(
-        &self,
-        key: TurnKey,
-        cwd: impl Future<Output = Option<String>> + Send + 'static,
-    ) {
+    pub(crate) fn observe_header(&self, header: &Value) {
+        if let (Some(thread), Some(directory)) = (header["id"].as_str(), header["cwd"].as_str())
+            && Path::new(directory).is_absolute()
+        {
+            let mut recent = self.directories.lock().expect("shell directories");
+            recent.shift_remove(thread);
+            recent.insert(thread.to_owned(), directory.to_owned());
+            if recent.len() > 256 {
+                recent.shift_remove_index(0);
+            }
+        }
+    }
+
+    pub(crate) fn start(&self, key: TurnKey, cwd: Option<String>) {
         let mut map = self.active.lock().expect("shell capture");
         if map.contains_key(&key) {
             return;
@@ -209,14 +221,19 @@ impl Capture {
             return;
         }
         let mut active = Active::default();
+        let cwd = cwd.or_else(|| {
+            self.directories
+                .lock()
+                .expect("shell directories")
+                .get(key.thread_id())
+                .cloned()
+        });
         if let Ok(pending) = self.pending.clone().try_acquire_owned() {
             let slots = self.starts.clone();
             active.baseline = Some(tokio::spawn(async move {
                 let _pending = pending;
                 tokio::time::timeout(Duration::from_secs(2), async {
-                    let directory = cwd
-                        .await
-                        .ok_or_else(|| anyhow::anyhow!("unknown turn directory"))?;
+                    let directory = cwd.ok_or_else(|| anyhow::anyhow!("unknown turn directory"))?;
                     anyhow::ensure!(
                         Path::new(&directory).is_absolute(),
                         "nonabsolute turn directory"
