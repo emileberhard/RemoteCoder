@@ -5,7 +5,7 @@ import OSLog
 enum ExternalEvent: Equatable, Sendable {
     case quickAction(RemoteCoderQuickActionRequest)
     case presentVoiceCall(UUID)
-    case openConversation(ConversationAddress, opening: ConversationSearchOpening? = nil)
+    case openConversation(ConversationAddress, opening: ConversationSearchOpening? = nil, draft: String? = nil)
     case sharedItems(UUID)
     case completionNotificationTap(payloadJSON: String)
 
@@ -134,7 +134,8 @@ extension ExternalEvent {
     init?(url: URL) {
         if let link = RemoteCoderDeepLinks.conversation(from: url) {
             self = .openConversation(ConversationAddress(hostID: link.hostID, threadID: link.threadID),
-                                     opening: link.itemKey.map { ConversationSearchOpening(itemKey: $0, findTerm: nil) })
+                                     opening: link.itemKey.map { ConversationSearchOpening(itemKey: $0, findTerm: nil) },
+                                     draft: link.draft)
         } else if let request = RemoteCoderDeepLinks.request(from: url) {
             self = .quickAction(request)
         } else if let id = RemoteCoderDeepLinks.sharedItems(from: url) {

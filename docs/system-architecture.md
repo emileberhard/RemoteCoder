@@ -3427,4 +3427,7 @@ gateway's conversation-links context (`host-daemon-rs/AGENTS.md`). `ChatWorkspac
 `remotecoder://chat/conversation?host=<hostId>&thread=<threadId>&item=<itemKey>` from both
 transcript links and `ChatRootView.onOpenURL`, routing through `ExternalEventRouter` into the
 single main window. The optional `item` uses the same locate path. The configured host must
-resolve uniquely.
+resolve uniquely. An optional `draft` carries percent-encoded plain text. The native
+iOS and Mac apps append it as a new paragraph in that exact conversation’s editable
+draft and focus the composer. They never submit it or redirect it to a parent.
+The browser client has no handler for this OS URL scheme.

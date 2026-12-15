@@ -37,6 +37,7 @@ struct RemoteCoderConversationLink: Equatable, Sendable {
     let hostID: UUID
     let threadID: String
     var itemKey: String? = nil
+    var draft: String? = nil
 }
 
 /// The `remotecoder://` vocabulary the app accepts.
@@ -60,6 +61,7 @@ enum RemoteCoderDeepLinks {
             URLQueryItem(name: "thread", value: link.threadID),
         ]
         if let itemKey = link.itemKey { components.queryItems?.append(URLQueryItem(name: "item", value: itemKey)) }
+        if let draft = link.draft { components.queryItems?.append(URLQueryItem(name: "draft", value: draft)) }
         guard let url = components.url else {
             preconditionFailure("Invalid RemoteCoder conversation URL")
         }
@@ -99,10 +101,12 @@ enum RemoteCoderDeepLinks {
               let threadID = items.first(where: { $0.name == "thread" })?.value, !threadID.isEmpty else { return nil }
         guard items.filter({ $0.name == "host" }).count == 1,
               items.filter({ $0.name == "thread" }).count == 1,
-              items.filter({ $0.name == "item" }).count <= 1 else { return nil }
+              items.filter({ $0.name == "item" }).count <= 1,
+              items.filter({ $0.name == "draft" }).count <= 1 else { return nil }
         let itemKey = items.first { $0.name == "item" }?.value
         guard itemKey?.isEmpty != true else { return nil }
-        return RemoteCoderConversationLink(hostID: hostID, threadID: threadID, itemKey: itemKey)
+        let draft = items.first { $0.name == "draft" }?.value
+        return RemoteCoderConversationLink(hostID: hostID, threadID: threadID, itemKey: itemKey, draft: draft)
     }
 
     static func request(from url: URL) -> RemoteCoderQuickActionRequest? {

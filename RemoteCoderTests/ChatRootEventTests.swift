@@ -57,13 +57,23 @@ struct ChatRootEventTests {
 
         let window = workspace.keyWindow
         let book = try #require(window.screen(for: .init(hostID: fixture.book.id)))
-        book.activeConversation = try fixture.thread("book-linked", updatedAt: 20)
         let address = ConversationAddress(hostID: fixture.book.id, threadID: "book-linked")
-        let link = RemoteCoderDeepLinks.url(for: RemoteCoderConversationLink(hostID: fixture.book.id, threadID: "book-linked"))
+        book.activeConversation = try fixture.thread(address.threadID, updatedAt: 20)
+        book.selectDraft(.thread(address.threadID))
+        try #require(await book.prepareDraft())
+        let file = ComposerAttachment.file(.init(id: UUID(), name: "report.txt", byteCount: 2,
+            placement: .uploaded(.init(path: "/host/uploads/report.txt", bytes: 2, sha256: "ff"))))
+        book.input = "In progress"
+        book.composerAttachments = [file]
+        let link = RemoteCoderDeepLinks.url(for: RemoteCoderConversationLink(hostID: address.hostID,
+            threadID: address.threadID, draft: "Second paragraph"))
 
         #expect(workspace.openDeepLink(link))
         #expect(await waitUntil { workspace.isShowingConversation(at: address, on: window.selectedScreen) })
         #expect(workspace.keyWindow === window)
+        #expect(await waitUntil { book.input == "In progress\n\nSecond paragraph" })
+        #expect(book.composerAttachments == [file])
+        #expect(await waitUntil { composer(in: controller.view)?.isFirstResponder == true })
         #expect(workspace.externalEventError == nil)
 
         let unknownHostLink = RemoteCoderDeepLinks.url(for: RemoteCoderConversationLink(hostID: UUID(), threadID: "missing"))

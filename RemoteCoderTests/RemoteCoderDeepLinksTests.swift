@@ -30,6 +30,15 @@ struct RemoteCoderDeepLinksTests {
         #expect(ExternalEvent(url: try #require(components.url)) == nil)
     }
 
+    @Test func conversationDraftIsDecodedOnceAndCannotBeRepeated() throws {
+        let link = RemoteCoderConversationLink(hostID: hostID, threadID: "one", itemKey: "two", draft: "C++ & å\n%26")
+        #expect(RemoteCoderDeepLinks.conversation(from: RemoteCoderDeepLinks.url(for: link)) == link)
+        let url = try #require(URL(string: "remotecoder://chat/conversation?host=\(hostID)&thread=one&item=two&draft=C%2B+%20%26%20%C3%A5%0A%2526"))
+        #expect(ExternalEvent(url: url) == .openConversation(.init(hostID: hostID, threadID: "one"),
+            opening: .init(itemKey: "two", findTerm: nil), draft: link.draft))
+        #expect(ExternalEvent(url: url.appending(queryItems: [.init(name: "draft", value: "extra")])) == nil)
+    }
+
     @Test func aVoiceCallLinkPresentsOnlyThatCall() {
         let callID = UUID()
         let url = RemoteCoderDeepLinks.url(forVoiceCall: callID)

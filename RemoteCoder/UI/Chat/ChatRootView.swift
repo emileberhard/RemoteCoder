@@ -423,8 +423,8 @@ private struct ChatScreen: View {
         case .presentVoiceCall:
             break
         #endif
-        case .openConversation(let address, let opening):
-            selectConversation(address, opening: opening)
+        case .openConversation(let address, let opening, let draft):
+            selectConversation(address, opening: opening, draft: draft)
         case .sharedItems(let id):
             openNewChatWithKeyboard()?.receiveSharedItems(id)
         case .completionNotificationTap(let payloadJSON):
@@ -787,21 +787,7 @@ private struct ChatScreen: View {
 
     private func askAgentParent(at target: ConversationAddress) {
         guard let request = screen.subagentContext?.parentRequest else { return }
-        let source = screen
-        guard selectConversation(target) != .refusedWhileDictating else { return }
-        Task {
-            do {
-                try await workspace.appendAgentRequest(request, to: target)
-                guard let destination = window.selectedScreen, workspace.isShowingConversation(at: target, on: destination) else { return }
-                window.requestComposerFocus(for: destination) {
-                    guard !blocksComposerFocus else { return }
-                    inputFocused = true
-                }
-            } catch is CancellationError {
-            } catch {
-                source.present(.conversation(error.localizedDescription))
-            }
-        }
+        selectConversation(target, draft: request)
     }
 
     private func drawerOpenChanged(_ open: Bool) {
@@ -871,13 +857,20 @@ private struct ChatScreen: View {
 
     @discardableResult
     private func selectConversation(_ address: ConversationAddress, opening: ConversationSearchOpening? = nil,
-                                    feedback: HapticEvent? = .selection) -> ChatWorkspaceModel.ConversationSwitchOutcome {
+                                    draft: String? = nil, feedback: HapticEvent? = .selection) -> ChatWorkspaceModel.ConversationSwitchOutcome {
         #if RC_PERF_HARNESS
         #if os(iOS)
         PerfHarness.shared.willSelectRow(address)
         #endif
         #endif
-        let outcome = workspace.switchConversation(to: address, opening: opening, in: window)
+        let insertion = draft.flatMap { text -> ChatWorkspaceModel.DraftInsertion? in
+            guard !text.isEmpty else { return nil }
+            return .init(text: text) {
+                guard !blocksComposerFocus else { return }
+                inputFocused = true
+            }
+        }
+        let outcome = workspace.switchConversation(to: address, opening: opening, in: window, draft: insertion)
         #if RC_PERF_HARNESS
         #if os(iOS)
         if outcome != .changed { PerfHarness.shared.cancelRowSelection() }
