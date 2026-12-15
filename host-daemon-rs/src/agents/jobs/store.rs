@@ -1,6 +1,7 @@
 pub(crate) mod cluster;
 mod execution;
 mod indexes;
+pub(crate) mod inputs;
 pub(crate) mod messages;
 
 #[cfg(test)]
@@ -31,6 +32,7 @@ pub(crate) struct JobStore {
 }
 
 struct Inner {
+    inputs: inputs::Inputs,
     root: PathBuf,
     _lease: File,
     indexes: indexes::Indexes,
@@ -58,7 +60,7 @@ impl JobStore {
             private_state::ensure_private_directory(&root)?;
             let lease = crate::storage::lock_file::open(&root.join("owner.lock"))?;
             lease.try_lock().context("another process owns the delegated-job store")?;
-            let mut inner = Inner { root, _lease: lease, indexes: indexes::Indexes::default(), jobs: HashMap::new(), agents: HashMap::new(), parents:Default::default(), uncertainties: Vec::new(), messages: BTreeMap::new(), intents: BTreeMap::new(), fences: BTreeMap::new() };
+            let mut inner = Inner { inputs:Default::default(),root, _lease: lease, indexes: indexes::Indexes::default(), jobs: HashMap::new(), agents: HashMap::new(), parents:Default::default(), uncertainties: Vec::new(), messages: BTreeMap::new(), intents: BTreeMap::new(), fences: BTreeMap::new() };
             for name in ["jobs", "agents", "evidence", "uncertainties", "messages", "remote-intents", "cancel-fences"] {
                 private_state::ensure_private_directory(&inner.root.join(name))?;
             }
@@ -92,6 +94,7 @@ impl JobStore {
                 inner.uncertainties.push(evidence);
             }
             inner.load_messages()?;
+            if let Err(error)=inner.load_inputs(){tracing::warn!(%error,"unable to load agent input evidence")}
             inner.load_cluster()?;
             inner.validate_slots()?;
             let accounted = inner.accounted_bytes()?;

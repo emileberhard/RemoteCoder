@@ -910,6 +910,13 @@ impl Gateway {
                 );
             }
         }
+        let mut response = response;
+        if matches!(rpc_method, Some("thread/read" | "thread/resume"))
+            && let Some(thread) = obj["params"]["threadId"].as_str()
+            && let Ok(page) = &mut response
+        {
+            self.project_inputs(thread, page).await;
+        }
         self.respond(out_tx, req_id, response, rpc_method)
             .await
             .map(|_| ())
@@ -1400,6 +1407,8 @@ impl Gateway {
                     .map(|_| ());
             }
         };
+        let mut result = result;
+        self.project_inputs(&thread_id, &mut result).await;
         let entries = result["data"].as_array().map_or(0, Vec::len);
         let read = started.elapsed();
         let bytes = self

@@ -52,8 +52,11 @@ pub(crate) struct Args {
 #[derive(Clone, Debug, Subcommand)]
 pub(crate) enum Command {
     Sessions(Box<crate::agents::client::sessions::Command>),
+    #[command(
+        about = "Delegate and inspect work through the gateway. Use agent COMMAND --help for examples and consequences."
+    )]
     Agent {
-        #[arg(long, global = true)]
+        #[arg(long, global = true, help = "Return machine-readable output")]
         json: bool,
         #[command(subcommand)]
         command: Box<crate::agents::client::AgentCommand>,

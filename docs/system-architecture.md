@@ -3428,3 +3428,11 @@ gateway's conversation-links context (`host-daemon-rs/AGENTS.md`). `ChatWorkspac
 transcript links and `ChatRootView.onOpenURL`, routing through `ExternalEventRouter` into the
 single main window. The optional `item` uses the same locate path. The configured host must
 resolve uniquely.
+
+## Agent input rows
+
+[Gateway attribution](delegated-jobs.md#transcript-attribution) is display
+metadata on the original input. Native and browser clients keep one expandable
+row at that position, preserve raw text and member IDs, and use the delivered
+body for copy and Find. A callback matches both host and thread. Agent inputs
+occupy turn positions but stay outside human prompts, edits and change anchors.

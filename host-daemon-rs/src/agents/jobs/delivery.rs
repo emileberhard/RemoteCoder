@@ -7,6 +7,7 @@ use serde_json::json;
 use super::model::*;
 use super::owner::{JobOwner, now_ms};
 use super::store::delivery_settled;
+use super::store::inputs::{Form, Source};
 use crate::gateway::Gateway;
 
 const DELIVERY_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
@@ -129,6 +130,13 @@ impl JobOwner {
                 &obligation.delivery_id,
                 &obligation.text,
                 &obligation.state,
+                job.execution.conversation().map(|thread| Source {
+                    thread_id: thread.thread_id.clone(),
+                    form: match obligation.duty {
+                        Duty::Notice => Form::Notice,
+                        Duty::Completion => Form::Completion,
+                    },
+                }),
             )
             .await
             .unwrap_or_else(|error| DeliveryState::Uncertain {

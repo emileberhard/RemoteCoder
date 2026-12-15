@@ -1,4 +1,5 @@
 import { type ConversationAddress, conversationKey } from "../execution-context";
+import { type AgentInput, agentInput } from "./agent-input";
 import { providerForThread } from "./agent-provider";
 import type { Model as CodexModel } from "./generated/v2/Model";
 import type { QueuedSubmission as CodexQueuedSubmission } from "./generated/v2/QueuedSubmission";
@@ -77,6 +78,7 @@ export function inputParts(value: unknown): InputPart[] {
 
 type UserMessage = Omit<Extract<ThreadItem, { type: "userMessage" }>, "content"> & {
   content: InputPart[];
+  rcAgentInput?: AgentInput;
   rcDictationDelivery?: DictationDelivery[];
   mergedClientIds?: readonly string[];
 };
@@ -190,6 +192,7 @@ export function item(value: unknown): Item {
   if (type === "userMessage") {
     inputParts(record.content);
     dictationDeliveries(record.rcDictationDelivery);
+    agentInput(record.rcAgentInput);
   }
   if (type === "reasoning") {
     for (const text of array(record.summary, 128)) string(text);

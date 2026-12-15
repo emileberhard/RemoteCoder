@@ -685,3 +685,25 @@ a removed record back to pending. Revoked credentials gain no Grant: an exact
 retained tombstone can return only a typed membership_removed refusal. A pinned
 peer matches its host and membership before treating that refusal as positive
 removal acknowledgement. Other credential failures never complete removal.
+
+## Transcript attribution
+
+The gateway adds optional `rcAgentInput` on canonical `userMessage` items for
+clients. The receiving provider home, thread, client ID and SHA-256 of the full
+input must match JobStore evidence. Plain prompts use the admission caller.
+Message receipts and job obligations supply immutable envelope hashes, including
+after payload cleanup. The sender is the bound conversation, never a title,
+mutable parent, or a claim in XML. Claude deliveries use their native UUID.
+Merged texts require matching senders, forms, order, digests and known boundaries.
+
+Peers advertising `agent.inputOrigin.v1` receive the source thread and form,
+with host supplied by the authenticated link. Remote deliveries and explicit
+resumes keep compact receiver bindings under the existing store cap. Bindings
+contain no body, grant no permissions and do not establish delivery. A missing
+binding, ambiguous sender, attachment, unknown envelope or insufficient space
+leaves ordinary client behavior intact. Existing peers retain their protocol.
+
+Every variant carries sender {hostId, threadId}. Messages and notices have body.
+Completions carry outcome (completed, failed with reason, stopped with effects)
+and result (available with text and truncated, unavailable with reason or expired).
+Use the installed agent command's help for current invocation and retry rules.

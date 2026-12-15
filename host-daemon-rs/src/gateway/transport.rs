@@ -1357,6 +1357,19 @@ impl Gateway {
                         .and_then(|(message, request)| tag_upstream_error(message, request));
                     let mut reencode = tagged.is_some();
                     let mut parsed = tagged.or(parsed);
+                    if matches!(
+                        history_method,
+                        Some(
+                            "thread/read"
+                                | "thread/turns/list"
+                                | "thread/items/list"
+                                | "thread/resume"
+                        )
+                    ) && let Some(thread) = request.as_ref().and_then(|r| r.thread_id.as_deref())
+                        && let Some(result) = parsed.as_mut().and_then(|m| m.get_mut("result"))
+                    {
+                        reencode |= self.project_inputs(thread, result).await;
+                    }
                     if history_method == Some("thread/queue/list")
                         && let Some(entries) = parsed
                             .as_mut()

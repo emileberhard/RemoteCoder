@@ -137,6 +137,7 @@ impl Gateway {
         id: &str,
         text: &str,
         previous: &DeliveryState,
+        source: Option<crate::agents::jobs::store::inputs::Source>,
     ) -> anyhow::Result<DeliveryState> {
         use crate::agents::jobs::model::Recipient;
         match recipient {
@@ -153,6 +154,7 @@ impl Gateway {
                 conversation,
             } => {
                 let request = crate::wire::cluster::DeliverParams {
+                    source,
                     protocol: crate::wire::cluster::PROTOCOL,
                     conversation: conversation.clone(),
                     incarnation: incarnation.clone(),
@@ -261,7 +263,13 @@ mod tests {
             },
         };
         let initial = gateway
-            .deliver_job_recipient(&recipient, "delivery", "result", &DeliveryState::Pending)
+            .deliver_job_recipient(
+                &recipient,
+                "delivery",
+                "result",
+                &DeliveryState::Pending,
+                None,
+            )
             .await
             .unwrap();
         assert!(matches!(initial, DeliveryState::Unreachable { .. }));
@@ -273,6 +281,7 @@ mod tests {
                 &DeliveryState::Uncertain {
                     reason: "old receiver may have accepted".into(),
                 },
+                None,
             )
             .await
             .unwrap();

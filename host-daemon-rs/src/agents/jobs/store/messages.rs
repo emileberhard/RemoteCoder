@@ -155,6 +155,7 @@ impl JobStore {
             record.resolved = Some(resolved);
             record.updated_at_ms = at_ms;
             inner.write_message(&record)?;
+            inner.inputs.message(&record);
             inner.messages.insert(id, record.clone());
             Ok(record)
         })
@@ -214,6 +215,7 @@ impl Inner {
                 entry.path() == self.message_path(&record.delivery_id),
                 "message filename differs from its identity"
             );
+            self.inputs.message(&record);
             ensure!(
                 self.messages
                     .insert(record.delivery_id.clone(), record)

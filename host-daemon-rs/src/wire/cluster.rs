@@ -6,7 +6,9 @@ use crate::agents::jobs::model::{
 };
 
 pub(crate) const PROTOCOL: u32 = 1;
+pub(crate) const INPUT_ORIGIN: &str = "agent.inputOrigin.v1";
 pub(crate) const CAPABILITIES: &[&str] = &[
+    INPUT_ORIGIN,
     "cluster.v1",
     "agent.jobs.v1",
     ULTRAFAST_JOBS_CAPABILITY,
@@ -208,6 +210,8 @@ pub(crate) struct AdmitParams {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DeliverParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::agents::jobs::store::inputs::Source>,
     pub protocol: u32,
     pub conversation: ConversationIdentity,
     pub incarnation: String,

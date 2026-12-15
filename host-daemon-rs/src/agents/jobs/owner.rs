@@ -691,6 +691,12 @@ impl JobOwner {
             ContinueIntent::Explicit => store.admit(job).await?,
             ContinueIntent::Message => store.admit_message_continuation(job).await?,
         };
+        if !duplicate
+            && request.intent == ContinueIntent::Explicit
+            && let ConversationBinding::Known { conversation } = &agent.conversation
+        {
+            store.resume_input(conversation, &job, &caller).await;
+        }
         self.dirty();
         self.admission_receipt(job, duplicate).await
     }

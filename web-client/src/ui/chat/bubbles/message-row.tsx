@@ -40,6 +40,7 @@ import { timelineEvent } from "../transcript/timeline-event";
 import { TimelineEventRow } from "../transcript/timeline-event-row";
 import type { PlacedVisual } from "../transcript/timeline-segments";
 import { exportVisual, useOpenVisual, VisualCaption } from "../visual/visual-viewer";
+import { AgentInputRow } from "./agent-input-row";
 import { CopyButton } from "./copy-button";
 import { Diff } from "./diff";
 import { ForkReply } from "./fork-reply";
@@ -133,6 +134,10 @@ export const MessageRow = memo(function MessageRow({
   );
   if (visual) return displayVisual(visual);
   if (item.type === "userMessage") {
+    if (item.rcAgentInput)
+      return (
+        <AgentInputRow input={item.rcAgentInput} address={address} original={userInputText(item.content)} />
+      );
     const mixed = item.content.some((input) => input.type === "rcDictation");
     const display = mixed
       ? [

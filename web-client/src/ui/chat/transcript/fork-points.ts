@@ -28,7 +28,7 @@ export function editBases(conversation: Conversation): ReadonlyMap<string, EditB
 
 function restorableText(row: Row): string | undefined {
   const item = row.entry.item;
-  if (item.type !== "userMessage" || !item.content.length) return;
+  if (item.type !== "userMessage" || item.rcAgentInput || !item.content.length) return;
   const parts: string[] = [];
   for (const input of item.content) {
     if (input.type !== "text") return;

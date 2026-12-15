@@ -897,6 +897,8 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         #endif
         case .message(let message):
             messageRow(message).modifier(actionStrip(for: item))
+        case .agentInput(let row):
+            AgentInputView(row: row)
         case .question(let prompt):
             questionCard(prompt)
             .frame(maxWidth: .infinity, alignment: .leading)
