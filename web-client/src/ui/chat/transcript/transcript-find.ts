@@ -1,3 +1,4 @@
+import { agentText } from "../../../protocol/agent-input";
 import type { Row } from "../../../workspace/conversation-session";
 import { foldSearchText } from "../../../workspace/search-text";
 import { userMessageCopyText, userMessageText } from "../../../workspace/user-message-text";
@@ -25,6 +26,7 @@ function searchableText(row: Row): string | undefined {
   const item = row.entry.item;
   if (item.type === "agentMessage") return item.text;
   if (item.type !== "userMessage") return;
+  if (item.rcAgentInput) return agentText(item.rcAgentInput);
   return item.content
     .flatMap((input) => {
       if (input.type !== "text") return [];

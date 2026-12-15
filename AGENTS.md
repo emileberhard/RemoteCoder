@@ -486,6 +486,7 @@ These hold across the app and the gateway. Each is detailed in the area files.
   model, from any provider, MCP or built-in, appears in the transcript as
   `imageView` or the tool item's `rcMedia` (`wire/tool_media.rs`, each
   provider's translator).
+- **Agent inputs.** Only the gateway attributes canonical inputs through `rcAgentInput`. Keep provider text intact and agent rows separate from human prompts on every client. See [Transcript attribution](docs/delegated-jobs.md#transcript-attribution).
 - **Identity is exact.** Thread ids are unique only within one gateway, so the
   app addresses conversations by host and thread (`ConversationAddress`). A
   Claude launch never falls through to a fresh session, a history read never

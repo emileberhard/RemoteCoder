@@ -3,6 +3,25 @@ import Testing
 @testable import RemoteCoderCore
 
 struct ConversationStateTests: ConversationHistoryFixtures {
+    @Test func agentInputPreservesPositionAndHumanSteering() throws {
+        let wire = #"{"type":"userMessage","id":"a","clientId":"delivery","content":[{"type":"text","text":"original","textElements":[]}],"rcAgentInput":{"kind":"message","sender":{"hostId":"00000000-0000-0000-0000-000000000001","threadId":"thread"},"body":"browser exited 0"}}"#
+        let item = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: Data(wire.utf8))
+        let restored = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: JSONEncoder().encode(item))
+        let unknown = wire.replacingOccurrences(of: #""kind":"message""#, with: #""kind":"future""#)
+        let fallback = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: Data(unknown.utf8))
+        guard case .userMessage(_, _, _, _, _, nil) = fallback else { Issue.record("Lost ordinary input"); return }
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        state.merge(.fixture(wire: entries([restored, .userMessage(id: "b", content: [.text(text: "mine", textElements: [])])], turnID: "turn"), placement: .reset))
+        let rows = ConversationProjection.project(state).items
+        let first = try #require(rows.first)
+        guard case .agentInput(let row) = first else { Issue.record("Missing agent row"); return }
+        #expect(row.original == "original")
+        #expect(first.actionTarget == nil)
+        #expect(TranscriptSearch.matchingRowIDs("browser", in: rows) == [row.id])
+        #expect(TranscriptSearch.matchingRowIDs("original", in: rows).isEmpty)
+        #expect(rows.contains { if case .message(let message) = $0 { message.text == "mine" && message.wasSteered } else { false } })
+    }
+
     @Test func deliveryEvidenceRespectsTheLiveByteBudgetAndRetainsOneOversizedItem() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.merge(.fixture(wire: entries([.agentMessage(id: "old", text: "Older history")], turnID: "old"),
@@ -84,7 +103,7 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         let item = CodexAppServerV2.ThreadItem.userMessage(id: "handoff", content: [.text(text: envelope, textElements: [])])
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.apply(try event("item/completed", item: item, ordinal: 1))
-        if case .userMessage(_, let content, _, _, _) = state.turns["turn"]?.items["handoff"]?.value,
+        if case .userMessage(_, let content, _, _, _, _) = state.turns["turn"]?.items["handoff"]?.value,
            case .text(let stored, _) = content.first {
             #expect(stored == envelope)
         } else { Issue.record("The canonical handoff must remain intact") }

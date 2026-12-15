@@ -19,6 +19,7 @@ extension ConversationSearchLocation {
             for item in items {
                 switch item {
                 case .message(let message) where message.canonicalItemID == itemId: return Reveal(rowID: item.id)
+                case .agentInput(let row) where row.itemID == itemId: return Reveal(rowID: item.id)
                 case .question(let question) where question.itemID == itemId: return Reveal(rowID: item.id)
                 case .viewedImages(_, let images) where images.contains(where: { $0.itemID == itemId }):
                     return Reveal(rowID: item.id)
@@ -38,6 +39,7 @@ extension ConversationSearchLocation {
         let row = items.first { item in
             switch item {
             case .message(let message): return message.canonicalTurnID == turnId
+            case .agentInput(let row): return row.turnID == turnId
             case .question(let question): return question.turnID == turnId
             case .visual(let visual): return visual.turnID == turnId
             case .compaction(let marker): return marker.compaction.turnID == turnId

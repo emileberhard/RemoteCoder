@@ -293,6 +293,25 @@ impl Gateway {
                     )
                     .into());
                 }
+                if let Some(source) = request.source
+                    && source.form != crate::agents::jobs::store::inputs::Form::Prompt
+                    && self
+                        .agent_conversation(&request.conversation.thread_id)
+                        .as_ref()
+                        .ok()
+                        == Some(&request.conversation)
+                    && let Ok(store) = self.jobs.store().await
+                {
+                    store
+                        .remote_input(
+                            &request.conversation,
+                            &request.delivery_id,
+                            &request.text,
+                            host,
+                            source,
+                        )
+                        .await;
+                }
                 self.jobs
                     .gateway()?
                     .deliver_job_input(

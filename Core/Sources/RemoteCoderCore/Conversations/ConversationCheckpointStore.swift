@@ -1259,7 +1259,7 @@ actor ConversationCheckpointStore {
             return try submissionMatches(original, stored: stored) ? .absorbed : .conflicting
         }
         for item in checkpoint.turns.values.lazy.flatMap(\.items.values) {
-            guard case .userMessage(_, let content, _, _, _) = item.value,
+            guard case .userMessage(_, let content, _, _, _, _) = item.value,
                   item.value.userSendIDs.contains(original.message.id) else { continue }
             if !item.isLocal, item.value.carriesMergedSends { return .absorbed }
             guard !item.isLocal, isInitialAdmission(original), let stored = item.localMessage else { return .conflicting }

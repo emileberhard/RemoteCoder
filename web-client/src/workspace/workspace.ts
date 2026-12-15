@@ -834,6 +834,13 @@ export class Workspace {
     this.presentConversation(navigation.parent, undefined);
     this.seedConversationDraft(navigation.parent);
   }
+  agentSender(sender: Address) {
+    const host = this.gateways.resolve(sender.hostId);
+    if (!host) return;
+    const address = conversationAddress(host.target, sender.threadId);
+    const header = this.knownHeader(address);
+    return { address, title: header && this.headerTitle(address, header) };
+  }
   agentParent(address: Address): Address | undefined {
     const header = this.knownHeader(address);
     const parent = header && agentParentThreadId(header);

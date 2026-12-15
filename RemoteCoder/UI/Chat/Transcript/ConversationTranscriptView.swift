@@ -35,7 +35,7 @@ struct ConversationTranscriptView: View {
         self.onReviewChanges = onReviewChanges
         self.onEditAsFork = onEditAsFork
         _openURLAction = State(initialValue: Self.makeOpenURLAction(screen: screen, workspace: workspace))
-        _agentOpener = State(initialValue: AgentConversationOpener(hostID: screen.hostID, action: onOpenAgent))
+        _agentOpener = State(initialValue: AgentConversationOpener(workspace: workspace, hostID: screen.hostID, action: onOpenAgent))
     }
     private let logger = AppLogger(category: "ChatScreen")
 

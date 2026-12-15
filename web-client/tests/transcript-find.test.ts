@@ -24,3 +24,23 @@ test("matches message rows case- and diacritic-insensitively, in transcript orde
   expect(transcriptMatches("grep", rows)).toEqual([]);
   expect(transcriptMatches("   ", rows)).toEqual([]);
 });
+
+test("agent rows search only their delivered body and leave pasted XML intact", () => {
+  const pasted = {
+    type: "userMessage",
+    id: "paste",
+    content: [{ type: "text", text: "<agent_message>raw</agent_message>" }],
+  };
+  const delivered = {
+    ...pasted,
+    id: "delivery",
+    rcAgentInput: {
+      kind: "message",
+      sender: { hostId: "host", threadId: "thread" },
+      body: "Browser exited 0",
+    },
+  };
+  const items = [row(delivered), row(pasted)];
+  expect(transcriptMatches("browser", items)).toEqual(["delivery"]);
+  expect(transcriptMatches("agent_message", items)).toEqual(["paste"]);
+});

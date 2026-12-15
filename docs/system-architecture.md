@@ -3436,3 +3436,14 @@ allocates a distinct draft even on cold launch when existing content may still
 be loading. The directory belongs to that draft. Host selection and text
 insertion use the same path as an existing conversation, with no host fallback.
 The browser client has no handler for this OS URL scheme.
+
+## Agent input rows
+
+[Gateway attribution](delegated-jobs.md#transcript-attribution) is display
+metadata on the original input. Native and browser clients keep one expandable
+row at that position, preserve raw text and member IDs, and use the delivered
+body for copy and Find. A callback matches both host and thread. Agent inputs
+occupy turn positions but stay outside human prompts, edits and change anchors.
+
+Claude synthetic context has no user item and stays hidden. A copied or forked
+item without evidence in its destination keeps the original presentation.

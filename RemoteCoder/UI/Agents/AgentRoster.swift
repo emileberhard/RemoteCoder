@@ -245,7 +245,21 @@ final class AgentConversationOpener {
     var hostID: UUID
     private let action: (ConversationAddress) -> Void
 
-    init(hostID: UUID, action: @escaping (ConversationAddress) -> Void) {
+    private weak var workspace: ChatWorkspaceModel?
+
+    func resolve(_ sender: AgentInput.Sender) -> ConversationAddress? {
+        guard let host = workspace?.hostIDForConversationLink(sender.hostId) else { return nil }
+        return ConversationAddress(hostID: host, threadID: sender.threadId)
+    }
+
+    func title(_ address: ConversationAddress) -> String? {
+        workspace?.model(for: address.hostID)?.conversationList.threads.first { $0.id == address.threadID }?.displayTitle
+    }
+
+    func open(_ address: ConversationAddress) { action(address) }
+
+    init(workspace: ChatWorkspaceModel, hostID: UUID, action: @escaping (ConversationAddress) -> Void) {
+        self.workspace = workspace
         self.hostID = hostID
         self.action = action
     }

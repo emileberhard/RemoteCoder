@@ -30,92 +30,168 @@ const SERVICE_TIERS: [&str; 4] = ["standard", "fast", "flex", "ultrafast"];
 
 #[derive(Clone, Debug, Subcommand)]
 pub(crate) enum AgentCommand {
+    #[command(
+        about = "Manage gateway membership and inspect available hosts",
+        after_help = "  agent cluster --help"
+    )]
     Cluster {
         #[command(subcommand)]
         command: cluster::ClusterCommand,
     },
+    #[command(
+        about = "Change the relationship and callback destination for an agent",
+        after_help = "  agent set-parent AGENT current"
+    )]
     SetParent {
         agent: String,
         parent: String,
         #[command(flatten)]
         caller: CallerArgs,
     },
+    #[command(
+        about = "Start a delegated job or explicitly resume its conversation, including after Stop",
+        after_help = "  agent spawn codex MODEL \"Review the change\" --cwd /repo\n  agent spawn --resume HOST:JOB \"Check the fix\"\n\nSupply a plain prompt. A terminal result returns automatically to the recorded recipient. Resume preserves the directory, title and recipient. Use message for ordinary steering."
+    )]
     Spawn(SpawnArgs),
+    #[command(
+        about = "Inspect jobs, results and delivery independently across hosts",
+        after_help = "  agent list --active --json\n  agent list HOST:JOB --json\n\nAn unknown execution needs inspection. Starting a duplicate can repeat effects."
+    )]
     List(ListArgs),
+    #[command(
+        about = "Inspect the saved state of one exact job",
+        after_help = "  agent read HOST:JOB --json"
+    )]
     Read {
         target: String,
         #[command(flatten)]
         caller: CallerArgs,
     },
+    #[command(
+        about = "Send plain text with verified caller identity or format an envelope for a native tool",
+        after_help = "  agent message HOST:JOB \"Check the change\" --json\n  agent message parent \"Ready\"\n\nAn agent ID selects its latest job. A superseded job ID refuses (exit 8). Running work receives input. Completed or failed work continues in the same conversation. Stopped work requires explicit resume. The gateway wraps agent messages. Inspect receipt before any retry."
+    )]
     Message(MessageArgs),
-    #[command(about = "Stop a job or the running turn of an exact conversation thread ID")]
+    #[command(
+        about = "Stop a job durably or interrupt the running turn of an exact thread",
+        after_help = "  agent stop HOST:JOB\n\nInspect the result. A recorded Stop can precede provider interruption."
+    )]
     Stop {
         target: String,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Address the owning gateway. Must agree with any HOST:ID prefix"
+        )]
         host: Option<String>,
-        #[arg(long)]
+        #[arg(long, help = "Stable request identity for an identical retry")]
         mutation_id: Option<String>,
     },
+    #[command(
+        about = "Settle an unwanted delivery obligation while retaining the outcome",
+        after_help = "  agent dismiss JOB \"Read directly\""
+    )]
     Dismiss {
         target: String,
         reason: String,
-        #[arg(long)]
+        #[arg(long, help = "Stable request identity for an identical retry")]
         mutation_id: Option<String>,
     },
+    #[command(
+        about = "Rename the current conversation",
+        after_help = "  agent set-title \"Review\""
+    )]
     SetTitle {
         title: String,
-        #[arg(long)]
+        #[arg(long, help = "Stable request identity for an identical retry")]
         mutation_id: Option<String>,
         #[command(flatten)]
         caller: CallerArgs,
     },
+    #[command(
+        about = "Capture verified caller identity before detaching work",
+        after_help = "  agent capture --json\n\nPass contextId with --caller-context. The owner must remain valid. Environment variables cannot establish identity."
+    )]
     Capture,
-    Receipt {
-        delivery_id: String,
-    },
+    #[command(
+        about = "Inspect a message attempt by delivery ID",
+        after_help = "  agent receipt DELIVERY_ID --json\n\nPending and uncertain states do not prove failure. Acceptance does not imply consumption. Never resend acknowledged work. For a lost acknowledgement reuse the same ID, sender, target and text."
+    )]
+    Receipt { delivery_id: String },
+    #[command(
+        about = "Run the native Claude parent inbox",
+        after_help = "  agent native-parent --help"
+    )]
     NativeParent,
-    #[command(about = "Read items for a job or an exact conversation thread ID")]
+    #[command(
+        about = "Read canonical history for a job or exact thread",
+        after_help = "  agent items HOST:THREAD --json"
+    )]
     Items {
         target: String,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Address the owning gateway. Must agree with any HOST:ID prefix"
+        )]
         host: Option<String>,
     },
 }
 
 #[derive(Clone, Debug, Args)]
 pub(crate) struct CallerArgs {
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Address the owning gateway. Must agree with any HOST:ID prefix"
+    )]
     host: Option<String>,
-    #[arg(long, conflicts_with = "caller_context")]
+    #[arg(
+        long,
+        conflicts_with = "caller_context",
+        help = "Explicit operator action without agent attribution"
+    )]
     operator: bool,
-    #[arg(long, conflicts_with = "operator")]
+    #[arg(
+        long,
+        conflicts_with = "operator",
+        help = "Use a handle from agent capture"
+    )]
     caller_context: Option<String>,
 }
 
 #[derive(Clone, Debug, Args)]
 pub(crate) struct SpawnArgs {
+    #[arg(help = "Provider for a new job, or prompt with --resume. Use - for stdin prompts")]
     provider_or_prompt: String,
     model: Option<String>,
     prompt: Option<String>,
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Continue the exact job conversation with one prompt argument"
+    )]
     resume: Option<String>,
-    #[arg(long = "model")]
+    #[arg(long = "model", help = "Override the model when resuming")]
     model_override: Option<String>,
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Request a reasoning level supported by the selected model"
+    )]
     effort: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Select a Gemini route at creation")]
     route: Option<String>,
-    #[arg(long, value_parser = SERVICE_TIERS)]
+    #[arg(long, value_parser = SERVICE_TIERS, help = "Select a provider service tier")]
     service_tier: Option<String>,
-    #[arg(long, conflicts_with = "service_tier")]
+    #[arg(long, conflicts_with = "service_tier", help = "Request fast service")]
     fast: bool,
-    #[arg(long, conflicts_with = "resume")]
+    #[arg(
+        long,
+        conflicts_with = "resume",
+        help = "Override the low Codex usage refusal for a new job"
+    )]
     despite_low_usage: bool,
-    #[arg(long)]
+    #[arg(long, help = "Working directory on the executing host")]
     cwd: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, help = "Initial conversation title")]
     title: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Stable job identity for an identical retry")]
     job_id: Option<String>,
     #[command(flatten)]
     caller: CallerArgs,
@@ -123,36 +199,40 @@ pub(crate) struct SpawnArgs {
 
 #[derive(Clone, Debug, Args)]
 pub(crate) struct ListArgs {
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Address the owning gateway. Must agree with any HOST:ID prefix"
+    )]
     host: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Limit inventory to this host")]
     local: bool,
-    #[arg(long)]
+    #[arg(long, help = "Read the next page from a previous result")]
     cursor: Option<String>,
     target: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "List active jobs only")]
     active: bool,
-    #[arg(long, value_parser = ["codex", "claude"])]
+    #[arg(long, value_parser = ["codex", "claude"], help = "Restrict inventory to a provider")]
     provider: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Read automation runs")]
     automations: bool,
-    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=10000))]
+    #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..=10000), help = "Maximum records to return")]
     last: u32,
 }
 
 #[derive(Clone, Debug, Args)]
 pub(crate) struct MessageArgs {
     target: String,
+    #[arg(help = "Plain text or - for stdin")]
     text: String,
-    #[arg(long)]
+    #[arg(long, help = "Stable message ID for an identical retry")]
     delivery_id: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Print XML for a native route without sending")]
     format_only: bool,
-    #[arg(long, requires_all = ["reply_tool", "reply_target", "format_only"])]
+    #[arg(long, requires_all = ["reply_tool", "reply_target", "format_only"], help = "Exact native harness identity for formatting only")]
     sender_id: Option<String>,
-    #[arg(long, requires_all = ["sender_id", "reply_target", "format_only"])]
+    #[arg(long, requires_all = ["sender_id", "reply_target", "format_only"], help = "Native tool used to reply")]
     reply_tool: Option<String>,
-    #[arg(long, requires_all = ["sender_id", "reply_tool", "format_only"])]
+    #[arg(long, requires_all = ["sender_id", "reply_tool", "format_only"], help = "Exact native return address")]
     reply_target: Option<String>,
     #[command(flatten)]
     caller: CallerArgs,

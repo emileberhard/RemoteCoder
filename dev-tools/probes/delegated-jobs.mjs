@@ -113,6 +113,13 @@ async function runtimeFlows(lab, model) {
         const text = await parentItems(client, parent);
         return children.every(row => text.includes(`${row.run_id}:completion`)) ? text : null;
     }, 120);
+    const completions = JSON.parse(items).map(entry => entry.item.rcAgentInput)
+        .filter(input => input?.kind === "completion");
+    for (const provider of ["codex", "claude"]) {
+        const input = completions.find(input => input.result.text?.includes(`RCJOB_RESULT:${provider}-child`));
+        assert.equal(input?.outcome, "completed", `Missing ${provider} completion attribution`);
+        assert.equal(input.sender.threadId, terminal(await read(lab, receipt[`${provider}Child`].jobId)).execution.conversation.threadId);
+    }
     receipt.parentCallbacks = children.map(row => items.includes(`${row.run_id}:completion`));
 
     receipt.runningMessage = await runningMessageFlow(lab, model);
@@ -367,6 +374,10 @@ async function scopedTitleFlow(lab, finishedJob, parent) {
         }, 120);
         assert.equal(ended.status, "completed");
         await lab.waitFor(async () => (await parentItems(client, parent)).includes(deliveryId), 120);
+        const message = JSON.parse(await parentItems(client, parent)).find(entry => entry.item.clientId === deliveryId)?.item;
+        assert.equal(message?.rcAgentInput?.body, "RCJOB_ECHO:scoped-parent-message");
+        assert.equal(message.rcAgentInput.sender.threadId, threadId);
+        assert(message.content[0].text.includes("<agent_message"));
         return { threadId, turnId, name, completed: true, path: "native-continued-tool", parent,
             parentDeliveryId: deliveryId, parentRecorded: true };
     } finally { client.ws.close(); }

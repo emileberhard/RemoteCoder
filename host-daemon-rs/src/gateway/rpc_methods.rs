@@ -854,7 +854,10 @@ impl Gateway {
             ClaudeMethod::ThreadFork => self.claude_thread_fork(&params).await,
             ClaudeMethod::ThreadRead => self.claude_thread_read(&params).await,
             ClaudeMethod::ThreadResume => {
-                let response = self.claude_thread_resume(&params).await;
+                let mut response = self.claude_thread_resume(&params).await;
+                if let (Ok(page), Some(thread)) = (&mut response, params["threadId"].as_str()) {
+                    self.project_inputs(thread, page).await;
+                }
                 let replay = match (&response, params.get("threadId").and_then(Value::as_str)) {
                     (Ok(_), Some(thread_id)) => self.claude_token_usage_replay(thread_id).await,
                     _ => None,
@@ -909,6 +912,13 @@ impl Gateway {
                     obj.get("params").unwrap_or(&Value::Null),
                 );
             }
+        }
+        let mut response = response;
+        if matches!(method, ClaudeMethod::ThreadRead)
+            && let Some(thread) = obj["params"]["threadId"].as_str()
+            && let Ok(page) = &mut response
+        {
+            self.project_inputs(thread, page).await;
         }
         self.respond(out_tx, req_id, response, rpc_method)
             .await
@@ -1400,6 +1410,8 @@ impl Gateway {
                     .map(|_| ());
             }
         };
+        let mut result = result;
+        self.project_inputs(&thread_id, &mut result).await;
         let entries = result["data"].as_array().map_or(0, Vec::len);
         let read = started.elapsed();
         let bytes = self
