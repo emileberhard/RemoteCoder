@@ -15,7 +15,8 @@ const rpc = async (host, method, params = {}) => {
     return response.result;
 };
 const hellos = async host => {
-    const directory = host.lab.path("Library/Logs/remote-coder/journal");
+    const directory = host.lab.path(process.platform === "linux"
+        ? ".local/state/remote-coder/logs/journal" : "Library/Logs/remote-coder/journal");
     let count = 0;
     for (const name of await readdir(directory)) {
         if (!name.endsWith(".jsonl")) continue;
