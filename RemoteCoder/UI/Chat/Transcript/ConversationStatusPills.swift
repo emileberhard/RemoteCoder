@@ -121,6 +121,7 @@ private struct StatusPillShape: Shape {
 }
 
 struct ChangesPill: View {
+    @Environment(\.reviewPresentation) private var reviews
     @Bindable var changes: ChangeSummaryModel
     let content: ChangesPillContent
     let action: () -> Void
@@ -160,10 +161,18 @@ struct ChangesPill: View {
         .contentTransition(reduceMotion ? .identity : .numericText())
     }
 
+    private var branchLabel: String {
+        if let summary = changes.summary, summary.workedIn.count == 1, let primary = summary.primary {
+            return primary.source.title
+        }
+        return ChangeSource.branch.title
+    }
+
     private func counts(compact: Bool) -> some View {
         HStack(spacing: 6) {
-            if let label = content.label {
-                Text(label).foregroundStyle(.secondary)
+            Text(content.label ?? branchLabel).foregroundStyle(.secondary)
+            if let model = reviews?.model, model.summary === changes, model.draftCount(for: nil) > 0 {
+                Image(systemName: "text.bubble.fill").accessibilityLabel("Draft comments")
             }
             switch content.count {
             case .known(let totals):

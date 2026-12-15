@@ -214,7 +214,8 @@ private struct ChatScreen: View {
     #if os(macOS)
     @SceneStorage("chat.inspectorContent") private var inspectorContent: ConversationInspectorContent?
     #endif
-    @State private var changeReview: ChangeReviewModel?
+    @State private var reviews = ReviewPresentation()
+    private var changeReview: ChangeReviewModel? { reviews.model }
     #if os(iOS)
     @State private var isReviewingChanges = false
     private let isInspectorPresented = false
@@ -305,6 +306,14 @@ private struct ChatScreen: View {
         }
         .onChange(of: screen.acceptsConversationInput) { _, acceptsInput in
             if !acceptsInput { composerPresentations.dismiss() }
+        }
+        .onChange(of: reviews.request?.id) { _, _ in
+            guard let request = reviews.request else { return }
+            reviews.request = nil
+            guard screen.hostID == request.hostID, screen.activeSessionID == request.edits.threadID,
+                  let directory = screen.workingDirectory else { return }
+            dismissComposerFocus()
+            showChangeReview(of: directory, reply: request)
         }
         .onChange(of: screen.workingDirectory) { followChangeReview() }
         .onChange(of: screen.activeSessionID) { followChangeReview() }
@@ -612,6 +621,7 @@ private struct ChatScreen: View {
                                    onDismissComposerFocus: dismissComposerFocus, statusPanel: $statusPanel,
                                    onOpenAgent: { _ = selectConversation($0) }, onReviewChanges: reviewChanges,
                                    onEditAsFork: editAsFork)
+            .environment(\.reviewPresentation, reviews)
             .background { TranscriptSearchFindReceiver(find: find, screen: screen) }
             #if os(macOS)
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -920,7 +930,7 @@ private struct ChatScreen: View {
 
     private func reviewChanges() {
         #if os(macOS)
-        if isInspectorPresented && isReviewingChanges {
+        if isInspectorPresented && isReviewingChanges && changeReview?.reply == nil {
             isInspectorPresented = false
             return
         }
@@ -930,14 +940,14 @@ private struct ChatScreen: View {
         showChangeReview(of: directory)
     }
 
-    private func showChangeReview(of directory: String) {
+    private func showChangeReview(of directory: String, reply: ReplyReview? = nil) {
         let client = screen.target.gatewayClient
         if changeReview?.reviews(conversation: screen.activeSessionID, directory: directory, through: client) != true {
             changeReview?.stop()
-            changeReview = ChangeReviewModel(conversation: screen.activeSessionID, directory: directory, client: client,
+            reviews.model = ChangeReviewModel(conversation: screen.activeSessionID, directory: directory, client: client,
                                             summary: screen.changeSummary)
         }
-        changeReview?.reopen()
+        if let reply { changeReview?.open(reply) } else { changeReview?.reopen() }
         isReviewingChanges = true
         #if os(macOS)
         isInspectorPresented = true
@@ -947,9 +957,9 @@ private struct ChatScreen: View {
     private func followChangeReview() {
         guard let model = changeReview, !reviewsCurrentConversation(model) else { return }
         model.stop()
-        if model.writtenNoteCount == 0 {
-            changeReview = nil
-            if isShowingChangeReview, let directory = screen.workingDirectory {
+        if !model.hasDrafts {
+            reviews.model = nil
+            if model.reply == nil, isShowingChangeReview, let directory = screen.workingDirectory {
                 showChangeReview(of: directory)
                 return
             }

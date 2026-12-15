@@ -12,6 +12,9 @@ struct DiffFileSection: View, Equatable {
         let collapsed = model.isCollapsed(file)
         Section {
             if !collapsed {
+                if let path = file.originalPath, let date = model.reply?.laterEdits[path] {
+                    DiffNoticeText("Edited again \(ChangesView.formattedTime(date))")
+                }
                 if file.rows.isEmpty {
                     DiffFileNotice(file: file)
                 } else {
@@ -47,7 +50,12 @@ private struct DiffFileHeader: View {
                         .rotationEffect(.degrees(isCollapsed ? 0 : 90))
                         .foregroundStyle(.secondary)
                     statusBadge
-                    path
+                    VStack(alignment: .leading, spacing: 2) {
+                        path
+                        if let position = file.editPosition {
+                            Text(position).scaledFont(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     Spacer(minLength: 4)
                     if noteCount > 0 {
                         Label("\(noteCount)", systemImage: "text.bubble.fill")
@@ -151,6 +159,7 @@ private struct DiffFileNotice: View {
         if let omission = file.omission {
             let size = ByteCountFormatter.string(fromByteCount: Int64(omission.patchBytes), countStyle: .file)
             return switch omission.reason {
+            case .notRecorded: "Diff unavailable"
             case .fileTooLarge: "This diff is too large to show (\(size))."
             case .responseBudget: "Not shown: the other files already fill this comparison (\(size))."
             }
@@ -191,7 +200,7 @@ private struct DiffRowView: View, Equatable {
     let gutterDigits: Int
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.row == rhs.row && lhs.path == rhs.path && lhs.gutterDigits == rhs.gutterDigits && lhs.model === rhs.model
+        lhs.row == rhs.row && lhs.anchor == rhs.anchor && lhs.path == rhs.path && lhs.gutterDigits == rhs.gutterDigits && lhs.model === rhs.model
     }
 
     var body: some View {
@@ -252,7 +261,7 @@ private struct DiffGapRow: View {
     }
 }
 
-private struct DiffLineView: View {
+struct DiffLineView: View {
     let row: DiffRow
     let kind: DiffLine.Kind
     let gutterDigits: Int

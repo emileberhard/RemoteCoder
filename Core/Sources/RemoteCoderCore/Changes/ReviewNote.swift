@@ -3,6 +3,7 @@ import Foundation
 enum ReviewComparison: Hashable, Sendable {
     case git(ChangeSource)
     case turn(id: String, startedAt: Date)
+    case reply(String)
     case since(ChangesAnchor, at: Date?)
 }
 
@@ -14,6 +15,7 @@ struct ReviewNote: Equatable, Sendable {
         let line: Int
         let side: DiffLine.Kind
         let excerpt: String
+        var editID: String?
     }
 
     let anchor: Anchor
@@ -37,7 +39,8 @@ struct ReviewNote: Equatable, Sendable {
     }
 
     private static func location(of anchor: Anchor) -> String {
-        anchor.side == .deletion ? "\(anchor.path):\(anchor.line) (removed line)" : "\(anchor.path):\(anchor.line)"
+        let location = anchor.side == .deletion ? "\(anchor.path):\(anchor.line) (removed line)" : "\(anchor.path):\(anchor.line)"
+        return anchor.editID.map { "\(location) (edit \($0))" } ?? location
     }
 
     private static func marker(of anchor: Anchor) -> String {

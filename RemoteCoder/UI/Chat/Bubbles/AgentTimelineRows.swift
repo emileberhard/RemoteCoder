@@ -46,7 +46,7 @@ struct AgentTimelineHeader: View {
     }
 
     private var collapsedLabel: some View {
-        Text(timeline.isLive ? "Thinking" : summaryText)
+        Text(accessibilityLabel)
             .scaledFont(.callout)
             .shimmer(isActive: timeline.isLive)
     }
@@ -66,7 +66,7 @@ struct AgentTimelineHeader: View {
     }
 
     private var accessibilityLabel: String {
-        timeline.isLive ? "Thinking" : summaryText
+        timeline.editHeading ?? (timeline.isLive ? "Thinking" : summaryText)
     }
 
     private func formatDuration(_ duration: TimeInterval) -> String {
@@ -218,7 +218,7 @@ private struct TimelineEventDetails: View {
     }
 }
 
-private struct DisclosureChevron: View {
+struct DisclosureChevron: View {
     let isExpanded: Bool
 
     var body: some View {

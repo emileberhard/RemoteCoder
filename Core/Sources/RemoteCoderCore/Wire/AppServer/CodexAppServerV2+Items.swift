@@ -42,6 +42,7 @@ extension CodexAppServerV2 {
             questions: [AsyncUserInputQuestion]? = nil
         )
         case plan(id: String, text: String)
+        case turnDiff(id: String, text: String)
         case reasoning(id: String, summary: [String], content: [String])
         case commandExecution(
             id: String,
@@ -144,13 +145,14 @@ extension CodexAppServerV2 {
 
     struct FileUpdateChange: Codable, Sendable, Hashable {
         let path: String
+        static let previewLimit = 2_400
         let kind: PatchChangeKind
         let diff: String?
 
         init(path: String, kind: PatchChangeKind, diff: String?) {
             self.path = path
             self.kind = kind
-            self.diff = diff.map { String($0.prefix(2_400)) }
+            self.diff = diff.map { String($0.prefix(Self.previewLimit)) }
         }
 
         init(from decoder: Decoder) throws {
@@ -509,8 +511,9 @@ extension CodexAppServerV2.ThreadItem: Codable {
             let payload = try Payload.AgentMessage(from: decoder)
             self = .agentMessage(id: id, text: payload.text, phase: payload.phase, delivery: payload.delivery,
                                  questions: payload.questions)
-        case "plan":
-            self = .plan(id: id, text: try Payload.Plan(from: decoder).text)
+        case "plan", "rcTurnDiff":
+            let text = try Payload.Plan(from: decoder).text
+            self = header.type == "rcTurnDiff" || id == "turn/diff/updated" ? .turnDiff(id: id, text: text) : .plan(id: id, text: text)
         case "reasoning":
             let payload = try Payload.Reasoning(from: decoder)
             self = .reasoning(id: id, summary: payload.summary, content: payload.content)
@@ -578,6 +581,8 @@ extension CodexAppServerV2.ThreadItem: Codable {
             try write("hookPrompt", id, Payload.HookPrompt(fragments: fragments))
         case .agentMessage(let id, let text, let phase, let delivery, let questions):
             try write("agentMessage", id, Payload.AgentMessage(text: text, phase: phase, delivery: delivery, questions: questions))
+        case .turnDiff(let id, let text):
+            try write("rcTurnDiff", id, Payload.Plan(text: text))
         case .plan(let id, let text):
             try write("plan", id, Payload.Plan(text: text))
         case .reasoning(let id, let summary, let content):
@@ -671,7 +676,7 @@ extension CodexAppServerV2.ThreadItem {
     var id: String {
         switch self {
         case .userMessage(let id, _, _, _, _), .hookPrompt(let id, _), .agentMessage(let id, _, _, _, _),
-             .plan(let id, _), .imageView(let id, _, _), .enteredReviewMode(let id, _),
+             .turnDiff(let id, _), .plan(let id, _), .imageView(let id, _, _), .enteredReviewMode(let id, _),
              .exitedReviewMode(let id, _), .contextCompaction(let id): id
         case .reasoning(let id, _, _), .fileChange(let id, _, _),
              .webSearch(let id, _, _), .unknown(let id, _, _): id

@@ -16,6 +16,9 @@ final class TranscriptRowPresentationState {
 
     @ObservationIgnored private weak var readingPosition: TranscriptReadingPosition?
     private var expandedTimeline = false
+    var previewPath: String? {
+        willSet { if newValue != previewPath { readingPosition?.preparePresentationChange() } }
+    }
     private var codeExpansion: [Int: CodeExpansion] = [:]
     private var diagramSources: [Int: Bool] = [:]
     private var expandedFreeText: Set<Int> = []

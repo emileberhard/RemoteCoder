@@ -39,7 +39,7 @@ struct ChangeSnapshot: Decodable, Sendable {
 
     struct Omission: Decodable, Equatable, Sendable {
         enum Reason: String, Decodable, Sendable {
-            case fileTooLarge, responseBudget
+            case fileTooLarge, responseBudget, notRecorded
         }
 
         let reason: Reason
@@ -102,12 +102,15 @@ struct TurnChanges: Decodable, Sendable {
 
     enum Window: Hashable, Sendable {
         case turn(Turn)
+        case reply(String)
         case since(Since)
     }
 
     struct File: Sendable {
         let root: String
         let change: ChangeSnapshot.File
+        var editId: String?
+        var originalPath: String?
     }
 
     let window: Window
@@ -119,7 +122,7 @@ struct TurnChanges: Decodable, Sendable {
     let capturedAtMs: Int64
 
     private enum CodingKeys: String, CodingKey {
-        case turn, since, turns, files, unlistedFiles, commands, omittedAgents, complete, capturedAtMs
+        case turn, replyId, since, turns, files, unlistedFiles, commands, omittedAgents, complete, capturedAtMs
     }
 
     private struct Start: Decodable {
@@ -141,7 +144,9 @@ struct TurnChanges: Decodable, Sendable {
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        if let start = try container.decodeIfPresent(Start.self, forKey: .since) {
+        if let id = try container.decodeIfPresent(String.self, forKey: .replyId) {
+            window = .reply(id)
+        } else if let start = try container.decodeIfPresent(Start.self, forKey: .since) {
             window = .since(Since(anchor: ChangesAnchor(turnID: start.turnId, boundary: start.boundary), atMs: start.atMs,
                                   turns: try container.decode(Int.self, forKey: .turns)))
         } else {
@@ -150,7 +155,7 @@ struct TurnChanges: Decodable, Sendable {
         files = try container.decode([File].self, forKey: .files)
         unlistedFiles = try container.decode(Int.self, forKey: .unlistedFiles)
         commands = try container.decode(Int.self, forKey: .commands)
-        omittedAgents = try container.decode(Int.self, forKey: .omittedAgents)
+        omittedAgents = try container.decodeIfPresent(Int.self, forKey: .omittedAgents) ?? 0
         complete = try container.decode(Bool.self, forKey: .complete)
         capturedAtMs = try container.decode(Int64.self, forKey: .capturedAtMs)
     }
@@ -163,11 +168,14 @@ struct TurnChanges: Decodable, Sendable {
 
 extension TurnChanges.File: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case root
+        case root, editId, originalPath
     }
 
     init(from decoder: any Decoder) throws {
-        root = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .root)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        root = try container.decode(String.self, forKey: .root)
+        editId = try container.decodeIfPresent(String.self, forKey: .editId)
+        originalPath = try container.decodeIfPresent(String.self, forKey: .originalPath)
         change = try ChangeSnapshot.File(from: decoder)
     }
 }

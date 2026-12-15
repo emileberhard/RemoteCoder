@@ -3,6 +3,35 @@ import Testing
 @testable import RemoteCoderCore
 
 struct ConversationStateTests: ConversationHistoryFixtures {
+    @Test func replyEditsPreserveLastOccurrenceAndDoNotCountAttemptsOrAggregateDiffs() throws {
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        let first = CodexAppServerV2.FileUpdateChange(path: "/app/Retry.swift", kind: .update(movePath: nil), diff: "@@ -1 +1 @@\n-1\n+3\n")
+        let second = CodexAppServerV2.FileUpdateChange(path: first.path, kind: first.kind, diff: "@@ -1 +1 @@\n-3\n+5\n")
+        let other = CodexAppServerV2.FileUpdateChange(path: "/tests/Retry.swift", kind: .add, diff: "test\n")
+        state.merge(history(items: [
+            .fileChange(id: "a", changes: [first, other], status: .completed),
+            .fileChange(id: "b", changes: [second], status: .completed),
+            .fileChange(id: "c", changes: [other], status: .failed),
+            .plan(id: "plan", text: "Verify"),
+            .turnDiff(id: "turn/diff/updated", text: "aggregate"),
+            .agentMessage(id: "reply", text: "Done")
+        ], status: .completed))
+        let snapshot = ConversationProjection.project(state)
+        let events = try #require(snapshot.timelines.first?.events)
+        #expect(events.suffix(2).map(\.title) == ["Plan", "Turn diff"])
+        #expect(Set(events.map(\.id)).count == 6)
+        guard case .message(let message) = snapshot.items.last else {
+            Issue.record("Expected edits attached to the answer")
+            return
+        }
+        let edits = try #require(message.replyEdits)
+        #expect(edits.files.map(\.label) == ["app/Retry.swift", "tests/Retry.swift"])
+        #expect(edits.files.map(\.edits) == [2, 1])
+        #expect(edits.totals.lines == nil)
+        #expect(edits.files.first?.preview.lines.map(\.text) == ["3", "5"])
+        #expect(edits.files.last?.preview.counts == ChangeTotals.Lines(additions: 1, deletions: 0))
+    }
+
     @Test func deliveryEvidenceRespectsTheLiveByteBudgetAndRetainsOneOversizedItem() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.merge(.fixture(wire: entries([.agentMessage(id: "old", text: "Older history")], turnID: "old"),

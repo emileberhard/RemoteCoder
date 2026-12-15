@@ -64,6 +64,7 @@ struct VisualRow: Sendable, Equatable {
     let version: VisualVersion
     var placement: Placement
     var reply: MessageActionTarget?
+    var replyEdits: ReplyEdits?
     var itemID: String { version.itemID }
     var rowID: String { "published-visual-\(itemID)" }
 }

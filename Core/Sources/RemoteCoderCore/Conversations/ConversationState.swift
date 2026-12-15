@@ -840,9 +840,19 @@ struct ConversationState: Sendable {
         case .turnPlanUpdated(let update), .turnDiffUpdated(let update):
             let id = event.method
             let text = update.text
-            guard !text.isEmpty else { return }
-            turn.items[id] = Item(value: .plan(id: id, text: text), date: observed, completed: false, detailed: true)
-            if !turn.order.contains(id) { turn.order.append(id) }
+            let item: CodexAppServerV2.ThreadItem
+            if case .turnDiffUpdated = event.note.server {
+                item = .turnDiff(id: id, text: String(text.prefix(2_401)))
+            } else {
+                item = .plan(id: id, text: text)
+            }
+            if text.isEmpty {
+                guard turn.items.removeValue(forKey: id) != nil else { return }
+                turn.order.removeAll { $0 == id }
+            } else {
+                turn.items[id] = Item(value: item, date: observed, completed: false, detailed: true, observedLive: true)
+                if !turn.order.contains(id) { turn.order.append(id) }
+            }
         default: return
         }
         turns[turnID] = turn

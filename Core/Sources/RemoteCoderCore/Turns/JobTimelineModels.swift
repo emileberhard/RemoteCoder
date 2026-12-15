@@ -37,6 +37,7 @@ struct JobTimeline: Identifiable, Sendable, Equatable {
     let isLive: Bool
     let isExpanded: Bool
     let events: [JobTimelineEvent]
+    var editHeading: String?
 }
 
 /// Resolves the wall-clock span a timeline row represents.

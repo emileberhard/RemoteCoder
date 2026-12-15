@@ -48,6 +48,24 @@ extension GatewayClient {
         return page.data.first?.id
     }
 
+    func readReplyChanges(threadID: String, turnID: String) async throws -> TurnChanges {
+        struct Request: Encodable {
+            let threadId: String
+            let turnId: String
+        }
+        let response: TurnChangesRead = try await callDecodable(
+            method: "changes/turn",
+            params: encodeToJSONValue(Request(threadId: threadID, turnId: turnID)),
+            timeout: timeouts.history
+        )
+        guard case .ready(let changes) = response, changes.window == .reply(turnID),
+              changes.files.allSatisfy({ $0.editId != nil && $0.originalPath != nil }),
+              Set(changes.files.compactMap(\.editId)).count == changes.files.count else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        return changes
+    }
+
     func readTurnChanges(threadID: String, since anchor: ChangesAnchor?) async throws -> TurnChangesRead {
         struct Since: Encodable {
             let turnId: String

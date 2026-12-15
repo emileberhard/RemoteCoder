@@ -309,6 +309,7 @@ enum ConversationProjection {
         }
         var pendingVisuals: [String: VisualRow] = [:]
         var events: [JobTimelineEvent] = []
+        var edits = EditActivity()
         var firstEvent: ConversationState.Item?
         var queuedSteers: [ChatMessage] = []
         var precedingBoundary: (id: String, date: Date)?
@@ -334,7 +335,9 @@ enum ConversationProjection {
             let timeline = JobTimeline(id: id, startedAt: started,
                 anchorDate: precedingDate ?? started ?? .distantPast, completedAt: active ? nil : end,
                 isLive: active, isExpanded: state.expandedTimelineAnchors.contains(id)
-                    || events.contains { state.expandedTimelineAnchors.contains($0.id) }, events: events)
+                    || events.contains { state.expandedTimelineAnchors.contains($0.id) }, events: events,
+                editHeading: edits.heading(live: active))
+            edits = EditActivity()
             timelines.append(timeline)
             append(.timeline(timeline), from: firstEvent)
             events.removeAll(keepingCapacity: true)
@@ -463,7 +466,18 @@ enum ConversationProjection {
                     flushImages()
                 }
                 if events.isEmpty { firstEvent = record }
-                events.append(event)
+                if case .fileChange(let itemID, let changes, let status) = record.value {
+                    edits.record(changes, status: status)
+                    if changes.count > 1 {
+                        for (offset, change) in changes.enumerated() {
+                            let part = offset == 0 ? itemID : "\(itemID)-file-\(offset)"
+                            if let file = ConversationItemPresentation.event(jobID: jobID, sequence: index, timestamp: record.date,
+                                item: .fileChange(id: part, changes: [change], status: status)) {
+                                events.append(file)
+                            }
+                        }
+                    } else { events.append(event) }
+                } else { events.append(event) }
                 endsWithRunningCompaction = false
                 if let publication {
                     let version = VisualVersion(reference: publication.reference, itemID: id)
@@ -499,6 +513,22 @@ enum ConversationProjection {
         if showsTurn,
            let outcome = outcome(of: turn, hasReply: hasReply || isOnlyCallEnd || (hasCompaction && timelines.isEmpty)) {
             rows.append(Memo.Row(item: .turnOutcome(outcome)))
+        }
+        if showsTurn, turn.terminal, !turn.isActive, !ConversationState.isLocalTurnID(turnID),
+           !(state.window?.newer != nil && state.window?.turns.last?.id == turnID),
+           let reply = ReplyEdits(threadID: threadID, turn: turn, ids: ids,
+                                  prompt: messages.first(where: { $0.role == .user })?.text,
+                                  incomplete: turn.hasDiscardedLiveItems || (state.window?.older != nil && state.window?.turns.first?.id == turnID)) {
+            switch rows.last?.item {
+            case .message(var message) where message.role == .codex:
+                message.replyEdits = reply
+                rows[rows.count - 1].item = .message(message)
+            case .visual(var visual):
+                visual.replyEdits = reply
+                rows[rows.count - 1].item = .visual(visual)
+            default:
+                rows.append(Memo.Row(item: .replyEdits(reply)))
+            }
         }
         for message in queuedSteers {
             messages.append(message)

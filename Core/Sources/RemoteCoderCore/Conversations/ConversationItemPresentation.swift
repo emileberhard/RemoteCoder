@@ -9,7 +9,7 @@ enum ConversationItemPresentation {
         completed: Bool = true
     ) -> JobTimelineEvent? {
         func detail(_ label: String, _ value: String, limit: Int = 2400) -> JobTimelineEventDetail {
-            JobTimelineEventDetail(id: "\(jobID)-\(sequence)-\(label)", label: label, value: clamp(value, limit: limit))
+            JobTimelineEventDetail(id: "\(jobID)-\(item.id)-\(sequence)-\(label)", label: label, value: clamp(value, limit: limit))
         }
 
         func prettyJSON(_ value: JSONValue) -> String {
@@ -38,6 +38,9 @@ enum ConversationItemPresentation {
                 details: [detail("prompt", text, limit: 2400)]
             )
 
+        case .turnDiff(let id, let text):
+            return JobTimelineEvent(id: "\(jobID)-\(id)", sequence: sequence, kind: .progress, title: "Turn diff",
+                                    subtitle: nil, timestamp: timestamp, details: [detail("diff", text)])
         case .plan(let id, let text):
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let subtitle = trimmed.isEmpty ? nil : clamp(trimmed, limit: 140)
@@ -118,26 +121,20 @@ enum ConversationItemPresentation {
 
         case .fileChange(let id, let changes, let status):
             let kind: JobTimelineEventKind = status == .failed || status == .declined ? .toolError : (status == .inProgress ? .toolCall : .toolResult)
-            let subtitle: String? = switch changes.count {
-            case 0: nil
-            case 1: changes.first?.path
-            default: clamp(changes.map { URL(fileURLWithPath: $0.path).lastPathComponent }.joined(separator: ", "), limit: 200)
-            }
             let details = changes.prefix(20).enumerated().flatMap { idx, change in
-                var entries = [detail("file_\(idx + 1)", "\(change.kind) \(change.path)", limit: 400)]
+                var entries = [detail("file_\(idx + 1)", change.path, limit: 400)]
                 if let diff = change.diff, !diff.isEmpty {
-                    entries.append(detail("diff", diff, limit: 2400))
+                    let clipped = diff.count == CodexAppServerV2.FileUpdateChange.previewLimit
+                    entries.append(detail("diff_\(idx + 1)", clipped ? diff + "…" : diff, limit: 2_401))
+                } else if status == .completed && change.diff == nil {
+                    entries.append(detail("diff_\(idx + 1)", "Diff unavailable"))
                 }
                 return entries
             }
             return JobTimelineEvent(
-                id: "\(jobID)-\(id)",
-                sequence: sequence,
-                kind: kind,
-                title: changes.count == 1 ? "Edited file" : "Edited files",
-                subtitle: subtitle,
-                timestamp: timestamp,
-                details: details
+                id: "\(jobID)-\(id)", sequence: sequence, kind: kind,
+                title: EditActivity.title(changes, status: status), subtitle: changes.count == 1 ? changes.first?.path : nil,
+                timestamp: timestamp, details: details
             )
 
         case .mcpToolCall(let id, let server, let tool, let status, let arguments, let result, let error, let durationMs, _, _):
