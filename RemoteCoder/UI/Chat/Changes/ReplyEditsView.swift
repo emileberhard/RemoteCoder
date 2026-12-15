@@ -167,7 +167,7 @@ private struct FileEditPreview: View {
                 let digits = String(rows.compactMap { $0.newNumber ?? $0.oldNumber }.max() ?? 0).count
                 ForEach(rows) { row in
                     if case .line(let kind) = row.kind {
-                        DiffLineView(row: row, kind: kind, gutterDigits: digits).lineLimit(2)
+                        DiffLineView(row: row, kind: kind, gutterDigits: digits).lineLimit(3)
                     }
                 }
             }
