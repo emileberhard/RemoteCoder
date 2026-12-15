@@ -163,8 +163,8 @@ view shows that entry at once until the first read replaces it.
 
 The gateway owns evidence by exact thread and turn. Claude Bash's recorded
 `bashEditDiff` becomes `rcBashEdits` on its command in live and historical
-items. Screened content is never copied. File tools and Bash take precedence
-over Git for the same path. An agent process can commit earlier staged work.
+items. Screened content is never copied. Equivalent tool patches take precedence over Git. A different final patch
+for the same file is labeled as a net change and cannot add to line totals. An agent process can commit earlier staged work.
 A committed patch says what was committed, not who wrote the lines.
 
 Process-local additive Git hooks report new checkouts and commits through the
@@ -172,8 +172,10 @@ existing caller-proof socket. The gateway checks the active turn and command
 (Codex) or a supervised Claude process during a command. It retains the common
 Git directory and old and new object IDs so a removed linked worktree still
 has a reviewable patch. The previous reflog tip avoids replaying an amended
-commit. Merges and disposable repositories under temporary directories are
-excluded. Git installations without configured hooks, stripped environments
+commit. Only direct commits with reflog evidence qualify. Merges, cherry-picks,
+rebases and disposable repositories under temporary directories are excluded.
+Loaded Codex threads keep their existing environment. A cold start, fork or
+cold resume receives the configuration, without forcing a restart. Git installations without configured hooks, stripped environments
 and unavailable provenance lose this extra source. No global hooks are installed.
 
 A bounded background baseline and completion check cover uncommitted changes

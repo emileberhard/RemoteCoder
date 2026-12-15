@@ -29,8 +29,13 @@ struct ReplyEditsView: View {
 
     private var summary: String {
         if edits.interrupted { return "Edits before interruption" }
-        if edits.observed { return edits.totals.files == 1 ? "1 file changed during reply" : "\(edits.totals.files) files changed during reply" }
-        if edits.totals.files == 1, let file = edits.files.first { return file.label }
+        if edits.totals.files == 1, let file = edits.files.first {
+            if edits.committedOnly { return "\(file.label) · Committed" }
+            return edits.observedCount == 0 ? file.label : "\(file.label) · Changed during reply"
+        }
+        if edits.committedOnly { return "\(edits.totals.files) files committed" }
+        if edits.observedCount == edits.totals.files { return "\(edits.totals.files) files changed during reply" }
+        if edits.observedCount > 0 { return "\(edits.totals.files - edits.observedCount) edited · \(edits.observedCount) observed" }
         return "\(edits.totals.files) files edited"
     }
 
@@ -112,7 +117,7 @@ struct ReplyEditsView: View {
             let more = edits.totals.files - edits.files.count
             if more > 0 { note(more == 1 ? "And 1 more file" : "And \(more) more files") }
             if edits.incomplete { note("Some edits may be missing.") }
-            else if edits.commands > 0 {
+            else if edits.commands > 0 && !edits.hasShellRecord {
                 CommandScopeNote(count: edits.commands).padding(.horizontal, 12).padding(.vertical, 6)
             }
             Divider()
@@ -163,7 +168,7 @@ private struct FileEditPreview: View {
             if let label = editOriginLabel(file.origin) { note(label) }
             if file.edits > 1 { note("Edit \(file.edits) of \(file.edits)") }
             if preview.isMissing { note("Diff unavailable") }
-            else if preview.lines.isEmpty { note("No lines to preview") }
+            else if preview.lines.isEmpty && !preview.clipped { note("No lines to preview") }
             else {
                 let rows = displayedRows
                 let digits = String(rows.compactMap { $0.newNumber ?? $0.oldNumber }.max() ?? 0).count
@@ -173,7 +178,7 @@ private struct FileEditPreview: View {
                     }
                 }
             }
-            if preview.clipped { note("Excerpt · Open review for the full edit") }
+            if preview.clipped { note(preview.lines.isEmpty ? "Open review for the full edit" : "Excerpt · Open review for the full edit") }
             else if let counts = preview.counts {
                 let left = counts.additions + counts.deletions - preview.lines.count
                 if left > 0 { note(left == 1 ? "1 more line" : "\(left) more lines") }

@@ -3,8 +3,9 @@ import Foundation
 func editOriginLabel(_ origin: String?) -> String? {
     switch origin {
     case "commit": "Committed during this reply"
+    case "commitNet": "Full commit, including earlier edits"
+    case "observedNet": "Net change during this reply"
     case "observed": "Changed during this reply"
-    case "bash": "Reported by Claude Code"
     default: nil
     }
 }
@@ -30,7 +31,9 @@ struct ReplyEdits: Sendable, Equatable {
     let files: [File]
     let totals: ChangeTotals
     let missing: Int
-    let observed: Bool
+    let observedCount: Int
+    let committedOnly: Bool
+    let hasShellRecord: Bool
 
     init?(threadID: String, turn: ConversationState.Turn, ids: [String], prompt: String?, incomplete: Bool) {
         var changes: [String: (last: CodexAppServerV2.FileUpdateChange, count: Int)] = [:]
@@ -63,7 +66,9 @@ struct ReplyEdits: Sendable, Equatable {
             record(captured.changes)
             partial = partial || captured.incomplete
         }
-        observed = changes.values.contains { $0.last.rcOrigin == "observed" }
+        committedOnly = changes.values.allSatisfy { $0.count == 1 && $0.last.rcOrigin == "commit" }
+        hasShellRecord = turn.shellEdits != nil
+        observedCount = changes.values.count { $0.last.rcOrigin == "observed" || $0.last.rcOrigin == "observedNet" }
         guard !paths.isEmpty else { return nil }
         let names = Dictionary(grouping: paths, by: { ($0 as NSString).lastPathComponent })
         var files: [File] = []
@@ -97,7 +102,7 @@ struct ReplyEdits: Sendable, Equatable {
         self.commands = commands
         self.paths = paths
         self.files = files
-        totals = ChangeTotals(counted: lines, unlistedFiles: 0, isComplete: !partial)
+        totals = ChangeTotals(counted: lines, unlistedFiles: 0, isComplete: !partial && observedCount == 0)
         self.missing = missing
     }
 }
@@ -110,7 +115,7 @@ struct EditPreview: Equatable, Sendable {
 
     init(_ change: CodexAppServerV2.FileUpdateChange) {
         let diff = change.diff ?? ""
-        let clipped = diff.count >= CodexAppServerV2.FileUpdateChange.previewLimit
+        let clipped = change.rcPreviewOmitted == true || diff.count >= CodexAppServerV2.FileUpdateChange.previewLimit
         self.clipped = clipped
         isMissing = change.diff == nil && change.rcPreviewOmitted != true
         var additions = 0

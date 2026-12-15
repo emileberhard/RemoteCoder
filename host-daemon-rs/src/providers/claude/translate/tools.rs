@@ -362,6 +362,10 @@ fn bash_edits(diff: &Value) -> Option<Value> {
                 let marker = if kind == "add" { '+' } else { '-' };
                 hunks.iter().try_fold(String::new(), |mut text, h| {
                     for line in h["lines"].as_array()? {
+                        if line.as_str()? == "\\ No newline at end of file" {
+                            text.pop();
+                            continue;
+                        }
                         text.push_str(line.as_str()?.strip_prefix(marker)?);
                         text.push('\n');
                     }

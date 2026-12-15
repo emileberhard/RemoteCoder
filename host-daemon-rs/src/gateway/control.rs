@@ -735,8 +735,29 @@ impl Gateway {
             .await
             .map_err(|error| super::external_providers::admission_failure(&error))?;
         self.add_conversation_links(method, &mut params).await;
-        crate::changes::capture::hook::configure_thread(method, &mut params);
+        self.configure_shell_capture(method, &mut params).await;
         self.send_control_call(method, params).await
+    }
+
+    pub(super) async fn configure_shell_capture(&self, method: &str, params: &mut Value) -> bool {
+        if method == "thread/resume" && params["config"].is_null() {
+            let Some(thread) = params["threadId"].as_str() else {
+                return false;
+            };
+            let read =
+                self.call_control_read_until_reply("thread/loaded/list", json!({"limit":100}));
+            let Ok(Ok(page)) = tokio::time::timeout(Duration::from_millis(150), read).await else {
+                return false;
+            };
+            if !page["nextCursor"].is_null()
+                || !page["data"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().all(|id| id != thread))
+            {
+                return false;
+            }
+        }
+        crate::changes::capture::hook::configure_thread(method, params)
     }
 
     async fn send_control_call(

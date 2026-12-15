@@ -33,7 +33,7 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         }
         let edits = try #require(answer.replyEdits)
         #expect(edits.paths == ["/repo/a", "/repo/b"])
-        #expect(edits.observed && edits.incomplete)
+        #expect(edits.observedCount == 1 && edits.incomplete)
         #expect(edits.commands == 1)
         #expect(edits.totals.lines == nil)
         #expect(snapshot.timelines.first?.events.count == 1)

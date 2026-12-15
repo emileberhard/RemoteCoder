@@ -13,7 +13,7 @@ export type ReplyReview = {
 };
 
 function preview(change: Change) {
-  const clipped = (change.diff?.length ?? 0) >= 2400;
+  const clipped = change.rcPreviewOmitted === true || (change.diff?.length ?? 0) >= 2400;
   const raw = change.diff?.slice(0, 2400) ?? "";
   const kind = change.kind?.type;
   const content = raw.split("\n");
@@ -110,6 +110,9 @@ function reply(turnId: string, rows: Row[], interrupted: boolean, incomplete: bo
     const patch = preview(change);
     return { ...patch, hasLineCounts: count === 1 && patch.hasLineCounts, label, path: change.path, count };
   });
+  const observedCount = files.filter(
+    (file) => file.origin === "observed" || file.origin === "observedNet",
+  ).length;
   return {
     turnId,
     title: title.length > 100 ? title.slice(0, 99) + "…" : title || "Reply edits",
@@ -118,10 +121,12 @@ function reply(turnId: string, rows: Row[], interrupted: boolean, incomplete: bo
     interrupted,
     incomplete,
     missing,
-    observed: files.some((file) => file.origin === "observed"),
+    observedCount,
+    committedOnly: files.every((file) => file.origin === "commit" && file.count === 1),
+    hasShellRecord: captured !== undefined,
     paths,
     files: files.slice(0, 3),
-    totals: changeTotals(files, 0, !incomplete),
+    totals: changeTotals(files, 0, !incomplete && !observedCount),
   };
 }
 

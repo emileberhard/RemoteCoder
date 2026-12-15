@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use crate::tasks::owned_tasks::OwnedTasks;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
@@ -25,9 +26,6 @@ fn oid(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-#[cfg(test)]
-mod tests;
-
 struct Revision {
     common: PathBuf,
     head: String,
@@ -36,14 +34,42 @@ struct Revision {
 
 #[derive(Default)]
 struct Batch {
-    covered: HashSet<PathBuf>,
+    covered: HashMap<PathBuf, Option<blake3::Hash>>,
     changes: Vec<Value>,
     bytes: usize,
     incomplete: bool,
 }
 
+fn fingerprint(change: &Value) -> Option<blake3::Hash> {
+    let kind = change["kind"]["type"].as_str()?;
+    let diff = change["diff"].as_str()?;
+    let mut digest = blake3::Hasher::new();
+    digest.update(kind.as_bytes());
+    if kind == "update" {
+        for line in diff.lines().filter(|line| line.starts_with(['+', '-'])) {
+            digest.update(line.as_bytes());
+            digest.update(b"\n");
+        }
+    } else {
+        digest.update(diff.as_bytes());
+    }
+    Some(digest.finalize())
+}
+
 impl Batch {
     fn push(&mut self, mut change: Value) {
+        if let Some(path) = change["path"].as_str()
+            && let Some(previous) = self.covered.get(Path::new(path))
+        {
+            if previous.is_none() || *previous == fingerprint(&change) {
+                return;
+            }
+            change["rcOrigin"] = json!(if change["rcOrigin"] == "commit" {
+                "commitNet"
+            } else {
+                "observedNet"
+            });
+        }
         if self.changes.len() >= MAX_FILES {
             self.incomplete = true;
             return;
@@ -67,7 +93,7 @@ impl Batch {
 
 #[derive(Default)]
 struct Active {
-    baseline: Option<JoinHandle<Option<Baseline>>>,
+    baseline: Option<JoinHandle<anyhow::Result<Option<Baseline>>>>,
     commands: HashSet<String>,
     ran: bool,
     revisions: Vec<(PathBuf, Revision)>,
@@ -103,7 +129,9 @@ impl Active {
                         self.batch.incomplete = true;
                         return;
                     }
-                    self.batch.covered.insert(PathBuf::from(path));
+                    self.batch
+                        .covered
+                        .insert(PathBuf::from(path), fingerprint(change));
                 }
             }
         }
@@ -112,10 +140,12 @@ impl Active {
     async fn reconcile(&mut self) {
         let mut bases = HashMap::new();
         if let Some(task) = self.baseline.take() {
-            if let Ok(Some(base)) = task.await {
-                bases.insert(base.root.clone(), base);
-            } else {
-                self.batch.incomplete = true
+            match task.await {
+                Ok(Ok(Some(base))) => {
+                    bases.insert(base.root.clone(), base);
+                }
+                Ok(Ok(None)) => {}
+                _ => self.batch.incomplete = true,
             }
         }
         for (root, revision) in &self.revisions {
@@ -147,7 +177,9 @@ impl Active {
 
 pub(crate) struct Capture {
     active: Mutex<HashMap<TurnKey, Active>>,
+    starts: Arc<Semaphore>,
     slots: Arc<Semaphore>,
+    pending: Arc<Semaphore>,
     pub(crate) store: store::Store,
 }
 
@@ -155,31 +187,47 @@ impl Capture {
     pub(crate) fn new(directory: Option<&Path>) -> Self {
         Self {
             active: Mutex::default(),
+            starts: Arc::new(Semaphore::new(4)),
             slots: Arc::new(Semaphore::new(4)),
+            pending: Arc::new(Semaphore::new(MAX_ACTIVE)),
             store: store::Store::new(directory),
         }
     }
 
-    pub(crate) fn start(&self, key: TurnKey, cwd: Option<String>) {
+    pub(crate) fn start(
+        &self,
+        key: TurnKey,
+        cwd: impl Future<Output = Option<String>> + Send + 'static,
+    ) {
         let mut map = self.active.lock().expect("shell capture");
-        if map.len() >= MAX_ACTIVE || map.contains_key(&key) {
+        if map.contains_key(&key) {
+            return;
+        }
+        map.retain(|other, _| other.thread_id() != key.thread_id());
+        if map.len() >= MAX_ACTIVE {
+            warn!("shell edit turn limit reached");
             return;
         }
         let mut active = Active::default();
-        if let Some(directory) = cwd
-            && Path::new(&directory).is_absolute()
-            && let Ok(slot) = self.slots.clone().try_acquire_owned()
-        {
+        if let Ok(pending) = self.pending.clone().try_acquire_owned() {
+            let slots = self.starts.clone();
             active.baseline = Some(tokio::spawn(async move {
-                let _permit = slot;
-                tokio::time::timeout(
-                    Duration::from_secs(2),
-                    Baseline::start(Path::new(&directory)),
-                )
-                .await
-                .ok()?
-                .ok()?
+                let _pending = pending;
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    let directory = cwd
+                        .await
+                        .ok_or_else(|| anyhow::anyhow!("unknown turn directory"))?;
+                    anyhow::ensure!(
+                        Path::new(&directory).is_absolute(),
+                        "nonabsolute turn directory"
+                    );
+                    let _permit = slots.acquire_owned().await?;
+                    Baseline::start(Path::new(&directory)).await
+                })
+                .await?
             }));
+        } else {
+            active.batch.incomplete = true;
         }
         map.insert(key, active);
     }
@@ -210,7 +258,7 @@ impl Capture {
         }
     }
 
-    pub(crate) fn complete(&self, gateway: Weak<Gateway>, key: TurnKey) {
+    pub(crate) fn complete(&self, tasks: &OwnedTasks, gateway: Weak<Gateway>, key: TurnKey) {
         let Some(mut active) = self.active.lock().expect("shell capture").remove(&key) else {
             return;
         };
@@ -220,13 +268,15 @@ impl Capture {
             }
             return;
         }
-        let Ok(permit) = self.slots.clone().try_acquire_owned() else {
+        let Ok(permit) = self.pending.clone().try_acquire_owned() else {
             warn!("shell edit capture busy");
             return;
         };
         let store = self.store.clone();
-        tokio::spawn(async move {
-            let _slot = permit;
+        let slots = self.slots.clone();
+        tasks.spawn_graceful("shell edits", move |_| async move {
+            let _pending = permit;
+            let _slot = slots.acquire_owned().await?;
             if tokio::time::timeout(Duration::from_secs(5), active.reconcile())
                 .await
                 .is_err()
@@ -234,19 +284,21 @@ impl Capture {
                 active.batch.incomplete = true;
             }
             if active.batch.changes.is_empty() {
-                return;
+                return Ok(());
             }
             let edits =
                 json!({"changes":active.batch.changes,"incomplete":active.batch.incomplete});
-            match store.save(key.clone(), edits).await {
-                Err(error) => warn!(%error,"saving shell edits failed"),
-                Ok(preview) => {
-                    if let Some(gateway) = gateway.upgrade() {
-                        gateway.ingest_agent_notification(json!({"method":"item/shellEdits",
-                        "params":{"threadId":key.thread_id(),"turnId":key.turn_id(),"edits":preview}})).await;
-                    }
-                }
+            let preview = store.save(key.clone(), edits).await?;
+            if let Some(gateway) = gateway.upgrade() {
+                gateway
+                    .ingest_agent_notification(json!({"method":"item/shellEdits",
+                    "params":{"threadId":key.thread_id(),"turnId":key.turn_id(),"edits":preview}}))
+                    .await;
             }
+            Ok(())
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

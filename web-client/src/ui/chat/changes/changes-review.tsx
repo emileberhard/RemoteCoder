@@ -318,15 +318,17 @@ export const ChangesReview = memo(function ChangesReview({
                       !result.files.some((file) => file.originalPath === reply.path) && (
                         <span> · Diff unavailable · {reply.path.split("/").at(-1)}</span>
                       )}
-                    {result.scope?.kind === "conversation" && result.scope.commands > 0 && (
-                      <span>
-                        {" "}
-                        ·{" "}
-                        {result.scope.commands === 1
-                          ? "1 command ran. Some changes may be missing."
-                          : `${result.scope.commands} commands ran. Some changes may be missing.`}
-                      </span>
-                    )}
+                    {result.scope?.kind === "conversation" &&
+                      result.scope.commands > 0 &&
+                      (!result.complete || !result.files.some((file) => file.origin)) && (
+                        <span>
+                          {" "}
+                          ·{" "}
+                          {result.scope.commands === 1
+                            ? "1 command ran. Some changes may be missing."
+                            : `${result.scope.commands} commands ran. Some changes may be missing.`}
+                        </span>
+                      )}
                   </>
                 ) : result.files.length ? (
                   `${result.label} · ${result.files.length} ${result.complete ? (result.files.length === 1 ? "file" : "files") : "loaded files"} · ${result.files.every((file) => file.hasLineCounts) ? `+${result.files.reduce((sum, file) => sum + file.additions, 0)} −${result.files.reduce((sum, file) => sum + file.deletions, 0)}` : "Line counts unavailable"}`

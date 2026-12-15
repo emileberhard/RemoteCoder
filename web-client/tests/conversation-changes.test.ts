@@ -165,7 +165,7 @@ test("turn reads keep their scope so the review can name later turns, commands a
   });
   expect(changeNotices(read)).toEqual([
     "Later turns made no edits.",
-    "Also ran 3 commands; files they changed aren’t listed.",
+    "3 commands ran. Some changes may be missing.",
     "Edits by 1 agent aren’t included.",
     "2 more files aren’t shown.",
   ]);

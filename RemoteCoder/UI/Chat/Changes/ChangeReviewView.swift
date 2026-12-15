@@ -224,7 +224,8 @@ private struct ChangeReviewHeader: View {
                     if !review.files.isEmpty, let path = reply.path, !review.files.contains(where: { $0.originalPath == path }) {
                         Text("Diff unavailable · \((path as NSString).lastPathComponent)")
                     }
-                    if case .conversation(_, let commands, _) = review.scope, commands > 0 {
+                    if case .conversation(_, let commands, _) = review.scope, commands > 0,
+                       !review.isComplete || !review.files.contains(where: { $0.origin != nil }) {
                         CommandScopeNote(count: commands)
                     }
                 }

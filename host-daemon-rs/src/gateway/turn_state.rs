@@ -263,8 +263,18 @@ impl Gateway {
                 let (key, live_activity) = {
                     let mut core = self.core.lock().await;
                     let key = note_turn_started(&mut core, params, now)?;
-                    self.shell_edits
-                        .start(key.clone(), core.turns.thread_cwd(key.thread_id()));
+                    let cwd = core.turns.thread_cwd(key.thread_id());
+                    let owner = Arc::downgrade(self);
+                    let thread = key.thread_id().to_owned();
+                    let persistent = self.turn_state_path.is_some();
+                    self.shell_edits.start(key.clone(), async move {
+                        if cwd.is_some() || !persistent {
+                            return cwd;
+                        }
+                        let header = owner.upgrade()?.review_header(&thread).await.ok()?;
+                        (header["thread"]["id"] == thread)
+                            .then(|| header["thread"]["cwd"].as_str().map(str::to_owned))?
+                    });
                     let live_activity = active_tasks_live_activity_snapshot(&core);
                     (key, live_activity)
                 };
@@ -314,7 +324,8 @@ impl Gateway {
             "turn/completed" => {
                 if let Some(key) = turn_key_from_params(params) {
                     self.device_tools.turn_ended(key.thread_id(), key.turn_id());
-                    self.shell_edits.complete(Arc::downgrade(self), key);
+                    self.shell_edits
+                        .complete(&self.command_tasks, Arc::downgrade(self), key);
                 }
                 let hold_queue = !self.is_planned_interruption(&method, message);
                 let (key, send, live_activity, compact) = {

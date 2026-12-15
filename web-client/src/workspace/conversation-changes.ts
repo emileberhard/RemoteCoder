@@ -6,10 +6,12 @@ export function editOriginLabel(origin?: string) {
   switch (origin) {
     case "commit":
       return "Committed during this reply";
+    case "commitNet":
+      return "Full commit, including earlier edits";
+    case "observedNet":
+      return "Net change during this reply";
     case "observed":
       return "Changed during this reply";
-    case "bash":
-      return "Reported by Claude Code";
     default:
       return undefined;
   }

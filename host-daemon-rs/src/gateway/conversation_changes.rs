@@ -416,14 +416,19 @@ impl Gateway {
         let budget = AtomicUsize::new(MAXIMUM_RECORDED_EDIT_BYTES);
         let mut reader =
             HistoryReader::<turn::ReplyEdits>::new(thread, Some(&id), CONVERSATION_PAGES);
-        if let Some(edits) = self.shell_edits.store.read(thread, &id).await? {
-            reader
+        let captured = match self.shell_edits.store.read(thread, &id).await {
+            Ok(Some(edits)) => reader
                 .collected
-                .record(&shell_item(&format!("shell-{id}"), &edits), &budget);
-        }
+                .record(&shell_item(&format!("shell-{id}"), &edits), &budget),
+            Ok(None) => true,
+            Err(error) => {
+                tracing::warn!(%error,"shell edit history unavailable");
+                false
+            }
+        };
         self.read_back(&mut reader, None, &budget).await?;
         admission
-            .blocking(move || reader.collected.finish(id, reader.exhausted))
+            .blocking(move || reader.collected.finish(id, reader.exhausted && captured))
             .await
     }
 

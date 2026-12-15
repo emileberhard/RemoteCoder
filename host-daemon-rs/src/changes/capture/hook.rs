@@ -15,9 +15,21 @@ pub(crate) fn configuration() -> Option<Vec<(String, String)>> {
     if std::env::var_os("GIT_CONFIG_COUNT").is_some() {
         return None;
     }
-    let binary = std::env::current_exe().ok()?;
+    let paths = crate::config::HostPaths::from_env().ok()?;
+    let executable = std::env::current_exe().ok()?;
+    let installed =
+        crate::runtime::install::pair::directory(&paths).join(env!("RC_GATEWAY_EXECUTABLE_NAME"));
+    let binary = if installed.canonicalize().ok().as_ref() == Some(&executable) {
+        installed
+    } else {
+        executable
+    };
     let quoted = binary.to_str()?.replace('\'', "'\\''");
-    let command = format!("'{quoted}' {ARGUMENT} \"$@\" >/dev/null 2>&1 || :");
+    let root = paths.state("agent-jobs/v1");
+    let socket = crate::agents::jobs::routes::scoped_socket(&root);
+    let route = socket.to_str()?.replace('\'', "'\\''");
+    let command =
+        format!("RC_AGENT_JOB_SOCKET='{route}' '{quoted}' {ARGUMENT} \"$@\" >/dev/null 2>&1 || :");
     let mut vars = vec![("GIT_CONFIG_COUNT".into(), "3".into())];
     for (index, (key, value)) in [
         ("event", "post-commit"),
@@ -69,12 +81,20 @@ pub(crate) fn invoke() {
     let mut args = std::env::args_os().skip(2);
     let checkout = match args.next() {
         None => false,
-        Some(old) if old.as_encoded_bytes().iter().all(|b| *b == b'0') => true,
+        Some(old)
+            if matches!(old.len(), 40 | 64)
+                && old.as_encoded_bytes().iter().all(|b| *b == b'0') =>
+        {
+            true
+        }
         _ => return,
     };
     let Ok(directory) = std::env::current_dir() else {
         return;
     };
+    if temporary(&directory) && directory.join(".git").is_dir() {
+        return;
+    }
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -117,33 +137,62 @@ impl Gateway {
     }
 }
 
-async fn revision(root: &Path, checkout: bool) -> Result<Option<Revision>> {
-    let revision = read_revision(root, checkout).await?;
-    if revision.common.starts_with(std::env::temp_dir())
+fn temporary(path: &Path) -> bool {
+    path.starts_with(std::env::temp_dir())
         || ["/tmp", "/private/tmp", "/var/tmp", "/private/var/folders"]
             .iter()
-            .any(|base| revision.common.starts_with(base))
-    {
-        return Ok(None);
-    }
-    Ok(Some(revision))
+            .any(|base| path.starts_with(base))
+}
+
+async fn revision(root: &Path, checkout: bool) -> Result<Option<Revision>> {
+    let revision = read_revision(root, checkout).await?;
+    Ok((!temporary(&revision.common)).then_some(revision))
 }
 
 pub(super) async fn read_revision(root: &Path, checkout: bool) -> Result<Revision> {
-    let mut args = vec![
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-common-dir",
-        "HEAD",
-    ];
-    if !checkout {
-        args.push("HEAD@{1}");
-    }
-    let text = super::super::required_output(root, &args).await?;
+    let text = super::super::required_output(
+        root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "HEAD",
+        ],
+    )
+    .await?;
     let mut lines = text.lines();
     let common = PathBuf::from(lines.next().context("missing Git directory")?);
     let head = lines.next().context("missing HEAD")?.to_owned();
-    let before = lines.next().map(str::to_owned);
+    let before = if checkout {
+        None
+    } else {
+        let log = super::super::required_output(
+            root,
+            &["reflog", "show", "--format=%H%x00%gs", "-2", "HEAD"],
+        )
+        .await?;
+        let mut entries = log.lines();
+        let (current, subject) = entries
+            .next()
+            .and_then(|s| s.split_once('\0'))
+            .context("missing commit reflog")?;
+        ensure!(head == current, "checkout changed during commit");
+        let action = subject
+            .split_once(": ")
+            .map(|(action, _)| action)
+            .unwrap_or(subject);
+        match action {
+            "commit (initial)" => Some(
+                super::super::required_output(root, &["hash-object", "-t", "tree", "--stdin"])
+                    .await?,
+            ),
+            "commit" | "commit (amend)" => entries
+                .next()
+                .and_then(|e| e.split_once('\0'))
+                .map(|(id, _)| id.to_owned()),
+            _ => anyhow::bail!("not a direct commit"),
+        }
+    };
     ensure!(
         lines.next().is_none()
             && common.is_absolute()

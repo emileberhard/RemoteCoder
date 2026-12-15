@@ -96,8 +96,8 @@ try {
     assert.deepEqual([turn.result.turn.latest, turn.result.turn.running], [true, false]);
     assert.deepEqual(turn.result.files.map(file => [file.root, file.patch]), [
         [repository, "diff --git a/src/app.swift b/src/app.swift\n--- a/src/app.swift\n+++ b/src/app.swift\n@@ -1,2 +1,2 @@\n let a = 1\n-let b = 3\n+let b = 4\n"],
-        [lab.path("notes"), "diff --git a/todo.md b/todo.md\nnew file mode 100644\n--- /dev/null\n+++ b/todo.md\n@@ -0,0 +1 @@\n+# Todo\n"],
         [repository, "diff --git a/generated.txt b/generated.txt\nnew file mode 100644\n--- /dev/null\n+++ b/generated.txt\n@@ -0,0 +1 @@\n+result\n"],
+        [lab.path("notes"), "diff --git a/todo.md b/todo.md\nnew file mode 100644\n--- /dev/null\n+++ b/todo.md\n@@ -0,0 +1 @@\n+# Todo\n"],
     ]);
     assert.deepEqual([turn.result.commands, turn.result.omittedAgents, turn.result.complete], [1, 0, true]);
     const checkouts = await call("changes/checkouts", { threadId: thread, directory: lab.root });
@@ -110,7 +110,7 @@ try {
     await writeFile(app, "let b = 99\n");
     const reply = await call("changes/turn", { threadId: thread, turnId });
     assert.equal(reply.result?.replyId, turnId, JSON.stringify(reply));
-    assert.deepEqual(reply.result.files.map(file => file.patch), turn.result.files.map(file => file.patch));
+    assert.deepEqual(reply.result.files.map(file => file.patch).sort(), turn.result.files.map(file => file.patch).sort());
     assert.deepEqual(reply.result.files.map(file => file.originalPath), [app, todo, join(repository, "generated.txt")]);
     assert.equal(reply.result.files.at(-1).origin, "bash");
     assert.equal(new Set(reply.result.files.map(file => file.editId)).size, 3);

@@ -24,7 +24,9 @@ function Preview({ file }: { file: ReplyEdits["files"][number] }) {
       {file.missing ? (
         <small>Diff unavailable</small>
       ) : file.lines.length === 0 ? (
-        <small>No lines to preview</small>
+        file.clipped ? null : (
+          <small>No lines to preview</small>
+        )
       ) : (
         file.lines.map((line) => (
           <div key={line.offset} className={`change-line ${line.kind}`}>
@@ -37,7 +39,9 @@ function Preview({ file }: { file: ReplyEdits["files"][number] }) {
         ))
       )}
       {file.clipped ? (
-        <small>Excerpt · Open review for the full edit</small>
+        <small>
+          {file.lines.length ? "Excerpt · Open review for the full edit" : "Open review for the full edit"}
+        </small>
       ) : (
         more > 0 && (
           <small>
@@ -64,11 +68,17 @@ export function ReplyEditsRow({
   const more = edits.totals.files - edits.files.length;
   const summary = edits.interrupted
     ? "Edits before interruption"
-    : edits.observed
+    : edits.committedOnly
       ? one
-        ? "1 file changed during reply"
-        : `${edits.totals.files} files changed during reply`
-      : (one?.label ?? `${edits.totals.files} files edited`);
+        ? `${one.label} · Committed`
+        : `${edits.totals.files} files committed`
+      : edits.observedCount
+        ? one
+          ? `${one.label} · Changed during reply`
+          : edits.observedCount === edits.totals.files
+            ? `${edits.totals.files} files changed during reply`
+            : `${edits.totals.files - edits.observedCount} edited · ${edits.observedCount} observed`
+        : (one?.label ?? `${edits.totals.files} files edited`);
   return (
     <section className="reply-edits">
       <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
@@ -128,7 +138,8 @@ export function ReplyEditsRow({
           {edits.incomplete ? (
             <small>Some edits may be missing.</small>
           ) : (
-            edits.commands > 0 && (
+            edits.commands > 0 &&
+            !edits.hasShellRecord && (
               <small>
                 {edits.commands === 1
                   ? "1 command ran. Some changes may be missing."

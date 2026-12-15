@@ -12,10 +12,33 @@ use super::{Batch, Revision, oid};
 const DIRTY_BYTES: usize = 512 * 1024;
 const MAX_DIRTY: usize = 512;
 
+#[derive(PartialEq)]
+enum Local {
+    Text(String),
+    Absent,
+    Unreadable(Option<(u64, std::time::SystemTime)>),
+}
+
+fn local(root: &Root, path: &Path, remaining: &mut usize) -> Local {
+    match read(root, path, *remaining) {
+        Ok(Some(text)) => {
+            *remaining -= text.len();
+            Local::Text(text)
+        }
+        Ok(None) => Local::Absent,
+        Err(_) => Local::Unreadable(
+            path.symlink_metadata()
+                .ok()
+                .and_then(|m| Some((m.len(), m.modified().ok()?))),
+        ),
+    }
+}
+
 pub(super) struct Baseline {
     pub root: PathBuf,
     pub head: String,
-    dirty: BTreeMap<String, Option<String>>,
+    dirty: BTreeMap<String, Local>,
+    advanced: bool,
 }
 
 impl Baseline {
@@ -30,16 +53,18 @@ impl Baseline {
             let mut remaining = DIRTY_BYTES;
             let mut dirty = BTreeMap::new();
             for (relative, _) in status {
-                let text = read(&files, &base.join(&relative), remaining)
-                    .ok()
-                    .flatten();
-                remaining -= text.as_ref().map_or(0, String::len);
-                dirty.insert(relative, text);
+                let entry = local(&files, &base.join(&relative), &mut remaining);
+                dirty.insert(relative, entry);
             }
             Ok::<_, anyhow::Error>(dirty)
         })
         .await??;
-        Ok(Some(Self { root, head, dirty }))
+        Ok(Some(Self {
+            root,
+            head,
+            dirty,
+            advanced: false,
+        }))
     }
 
     pub(super) fn clean(root: PathBuf, head: String) -> Self {
@@ -47,6 +72,7 @@ impl Baseline {
             root,
             head,
             dirty: BTreeMap::new(),
+            advanced: false,
         }
     }
 
@@ -55,6 +81,7 @@ impl Baseline {
             batch.incomplete = true;
             return;
         }
+        self.advanced = true;
         self.head.clone_from(&revision.head);
         for change in &batch.changes {
             if let Some(relative) = change["path"]
@@ -69,63 +96,65 @@ impl Baseline {
 
     pub(super) async fn finish(&self, batch: &mut Batch) -> Result<()> {
         let root = &self.root;
+        if self.advanced && !tokio::fs::try_exists(root).await? {
+            return Ok(());
+        }
         let (now, paths) = tokio::try_join!(head(root), status(root))?;
         ensure!(now == self.head, "checkout head changed");
         let mut tracked = Vec::new();
-        let mut local = HashSet::new();
+        let mut locals = HashSet::new();
         for (path, untracked) in paths {
-            if batch.covered.contains(&root.join(&path)) {
-                continue;
-            }
             if untracked || self.dirty.contains_key(&path) {
-                local.insert(path);
+                locals.insert(path);
             } else {
                 tracked.push(path);
             }
         }
-        local.extend(self.dirty.keys().cloned());
+        locals.extend(self.dirty.keys().cloned());
         if !tracked.is_empty() {
             let mut args = vec![now.as_str(), "--"];
             args.extend(tracked.iter().map(String::as_str));
             diff(batch, root, root, &args, "observed").await?;
         }
-        if local.is_empty() {
+        if locals.is_empty() {
             return Ok(());
         }
-        let mut order = local.into_iter().collect::<Vec<_>>();
+        let mut order = locals.into_iter().collect::<Vec<_>>();
         order.sort();
-        order.retain(|p| !batch.covered.contains(&root.join(p)));
+
         let base = root.clone();
         let contents = tokio::task::spawn_blocking(move || {
             let files = Root::open_existing(&base)?;
             let mut remaining = BUDGETS.hunk_bytes;
             let mut contents = Vec::new();
             for path in order {
-                let text = read(&files, &base.join(&path), remaining);
-                if let Ok(Some(value)) = &text {
-                    remaining -= value.len()
-                }
-                contents.push((path, text));
+                let entry = local(&files, &base.join(&path), &mut remaining);
+                contents.push((path, entry));
             }
             Ok::<_, anyhow::Error>(contents)
         })
         .await??;
         for (relative, contents) in contents {
-            let Ok(after) = contents else {
-                batch.incomplete = true;
+            let previous = self.dirty.get(&relative).unwrap_or(&Local::Absent);
+            if previous == &contents {
                 continue;
-            };
-            let before = match self.dirty.get(&relative) {
-                Some(None) => {
+            }
+            let before = match previous {
+                Local::Text(text) => Some(text.as_str()),
+                Local::Absent => None,
+                Local::Unreadable(_) => {
                     batch.incomplete = true;
                     continue;
                 }
-                Some(Some(text)) => Some(text.as_str()),
-                None => None,
             };
-            if before == after.as_deref() {
-                continue;
-            }
+            let after = match contents {
+                Local::Text(text) => Some(text),
+                Local::Absent => None,
+                Local::Unreadable(_) => {
+                    batch.incomplete = true;
+                    continue;
+                }
+            };
             let (kind, body) = match (before, after.as_deref()) {
                 (None, _) => ("add", after),
                 (Some(old), None) => ("delete", Some(old.to_owned())),
@@ -184,13 +213,16 @@ async fn status(root: &Path) -> Result<Vec<(String, bool)>> {
         output.status.success() && output.complete,
         "unavailable checkout status"
     );
-    let text = String::from_utf8(output.stdout)?;
+    let text = String::from_utf8_lossy(&output.stdout);
     let mut paths = Vec::new();
     for line in text.split_terminator('\0') {
         ensure!(
             paths.len() < MAX_DIRTY && line.len() > 3,
             "invalid or large checkout status"
         );
+        if line.contains(char::REPLACEMENT_CHARACTER) {
+            continue;
+        }
         paths.push((line[3..].to_owned(), line.starts_with("??")));
     }
     Ok(paths)
@@ -238,23 +270,30 @@ async fn diff(
     ];
     args.extend_from_slice(revisions);
     let output = collect(git(directory, &args), &[], BUDGETS.hunk_bytes + 512 * 1024).await?;
-    ensure!(
-        output.status.success() && output.complete,
-        "missing or oversized diff"
-    );
+    ensure!(output.status.success() || !output.complete, "missing diff");
+    batch.incomplete |= !output.complete;
     if output.stdout.is_empty() {
         return Ok(());
     }
-    let text = String::from_utf8(output.stdout)?;
+    let text = String::from_utf8_lossy(&output.stdout);
     let (meta, patch) = text.split_once("\0\0").context("missing raw diff")?;
     let fields = meta.split('\0').collect::<Vec<_>>();
     let mut patches = patch.split("\ndiff --git ");
-    ensure!(fields.len() % 2 == 0, "invalid raw diff");
-    for pair in fields.chunks_exact(2) {
-        let section = patches.next().context("missing patch")?;
+    let (pairs, remainder) = fields.as_chunks::<2>();
+    ensure!(remainder.is_empty(), "invalid raw diff");
+    for pair in pairs {
+        let section = patches.next();
+        if !output.complete && (section.is_none() || patches.clone().next().is_none()) {
+            if !pair[1].contains(char::REPLACEMENT_CHARACTER) {
+                batch.push(json!({"path":root.join(pair[1]),"rcRoot":root,"rcOrigin":origin,"kind":{"type":"update"},"diff":null}));
+            }
+            continue;
+        }
+        let section = section.context("missing patch")?;
         let relative = pair[1];
         let path = root.join(relative);
-        if batch.covered.contains(&path) {
+        if relative.contains(char::REPLACEMENT_CHARACTER) {
+            batch.incomplete = true;
             continue;
         }
         let mut body = section.find("\n@@").map(|i| section[i + 1..].to_owned());
@@ -272,6 +311,12 @@ async fn diff(
                 continue;
             }
         };
+        if section.contains(char::REPLACEMENT_CHARACTER) {
+            body = None;
+            batch.incomplete = true;
+        } else if body.is_none() && !section.contains("Binary files ") {
+            body = Some(String::new());
+        }
         if kind != "update" {
             body = body.map(|hunks| {
                 let mut content = String::new();

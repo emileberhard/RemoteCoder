@@ -560,7 +560,12 @@ impl Gateway {
         } = request
         {
             tokio::time::timeout(std::time::Duration::from_millis(240), async {
-                if let Some(owner) = self.find_job_process_context(peer).await? {
+                let mut owner = self.find_job_process_context(peer).await?;
+                if owner.is_none() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    owner = self.find_job_process_context(peer).await?;
+                }
+                if let Some(owner) = owner {
                     self.observe_git(owner, directory, checkout).await?;
                 }
                 Ok::<_, anyhow::Error>(())
