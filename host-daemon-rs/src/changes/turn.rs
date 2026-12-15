@@ -25,14 +25,7 @@ pub(crate) struct Edit {
 
 impl Edit {
     pub(crate) fn recorded_bytes(&self) -> usize {
-        self.path.len()
-            + match &self.change {
-                Some(Change::Add(content) | Change::Delete(content)) => content.len(),
-                Some(Change::Update { hunks, moved_to }) => {
-                    hunks.len() + moved_to.as_ref().map_or(0, String::len)
-                }
-                None => 0,
-            }
+        self.path.len() + self.change.as_ref().map_or(0, Change::recorded_bytes)
     }
 }
 
@@ -44,6 +37,17 @@ pub(crate) enum Change {
         hunks: String,
         moved_to: Option<String>,
     },
+}
+
+impl Change {
+    fn recorded_bytes(&self) -> usize {
+        match self {
+            Self::Add(content) | Self::Delete(content) => content.len(),
+            Self::Update { hunks, moved_to } => {
+                hunks.len() + moved_to.as_ref().map_or(0, String::len)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -64,50 +68,62 @@ pub(crate) fn recorded_edits(item: &Value) -> Vec<Edit> {
     if item["type"] != "fileChange" || item["status"] != "completed" {
         return Vec::new();
     }
-    item["changes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|change| {
-            let path = change["path"]
-                .as_str()
-                .filter(|path| path.starts_with('/'))?;
-            let diff = change["diff"].as_str().map(str::to_owned);
-            let kind = &change["kind"];
-            let change = match kind["type"].as_str()? {
-                "add" => diff.map(Change::Add),
-                "delete" => diff.map(Change::Delete),
-                "update" => {
-                    let moved_to = kind["movePath"]
-                        .as_str()
-                        .or_else(|| kind["move_path"].as_str());
-                    diff.map(|mut hunks| {
-                        if let Some(target) = moved_to
-                            && let Some(kept) = hunks
-                                .strip_suffix(&format!("\n\nMoved to: {target}"))
-                                .map(str::len)
-                        {
-                            hunks.truncate(kept);
-                        }
-                        Change::Update {
-                            hunks,
-                            moved_to: moved_to.map(str::to_owned),
-                        }
-                    })
-                }
-                _ => return None,
-            };
-            Some(Edit {
-                path: path.to_owned(),
-                change,
-            })
+    recorded_files(item)
+        .filter(|file| file.path.starts_with('/'))
+        .map(|file| Edit {
+            path: file.path,
+            change: (!file.missing).then_some(file.change),
         })
         .collect()
 }
 
+struct RecordedFile {
+    index: usize,
+    path: String,
+    change: Change,
+    missing: bool,
+}
+
+fn recorded_files(item: &Value) -> impl Iterator<Item = RecordedFile> + '_ {
+    item["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, file)| {
+            let path = file["path"].as_str().filter(|path| !path.is_empty())?;
+            let diff = file["diff"].as_str();
+            let kind = &file["kind"];
+            let body = diff.unwrap_or_default();
+            let change = match kind["type"].as_str()? {
+                "add" => Change::Add(body.to_owned()),
+                "delete" => Change::Delete(body.to_owned()),
+                "update" => {
+                    let moved_to = kind["movePath"]
+                        .as_str()
+                        .or_else(|| kind["move_path"].as_str());
+                    let hunks = moved_to
+                        .and_then(|target| body.strip_suffix(&format!("\n\nMoved to: {target}")))
+                        .unwrap_or(body);
+                    Change::Update {
+                        hunks: hunks.to_owned(),
+                        moved_to: moved_to.map(str::to_owned),
+                    }
+                }
+                _ => return None,
+            };
+            Some(RecordedFile {
+                index,
+                path: path.to_owned(),
+                change,
+                missing: diff.is_none(),
+            })
+        })
+}
+
 #[derive(Default)]
 pub(crate) struct ReplyEdits {
-    items: Vec<(String, Vec<Edit>)>,
+    items: Vec<(String, Vec<RecordedFile>)>,
     commands: usize,
     unlisted: u64,
 }
@@ -141,13 +157,17 @@ impl ReplyEdits {
         if item["type"] != "fileChange" || item["status"] != "completed" {
             return true;
         }
-        let edits = recorded_edits(item);
+        let edits: Vec<_> = recorded_files(item).collect();
         let total = item["changes"].as_array().map_or(0, Vec::len);
         let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
             self.unlisted += total as u64;
             return true;
         };
-        let bytes = edits.iter().map(Edit::recorded_bytes).sum::<usize>() + id.len();
+        let bytes = edits
+            .iter()
+            .map(|file| file.path.len() + file.change.recorded_bytes())
+            .sum::<usize>()
+            + id.len();
         if budget
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
                 left.checked_sub(bytes)
@@ -167,17 +187,19 @@ impl ReplyEdits {
         let mut files = Vec::new();
         let mut unlisted = self.unlisted;
         for (item_id, edits) in self.items.into_iter().rev() {
-            for (index, edit) in edits.into_iter().enumerate() {
+            for edit in edits {
                 if budgets.files == 0 || budgets.response_bytes == 0 {
                     unlisted += 1;
                     continue;
                 }
-                let (root, relative) = locate(&mut roots, Path::new(&edit.path));
-                let patch = match &edit.change {
-                    Some(change) => recorded_patch(&root, &relative, change),
-                    None => header(Some(&relative), Some(&relative)),
+                let path = Path::new(&edit.path);
+                let (root, relative) = if path.is_absolute() {
+                    locate(&mut roots, path)
+                } else {
+                    (".".to_owned(), edit.path.clone())
                 };
-                let edit_id = format!("{index}:{item_id}");
+                let patch = recorded_patch(&root, &relative, &edit.change);
+                let edit_id = format!("{}:{item_id}", edit.index);
                 let overhead = root.len() + edit.path.len() + edit_id.len();
                 let mut splitter = PatchSplitter::new(Budgets {
                     response_bytes: budgets.response_bytes.saturating_sub(overhead),
@@ -190,7 +212,7 @@ impl ReplyEdits {
                     unlisted += 1;
                     continue;
                 };
-                if edit.change.is_none() {
+                if edit.missing {
                     file.omitted = Some(super::patch::Omission {
                         reason: super::patch::OmissionReason::NotRecorded,
                         patch_bytes: 0,
@@ -629,6 +651,34 @@ mod tests {
             super::super::patch::OmissionReason::NotRecorded
         );
         assert!(read.files[2].file.file.patch.ends_with("-3\n+5\n"));
+    }
+
+    #[test]
+    fn unavailable_reply_patches_keep_path_kind_and_original_position() {
+        let mut reply = ReplyEdits::default();
+        assert!(reply.record(
+            &json!({"id":"tool", "type":"fileChange", "status":"completed",
+            "changes":[
+                {"path":"unknown","kind":{"type":"other"}},
+                {"path":"src/new","kind":{"type":"add"},"diff":null},
+                {"path":"old","kind":{"type":"delete"},"diff":null},
+                {"path":"from","kind":{"type":"update","move_path":"to"},"diff":null}
+            ]}),
+            &AtomicUsize::new(2048)
+        ));
+        let read = reply.finish("turn".into(), true);
+        assert_eq!(read.unlisted_files, 1);
+        assert_eq!(read.files.len(), 3);
+        assert_eq!(read.files[0].edit_id, "1:tool");
+        assert_eq!(read.files[0].file.root, ".");
+        for (file, header) in
+            read.files
+                .iter()
+                .zip(["new file mode", "deleted file mode", "rename from from"])
+        {
+            assert!(file.file.file.patch.contains(header));
+            assert!(file.file.file.omitted.is_some());
+        }
     }
 
     fn update(hunks: &str) -> Option<Change> {

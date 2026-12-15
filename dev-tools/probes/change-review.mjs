@@ -134,7 +134,7 @@ try {
     const stored = await call("conversation/marks/update", { changes: [{ op: "setChangesView", threadId: thread, view }] });
     assert.deepEqual(stored.result?.delta?.threads?.[thread]?.changesView, view, JSON.stringify(stored));
     const marks = await call("conversation/marks/read");
-    assert.equal(marks.result.schemaVersion, 4);
+    assert(marks.result.schemaVersion >= 4, "Changes views require conversation marks schema 4 or newer");
     assert.deepEqual(marks.result.threads[thread].changesView, view);
     await call("conversation/marks/update", { changes: [{ op: "setChangesView", threadId: thread }] });
     assert.equal((await call("conversation/marks/read")).result.threads[thread]?.changesView, undefined);
