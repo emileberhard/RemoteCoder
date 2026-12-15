@@ -739,7 +739,9 @@ impl TurnTranslator {
 
     /// Builds the opening `turn/started` frame.
     pub(crate) fn turn_started(&self) -> Value {
-        self.turn_notification("turn/started", self.turn_fields("inProgress"))
+        let mut started = self.turn_notification("turn/started", self.turn_fields("inProgress"));
+        started["params"]["cwd"] = json!(self.cwd);
+        started
     }
 
     fn turn_fields(&self, status: &str) -> Map<String, Value> {
@@ -935,6 +937,12 @@ mod tests {
             .filter_map(|value| value.get("method").and_then(Value::as_str))
             .map(str::to_string)
             .collect()
+    }
+
+    #[test]
+    fn turn_start_identifies_the_checkout_before_the_first_prompt() {
+        let started = translator().turn_started();
+        assert_eq!(started["params"]["cwd"], "/repo");
     }
 
     #[tokio::test]
