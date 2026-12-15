@@ -1348,12 +1348,16 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
 
     @discardableResult
-    func openConversation(threadID: String, opening: ConversationSearchOpening? = nil) -> Task<Void, Never> {
+    func openConversation(threadID: String, opening: ConversationSearchOpening? = nil,
+                          didOpen: (@MainActor (ChatScreenModel) -> Void)? = nil) -> Task<Void, Never> {
         target.onConversationNavigation?()
         return headerNavigation.open(threadID: threadID, read: { [historyService] in
             try await historyService.readHeader(threadID: $0)
-        }, present: { [weak self] in self?.resumeConversation($0, opening: opening) },
-            failed: { [weak self] in self?.present(.conversation($0.localizedDescription)) })
+        }, present: { [weak self] thread in
+            guard let self else { return }
+            resumeConversation(thread, opening: opening)
+            didOpen?(self)
+        }, failed: { [weak self] in self?.present(.conversation($0.localizedDescription)) })
     }
 
     func cancelPendingConversationOpen() {

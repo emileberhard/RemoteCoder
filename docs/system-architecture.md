@@ -3427,7 +3427,10 @@ gateway's conversation-links context (`host-daemon-rs/AGENTS.md`). `ChatWorkspac
 `remotecoder://chat/conversation?host=<hostId>&thread=<threadId>&item=<itemKey>` from both
 transcript links and `ChatRootView.onOpenURL`, routing through `ExternalEventRouter` into the
 single main window. The optional `item` uses the same locate path. The configured host must
-resolve uniquely.
+resolve uniquely. An optional `draft` carries percent-encoded plain text. The native
+iOS and Mac apps append it as a new paragraph in that exact conversation’s editable
+draft and focus the composer. They never submit it or redirect it to a parent.
+The browser client has no handler for this OS URL scheme.
 
 ## Agent input rows
 
@@ -3436,3 +3439,6 @@ metadata on the original input. Native and browser clients keep one expandable
 row at that position, preserve raw text and member IDs, and use the delivered
 body for copy and Find. A callback matches both host and thread. Agent inputs
 occupy turn positions but stay outside human prompts, edits and change anchors.
+
+Claude synthetic context has no user item and stays hidden. A copied or forked
+item without evidence in its destination keeps the original presentation.
