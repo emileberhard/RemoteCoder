@@ -373,6 +373,40 @@ export class FixtureConnection {
           inFolder: [],
           complete: true,
         };
+      if (method === "changes/turn" && params.turnId) {
+        const path = "web-client/src/workspace.ts";
+        return {
+          status: "ready",
+          replyId: params.turnId,
+          commands: 1,
+          complete: true,
+          unlistedFiles: 0,
+          capturedAtMs: Date.now(),
+          files:
+            params.turnId === "fixture-turn-1"
+              ? [
+                  {
+                    root,
+                    originalPath: path,
+                    editId: "0:files-1",
+                    patch:
+                      "diff --git a/" +
+                      path +
+                      " b/" +
+                      path +
+                      "\n--- a/" +
+                      path +
+                      "\n+++ b/" +
+                      path +
+                      "\n@@ -1 +1,2 @@\n-const key = threadId;\n+const key = addressKey({ hostId, threadId });\n+const publicationInterval = 80;\n",
+                    additions: 2,
+                    deletions: 1,
+                    replacedInvalidUtf8: false,
+                  },
+                ]
+              : [],
+        };
+      }
       if (method === "changes/turn")
         return params.since
           ? { status: "noRecentEdits", complete: true }

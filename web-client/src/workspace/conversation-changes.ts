@@ -2,6 +2,11 @@ import { array, identifier, object, optionalString, string } from "../protocol/b
 import type { ChangesView } from "./conversation-marks";
 
 export type ChangeFile = {
+  replyId?: string;
+  editId?: string;
+  originalPath?: string;
+  editPosition?: string;
+  laterAt?: number;
   hasLineCounts: boolean;
   root: string;
   patch: string;
@@ -30,6 +35,7 @@ export type ChangeSummary = {
   totals: ChangeTotals;
 };
 export type ChangeWindow =
+  | { kind: "reply"; id: string }
   | { kind: "turn"; id: string; startedAtMs: number; running: boolean; latest: boolean }
   | { kind: "since"; turnId: string; boundary: "start" | "end"; atMs?: number; turns: number };
 export type ChangeScope =
@@ -236,6 +242,7 @@ function changeScope(
     commands: count(result.commands ?? 0),
     omittedAgents: count(result.omittedAgents ?? 0),
   });
+  if (result.replyId) return conversation({ kind: "reply", id: identifier(result.replyId) });
   if (result.turn) {
     const turn = object(result.turn);
     const startedAtMs = time(turn.startedAtMs);
@@ -305,7 +312,44 @@ export async function readConversationChanges(
     );
   return result;
 }
+export async function readReplyChanges(
+  reader: Reader,
+  threadId: string,
+  reply: import("./reply-edits").ReplyReview,
+  signal: AbortSignal,
+) {
+  const raw = object(await reader.request("changes/turn", { threadId, turnId: reply.turnId }, { signal }));
+  if (raw.replyId !== reply.turnId || raw.status !== "ready" || raw.snapshot || raw.turn || raw.since)
+    throw new Error("Couldn’t load this reply’s edits.");
+  const read = decodeChangeRead(raw, "Reply edits");
+  if (read.status !== "ready") throw new Error("Reply edits unavailable");
+  const source = array(raw.files, 2000);
+  const seen = new Set<string>();
+  const paths = new Map<string, ChangeFile[]>();
+  read.comparison = `reply ${reply.turnId}`;
+  for (const [index, file] of read.files.entries()) {
+    const entry = object(source[index]);
+    const id = string(entry.editId);
+    if (!id || seen.has(id)) throw new Error("Invalid edit identity");
+    seen.add(id);
+    file.replyId = reply.turnId;
+    file.editId = id;
+    file.originalPath = string(entry.originalPath);
+    file.laterAt = reply.later.get(file.originalPath);
+    if (file.omitted === "notRecorded") file.hasLineCounts = false;
+    const group = paths.get(file.originalPath) ?? [];
+    group.push(file);
+    paths.set(file.originalPath, group);
+  }
+  for (const group of paths.values())
+    if (group.length > 1)
+      for (const [index, file] of group.entries()) file.editPosition = `Edit ${index + 1} of ${group.length}`;
+  return read;
+}
+
 export type ReviewAnchor = Readonly<{
+  replyId?: string;
+  editId?: string;
   comparison: string;
   root: string;
   path: string;
@@ -316,12 +360,21 @@ export type ReviewAnchor = Readonly<{
 }>;
 export type ReviewNote = Readonly<{ anchor: ReviewAnchor; text: string }>;
 export const reviewAnchorKey = (anchor: ReviewAnchor) =>
-  JSON.stringify([anchor.comparison, anchor.root, anchor.path, anchor.side, anchor.line]);
+  JSON.stringify([
+    anchor.comparison,
+    anchor.root,
+    anchor.path,
+    anchor.side,
+    anchor.line,
+    anchor.editId,
+    anchor.excerpt,
+  ]);
 export function reviewAnchor(file: ChangeFile, line: DiffLine, comparison: string): ReviewAnchor | undefined {
   const number = line.kind === "deletion" ? line.oldNumber : line.newNumber;
   if (!file.path || number === undefined || line.kind === "header") return;
   return {
     comparison,
+    ...(file.editId ? { editId: file.editId, replyId: file.replyId } : {}),
     root: file.root,
     path: file.path,
     side: line.kind === "deletion" ? "old" : "new",
@@ -344,7 +397,7 @@ export function reviewCommentsPrompt(notes: readonly ReviewNote[]): string | und
       const comments = group.map(({ anchor, text }) => {
         const excerpt = [...anchor.excerpt];
         const quoted = excerpt.length > 200 ? `${excerpt.slice(0, 200).join("")}…` : anchor.excerpt;
-        return `${anchor.path}:${anchor.line}${anchor.side === "old" ? " (removed line)" : ""}\n> ${anchor.marker} ${quoted}\n${text.trim()}`;
+        return `${anchor.path}:${anchor.line}${anchor.editId ? ` (edit ${anchor.editId})` : ""}${anchor.side === "old" ? " (removed line)" : ""}\n> ${anchor.marker} ${quoted}\n${text.trim()}`;
       });
       return `Review comments on ${first?.comparison} in ${first?.root}:\n\n${comments.join("\n\n")}`;
     })
@@ -515,7 +568,11 @@ export async function readChangesPillContent(
   const summary = await readChangeSummary(reader, threadId, directory, view?.source, signal);
   return {
     view,
-    label: changesPillLabel(view, undefined, now),
+    label:
+      changesPillLabel(view, undefined, now) ??
+      (summary.roots.length === 1 && summary.primary && summary.sources[summary.primary] === "uncommitted"
+        ? "Uncommitted"
+        : "Branch"),
     count: { kind: "known", totals: summary.totals },
   };
 }
@@ -598,6 +655,7 @@ export function changeDetail(
     return `${scope.branch ?? "Detached HEAD"}${against} · ${displayPath(scope.root)} · ${time}`;
   }
   const window = scope.window;
+  if (window.kind === "reply") return `Reply edits · ${time}`;
   if (window.kind === "turn") {
     const start = formatSinceTime(window.startedAtMs, now);
     return window.running

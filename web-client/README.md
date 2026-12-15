@@ -191,7 +191,10 @@ do not erase the remembered Fast choice.
 Changes opens stored Git comparisons, Last Turn or a selected turn boundary,
 using the same changes APIs and schema-4 marks as native. The browser exposes
 partial coverage and omitted patches, and appends line comments to the current
-conversation's draft. It never sends review comments automatically. One file is
-mounted at a time with a 20,000-line preview cap; Copy patch retains full text.
+conversation's draft. It never sends review comments automatically. File
+disclosures under an answer preview that reply's edits. Their Review button
+opens only that turn and keeps its comments separate from the saved comparison.
+The worker prepares up to 10,000 patch lines. Review initially renders 2,000
+rows, with additional rows on demand.
 Text previews cap at 512 KiB and image/PDF reads at 32 MiB; Download remains
 available. Apple OS integrations listed above remain native platform features.

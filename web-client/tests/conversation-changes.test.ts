@@ -8,7 +8,9 @@ import {
   gitPath,
   patchPath,
   readConversationChanges,
+  readReplyChanges,
   reviewAnchor,
+  reviewAnchorKey,
   reviewCommentsPrompt,
 } from "../src/workspace/conversation-changes";
 import { applyMarkChange, decodeConversationMarks } from "../src/workspace/conversation-marks";
@@ -253,4 +255,39 @@ test("unsent review comments stay with their conversation until another review w
   expect(workspace.keptReviewNotes(first)).toEqual([]);
   workspace.keepReviewNotes(second, []);
   expect(workspace.keptReviewNotes(second)).toEqual([]);
+});
+
+test("reply review refuses other turns and separates identical lines from two edits", async () => {
+  const signal = new AbortController().signal;
+  const selection = { turnId: "original", title: "Retry", later: new Map() };
+  const read = (id: string) =>
+    readReplyChanges(
+      {
+        request: async (method, params) => {
+          expect(method).toBe("changes/turn");
+          expect(params).toEqual({ threadId: "thread", turnId: "original" });
+          return {
+            status: "ready",
+            replyId: id,
+            files: ["a", "b"].map((editId) => ({ ...file, editId, originalPath: "/repo/a", root: "/repo" })),
+            complete: true,
+            unlistedFiles: 0,
+          };
+        },
+      },
+      "thread",
+      selection,
+      signal,
+    );
+  await expect(read("later")).rejects.toThrow("this reply");
+  const result = await read("original");
+  const line = diffLines(patch).find((l) => l.kind === "addition");
+  if (!line) throw new Error("Missing addition");
+  const keys = result.files.map((file) => {
+    const anchor = reviewAnchor(file, line, result.comparison);
+    if (!anchor) throw new Error("Missing anchor");
+    return reviewAnchorKey(anchor);
+  });
+  expect(new Set(keys).size).toBe(2);
+  expect(result.files.map((file) => file.editPosition)).toEqual(["Edit 1 of 2", "Edit 2 of 2"]);
 });

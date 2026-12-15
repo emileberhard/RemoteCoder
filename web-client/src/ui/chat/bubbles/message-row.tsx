@@ -74,7 +74,9 @@ export const MessageRow = memo(function MessageRow({
   edit,
   forkItem = false,
   questionDeliveries = [],
+  changeRow,
 }: {
+  changeRow?: React.ReactNode;
   row: Row;
   questionDeliveries?: readonly QuestionDelivery[];
   edit?: EditBase;
@@ -343,6 +345,7 @@ export const MessageRow = memo(function MessageRow({
             )}
             {row.markdown?.error && <p className="error">{row.markdown.error}</p>}
           </div>
+          {changeRow}
           {complete && ready && (text || placed.length > 0) && (
             <div className="message-actions" data-visual={placed.length > 0 || undefined}>
               {actions.forkFromHere && (
@@ -421,8 +424,8 @@ export const MessageRow = memo(function MessageRow({
   if (item.type === "fileChange" && event)
     return (
       <TimelineEventRow row={row} event={event}>
-        {item.changes.map((change) => (
-          <div key={change.path}>
+        {item.changes.map((change, index) => (
+          <div key={JSON.stringify([change.path, index])}>
             <button
               type="button"
               className="file-path"
@@ -431,7 +434,7 @@ export const MessageRow = memo(function MessageRow({
               <File size={13} />
               {change.path}
             </button>
-            <Diff text={change.diff ?? ""} />
+            {change.diff == null ? <p className="subtle">Diff unavailable</p> : <Diff text={change.diff} />}
           </div>
         ))}
       </TimelineEventRow>

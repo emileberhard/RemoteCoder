@@ -42,10 +42,14 @@ import { UnlockScreen } from "./unlock-screen";
 import { useRun, useSnapshot, useWorkspace } from "./workspace-context";
 
 const compactQuery = "(max-width: 760px)";
+
+import type { ReplyReview } from "../workspace/reply-edits";
+
 type Modal =
   | { kind: "settings"; tab: SettingsTab }
   | { kind: "rename"; rename: ChatRename }
-  | { kind: "directory" | "palette" | "changes" };
+  | { kind: "changes"; reply?: ReplyReview; address?: string }
+  | { kind: "directory" | "palette" };
 
 export function ChatRoot() {
   const workspace = useWorkspace();
@@ -278,7 +282,13 @@ export function ChatRoot() {
             )}
             {conversation ? (
               <DiagramThemeContext.Provider value={dark}>
-                <Transcript ref={transcript} conversation={conversation} />
+                <Transcript
+                  ref={transcript}
+                  conversation={conversation}
+                  reviewReply={(reply) =>
+                    setModal({ kind: "changes", reply, address: addressKey(conversation.address) })
+                  }
+                />
               </DiagramThemeContext.Provider>
             ) : (
               <EmptyConversation
@@ -307,9 +317,16 @@ export function ChatRoot() {
           {modal?.kind === "settings" && <SettingsDialog initialTab={modal.tab} close={close} />}
           {modal?.kind === "palette" && <CommandPalette actions={actions} close={close} />}
           {modal?.kind === "directory" && <DirectoryPicker close={close} />}
-          {modal?.kind === "changes" && conversation && (
-            <ChangesReview key={addressKey(conversation.address)} conversation={conversation} close={close} />
-          )}
+          {modal?.kind === "changes" &&
+            conversation &&
+            (!modal.address || modal.address === addressKey(conversation.address)) && (
+              <ChangesReview
+                reply={modal.reply}
+                key={JSON.stringify([addressKey(conversation.address), modal.reply?.turnId])}
+                conversation={conversation}
+                close={close}
+              />
+            )}
           {modal?.kind === "rename" && <ChatRenameDialog rename={modal.rename} close={close} />}
           <VoicePanel />
         </div>

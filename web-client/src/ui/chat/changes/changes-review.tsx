@@ -13,6 +13,7 @@ import {
   readChangeSummary,
   readConversationChanges,
   readNewestTurnId,
+  readReplyChanges,
   reviewAnchor,
   reviewAnchorKey,
   reviewCommentsPrompt,
@@ -33,7 +34,9 @@ const lineStep = 2_000;
 export const ChangesReview = memo(function ChangesReview({
   conversation,
   close,
+  reply,
 }: {
+  reply?: import("../../../workspace/reply-edits").ReplyReview;
   conversation: Conversation;
   close(): void;
 }) {
@@ -55,7 +58,9 @@ export const ChangesReview = memo(function ChangesReview({
   const [transport] = useState(() => workspace.featureTransport(address));
   const cwd = conversation.header.cwd;
   const inventory = useRead(`${identity}:${cwd}:changes`, (signal) =>
-    readChangeSummary(transport, address.threadId, cwd, undefined, signal),
+    reply
+      ? Promise.resolve(undefined)
+      : readChangeSummary(transport, address.threadId, cwd, undefined, signal),
   );
   const [selectedRoot, setSelectedRoot] = useState<string>();
   const directory = selectedRoot ?? inventory.value?.primary ?? cwd;
@@ -64,10 +69,15 @@ export const ChangesReview = memo(function ChangesReview({
     !view && inventory.value?.sources[directory] === "uncommitted"
       ? { kind: "git" as const, source: "uncommitted" as const }
       : view;
-  const read = useRead(JSON.stringify([identity, directory, effectiveView]), (signal) =>
-    readConversationChanges(transport, address.threadId, directory, effectiveView, signal),
+  const read = useRead(
+    JSON.stringify(reply ? [identity, "reply", reply.turnId] : [identity, directory, effectiveView]),
+    (signal) =>
+      reply
+        ? readReplyChanges(transport, address.threadId, reply, signal)
+        : readConversationChanges(transport, address.threadId, directory, effectiveView, signal),
   );
   useEffect(() => {
+    if (reply) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = transport.subscribe((frame) => {
       if (!["turn/completed", "item/completed"].includes(frame.method ?? "")) return;
@@ -88,13 +98,26 @@ export const ChangesReview = memo(function ChangesReview({
       unsubscribe();
       clearTimeout(timer);
     };
-  }, [transport, address.threadId, inventory.refresh, read.refresh]);
+  }, [transport, address.threadId, inventory.refresh, read.refresh, reply]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [notes, setNotes] = useState<ReadonlyMap<string, ReviewNote>>(
-    () => new Map(workspace.keptReviewNotes(address).map((note) => [reviewAnchorKey(note.anchor), note])),
+    () =>
+      new Map(
+        workspace
+          .keptReviewNotes(address)
+          .filter((note) => note.anchor.replyId === reply?.turnId)
+          .map((note) => [reviewAnchorKey(note.anchor), note]),
+      ),
   );
   const [focusedNote, setFocusedNote] = useState<string>();
-  useEffect(() => workspace.keepReviewNotes(address, [...notes.values()]), [workspace, address, notes]);
+  useEffect(
+    () =>
+      workspace.keepReviewNotes(address, [
+        ...workspace.keptReviewNotes(address).filter((note) => note.anchor.replyId !== reply?.turnId),
+        ...notes.values(),
+      ]),
+    [workspace, address, notes, reply],
+  );
   const editNote = (key: string, text: string) =>
     setNotes((previous) => {
       const note = previous.get(key);
@@ -109,6 +132,17 @@ export const ChangesReview = memo(function ChangesReview({
   const written = [...notes.values()].filter((note) => note.text.trim());
   const result = read.value?.status === "ready" ? read.value : undefined;
   const prepared = usePreparedFiles(result?.files);
+  const roots = [...new Set(result?.files.map((file) => file.root))];
+
+  const container = useRef<HTMLDivElement>(null);
+  const focusedFile = useRef(false);
+  useEffect(() => {
+    if (!reply?.path || !prepared.files || focusedFile.current) return;
+    const target = result?.files.findLastIndex((file) => file.originalPath === reply.path);
+    if (target === undefined || target < 0) return;
+    focusedFile.current = true;
+    container.current?.querySelectorAll(".change-file")[target]?.scrollIntoView({ block: "start" });
+  }, [prepared.files, reply, result]);
   const lineMenu = useContextMenu<{ file: ChangeFile; line: DiffLine }>();
   const [lineLimit, setLineLimit] = useState(lineStep);
   const comment = (file: ChangeFile, line: DiffLine) => {
@@ -142,62 +176,75 @@ export const ChangesReview = memo(function ChangesReview({
       });
     });
   return (
-    <Dialog title="Changes" close={close} wide>
-      <div className="changes-review">
+    <Dialog title={reply?.title ?? "Changes"} close={close} wide>
+      <div ref={container} className="changes-review">
         <div className="panel-toolbar changes-toolbar">
-          <label className="panel-fields">
-            Compare
-            <select
-              value={mode}
-              onChange={(event) => {
-                const mode = event.target.value;
-                if (mode === "branch") select(null);
-                else if (mode === "lastTurn") select({ kind: "lastTurn" });
-                else if (mode === "now") startNow();
-                else if (mode.startsWith("start:"))
-                  select({ kind: "since", turnId: mode.slice("start:".length), boundary: "start" });
-                else if (mode === "uncommitted" || mode === "staged" || mode === "unstaged")
-                  select({ kind: "git", source: mode });
-              }}
-            >
-              <option value="branch">Branch</option>
-              <option value="uncommitted">Uncommitted</option>
-              <option value="staged">Staged</option>
-              <option value="unstaged">Unstaged</option>
-              {supportsViews && (
-                <>
-                  <option value="lastTurn">Last Turn</option>
-                  {view?.kind === "since" && <option value="since">{changesPillLabel(view, since)}</option>}
-                  <optgroup label="Start From">
-                    <option value="now">Now</option>
-                    {startPoints.map((point) => (
-                      <option key={point.turnId} value={`start:${point.turnId}`}>
-                        {point.atMs === undefined
-                          ? point.preview
-                          : `${point.preview} · ${formatSinceTime(point.atMs)}`}
+          {reply ? (
+            <span>
+              Reply
+              {reply.date !== undefined &&
+                " · " +
+                  new Date(reply.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+            </span>
+          ) : (
+            <>
+              <label className="panel-fields">
+                Compare
+                <select
+                  value={mode}
+                  onChange={(event) => {
+                    const mode = event.target.value;
+                    if (mode === "branch") select(null);
+                    else if (mode === "lastTurn") select({ kind: "lastTurn" });
+                    else if (mode === "now") startNow();
+                    else if (mode.startsWith("start:"))
+                      select({ kind: "since", turnId: mode.slice("start:".length), boundary: "start" });
+                    else if (mode === "uncommitted" || mode === "staged" || mode === "unstaged")
+                      select({ kind: "git", source: mode });
+                  }}
+                >
+                  <option value="branch">Branch</option>
+                  <option value="uncommitted">Uncommitted</option>
+                  <option value="staged">Staged</option>
+                  <option value="unstaged">Unstaged</option>
+                  {supportsViews && (
+                    <>
+                      <option value="lastTurn">Last Turn</option>
+                      {view?.kind === "since" && (
+                        <option value="since">{changesPillLabel(view, since)}</option>
+                      )}
+                      <optgroup label="Start From">
+                        <option value="now">Now</option>
+                        {startPoints.map((point) => (
+                          <option key={point.turnId} value={`start:${point.turnId}`}>
+                            {point.atMs === undefined
+                              ? point.preview
+                              : `${point.preview} · ${formatSinceTime(point.atMs)}`}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </>
+                  )}
+                </select>
+              </label>
+              {mode !== "lastTurn" && mode !== "since" && (
+                <label className="panel-fields">
+                  Checkout
+                  <select value={directory} onChange={(event) => setSelectedRoot(event.target.value)}>
+                    {directories.map((root) => (
+                      <option key={root} value={root}>
+                        {root}
                       </option>
                     ))}
-                  </optgroup>
-                </>
+                  </select>
+                </label>
               )}
-            </select>
-          </label>
-          {mode !== "lastTurn" && mode !== "since" && (
-            <label className="panel-fields">
-              Checkout
-              <select value={directory} onChange={(event) => setSelectedRoot(event.target.value)}>
-                {directories.map((root) => (
-                  <option key={root} value={root}>
-                    {root}
-                  </option>
-                ))}
-              </select>
-            </label>
+            </>
           )}
           <button
             type="button"
             onClick={() => {
-              inventory.refresh();
+              if (!reply) inventory.refresh();
               read.refresh();
             }}
           >
@@ -234,12 +281,55 @@ export const ChangesReview = memo(function ChangesReview({
         {result && (
           <>
             <p className="subtle">
-              {result.files.length
-                ? `${result.label} · ${result.files.length} ${result.complete ? (result.files.length === 1 ? "file" : "files") : "loaded files"} · ${result.files.every((file) => file.hasLineCounts) ? `+${result.files.reduce((sum, file) => sum + file.additions, 0)} −${result.files.reduce((sum, file) => sum + file.deletions, 0)}` : "Line counts unavailable"}`
-                : result.complete
-                  ? "No changes"
-                  : "Change coverage is incomplete"}
+              {reply ? (
+                <>
+                  {result.files.length
+                    ? replySummary(result.files, result.complete)
+                    : "Reply edits unavailable"}
+                  {reply.path && !result.files.some((file) => file.originalPath === reply.path) && (
+                    <span> · Diff unavailable · {reply.path}</span>
+                  )}
+                  {result.scope?.kind === "conversation" && result.scope.commands > 0 && (
+                    <span>
+                      {" "}
+                      ·{" "}
+                      {result.scope.commands === 1
+                        ? "1 command ran. Any edits it made are excluded."
+                        : `${result.scope.commands} commands ran. Any edits they made are excluded.`}
+                    </span>
+                  )}
+                </>
+              ) : result.files.length ? (
+                `${result.label} · ${result.files.length} ${result.complete ? (result.files.length === 1 ? "file" : "files") : "loaded files"} · ${result.files.every((file) => file.hasLineCounts) ? `+${result.files.reduce((sum, file) => sum + file.additions, 0)} −${result.files.reduce((sum, file) => sum + file.deletions, 0)}` : "Line counts unavailable"}`
+              ) : result.complete ? (
+                "No changes"
+              ) : (
+                "Change coverage is incomplete"
+              )}
             </p>
+            {reply && roots.length > 1 && (
+              <label className="panel-fields">
+                Checkout
+                <select
+                  value=""
+                  onChange={(event) => {
+                    const target = result.files.findIndex((file) => file.root === event.target.value);
+                    container.current
+                      ?.querySelectorAll(".change-file")
+                      [target]?.scrollIntoView({ block: "start" });
+                  }}
+                >
+                  <option value="" disabled>
+                    Jump to checkout
+                  </option>
+                  {roots.map((root) => (
+                    <option key={root} value={root}>
+                      {displayPath(root)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {result.files.length > 1 && (
               <div className="changes-fold">
                 <button
@@ -265,7 +355,7 @@ export const ChangesReview = memo(function ChangesReview({
                   let remaining = lineLimit;
                   let hidden = 0;
                   const shownNotes = new Set<string>();
-                  const roots = new Set(result.files.map((file) => file.root));
+
                   const sections = result.files.map((file, index) => {
                     const key = fileKey(file, index);
                     const preparation = prepared.files?.[index];
@@ -284,7 +374,7 @@ export const ChangesReview = memo(function ChangesReview({
                         file={file}
                         preparation={preparation}
                         rootLabel={
-                          roots.size > 1 && result.files[index - 1]?.root !== file.root
+                          (reply || roots.length > 1) && result.files[index - 1]?.root !== file.root
                             ? displayPath(file.root)
                             : undefined
                         }
@@ -366,7 +456,7 @@ export const ChangesReview = memo(function ChangesReview({
               )}
             </ContextMenu>
             <div className="changes-notices">
-              {changeNotices(result).map((notice) => (
+              {changeNotices(reply ? { ...result, scope: undefined } : result).map((notice) => (
                 <p key={notice}>{notice}</p>
               ))}
               {changeDetail(result, displayPath) && (
@@ -396,7 +486,11 @@ export const ChangesReview = memo(function ChangesReview({
                 const prompt = reviewCommentsPrompt(written);
                 if (!prompt) return;
                 workspace.appendReviewComment(address, prompt);
-                setNotes(new Map());
+                workspace.keepReviewNotes(
+                  address,
+                  workspace.keptReviewNotes(address).filter((note) => note.anchor.replyId !== reply?.turnId),
+                );
+                close();
               })
             }
           >
@@ -408,6 +502,20 @@ export const ChangesReview = memo(function ChangesReview({
     </Dialog>
   );
 });
+
+function replySummary(files: ChangeFile[], complete: boolean) {
+  const distinct = new Set(files.map((file) => file.originalPath)).size;
+  const text = distinct + (distinct === 1 ? " file" : " files");
+  if (!complete) return `${text} · Some edits unavailable`;
+  if (distinct !== files.length || !files.every((file) => file.hasLineCounts)) return text;
+  return (
+    text +
+    " · +" +
+    files.reduce((sum, file) => sum + file.additions, 0) +
+    " −" +
+    files.reduce((sum, file) => sum + file.deletions, 0)
+  );
+}
 
 function promptMessage(row: Row) {
   const item = row.entry.item;
@@ -526,7 +634,8 @@ const ChangeFileSection = memo(function ChangeFileSection({
     (note) =>
       note.anchor.comparison === comparison &&
       note.anchor.root === file.root &&
-      note.anchor.path === file.path,
+      note.anchor.path === file.path &&
+      note.anchor.editId === file.editId,
   ).length;
   const digits = String(
     Math.max(0, ...rows.map((row) => (row.kind === "line" ? (lineNumber(row.line) ?? 0) : 0))),
@@ -534,6 +643,9 @@ const ChangeFileSection = memo(function ChangeFileSection({
   return (
     <section className="change-file">
       {rootLabel && <p className="change-root">{rootLabel}</p>}
+      {file.laterAt !== undefined && (
+        <p className="change-notice">Edited again {formatSinceTime(file.laterAt)}</p>
+      )}
       <header className="change-file-header">
         <button
           type="button"
@@ -551,6 +663,7 @@ const ChangeFileSection = memo(function ChangeFileSection({
           <span className="change-path">
             {slash >= 0 && <span>{path.slice(0, slash + 1)}</span>}
             <strong>{path.slice(slash + 1)}</strong>
+            {file.editPosition && <span> · {file.editPosition}</span>}
           </span>
           {noteCount > 0 && (
             <span
@@ -745,6 +858,7 @@ function NotesOutside({ entries, ...noteProps }: NoteProps & { entries: readonly
 }
 
 function fileNotice(file: ChangeFile, preparation: PreparedFile) {
+  if (file.omitted === "notRecorded") return "Diff unavailable";
   if (file.omitted === "fileTooLarge") return "This diff is too large to show.";
   if (file.omitted || preparation.overBudget)
     return "Not shown: the other files already fill this comparison.";

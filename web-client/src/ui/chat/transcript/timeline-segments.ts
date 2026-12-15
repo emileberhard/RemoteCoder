@@ -126,7 +126,8 @@ export function timelineSegments(rows: Row[], turnActive: boolean): Segment[] {
         });
       }
       segments.push(segment);
-    } else if (last?.kind === "timeline") last.rows.push(row);
+    } else if (last?.kind === "timeline" && last.rows.at(-1)?.entry.turnId === row.entry.turnId)
+      last.rows.push(row);
     else segments.push({ kind: "timeline", rows: [row], live: false });
     if (visual && latest) {
       const placed = { ...visual, earlier: latestOverall.get(visual.title) !== row };

@@ -203,6 +203,9 @@ capacity-aware page admission. A send requiring a tail refresh needs explicit
 refresh success and a ready, current observation. Local submissions retain their
 receipt protection and release their counted bytes when removed.
 
+`reply-edits.ts` projects completed writes per turn. The reply review requests
+that exact turn and keeps its drafts apart by turn and edit identity. It never
+selects a stored comparison or follows a later turn.
 `conversation-changes.ts` owns native changes decoding, patch positions and
 review-comment formatting. Changes views use the existing schema-4 marks
 owner; older hosts retain local Git comparisons. The review lists every file,

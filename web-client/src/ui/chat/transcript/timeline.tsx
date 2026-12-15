@@ -1,7 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Row } from "../../../workspace/conversation-session";
-import { timelineEvent } from "./timeline-event";
+import { editTitle, timelineEvent } from "./timeline-event";
 
 export function timelineLabel(rows: Row[]) {
   const started = Math.min(...rows.map((row) => row.entry.startedAtMs ?? Number.POSITIVE_INFINITY));
@@ -13,6 +13,24 @@ export function timelineLabel(rows: Row[]) {
   }
   return rows.length === 1 ? "Thought through 1 action" : `Thought through ${rows.length} actions`;
 }
+function editHeading(rows: Row[], live: boolean) {
+  const written = new Set<string>();
+  const writing = [];
+  let failure: string | undefined;
+  for (const {
+    entry: { item },
+  } of rows) {
+    if (item.type !== "fileChange") continue;
+    if (item.status === "completed") for (const file of item.changes) written.add(file.path);
+    else if (item.status === "inProgress") writing.push(item);
+    else failure = editTitle(item);
+  }
+  if (live && writing.length === 1 && writing[0]) return editTitle(writing[0]);
+  if (live && writing.length)
+    return `Editing ${writing.reduce((n, item) => n + item.changes.length, 0)} files`;
+  if (!written.size) return failure;
+  if (live) return `Thinking · ${written.size}${written.size === 1 ? " file edited" : " files edited"}`;
+}
 export function Timeline({
   rows,
   live,
@@ -23,6 +41,7 @@ export function Timeline({
   renderRow(row: Row): ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const heading = editHeading(rows, live);
   return (
     <section className={`timeline ${expanded ? "expanded" : ""}`}>
       <button
@@ -34,7 +53,7 @@ export function Timeline({
       >
         {live ? (
           <span className="thinking-label">
-            Thinking
+            {heading ?? "Thinking"}
             <span className="thinking-dots" aria-hidden="true">
               <i />
               <i />
@@ -42,7 +61,7 @@ export function Timeline({
             </span>
           </span>
         ) : (
-          <span>{timelineLabel(rows)}</span>
+          <span>{heading ?? timelineLabel(rows)}</span>
         )}
         <ChevronRight size={14} strokeWidth={2.4} />
       </button>

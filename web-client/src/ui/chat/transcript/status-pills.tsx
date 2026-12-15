@@ -1,4 +1,4 @@
-import { File, Flag } from "lucide-react";
+import { File, Flag, MessageSquareText } from "lucide-react";
 import {
   type Ref,
   type RefObject,
@@ -339,6 +339,9 @@ function ChangesPillControl({
         }}
       >
         {content.label && <span className="status-pill-view">{content.label}</span>}
+        {workspace.keptReviewNotes(address).some((note) => !note.anchor.replyId && note.text.trim()) && (
+          <MessageSquareText size={13} aria-label="Draft comments" />
+        )}
         {content.count.kind === "known" &&
           (content.count.totals.lines &&
           content.count.totals.lines.additions + content.count.totals.lines.deletions > 0 ? (

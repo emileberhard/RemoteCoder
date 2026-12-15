@@ -12,6 +12,7 @@ import {
 import { providerTraits } from "../../../protocol/agent-provider";
 import { addressKey } from "../../../protocol/boundary";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
+import { type ReplyReview, replyEdits, reviewReply as reviewSelection } from "../../../workspace/reply-edits";
 import { FilePreview } from "../../files/preview";
 import { useRun, useWorkspace } from "../../workspace-context";
 import { MessageRow } from "../bubbles/message-row";
@@ -31,6 +32,7 @@ import { codeBlockAction, hostLink } from "./markdown-block";
 import { PhotoGallery } from "./photo-gallery";
 import { type GalleryStart, PhotoStrip } from "./photo-group";
 import { decodedAspect, PhotoImages } from "./photo-images";
+import { ReplyEditsRow } from "./reply-edits";
 import { Timeline } from "./timeline";
 import {
   type PhotoGroup,
@@ -70,7 +72,9 @@ function scrollToAnchor(container: HTMLElement, target: HTMLElement, inset: numb
 export function Transcript({
   conversation,
   ref: handleRef,
+  reviewReply,
 }: {
+  reviewReply(reply: ReplyReview): void;
   conversation: Conversation;
   ref?: Ref<TranscriptHandle>;
 }) {
@@ -328,6 +332,8 @@ export function Transcript({
   const segments = timelineSegments(conversation.rows, typeof conversation.activeTurnId === "string");
   segmentsRef.current = segments;
   const outcomes = turnOutcomes(conversation);
+  const changes = replyEdits(conversation);
+  const drafts = workspace.keptReviewNotes(conversation.address);
   const lastSegment = new Map(
     segments.flatMap((segment, index) => {
       const turnId = segmentTurn(segment);
@@ -344,6 +350,7 @@ export function Transcript({
     reply = false,
     visual?: PlacedVisual,
     placements?: Map<number, PlacedVisual>,
+    changeRow?: React.ReactNode,
   ) => {
     const turnEnd =
       reply &&
@@ -364,6 +371,7 @@ export function Transcript({
         <MessageRow
           key={visual ? `published-visual-${row.entry.item.id}` : row.entry.item.id}
           row={row}
+          changeRow={changeRow}
           compaction={
             row.entry.item.type === "contextCompaction" ? compactionPhase(row, conversation) : undefined
           }
@@ -549,7 +557,21 @@ export function Transcript({
             )}
             {segments.flatMap((segment, index) => {
               const turnId = segmentTurn(segment);
-              const outcome = turnId && lastSegment.get(turnId) === index ? outcomes.get(turnId) : undefined;
+              const last = turnId && lastSegment.get(turnId) === index;
+              const outcome = last ? outcomes.get(turnId) : undefined;
+              const summary = last ? changes.get(turnId) : undefined;
+              const changeRow = summary && (
+                <ReplyEditsRow
+                  key={`edits-${turnId}`}
+                  edits={summary}
+                  drafts={drafts.filter((note) => note.anchor.replyId === turnId && note.text.trim()).length}
+                  review={(path) => reviewReply(reviewSelection(changes, summary, path))}
+                />
+              );
+              const inline =
+                segment.kind === "row" &&
+                segment.row.entry.item.type === "agentMessage" &&
+                !segment.row.entry.item.questions;
               return [
                 segment.kind === "timeline" ? (
                   <div
@@ -578,11 +600,18 @@ export function Transcript({
                     <ViewedFile media={segment.media} hostId={hostId} cwd={conversation.header.cwd} />
                   </div>
                 ) : (
-                  renderRow(segment.row, segment.reply, segment.visual, segment.placements)
+                  renderRow(
+                    segment.row,
+                    segment.reply,
+                    segment.visual,
+                    segment.placements,
+                    inline ? changeRow : undefined,
+                  )
                 ),
                 ...(outcome && turnId
                   ? [<TurnOutcomeRow key={`outcome-${turnId}`} outcome={outcome} />]
                   : []),
+                ...(!inline && changeRow ? [changeRow] : []),
               ];
             })}
             {conversation.requests.map((request) => (

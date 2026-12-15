@@ -6,6 +6,7 @@ import {
   timelineSegments,
 } from "../src/ui/chat/transcript/timeline-segments";
 import type { Row } from "../src/workspace/conversation-session";
+import { replyEdits } from "../src/workspace/reply-edits";
 
 const row = (turnId: string, type: string, id: string, steer = false): Row => ({
   steer,
@@ -228,4 +229,31 @@ test("an earlier concurrent tool completing preserves the photo strip anchor", (
   const anchor = (rows: Row[]) => shape(rows, true).find((key) => key.startsWith("photos:"));
   expect(anchor(pending)).toBe("photos:t1:prompt");
   expect(anchor(finished)).toBe(anchor(pending));
+});
+
+test("only terminal edits appear, retaining the latest repeated change and omitting false totals", () => {
+  const rows = ["first", "second", "failed"].map((id, i) => {
+    const r = row("reply", "fileChange", id);
+    r.entry.item = item({
+      type: "fileChange",
+      id,
+      status: i === 2 ? "failed" : "completed",
+      changes: [
+        { path: "/a", kind: { type: "update" }, diff: i ? "@@ -1 +1 @@\n-3\n+5\n" : "@@ -1 +1 @@\n-1\n+3\n" },
+      ],
+    });
+    return r;
+  });
+  const conversation = {
+    rows,
+    turns: new Map([["reply", { status: "completed" as const, observedLive: true }]]),
+    older: null,
+    newer: null,
+    historyReloadRequired: false,
+  };
+  expect(replyEdits({ ...conversation, activeTurnId: "reply" }).size).toBe(0);
+  const summary = replyEdits({ ...conversation, activeTurnId: null }).get("reply");
+  expect(summary?.totals).toEqual({ files: 1, lines: undefined });
+  expect(summary?.files[0]?.count).toBe(2);
+  expect(summary?.files[0]?.lines.map((line) => line.text)).toEqual(["3", "5"]);
 });

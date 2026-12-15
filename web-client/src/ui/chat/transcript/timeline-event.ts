@@ -34,6 +34,16 @@ export function clamp(value: string, limit: number) {
 
 const basename = (path: string) => path.split("/").filter(Boolean).at(-1) ?? path;
 
+export function editTitle(item: Extract<Item, { type: "fileChange" }>) {
+  const file = item.changes.length === 1 ? item.changes[0] : undefined;
+  const name = file ? basename(file.path) : item.changes.length ? `${item.changes.length} files` : "files";
+  if (item.status === "failed") return `Couldn’t edit ${name}`;
+  if (item.status === "declined") return `Edit declined · ${name}`;
+  const active = item.status === "inProgress";
+  if (file?.kind?.type === "add") return (active ? "Creating " : "Created ") + name;
+  if (file?.kind?.type === "delete") return (active ? "Deleting " : "Deleted ") + name;
+  return (active ? "Editing " : "Edited ") + name;
+}
 export function timelineEvent(item: Item): TimelineEvent | undefined {
   switch (item.type) {
     case "hookPrompt": {
@@ -58,7 +68,7 @@ export function timelineEvent(item: Item): TimelineEvent | undefined {
     }
     case "fileChange":
       return event(
-        item.changes.length === 1 ? "Edited file" : "Edited files",
+        editTitle(item),
         item.changes.length === 1
           ? item.changes[0]?.path
           : item.changes.length
