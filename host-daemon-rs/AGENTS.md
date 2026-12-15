@@ -815,11 +815,13 @@ Provider failures must leave any retained reading visibly stale.
   `src/changes/` owns branch start-point resolution from bounded reflog reads.
   The wire shape and comparison rules are in [Change review](../docs/change-review.md).
 - `changes/checkouts` (`{threadId?, directory}`) and `changes/turn`
-  (`{threadId, since?}`) read the conversation's and its same-host agents' history
+  (`{threadId, since?, turnId?}`) read the conversation's and its same-host agents' history
   through `cluster_history_page` (`src/gateway/conversation_changes.rs`), never
   Git state they could change. Checkouts resolve by the nearest `.git`; the
   last turn's patches come from recorded edits (`src/changes/turn.rs`) and share
-  the change reader's admission, timeout and patch budgets.
+  the change reader's admission, timeout and patch budgets. An exact turnId
+  excludes since, retains recorded occurrences and missing diffs, and never
+  uses the working file or time-based child attribution to infer earlier code.
 - History is the app-server v2 `thread/items/list` and `thread/turns/list` on
   both providers; there is no gateway-specific history read. Codex answers
   them itself. For `claude_` threads the gateway serves the same wire shape,

@@ -51,6 +51,7 @@ struct CheckoutsRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TurnRequest {
     thread_id: String,
+    turn_id: Option<String>,
     #[serde(default)]
     since: Option<Anchor>,
 }
@@ -158,6 +159,12 @@ enum ActivityKind {
 
 trait Collect: Default + Send {
     fn collect(&mut self, at_ms: Option<i64>, item: &Value, budget: &AtomicUsize) -> bool;
+}
+
+impl Collect for turn::ReplyEdits {
+    fn collect(&mut self, _: Option<i64>, item: &Value, budget: &AtomicUsize) -> bool {
+        self.record(item, budget)
+    }
 }
 
 impl Collect for Vec<Activity> {
@@ -290,14 +297,34 @@ impl Gateway {
                 )
             }
             "changes/turn" => {
-                let TurnRequest { thread_id, since } = decode_params(params)?;
-                match since {
-                    None => serde_json::to_value(
+                let TurnRequest {
+                    thread_id,
+                    turn_id,
+                    since,
+                } = decode_params(params)?;
+                match (turn_id, since) {
+                    (Some(_), Some(_)) => {
+                        return Err(RpcError::new(
+                            RpcCode::InvalidParams,
+                            "Choose either turnId or since",
+                        ));
+                    }
+                    (Some(id), None) => {
+                        crate::changes::validate_turn_id(&id).map_err(|error| {
+                            RpcError::new(RpcCode::InvalidParams, error.to_string())
+                        })?;
+                        serde_json::to_value(
+                            self.changes
+                                .admit(|admission| self.reply_changes(&thread_id, id, admission))
+                                .await?,
+                        )
+                    }
+                    (None, None) => serde_json::to_value(
                         self.changes
                             .admit(|admission| self.turn_changes(&thread_id, admission))
                             .await?,
                     ),
-                    Some(anchor) => {
+                    (None, Some(anchor)) => {
                         anchor.validate().map_err(|error| {
                             RpcError::new(RpcCode::InvalidParams, error.to_string())
                         })?;
@@ -377,6 +404,21 @@ impl Gateway {
         let folder = PathBuf::from(request.directory);
         admission
             .blocking(move || checkouts::discover(observations, &folder, complete))
+            .await
+    }
+
+    async fn reply_changes(
+        &self,
+        thread: &str,
+        id: String,
+        admission: Admission,
+    ) -> Result<turn::ReplyChanges> {
+        let budget = AtomicUsize::new(MAXIMUM_RECORDED_EDIT_BYTES);
+        let mut reader =
+            HistoryReader::<turn::ReplyEdits>::new(thread, Some(&id), CONVERSATION_PAGES);
+        self.read_back(&mut reader, None, &budget).await?;
+        admission
+            .blocking(move || reader.collected.finish(id, reader.exhausted))
             .await
     }
 
@@ -586,6 +628,12 @@ impl Gateway {
                 .cluster_history_page("thread/items/list", params)
                 .await?;
             for entry in page["data"].as_array().context("Missing item list")? {
+                if let Some(turn) = &reader.turn {
+                    anyhow::ensure!(
+                        entry["turnId"].as_str() == Some(turn.as_str()),
+                        "History returned a different turn"
+                    );
+                }
                 let at_ms = entry["startedAtMs"].as_i64();
                 if !reader.collected.collect(at_ms, &entry["item"], budget) {
                     reader.pages = 0;

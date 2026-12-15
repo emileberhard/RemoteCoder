@@ -159,9 +159,45 @@ view shows that entry at once until the first read replaces it.
 - Opening the review reads full patches again, so its state can be newer than
   the pill. On the Mac the toolbar's Changes button and ⇧⌘D also remain available.
 
+## Edits under an answer
+
+A completed file change belongs to its exact thread and turn. The transcript
+uses the visible turn’s records for a collapsed filename or distinct path
+count, and up to three disclosures with at most six changed lines each.
+Repeated edits show the last occurrence and omit the combined counts.
+A missing diff stays visible by name. Clipped previews and partial windows
+do not establish totals. An interrupted turn retains successful edits.
+Only confirmed writes count. A plan, aggregate diff, failed attempt or command
+cannot add an edit. Activities name the active write, then return to the
+ordinary elapsed-time disclosure.
+
+Review opens a fixed request in the same reader as the composer pill. This
+entry is transient and never updates the stored comparison. The pill names
+its view even for Branch. Last Turn moves, Since includes newer edits, and
+the transcript retains only excerpts, so none can supply the full old patch.
+
+A request with an exact `turnId` instead of `since` uses the existing
+`changes/turn` history reader and admission, with ten pages of 100 items
+and the 32 MiB edit limit. Every returned entry must match the requested
+turn. Time overlap with another agent is not attribution. The response has
+`status: ready`, `replyId`, `commands`, `capturedAtMs`, `complete`,
+`unlistedFiles` and chronologically ordered `files`. Each includes
+`originalPath` and an `editId` scoped to that reply. Missing patches use
+`omitted.reason: notRecorded` and have no usable line counts. A zero-file
+answer to a previously observed edit means the record is unavailable.
+Older gateways reject the additional field. Never substitute Last Turn.
+
+The gateway renders recorded patches even if the current checkout has
+changed or disappeared. Root discovery is for display. It never uses the
+current file to reconstruct a historical reply. Consecutive changes to a
+path are individually reviewable, so a reversal stays visible. Comments
+include the original turn and edit identity and remain separate from other
+drafts. Dismissing review keeps drafts and adding them to a message never
+sends it.
+
 ## Last turn
 
-`changes/turn` (`{threadId, since?}`) answers from the agents' own edit records, so it
+`changes/turn` (`{threadId}`) answers from the agents' own edit records, so it
 works outside Git and across checkouts. It finds the newest of the last 20
 turns whose window contains a completed `fileChange`: the conversation's own
 items of that turn, or a same-host child agent's items between the turn's start

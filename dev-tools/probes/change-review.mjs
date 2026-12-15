@@ -103,6 +103,15 @@ try {
     const listed = await call("thread/turns/list", { threadId: thread, sortDirection: "desc", limit: 1, itemsView: "notLoaded" });
     const turnId = listed.result?.data?.[0]?.id;
     assert(turnId, JSON.stringify(listed));
+    await writeFile(app, "let b = 99\n");
+    const reply = await call("changes/turn", { threadId: thread, turnId });
+    assert.equal(reply.result?.replyId, turnId, JSON.stringify(reply));
+    assert.deepEqual(reply.result.files.map(file => file.patch), turn.result.files.map(file => file.patch));
+    assert.deepEqual(reply.result.files.map(file => file.originalPath), [app, todo]);
+    assert.equal(new Set(reply.result.files.map(file => file.editId)).size, 2);
+    assert.deepEqual([reply.result.commands, reply.result.complete], [1, true]);
+    const ambiguous = await call("changes/turn", { threadId: thread, turnId, since: { turnId, boundary: "end" } });
+    assert.equal(ambiguous.error?.code, -32602);
     const fromStart = await call("changes/turn", { threadId: thread, since: { turnId, boundary: "start" } });
     assert.equal(fromStart.result?.status, "ready", JSON.stringify(fromStart));
     assert.deepEqual([fromStart.result.since.turnId, fromStart.result.since.boundary, fromStart.result.turns], [turnId, "start", 1]);

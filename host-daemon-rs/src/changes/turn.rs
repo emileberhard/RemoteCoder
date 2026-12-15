@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
 use futures_util::StreamExt;
@@ -102,6 +103,121 @@ pub(crate) fn recorded_edits(item: &Value) -> Vec<Edit> {
             })
         })
         .collect()
+}
+
+#[derive(Default)]
+pub(crate) struct ReplyEdits {
+    items: Vec<(String, Vec<Edit>)>,
+    commands: usize,
+    unlisted: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReplyChanges {
+    status: &'static str,
+    reply_id: String,
+    files: Vec<ReplyFile>,
+    commands: usize,
+    unlisted_files: u64,
+    complete: bool,
+    captured_at_ms: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplyFile {
+    edit_id: String,
+    original_path: String,
+    #[serde(flatten)]
+    file: TurnFile,
+}
+
+impl ReplyEdits {
+    pub(crate) fn record(&mut self, item: &Value, budget: &AtomicUsize) -> bool {
+        if item["type"] == "commandExecution" && item["status"] != "declined" {
+            self.commands += 1;
+        }
+        if item["type"] != "fileChange" || item["status"] != "completed" {
+            return true;
+        }
+        let edits = recorded_edits(item);
+        let total = item["changes"].as_array().map_or(0, Vec::len);
+        let Some(id) = item["id"].as_str().filter(|id| !id.is_empty()) else {
+            self.unlisted += total as u64;
+            return true;
+        };
+        let bytes = edits.iter().map(Edit::recorded_bytes).sum::<usize>() + id.len();
+        if budget
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(bytes)
+            })
+            .is_err()
+        {
+            return false;
+        }
+        self.unlisted += (total - edits.len()) as u64;
+        self.items.push((id.to_owned(), edits));
+        true
+    }
+
+    pub(crate) fn finish(self, reply_id: String, exhausted: bool) -> ReplyChanges {
+        let mut roots = Roots::default();
+        let mut budgets = BUDGETS;
+        let mut files = Vec::new();
+        let mut unlisted = self.unlisted;
+        for (item_id, edits) in self.items.into_iter().rev() {
+            for (index, edit) in edits.into_iter().enumerate() {
+                if budgets.files == 0 || budgets.response_bytes == 0 {
+                    unlisted += 1;
+                    continue;
+                }
+                let (root, relative) = locate(&mut roots, Path::new(&edit.path));
+                let patch = match &edit.change {
+                    Some(change) => recorded_patch(&root, &relative, change),
+                    None => header(Some(&relative), Some(&relative)),
+                };
+                let edit_id = format!("{index}:{item_id}");
+                let overhead = root.len() + edit.path.len() + edit_id.len();
+                let mut splitter = PatchSplitter::new(Budgets {
+                    response_bytes: budgets.response_bytes.saturating_sub(overhead),
+                    files: 1,
+                    ..budgets
+                });
+                splitter.push(patch.as_bytes());
+                let mut split = splitter.finish();
+                let Some(mut file) = split.files.pop().filter(|_| split.unlisted_files == 0) else {
+                    unlisted += 1;
+                    continue;
+                };
+                if edit.change.is_none() {
+                    file.omitted = Some(super::patch::Omission {
+                        reason: super::patch::OmissionReason::NotRecorded,
+                        patch_bytes: 0,
+                    });
+                }
+                budgets.files -= 1;
+                budgets.response_bytes = budgets
+                    .response_bytes
+                    .saturating_sub(file.patch.len() + overhead);
+                budgets.hunk_bytes = budgets.hunk_bytes.saturating_sub(file.patch.len());
+                files.push(ReplyFile {
+                    edit_id,
+                    original_path: edit.path,
+                    file: TurnFile { root, file },
+                });
+            }
+        }
+        ReplyChanges {
+            status: "ready",
+            reply_id,
+            commands: self.commands,
+            files,
+            unlisted_files: unlisted,
+            complete: exhausted && unlisted == 0,
+            captured_at_ms: crate::time::unix_millis(),
+        }
+    }
 }
 
 struct TouchedFile {
@@ -491,6 +607,29 @@ mod tests {
     use super::*;
     use crate::changes::ChangeReader;
     use serde_json::json;
+
+    #[test]
+    fn replies_preserve_edits_in_order_even_if_other_diffs_are_missing() {
+        let budget = AtomicUsize::new(2048);
+        let mut reply = ReplyEdits::default();
+        for (id, diff) in [
+            ("later", Some("@@ -1 +1 @@\n-3\n+5\n")),
+            ("lost", None),
+            ("earlier", Some("@@ -1 +1 @@\n-1\n+3\n")),
+        ] {
+            assert!(reply.record(&json!({"id":id, "type":"fileChange", "status":"completed",
+                "changes":[{"path":"/nonexistent-fixture/retry","kind":{"type":"update"},"diff":diff}]}), &budget));
+        }
+        let read = reply.finish("original".into(), true);
+        assert_eq!(read.files.len(), 3);
+        assert_eq!(read.files[0].edit_id, "0:earlier");
+        assert!(read.files[0].file.file.patch.ends_with("-1\n+3\n"));
+        assert_eq!(
+            read.files[1].file.file.omitted.as_ref().unwrap().reason,
+            super::super::patch::OmissionReason::NotRecorded
+        );
+        assert!(read.files[2].file.file.patch.ends_with("-3\n+5\n"));
+    }
 
     fn update(hunks: &str) -> Option<Change> {
         Some(Change::Update {
