@@ -153,7 +153,9 @@ origin and main frame.
 
 Inline and expanded native visuals use WebKit's normal permission prompts for
 microphone, camera, motion and orientation. Previews and background preparation
-have no presenter and deny sensor access. Request access from a user action,
+have no presenter and deny sensor access. An inline page stays mounted while a
+system prompt temporarily makes the scene inactive. Backgrounding still retires
+it. Request access from a user action,
 handle denial and stop media tracks when finished. For example, call
 `navigator.mediaDevices.getUserMedia({audio: true})` from a Talk button.
 Each version has its own HTTPS origin. Blob AudioWorklets and secure WebSockets

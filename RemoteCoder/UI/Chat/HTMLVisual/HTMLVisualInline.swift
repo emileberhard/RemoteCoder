@@ -102,7 +102,8 @@ struct HTMLVisualInline: View {
 
     private var active: Bool {
         !opensInViewer && (rowVisibility?.isVisible == true || instance.pinned) && firstAdmissionAllowed
-            && visible && scenePhase == .active && (!snapshotsOnly || instance.userSelected)
+            && visible && (scenePhase == .active || (scenePhase == .inactive && instance.page != nil))
+            && (!snapshotsOnly || instance.userSelected)
             && (rowVisibility?.isScrolling != true || instance.pinned || instance.status == .live)
     }
     private var firstAdmissionAllowed: Bool {
