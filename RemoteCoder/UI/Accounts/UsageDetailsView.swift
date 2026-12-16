@@ -74,12 +74,13 @@ struct UsageRingButton: View {
     let diameter: CGFloat
 
     var body: some View {
-        let account = workspace.codexAccount
+        let hosted = workspace.automaticCodexAccount
+        let account = hosted ?? workspace.codexAccount
         let router = workspace.accountDirectory.router
         let route = router.state.codexRoute
         let copilot = route == "copilot" ? router.copilot : nil
         let external = route.flatMap { ($0 == "subscription" || $0 == "chatgpt") ? nil : router.routeName($0, provider: .codex) }
-        let automatic = router.state.list?.automaticCodexAccount
+        let automatic = hosted == nil ? router.state.list?.automaticCodexAccount : nil
         let rows = external == nil ? automatic?.usageRows(now: .now) ?? account?.sample.usageRows ?? [] : copilot?.usageRows(now: .now, failed: router.error != nil) ?? []
         UsageRingButtonShell(
             workspace: workspace,
@@ -92,8 +93,9 @@ struct UsageRingButton: View {
             accessibilityIdentifier: "usage-codex",
             refreshTrigger: .showingUsage,
             refresh: {
-                await router.refresh(interactive: true)
+                async let directory: Void = router.refresh(interactive: copilot != nil)
                 if copilot == nil { await workspace.accountDirectory.refreshCodex(interactive: true) }
+                await directory
             }
         ) { onShowAllAccounts in
             UsageDetailsView(workspace: workspace, onShowAllAccounts: onShowAllAccounts)
@@ -348,11 +350,12 @@ struct UsageDetailsView: View {
     private var router: RouterAccountDirectory { workspace.accountDirectory.router }
 
     private var content: some View {
-        let account = workspace.codexAccount
+        let hosted = workspace.automaticCodexAccount
+        let account = hosted ?? workspace.codexAccount
         let route = router.state.codexRoute
         let copilot = route == "copilot" ? router.copilot : nil
         let external = route.flatMap { ($0 == "subscription" || $0 == "chatgpt") ? nil : router.routeName($0, provider: .codex) }
-        let automatic = router.state.list?.automaticCodexAccount
+        let automatic = hosted == nil ? router.state.list?.automaticCodexAccount : nil
         return VStack(alignment: .leading, spacing: 6) {
             Button(action: onShowAllAccounts) {
                 Label(external ?? automatic?.label ?? account?.title ?? "Codex", systemImage: "person.2")

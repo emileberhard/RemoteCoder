@@ -368,6 +368,12 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         accountDirectory.groups.first { $0.provider == .codex && $0.hosts.contains { $0.host.id == selectedHostID } }
     }
 
+    var automaticCodexAccount: AccountDirectory.AccountGroup? {
+        accountDirectory.router.state.list?.codexAutomatic.flatMap { id in
+            accountDirectory.groups.first { $0.provider == .codex && $0.sample.identity?.workspace == id }
+        }
+    }
+
     func providerStatus(of provider: AgentProvider) -> ProviderStatus? {
         selectedHostID.flatMap(model(for:))?.providerHealth?.status(of: provider)
     }

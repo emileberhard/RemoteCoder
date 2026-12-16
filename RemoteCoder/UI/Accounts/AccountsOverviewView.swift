@@ -98,7 +98,7 @@ struct AccountsOverviewView: View {
                     ForEach(otherCodexAccounts) { account in
                         VStack(alignment: .leading, spacing: 10) {
                             Text(account.label).scaledFont(.subheadline.weight(.semibold))
-                            Text(account.id == router.state.list?.codexAutomatic ? "\(account.planTitle) · Automatic" : account.planTitle)
+                            Text(accountCaption(plan: account.planTitle, isAutomatic: account.id == router.state.list?.codexAutomatic))
                                 .scaledFont(.caption).foregroundStyle(.secondary)
                             UsageDetailsContent(rows: account.usageRows(now: .now),
                                 notice: router.error.map { usageFailure($0, observedAt: account.observedAt) } ?? account.notice,
@@ -186,6 +186,10 @@ struct AccountsOverviewView: View {
     }
 }
 
+private func accountCaption(plan: String?, isAutomatic: Bool) -> String {
+    [plan, isAutomatic ? "Automatic" : nil].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+}
+
 struct AccountSummaryRow: View {
     let group: AccountDirectory.AccountGroup
     let isAutomatic: Bool
@@ -236,9 +240,9 @@ struct AccountSummaryRow: View {
                     .scaledFont(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let plan = group.sample.plan {
-                    Text(isAutomatic ? "\(plan.capitalized) · Automatic" : plan.capitalized)
-                        .scaledFont(.caption).foregroundStyle(.secondary)
+                let caption = accountCaption(plan: group.sample.plan?.capitalized, isAutomatic: isAutomatic)
+                if !caption.isEmpty {
+                    Text(caption).scaledFont(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)

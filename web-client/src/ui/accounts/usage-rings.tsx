@@ -150,7 +150,7 @@ function UsageRingButton({
         ? workspace.refreshGeminiQuota(usage.account?.id)
         : Promise.all([
             workspace.refreshAccountUsage(onCopilot ? "claude" : provider, true),
-            ...(provider === "codex" && !onCopilot ? [workspace.refreshAccountUsage("claude", true)] : []),
+            ...(provider === "codex" && !onCopilot ? [workspace.refreshAccountUsage("claude", false)] : []),
           ]),
     );
   return (

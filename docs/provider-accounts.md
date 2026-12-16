@@ -49,9 +49,11 @@ reason. Claude choices are principal-scoped. Codex choices are router-wide.
 
 Each Codex account has one name across its hosts: a nickname from the overview's
 row menu, else its verified email, else "Codex account". Names sync as user
-preferences and can be changed offline. The overview and Codex usage circle
-show the selected host's default account, with 5-hour and weekly percentages,
-reset times and model-specific limits. Details contain usage and reset offers.
+preferences and can be changed offline. The overview shows every account and
+the Codex usage circle shows the login llm-router picks for new conversations
+(the selected host's own login when the router reports none), with 5-hour and
+weekly percentages, reset times and model-specific limits. Details contain
+usage and reset offers.
 
 New chats, questions, voice calls and automations use their physical host's
 default runtime for both providers. Changing a model keeps the draft, its
@@ -196,9 +198,9 @@ models do not poll per-account usage.
 
 The stable `ChatRootView` owns workspace bootstrap, scene lifecycle,
 notification routing and diagnostic uploads. The selected chat screen owns its
-presentation and quick actions. Codex usage follows the selected host's default
-account; no Codex account choice is persisted. Claude preferences remain in the
-router.
+presentation and quick actions. Codex usage follows the login llm-router
+chooses, else the selected host's own; no Codex account choice is persisted.
+Claude preferences remain in the router.
 
 The host owns one Codex home (`CODEX_HOME` or `~/.codex`), one Claude profile
 (`RC_CLAUDE_HOME` or `~/.claude`) and their gateway state in `~/.remote-coder`.
@@ -336,6 +338,8 @@ only when host configuration, accounts or names change. Its
 results when hosts change and cancels its work on teardown. Periodic reads use
 GET. The Claude ring and explicit refreshes in Accounts request scoped probes;
 Codex notification, automation and account-detail work refresh Codex separately.
+The Codex ring refreshes the host's Codex usage and reads the router directory
+with GET, since a scoped probe reads no Codex usage.
 A partial host failure keeps the successful router response and shows no error.
 When every host fails, one error per failing host identifies the unavailable
 routes. Initial and background reconciliation only updates configuration. The
