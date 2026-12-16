@@ -101,7 +101,7 @@ private struct ChangeReviewContent: View {
                     Text(isComplete ? "That turn is no longer in this conversation."
                                     : "That turn is further back than the history this can read.")
                 } actions: {
-                    Button("Show Branch Changes") { model.select(.standard) }
+                    Button("Show Branch Changes") { model.select(.branch) }
                         .appButtonFeedback()
                 }
             }
@@ -243,7 +243,7 @@ private struct ChangeReviewHeader: View {
                                 if case .since = model.view {
                                     Label(model.title(of: model.view), systemImage: ChangesView.sinceSymbol).tag(model.view)
                                 }
-                                Label(ChangesView.lastTurn.title, systemImage: ChangesView.lastTurn.systemImage)
+                                Label(model.title(of: .lastTurn), systemImage: ChangesView.lastTurn.systemImage)
                                     .tag(ChangesView.lastTurn)
                             }
                             .pickerStyle(.inline)

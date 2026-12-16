@@ -3,6 +3,7 @@ import Observation
 
 struct ConversationChangesViews {
     let read: @MainActor () -> ChangesView?
+    let activeTurnID: @MainActor () -> String?
     let write: @MainActor (ChangesView) -> Void
     let startPoints: @MainActor () -> ChangesStartPoints
 }
@@ -25,10 +26,10 @@ final class ChangeSummaryModel {
     @ObservationIgnored private var following: Task<Void, Never>?
     @ObservationIgnored private var resolvingNow: Task<Void, Never>?
     @ObservationIgnored private var readView: ChangesView?
+    @ObservationIgnored private var readTurnID: String?
     @ObservationIgnored private var isStale = false
     @ObservationIgnored private var loggedUnsupportedGateway = false
     @ObservationIgnored private let logger = AppLogger(category: "ChangeReview")
-    private static let spacing = Duration.seconds(10)
 
     init(conversation: String, directory: String, client: GatewayClient, views: ConversationChangesViews,
          lastRead: ChangeSummaryRead?, remember: @escaping @MainActor (ChangeSummaryRead?) -> Void) {
@@ -39,7 +40,8 @@ final class ChangeSummaryModel {
         self.remember = remember
         let stored = views.read()
         offersViews = stored != nil
-        if let lastRead, lastRead.directory == directory, lastRead.content.view == stored ?? .standard {
+        if let lastRead, lastRead.directory == directory, lastRead.content.view == stored ?? .branch,
+           stored != .lastTurn || views.activeTurnID() == nil {
             publish(lastRead)
         }
     }
@@ -49,7 +51,15 @@ final class ChangeSummaryModel {
     }
 
     var view: ChangesView {
-        views.read() ?? .standard
+        views.read() ?? .branch
+    }
+
+    var activeTurnID: String? {
+        views.activeTurnID()
+    }
+
+    var turnTitle: String {
+        activeTurnID == nil ? ChangesView.lastTurn.title : "This Turn"
     }
 
     var selectedView: ChangesView {
@@ -91,16 +101,20 @@ final class ChangeSummaryModel {
     private func followView() {
         let stored = views.read()
         if (stored != nil) != offersViews { offersViews = stored != nil }
-        guard let readView, readView != stored ?? .standard else { return }
+        let view = stored ?? .branch
+        guard let readView, readView != view || (view == .lastTurn && readTurnID != activeTurnID) else { return }
         reading?.cancel()
         reading = nil
+        if view == .lastTurn && (readView != view || activeTurnID != nil) {
+            publish(ChangeSummaryRead(directory: directory, content: ChangesPillContent(view: view, count: .unknown), summary: nil))
+        }
         refresh()
     }
 
     private func follow() {
         guard following == nil else { return }
         following = Task { [weak self] in
-            for await _ in Observations({ @MainActor [weak self] in self?.views.read() }) {
+            for await _ in Observations({ @MainActor [weak self] in (self?.views.read(), self?.activeTurnID) }) {
                 self?.followView()
             }
         }
@@ -133,11 +147,16 @@ final class ChangeSummaryModel {
             isStale = false
             let stored = views.read()
             if (stored != nil) != offersViews { offersViews = stored != nil }
-            let view = stored ?? .standard
+            let view = stored ?? .branch
             readView = view
+            readTurnID = activeTurnID
             do {
                 let read = try await Self.read(client: client, conversation: conversation, directory: directory, view: view)
                 guard !Task.isCancelled else { return }
+                if view == .lastTurn && readTurnID != activeTurnID {
+                    followView()
+                    return
+                }
                 publish(read)
             } catch GatewayClient.ClientError.serverError(_, let code) where code == -32601 {
                 guard !Task.isCancelled else { return }
@@ -150,7 +169,8 @@ final class ChangeSummaryModel {
                 guard !Task.isCancelled else { return }
                 logger.notice("Summarizing changes failed: \(error.localizedDescription)")
             }
-            guard (try? await Task.sleep(for: Self.spacing)) != nil else { return }
+            let spacing = Duration.seconds(view == .lastTurn ? 1 : 10)
+            guard (try? await Task.sleep(for: spacing)) != nil else { return }
         } while isStale
         reading = nil
     }
@@ -159,7 +179,7 @@ final class ChangeSummaryModel {
         remember(read)
         if read?.summary != summary { summary = read?.summary }
         if read?.content != content { content = read?.content }
-        let isVisible = read?.content.isVisible ?? false
+        let isVisible = read != nil && (offersViews || read?.content.isVisible == true)
         if isVisible != self.isVisible { self.isVisible = isVisible }
         let start = read?.content.view.anchor.flatMap { $0.boundary == .end ? $0.turnID : nil }
         if start != startTurnID { startTurnID = start }
@@ -194,7 +214,7 @@ final class ChangeSummaryModel {
 
 #if DEBUG
 extension ChangeSummaryModel {
-    func showPreview(_ summary: PreparedChangeSummary?, view: ChangesView = .standard) {
+    func showPreview(_ summary: PreparedChangeSummary?, view: ChangesView = .branch) {
         offersViews = true
         publish(summary.map {
             ChangeSummaryRead(directory: directory, content: ChangesPillContent(view: view, count: .known($0.totals)), summary: $0)

@@ -225,8 +225,9 @@ struct ConversationMarks: Codable, Equatable, Sendable {
     var readBaseline: Int64
     var threads: [String: ThreadMarks]
     var supportsRetiredScopeRead: Bool? = nil
+    var defaultChangesView: ChangesView = .branch
 
-    private enum CodingKeys: String, CodingKey { case schemaVersion, revision, readBaseline, threads, supportsRetiredScopeRead }
+    private enum CodingKeys: String, CodingKey { case schemaVersion, revision, readBaseline, threads, supportsRetiredScopeRead, defaultChangesView }
 
     var usesPinFlag: Bool { schemaVersion >= Self.pinFlagSchemaVersion }
 
@@ -239,7 +240,7 @@ struct ConversationMarks: Codable, Equatable, Sendable {
     func isMuted(_ threadID: String) -> Bool { threads[threadID]?.muted == true }
 
     func changesView(of threadID: String) -> ChangesView? {
-        offersChangesViews ? threads[threadID]?.changesView ?? .standard : nil
+        offersChangesViews ? threads[threadID]?.changesView ?? defaultChangesView : nil
     }
 
     func marks(for threadID: String) -> ThreadMarks? { threads[threadID].flatMap { $0.isEmpty ? nil : $0 } }
@@ -363,7 +364,7 @@ struct ConversationMarks: Codable, Equatable, Sendable {
                 $0.doneThrough = nil
             }
         case let .setChangesView(threadID, view):
-            update(threadID) { $0.changesView = view == .standard ? nil : view }
+            update(threadID) { $0.changesView = view }
         case let .mute(threadID):
             update(threadID) { $0.muted = true }
         case let .unmute(threadID):
@@ -380,6 +381,7 @@ extension ConversationMarks {
         revision = try container.decode(UInt64.self, forKey: .revision)
         readBaseline = try container.decode(Int64.self, forKey: .readBaseline)
         threads = try container.decode([String: ThreadMarks].self, forKey: .threads)
+        defaultChangesView = try container.decodeIfPresent(ChangesView.self, forKey: .defaultChangesView) ?? .branch
         supportsRetiredScopeRead = try container.decodeIfPresent(Bool.self, forKey: .supportsRetiredScopeRead)
     }
 }

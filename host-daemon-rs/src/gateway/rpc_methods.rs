@@ -243,6 +243,8 @@ impl Gateway {
                 }
                 let mut snapshot = json!(marks);
                 snapshot["supportsRetiredScopeRead"] = true.into();
+                snapshot["defaultChangesView"] =
+                    json!(crate::conversation_marks::ChangesView::LastTurn {});
                 Ok(snapshot)
             }
             "conversation/marks/update" => {

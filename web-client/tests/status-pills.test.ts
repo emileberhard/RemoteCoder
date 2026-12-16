@@ -8,6 +8,7 @@ import {
   isChangesPillVisible,
   readChangesPillContent,
 } from "../src/workspace/conversation-changes";
+import { decodeConversationMarks, selectedChangesView } from "../src/workspace/conversation-marks";
 import type { Row } from "../src/workspace/conversation-session";
 
 const visualRow = (
@@ -234,7 +235,7 @@ describe("changes pill summary projection", () => {
     expect(partial.totals).toEqual({ files: 1 });
   });
 
-  test("hides default Branch at zero while keeping explicit views visible", () => {
+  test("hides Branch at zero while keeping explicit views visible", () => {
     expect(
       isChangesPillVisible({
         view: undefined,
@@ -298,14 +299,31 @@ describe("changes pill summary projection", () => {
     const reader = {
       request: async (method: string, params: Record<string, unknown>) => {
         calls.push({ method, params });
+        if (method === "changes/turn") return { status: "noRecentEdits", complete: true };
         return { workedIn: [], inFolder: [], complete: true };
       },
     };
     const signal = new AbortController().signal;
-    await readChangesPillContent(reader, "t-1", "/repo", undefined, signal);
+    const marks = decodeConversationMarks({
+      schemaVersion: 6,
+      revision: 1,
+      readBaseline: 0,
+      defaultChangesView: { kind: "lastTurn" },
+      threads: { "t-2": { revision: 1, changesView: { kind: "git", source: "branch" } } },
+    });
+    const content = await readChangesPillContent(
+      reader,
+      "t-1",
+      "/repo",
+      selectedChangesView(marks, "t-1"),
+      signal,
+    );
+    expect(content && isChangesPillVisible(content)).toBe(true);
+    await readChangesPillContent(reader, "t-2", "/repo", selectedChangesView(marks, "t-2"), signal);
     await readChangesPillContent(reader, "t-1", "/repo", { kind: "git", source: "staged" }, signal);
     expect(calls).toEqual([
-      { method: "changes/summary", params: { threadId: "t-1", directory: "/repo" } },
+      { method: "changes/turn", params: { threadId: "t-1" } },
+      { method: "changes/summary", params: { threadId: "t-2", directory: "/repo" } },
       { method: "changes/summary", params: { threadId: "t-1", directory: "/repo", source: "staged" } },
     ]);
   });

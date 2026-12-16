@@ -17,11 +17,11 @@ struct ChangesViewTests {
         }
     }
 
-    @Test func onlyTheStandardViewHidesItsLabelAndItsZeroOrUnknownCount() {
+    @Test func onlyTheBranchViewHidesItsLabelAndItsZeroOrUnknownCount() {
         let none = ChangeTotals(counted: [ChangeTotals.Lines?](), unlistedFiles: 0, isComplete: true)
-        let branch = ChangesPillContent(view: .standard, count: .known(none))
+        let branch = ChangesPillContent(view: .branch, count: .known(none))
         #expect(branch.label == nil && !branch.isVisible)
-        #expect(!ChangesPillContent(view: .standard, count: .unknown).isVisible)
+        #expect(!ChangesPillContent(view: .branch, count: .unknown).isVisible)
         let lastTurn = ChangesPillContent(view: .lastTurn, count: .known(none))
         #expect(lastTurn.label == "Last Turn" && lastTurn.isVisible)
         #expect(ChangesPillContent(view: .lastTurn, count: .unknown).isVisible)

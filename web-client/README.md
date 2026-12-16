@@ -211,7 +211,7 @@ confirms completion. Agent activity links preserve parent navigation. Explicit
 reasoning choices return when switching back to a model, and unsupported models
 do not erase the remembered Fast choice.
 
-Changes opens stored Git comparisons, Last Turn or a selected turn boundary,
+Changes follows the newest turn by default, or a saved Git comparison or turn boundary,
 using the same changes APIs and schema-4 marks as native. The browser exposes
 partial coverage and omitted patches, and appends line comments to the current
 conversation's draft. It never sends review comments automatically. File

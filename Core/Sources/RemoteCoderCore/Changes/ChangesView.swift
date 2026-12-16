@@ -14,7 +14,7 @@ enum ChangesView: Hashable, Sendable {
     case lastTurn
     case since(ChangesAnchor)
 
-    static let standard = ChangesView.git(.branch)
+    static let branch = ChangesView.git(.branch)
 
     var anchor: ChangesAnchor? {
         if case .since(let anchor) = self { anchor } else { nil }
@@ -77,7 +77,7 @@ struct ChangesPillContent: Equatable, Sendable {
     }
 
     var isVisible: Bool {
-        guard view == .standard else { return true }
+        guard view == .branch else { return true }
         if case .known(let totals) = count { return totals.files > 0 }
         return false
     }

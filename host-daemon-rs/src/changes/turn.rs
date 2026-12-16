@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -54,6 +54,8 @@ impl Change {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct TurnFile {
     pub root: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
     #[serde(flatten)]
     pub file: ChangedFile,
 }
@@ -149,8 +151,6 @@ pub(crate) struct ReplyChanges {
 #[serde(rename_all = "camelCase")]
 struct ReplyFile {
     edit_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    origin: Option<String>,
     original_path: String,
     #[serde(flatten)]
     file: TurnFile,
@@ -237,9 +237,12 @@ impl ReplyEdits {
                 budgets.hunk_bytes = budgets.hunk_bytes.saturating_sub(file.patch.len());
                 files.push(ReplyFile {
                     edit_id,
-                    origin: edit.origin,
                     original_path: edit.path,
-                    file: TurnFile { root, file },
+                    file: TurnFile {
+                        root,
+                        file,
+                        origin: edit.origin,
+                    },
                 });
             }
         }
@@ -261,14 +264,67 @@ struct TouchedFile {
     changes: Option<Vec<Change>>,
 }
 
-pub(crate) async fn turn_files(edits: Vec<Edit>, admission: &Admission) -> Result<TurnFiles> {
-    let groups = admission.blocking(move || grouped(edits)).await?;
+#[derive(Default)]
+pub(crate) struct CommittedPaths(HashMap<String, (String, String)>);
+
+impl CommittedPaths {
+    pub(crate) fn include(
+        &mut self,
+        capture: &Value,
+        edits: &mut Vec<Edit>,
+        budget: &AtomicUsize,
+    ) -> bool {
+        let mut recorded = HashSet::new();
+        for edit in edits.iter() {
+            recorded.insert(edit.path.clone());
+            if let Some(Change::Update {
+                moved_to: Some(target),
+                ..
+            }) = &edit.change
+            {
+                recorded.insert(target.clone());
+            }
+        }
+        for file in recorded_files(capture) {
+            if file.origin.as_deref() != Some("commit") || recorded.contains(&file.path) {
+                continue;
+            }
+            let Some(root) = file.root else { return false };
+            let Ok(relative) = Path::new(&file.path).strip_prefix(&root) else {
+                return false;
+            };
+            let relative = relative.to_string_lossy().into_owned();
+            let edit = Edit {
+                path: file.path,
+                change: (!file.missing).then_some(file.change),
+            };
+            if budget
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(edit.recorded_bytes())
+                })
+                .is_err()
+            {
+                return false;
+            }
+            self.0.insert(edit.path.clone(), (root, relative));
+            edits.push(edit);
+        }
+        capture["incomplete"] != true
+    }
+}
+
+pub(crate) async fn turn_files(
+    edits: Vec<Edit>,
+    commits: CommittedPaths,
+    admission: &Admission,
+) -> Result<TurnFiles> {
+    let groups = admission.blocking(move || grouped(edits, commits)).await?;
     let mut turn = TurnFiles {
         files: Vec::new(),
         unlisted_files: 0,
     };
     let mut used_bytes = 0;
-    for (root, files) in groups {
+    for ((root, origin), files) in groups {
         let mut splitter = PatchSplitter::new(Budgets {
             file_patch_bytes: BUDGETS.file_patch_bytes,
             hunk_bytes: BUDGETS.hunk_bytes.saturating_sub(used_bytes),
@@ -294,6 +350,7 @@ pub(crate) async fn turn_files(edits: Vec<Edit>, admission: &Admission) -> Resul
             used_bytes += file.patch.len();
             turn.files.push(TurnFile {
                 root: root.clone(),
+                origin: origin.map(str::to_owned),
                 file,
             });
         }
@@ -301,29 +358,33 @@ pub(crate) async fn turn_files(edits: Vec<Edit>, admission: &Admission) -> Resul
     Ok(turn)
 }
 
-fn grouped(edits: Vec<Edit>) -> Vec<(String, Vec<TouchedFile>)> {
+type FileGroups = indexmap::IndexMap<(String, Option<&'static str>), Vec<TouchedFile>>;
+
+fn grouped(edits: Vec<Edit>, mut commits: CommittedPaths) -> FileGroups {
     let mut roots = Roots::default();
-    let mut groups: Vec<(String, Vec<TouchedFile>)> = Vec::new();
+    let mut groups = FileGroups::new();
     let mut positions: HashMap<String, (usize, usize)> = HashMap::new();
     for Edit { path, change } in edits {
         if let Some(&(group, file)) = positions.get(&path) {
-            let touched = &mut groups[group].1[file];
+            let touched = &mut groups[group][file];
             match (&mut touched.changes, change) {
                 (Some(changes), Some(change)) => changes.push(change),
                 _ => touched.changes = None,
             }
             continue;
         }
-        let (root, relative) = locate(&mut roots, Path::new(&path));
-        let group = groups
-            .iter()
-            .position(|(known, _)| *known == root)
-            .unwrap_or_else(|| {
-                groups.push((root, Vec::new()));
-                groups.len() - 1
-            });
-        positions.insert(path.clone(), (group, groups[group].1.len()));
-        groups[group].1.push(TouchedFile {
+        let (root, relative, origin) = match commits.0.remove(&path) {
+            Some((root, relative)) => (root, relative, Some("commit")),
+            None => {
+                let (root, relative) = locate(&mut roots, Path::new(&path));
+                (root, relative, None)
+            }
+        };
+        let entry = groups.entry((root, origin));
+        let group = entry.index();
+        let files = entry.or_default();
+        positions.insert(path.clone(), (group, files.len()));
+        files.push(TouchedFile {
             path,
             relative,
             changes: change.map(|change| vec![change]),
@@ -647,6 +708,31 @@ mod tests {
     use crate::changes::ChangeReader;
     use serde_json::json;
 
+    #[tokio::test]
+    async fn only_committed_paths_missing_from_the_turn_supplement_recorded_edits() {
+        let mut edits = vec![Edit {
+            path: "/gone/a".into(),
+            change: Some(Change::Add("tool".into())),
+        }];
+        let change = |path, origin| {
+            json!({"path":path, "rcRoot":"/gone", "rcOrigin":origin,
+            "kind":{"type":"add"}, "diff":"shell"})
+        };
+        let capture = json!({"changes":[change("/gone/a","commit"),change("/gone/src/b","commit"),
+            change("/gone/c","observed"),change("/gone/d","commitNet")]});
+        let mut commits = CommittedPaths::default();
+        assert!(commits.include(&capture, &mut edits, &AtomicUsize::new(2048)));
+        let read = ChangeReader::default()
+            .admit(|admission| async move { turn_files(edits, commits, &admission).await })
+            .await
+            .unwrap();
+        assert_eq!(read.files.len(), 2);
+        assert!(read.files[0].file.patch.contains("+tool"));
+        assert_eq!(read.files[1].root, "/gone");
+        assert_eq!(read.files[1].origin.as_deref(), Some("commit"));
+        assert!(read.files[1].file.patch.contains("+++ b/src/b"));
+    }
+
     #[test]
     fn replies_preserve_edits_in_order_even_if_other_diffs_are_missing() {
         let budget = AtomicUsize::new(2048);
@@ -707,7 +793,9 @@ mod tests {
 
     async fn files_of(edits: Vec<Edit>) -> TurnFiles {
         ChangeReader::default()
-            .admit(|admission| async move { turn_files(edits, &admission).await })
+            .admit(
+                |admission| async move { turn_files(edits, Default::default(), &admission).await },
+            )
             .await
             .unwrap()
     }

@@ -22,7 +22,6 @@ use crate::rpc::{RpcError, RpcResult};
 const CONVERSATION_PAGES: usize = 10;
 const AGENT_PAGES: usize = 5;
 const PAGE_ITEMS: usize = 100;
-const RECENT_TURNS: usize = 20;
 const RANGE_TURNS_PER_PAGE: usize = 100;
 const RANGE_TURN_PAGES: usize = 5;
 const RANGE_PAGES: usize = 40;
@@ -139,12 +138,6 @@ struct TurnSummary {
     started_at_ms: i64,
     running: bool,
     latest: bool,
-}
-
-struct RecentTurn {
-    id: String,
-    started_at_ms: i64,
-    running: bool,
 }
 
 struct Activity {
@@ -433,68 +426,73 @@ impl Gateway {
     }
 
     async fn turn_changes(&self, thread: &str, admission: Admission) -> Result<TurnChanges> {
-        let (page, (mut children, mut complete)) = tokio::join!(
+        let (page, (mut children, listed)) = tokio::join!(
             self.cluster_history_page(
                 "thread/turns/list",
-                json!({"threadId":thread,"limit":RECENT_TURNS,"sortDirection":"desc","itemsView":"notLoaded"}),
+                json!({"threadId":thread,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"}),
             ),
             self.conversation_agents::<Vec<Activity>>(thread)
         );
         let page = page?;
-        let listed = page["data"].as_array().context("Missing turn list")?;
-        let mut turns = Vec::with_capacity(listed.len());
-        for turn in listed {
-            let Some(started_at) = turn["startedAt"].as_i64() else {
-                break;
-            };
-            turns.push(RecentTurn {
-                id: turn["id"].as_str().context("A turn has no id")?.to_owned(),
-                started_at_ms: started_at * 1000,
-                running: turn["status"] == "inProgress",
-            });
-        }
-        let dated = turns.len() == listed.len();
+        let Some(newest) = page["data"]
+            .as_array()
+            .context("Missing turn list")?
+            .first()
+        else {
+            return Ok(TurnChanges::NoRecentEdits { complete: true });
+        };
+        let turn = ListedTurn::parse(newest)?;
+        let Some(start_ms) = turn.started_at_ms else {
+            return Ok(TurnChanges::NoRecentEdits { complete: false });
+        };
         let budget = AtomicUsize::new(MAXIMUM_RECORDED_EDIT_BYTES);
-        let mut pages = CONVERSATION_PAGES;
-        let mut omitted_agents = 0;
-        for (index, turn) in turns.iter().enumerate() {
-            let since = Some(turn.started_at_ms);
-            let mut own = HistoryReader::<Vec<Activity>>::new(thread, Some(&turn.id), pages);
-            let (read, ()) = tokio::join!(
-                self.read_back(&mut own, None, &budget),
-                self.read_children(&mut children, since, &budget)
-            );
-            read?;
-            pages = own.pages;
-            complete &= own.exhausted;
-            let end_ms = index.checked_sub(1).map(|newer| turns[newer].started_at_ms);
-            let window = turn_window(turn.started_at_ms, end_ms, &own.collected, &children);
-            complete &= window.complete;
-            omitted_agents = window.omitted_agents;
-            if window.edits.is_empty() {
-                if own.exhausted {
-                    continue;
+        let mut own =
+            HistoryReader::<Vec<Activity>>::new(thread, Some(&turn.id), CONVERSATION_PAGES);
+        let (read, ()) = tokio::join!(
+            self.read_back(&mut own, None, &budget),
+            self.read_children(&mut children, Some(start_ms), &budget)
+        );
+        read?;
+        let window = turn_window(
+            start_ms,
+            turn.completed_at_ms.map(|end| end + 1000),
+            &own.collected,
+            &children,
+        );
+        let mut complete = listed && own.exhausted && window.complete;
+        let mut edits = window.edits;
+        let mut commits = turn::CommittedPaths::default();
+        if !turn.running {
+            match self.shell_edits.store.read(thread, &turn.id).await {
+                Ok(Some(capture)) => {
+                    complete &= commits.include(&capture, &mut edits, &budget);
                 }
-                break;
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "shell edit history unavailable");
+                    complete = false;
+                }
             }
-            let files = turn::turn_files(window.edits, &admission).await?;
-            return Ok(TurnChanges::Ready {
-                turn: TurnSummary {
-                    id: turn.id.clone(),
-                    started_at_ms: turn.started_at_ms,
-                    running: turn.running,
-                    latest: index == 0,
-                },
-                files: files.files,
-                unlisted_files: files.unlisted_files,
-                commands: window.commands,
-                omitted_agents,
-                complete,
-                captured_at_ms: crate::time::unix_millis(),
+        }
+        if edits.is_empty() {
+            return Ok(TurnChanges::NoRecentEdits {
+                complete: complete && window.omitted_agents == 0,
             });
         }
-        Ok(TurnChanges::NoRecentEdits {
-            complete: dated && (turns.is_empty() || (complete && omitted_agents == 0)),
+        let files = turn::turn_files(edits, commits, &admission).await?;
+        Ok(TurnChanges::Ready {
+            turn: TurnSummary {
+                id: turn.id,
+                started_at_ms: start_ms,
+                running: turn.running,
+                latest: true,
+            },
+            files: files.files,
+            unlisted_files: files.unlisted_files,
+            commands: window.commands,
+            omitted_agents: window.omitted_agents,
+            complete,
+            captured_at_ms: crate::time::unix_millis(),
         })
     }
 
@@ -540,7 +538,7 @@ impl Gateway {
                 ..turn_window(i64::MAX, None, &own, &[])
             },
         };
-        let files = turn::turn_files(window.edits, &admission).await?;
+        let files = turn::turn_files(window.edits, Default::default(), &admission).await?;
         Ok(RangeChanges::Ready {
             since: RangeStart {
                 turn_id: start.id.clone(),
@@ -1097,7 +1095,9 @@ mod tests {
             },
         ];
         let files = crate::changes::ChangeReader::default()
-            .admit(|admission| async move { turn::turn_files(edits, &admission).await })
+            .admit(|admission| async move {
+                turn::turn_files(edits, Default::default(), &admission).await
+            })
             .await
             .unwrap();
         let ready = RangeChanges::Ready {
@@ -1163,7 +1163,9 @@ mod tests {
             },
         ];
         let files = crate::changes::ChangeReader::default()
-            .admit(|admission| async move { turn::turn_files(edits, &admission).await })
+            .admit(|admission| async move {
+                turn::turn_files(edits, Default::default(), &admission).await
+            })
             .await
             .unwrap();
         let ready = TurnChanges::Ready {

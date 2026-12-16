@@ -134,13 +134,13 @@ struct ChangesPill: View {
                     Button("Start From Now", systemImage: ChangesView.sinceSymbol, action: changes.countFromNow)
                     Section {
                         Picker("Compare", selection: $changes.selectedView) {
-                            if content.view != .standard && content.view != .lastTurn {
+                            if content.view != .branch && content.view != .lastTurn {
                                 Label(content.label ?? content.view.title, systemImage: content.view.systemImage)
                                     .tag(content.view)
                             }
-                            Label(ChangesView.standard.title, systemImage: ChangesView.standard.systemImage)
-                                .tag(ChangesView.standard)
-                            Label(ChangesView.lastTurn.title, systemImage: ChangesView.lastTurn.systemImage)
+                            Label(ChangesView.branch.title, systemImage: ChangesView.branch.systemImage)
+                                .tag(ChangesView.branch)
+                            Label(changes.turnTitle, systemImage: ChangesView.lastTurn.systemImage)
                                 .tag(ChangesView.lastTurn)
                         }
                         .pickerStyle(.inline)
@@ -170,7 +170,8 @@ struct ChangesPill: View {
 
     private func counts(compact: Bool) -> some View {
         HStack(spacing: 6) {
-            Text(content.label ?? branchLabel).foregroundStyle(.secondary)
+            Text(content.view == .lastTurn ? changes.turnTitle : content.label ?? branchLabel)
+                .foregroundStyle(.secondary)
             if let model = reviews?.model, model.summary === changes, model.draftCount(for: nil) > 0 {
                 Image(systemName: "text.bubble.fill").accessibilityLabel("Draft comments")
             }

@@ -1528,8 +1528,11 @@ export class Workspace {
       pendingCount: store.pendingCount,
     } as const;
   }
-  selectChangesView(address: Address, view: ChangesView | null) {
-    this.sidebar.marks(address).recordChanges([{ op: "setChangesView", threadId: address.threadId, view }]);
+  selectChangesView(address: Address, view: ChangesView) {
+    const store = this.sidebar.marks(address);
+    const followsTurn = store.marks?.defaultChangesView?.kind === "lastTurn";
+    const reset = followsTurn ? view.kind === "lastTurn" : view.kind === "git" && view.source === "branch";
+    store.recordChanges([{ op: "setChangesView", threadId: address.threadId, view: reset ? null : view }]);
   }
   keptReviewNotes(address: Address): readonly ReviewNote[] {
     return this.reviewNotes?.key === addressKey(address) ? this.reviewNotes.notes : [];

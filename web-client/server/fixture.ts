@@ -322,6 +322,7 @@ export class FixtureConnection {
     if (method === "conversation/marks/read" || method === "conversation/marks/update") {
       let marks = marksByHost.get(this.hostId) ?? {
         schemaVersion: 4,
+        defaultChangesView: { kind: "lastTurn" as const },
         revision: 0,
         readBaseline: 0,
         threads: {},

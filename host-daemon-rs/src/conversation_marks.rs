@@ -65,14 +65,7 @@ pub(crate) enum ChangesView {
 impl ChangesView {
     fn validate(&self) -> Result<()> {
         match self {
-            Self::LastTurn {} => Ok(()),
-            Self::Git { source } => {
-                ensure!(
-                    *source != crate::changes::Source::Branch,
-                    "branch is the default changes view; clear the view instead"
-                );
-                Ok(())
-            }
+            Self::LastTurn {} | Self::Git { .. } => Ok(()),
             Self::Since { turn_id, .. } => crate::changes::validate_turn_id(turn_id),
         }
     }
@@ -1528,12 +1521,6 @@ mod tests {
             }],
             vec![Change::MarkUnread {
                 thread_id: " a".into(),
-            }],
-            vec![Change::SetChangesView {
-                thread_id: "a".into(),
-                view: Some(ChangesView::Git {
-                    source: crate::changes::Source::Branch,
-                }),
             }],
             vec![Change::SetChangesView {
                 thread_id: "a".into(),

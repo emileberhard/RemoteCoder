@@ -12,7 +12,7 @@ private struct StatusPillsFixture: View {
     var showsVisualList = false
     @State private var theme = AppThemeStore()
     @State private var changes = ChangeReviewFixture.client().map {
-        ChangeReviewFixture.summaryModel(view: .standard, summary: nil, client: $0)
+        ChangeReviewFixture.summaryModel(view: .lastTurn, summary: nil, client: $0)
     }
 
     var body: some View {
@@ -89,16 +89,16 @@ private let sessionVisuals = visuals([("Compact status pills", versions: 3), ("F
                                       ("Drawer header options", versions: 4)], complete: true)
 
 private let samples = [
-    StatusPillsSample(changes: ChangesPillContent(view: .standard, count: .known(totals(files: 14, additions: 207, deletions: 24))),
+    StatusPillsSample(changes: ChangesPillContent(view: .lastTurn, count: .known(totals(files: 14, additions: 207, deletions: 24))),
                       agents: roster(count: 13, working: true), visuals: sessionVisuals),
     StatusPillsSample(changes: ChangesPillContent(view: .lastTurn, count: .known(totals(files: 40, additions: 36_000, deletions: 16_480))),
                       agents: roster(count: 12, working: true),
                       visuals: visuals([("Release plan", versions: 1)], complete: false)),
-    StatusPillsSample(changes: ChangesPillContent(view: .standard, count: .known(totals(files: 1, additions: 1, deletions: 0))),
+    StatusPillsSample(changes: ChangesPillContent(view: .lastTurn, count: .known(totals(files: 1, additions: 1, deletions: 0))),
                       agents: roster(count: 1, working: false)),
     StatusPillsSample(changes: ChangesPillContent(view: .lastTurn, count: .known(totals(files: 40, additions: 36_000, deletions: 16_480))),
                       agents: roster(count: 4, working: true)),
-    StatusPillsSample(changes: ChangesPillContent(view: .standard, count: .known(totals(files: 2, additions: 0, deletions: 0))),
+    StatusPillsSample(changes: ChangesPillContent(view: .branch, count: .known(totals(files: 2, additions: 0, deletions: 0))),
                       agents: roster(count: 2, working: false)),
     StatusPillsSample(changes: ChangesPillContent(view: .lastTurn, count: .unknown),
                       agents: roster(count: 2, working: false)),

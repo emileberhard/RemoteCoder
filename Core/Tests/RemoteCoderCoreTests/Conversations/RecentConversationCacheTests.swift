@@ -49,7 +49,7 @@ struct RecentConversationCacheTests {
     }
 
     @Test func aChangesReadLeavesWithItsConversationOrWhenCleared() {
-        let read = ChangeSummaryRead(directory: "/repo", content: ChangesPillContent(view: .standard, count: .unknown), summary: nil)
+        let read = ChangeSummaryRead(directory: "/repo", content: ChangesPillContent(view: .lastTurn, count: .unknown), summary: nil)
         var cache = RecentConversationCache(capacity: 2)
         cache.record(read, threadID: "a")
         cache.record(read, threadID: "b")

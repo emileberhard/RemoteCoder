@@ -1,8 +1,8 @@
 # Change review
 
 Change review shows what changed in the checkouts a conversation worked in, or
-what the conversation's own turns changed anywhere on the host, either its last
-turn with edits or every turn since a chosen point, and turns line
+what the conversation's own turns changed anywhere on the host, either its newest
+turn or every turn since a chosen point, and turns line
 comments into one pasted block in the composer, so the user can review an
 agent's work and answer it without leaving the chat. On iPhone and
 iPad it is a sheet opened from the changes pill above the composer; on the Mac
@@ -86,10 +86,12 @@ feature worktree can track `origin/main` too.
 ## Changes views
 
 Each conversation has one changes view, which the pill counts and the review
-opens on: Branch (the default), another Git comparison, Last Turn, or Since a
-start point. The gateway stores it in the conversation's marks
-(`changesView`, schema 4), so it syncs across the user's devices; Branch is
-stored as absence. The view changes only when the user picks one, from the
+opens on. The default follows the newest turn, labeled This Turn while running
+and Last Turn afterwards. Picking a Git comparison or Since a start point
+stores an override in the conversation's marks (`changesView`, schema 4).
+Choosing the default clears the override. The full marks read announces
+`defaultChangesView: {kind: "lastTurn"}`. Older hosts omit it and still
+require Branch to be represented by absence. Choose a view from the
 review's comparison menu, the pill's context menu (hold on iOS, secondary-click
 on the Mac), or a reply's Count Changes from Here. A gateway with an older marks schema offers no views: the pill and
 review keep their Branch-first behavior and the conversation entries are hidden.
@@ -103,9 +105,8 @@ review keep their Branch-first behavior and the conversation entries are hidden.
   a turn, by their first line and time.
 - Count Changes from Here appears in a reply's Fork group, only on the final
   reply of a completed turn, and not on the current start point.
-- A non-Branch view names itself in the pill and keeps the pill visible at zero,
-  so a fresh start point shows as Since 14:05 with no changes. Branch keeps the
-  hide-at-zero rule. A Last Turn or Since read that could not cover the
+- Keep the comparison picker reachable even with zero edits. A fresh start
+  point shows as Since 14:05 with no changes. A Last Turn or Since read that could not cover the
   conversation's history in full and found no edits shows the view's name
   without a count, never zero. When the start turn is no longer in the
   conversation's history, the pill shows Start Not Found and the review offers
@@ -141,7 +142,9 @@ view shows that entry at once until the first read replaces it.
   turn completion, activation and reconnect, for the shown conversation and
   its listed agents. Only visible screens in active scenes request them;
   backgrounding cancels a running read. One read runs at a time, followed by
-  ten quiet seconds, and intervening demand coalesces into one further read.
+  one quiet second for the newest turn or ten for other views. Intervening
+  demand coalesces into one further read. A new active turn invalidates the
+  previous turn's count immediately and completion requests the final count.
 - A request failure retains the last summary and logs the error. An old
   gateway's MethodNotFound clears the pill and logs once per model; later
   refreshes can discover an updated gateway.
@@ -192,8 +195,10 @@ The private host store keeps up to 256 MiB of patches and 32 MiB of summaries
 removes its records. `item/shellEdits` supplies the preview asynchronously.
 History adds `rcShellEdits` to an existing entry per turn per page, preserving
 all item identities and cursors. Clients merge it once per turn and fetch full
-patches only through exact reply review. Observations never change saved
-comparisons or attribute another agent's time window to this reply.
+patches through exact reply review. Last Turn also includes direct commits
+for paths without a recorded edit or move target. It keeps their checkout
+and origin even after worktree removal. Observations and overlapping net
+patches never supplement the pill. Late shell records trigger a refresh.
 
 ## Edits under an answer
 
@@ -238,10 +243,10 @@ a message never sends it.
 ## Last turn
 
 `changes/turn` (`{threadId}`) answers from the agents' own edit records, so it
-works outside Git and across checkouts. It finds the newest of the last 20
-turns whose window contains a completed `fileChange`: the conversation's own
-items of that turn, or a same-host child agent's items between the turn's start
-and the next turn's start (or now). Codex records each edit's hunks, with any
+works outside Git and across checkouts. It reads only the newest turn, including
+an in-progress turn. Its completed file changes and recorded Bash patches
+count, as do same-host child edits from the start through the completion
+second of that turn (or now while running). Codex records each edit's hunks, with any
 `Moved to:` note removed; Claude `Edit` and `Write` results carry a
 `structuredPatch` or the created content, which the translator renders into
 the same `diff` field. A record without content, such as `NotebookEdit`, has
@@ -250,7 +255,7 @@ unchanged. New Gemini edit records keep a complete reversible hunk, or the
 full content of a created file, when it fits the tool-details budget. Older
 Gemini patches retain their original format.
 
-- Turns are read newest first with ten item pages shared between them. Each
+- The newest turn has a ten-page item budget. Each
   child agent active since the examined turn started is read back only as far
   as that turn's start, five pages at most per agent and four agents at a time,
   so a latest turn with edits costs about one page per active child. The turn
@@ -258,7 +263,7 @@ Gemini patches retain their original format.
   capped at 32 MiB. A turn without a start time ends the walk, since child
   agents' edits can't be placed around it. `complete` is false when a window
   up to the answer could not be read in full, a child edit has no time, the
-  cap was reached or the walk ended early.
+  cap was reached or the turn lacks a start time.
 
 - Each file is shown relative to its checkout, or to its folder outside one,
   as one Git-format patch. Several edits to a file without a move become one
@@ -270,10 +275,10 @@ Gemini patches retain their original format.
 - Recorded Bash patches are listed. `commands` counts the commands that ran.
   `omittedAgents` counts agents active since the turn started whose edits
   could not be read, such as Claude subagents, agents on other hosts or agents
-  beyond the 16 most recent. `latest` is false when later turns made no edits.
+  beyond the 16 most recent. `latest` is always true on current hosts.
 - The read shares `PatchSplitter`'s budgets and the change reader's admission
   and timeout. Net diffs run four at a time and stream into the splitter in
-  file order; `noRecentEdits` answers when no recent turn edited a file.
+  file order; `noRecentEdits` answers when the newest turn has no recorded edits.
 
 ## Since a start point
 
@@ -371,15 +376,13 @@ with a way to answer it. Constraints: the main actor only applies prepared
 state, everything that grows is bounded, unknown stays unknown, and the gateway
 stays a thin host boundary.
 
-- Git stays the default comparison because it covers every source of change:
-  shell commands, other agents and the user. Last Turn complements it with the
-  agents' own records, which work outside Git and across checkouts but miss
-  command edits, so it says how many commands ran instead of guessing.
-- The pill follows ChatGPT for iOS 1.2026.286's hide-at-zero behavior for its
-  default view. Its Branch comparison deliberately departs from ChatGPT's
-  Unstaged: agents commit as they work, so Uncommitted and Unstaged erase
-  useful counts. ChatGPT's reset-on-open was dropped: in a long conversation
-  the user wants the pill to keep counting the comparison they chose.
+- The newest turn excludes unrelated branch work and stays useful after a
+  commit. Looking back for edits would show a previous task during a fresh
+  turn. Keep the picker available at zero so Git can still show changes
+  missing from the edit records, including unrecorded shell edits.
+- Advertising the default on a full read lets clients clear the right mark
+  without migrating any saved comparisons. Old unmarked Branch choices
+  cannot be distinguished from conversations that never set a view.
 - The view is one choice per conversation, stored with the other marks rather
   than per device, so the phone and the Mac count the same thing. Start points
   sit on turn boundaries because edit records and child agents can only be
@@ -394,8 +397,8 @@ stays a thin host boundary.
   detached HEAD use the default rule; this can temporarily broaden a comparison.
 - One summary RPC owns discovery and sequential header reads, avoiding duplicate
   app discovery and full patch decoding just to count. Partial checkout failures
-  preserve known counts. Command completions cover shell-only edits, with ten-second
-  spacing limiting refresh cost. Old gateways show no pill until updated.
+  preserve known counts. Git comparisons refresh on command completions
+  with ten-second spacing to limit cost.
 - Discovery itself reads only history and the filesystem; Git reads follow it
   inside the same bounded admission. The summary and review share discovery state.
 - The gateway sends per-file patch text instead of a structured diff. One

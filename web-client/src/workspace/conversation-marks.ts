@@ -2,8 +2,10 @@ import { object } from "../protocol/boundary";
 
 export type ConversationPurpose = "probe" | "automation";
 export type ConversationSettlement = { state: "settled" | "active"; through: number };
+const gitSources = ["branch", "uncommitted", "staged", "unstaged"] as const;
+type GitSource = (typeof gitSources)[number];
 export type ChangesView =
-  | { kind: "git"; source: "uncommitted" | "staged" | "unstaged" }
+  | { kind: "git"; source: GitSource }
   | { kind: "lastTurn" }
   | { kind: "since"; turnId: string; boundary: "start" | "end" };
 export type ThreadMarks = {
@@ -24,6 +26,7 @@ export type ConversationMarks = {
   readBaseline: number;
   threads: Readonly<Record<string, ThreadMarks>>;
   supportsRetiredScopeRead?: boolean;
+  defaultChangesView?: ChangesView;
 };
 export type MarkedConversation = {
   id: string;
@@ -57,12 +60,18 @@ function purpose(value: unknown): ConversationPurpose {
 export function decodeChangesView(value: unknown): ChangesView {
   const view = object(value);
   if (view.kind === "lastTurn") return { kind: view.kind };
-  if (view.kind === "git" && ["uncommitted", "staged", "unstaged"].includes(String(view.source)))
-    return { kind: view.kind, source: view.source as "uncommitted" | "staged" | "unstaged" };
+  if (view.kind === "git") {
+    const source = gitSources.find((source) => source === view.source);
+    if (source) return { kind: view.kind, source };
+  }
   if (view.kind === "since" && (view.boundary === "start" || view.boundary === "end"))
     return { kind: view.kind, turnId: text(view.turnId, 512), boundary: view.boundary };
   throw new Error("Invalid changes view");
 }
+export function selectedChangesView(marks: ConversationMarks | undefined, threadId: string) {
+  return marks?.threads[threadId]?.changesView ?? marks?.defaultChangesView;
+}
+
 export function normalizedPinName(value: string): string | undefined {
   let name = "";
   for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(
@@ -149,6 +158,9 @@ export function decodeConversationMarks(value: unknown): ConversationMarks {
     revision,
     readBaseline: integer(entry.readBaseline, "readBaseline"),
     threads,
+    ...(entry.defaultChangesView == null
+      ? {}
+      : { defaultChangesView: decodeChangesView(entry.defaultChangesView) }),
     ...(entry.supportsRetiredScopeRead == null
       ? {}
       : { supportsRetiredScopeRead: entry.supportsRetiredScopeRead as boolean }),

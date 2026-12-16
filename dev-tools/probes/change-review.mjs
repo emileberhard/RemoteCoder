@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { IsolatedGateway } from "./isolated-gateway.mjs";
 
@@ -140,10 +140,20 @@ try {
     assert.deepEqual(stored.result?.delta?.threads?.[thread]?.changesView, view, JSON.stringify(stored));
     const marks = await call("conversation/marks/read");
     assert(marks.result.schemaVersion >= 4, "Changes views require conversation marks schema 4 or newer");
+    assert.deepEqual(marks.result.defaultChangesView, { kind: "lastTurn" });
     assert.deepEqual(marks.result.threads[thread].changesView, view);
+    const branch = { kind: "git", source: "branch" };
+    const chosen = await call("conversation/marks/update", { changes: [{ op: "setChangesView", threadId: thread, view: branch }] });
+    assert.deepEqual(chosen.result?.delta?.threads?.[thread]?.changesView, branch, JSON.stringify(chosen));
     await call("conversation/marks/update", { changes: [{ op: "setChangesView", threadId: thread }] });
     assert.equal((await call("conversation/marks/read")).result.threads[thread]?.changesView, undefined);
     assert.deepEqual((await readFile(join(repository, ".git/index"))).compare(index), 0, "A conversation read changed the index");
+    await appendFile(join(project, `${session}.jsonl`), [
+        record("user", "u2", 8, { role: "user", content: "Did that work?" }),
+        record("assistant", "a5", 9, { id: "m-a5", role: "assistant", content: [{ type: "text", text: "Yes." }] }),
+    ].join("\n") + "\n");
+    const empty = await call("changes/turn", { threadId: thread });
+    assert.deepEqual(empty.result, { status: "noRecentEdits", complete: true }, JSON.stringify(empty));
     console.log(JSON.stringify({ ok: true, files: uncommitted.result.snapshot.files.length, turnFiles: turn.result.files.length }));
 } catch (error) {
     failure = error;

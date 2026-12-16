@@ -1112,12 +1112,12 @@ entrypoint linked above.
   above the composer, on both platforms: the changes pill (`review-changes`),
   the subagents pill (`open-agents`) and the visuals pill (`open-visuals`),
   each shown only while it has something to show, sharing `StatusPill`'s glass
-  capsule. Pills show symbols and numbers, not words. The subagents and visuals
+  capsule. The changes pill also names its comparison. The subagents and visuals
   pills toggle one `StatusPanel` at a time, each a `StatusPanelList` glass list
   that opens in place above the pills. The changes pill shows
   `ChangeSummaryModel`'s line totals (a document symbol and the file count
-  while lines are unknown or zero) for the conversation's changes view (Branch
-  across worked-in checkouts by default) and opens change review on that view: the sheet on iOS, the inspector on the Mac. Its context
+  while lines are unknown or zero) for the conversation's changes view (the
+  current or most recent turn by default, including zero edits) and opens change review on that view: the sheet on iOS, the inspector on the Mac. Its context
   menu (hold on iOS, secondary-click on the Mac) offers Start From Now and the
   view picker
   ([Change review](../docs/change-review.md#changes-views)). Request summary

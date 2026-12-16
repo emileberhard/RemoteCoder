@@ -214,7 +214,8 @@ that exact turn and keeps its drafts apart by turn and edit identity. It never
 selects a stored comparison or follows a later turn.
 `conversation-changes.ts` owns native changes decoding, patch positions and
 review-comment formatting. Changes views use the existing schema-4 marks
-owner; older hosts retain local Git comparisons. The review lists every file,
+owner. With no override, follow the full marks read's `defaultChangesView`
+(the current or newest turn). Its absence means Branch on older hosts. The review lists every file,
 foldable. `changes.worker.ts` prepares its rows off the main thread with
 `change-review-preparation.ts` (status, hunk gaps, highlighting from
 `highlighting.ts`, word emphasis) for at most 10,000 patch lines; later files

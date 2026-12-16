@@ -293,7 +293,7 @@ final class ConversationList {
 
     func setChangesView(_ view: ChangesView, threadID: String) {
         guard marks.offersChangesViews else { return }
-        recordMark(.setChangesView(threadID: threadID, view: view == .standard ? nil : view))
+        recordMark(.setChangesView(threadID: threadID, view: view == marks.defaultChangesView ? nil : view))
     }
 
     func markSeen(threadID: String, completedAt: Int64) {

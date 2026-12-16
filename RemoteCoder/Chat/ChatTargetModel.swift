@@ -1723,6 +1723,9 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
                 await applyTurnLifecycle(turnEvent, replay: replay)
             } else {
                 await conversations.ingest(turnEvent, replay: replay)
+                if !replay, case .shellEdits = turnEvent.note.server {
+                    refreshChangeSummaries(showing: turnEvent.threadID)
+                }
             }
         }
     }

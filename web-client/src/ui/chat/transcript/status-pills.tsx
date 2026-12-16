@@ -19,7 +19,7 @@ import {
   readChangesPillContent,
   readNewestTurnId,
 } from "../../../workspace/conversation-changes";
-import type { ChangesView } from "../../../workspace/conversation-marks";
+import { type ChangesView, selectedChangesView } from "../../../workspace/conversation-marks";
 import type { Conversation } from "../../../workspace/conversation-session";
 import {
   AgentRoster,
@@ -70,9 +70,8 @@ export function ConversationStatusPills({
     workspace.subscribe,
     () => workspace.conversationMarks(address)?.marks?.schemaVersion,
   );
-  const savedView = useSyncExternalStore(
-    workspace.subscribe,
-    () => workspace.conversationMarks(address)?.marks?.threads[threadId]?.changesView,
+  const savedView = useSyncExternalStore(workspace.subscribe, () =>
+    selectedChangesView(workspace.conversationMarks(address)?.marks, threadId),
   );
   const supportsViews = (schema ?? 0) >= 4;
   const view = supportsViews ? savedView : undefined;
@@ -87,11 +86,12 @@ export function ConversationStatusPills({
   }, []);
   const chatVisible = visible && docVisible;
 
-  const changesKey = useMemo(() => JSON.stringify([identity, cwd, view ?? null]), [identity, cwd, view]);
-  const [changesContent, setChangesContent] = useState<ChangesPillContent>();
+  const turn = view?.kind === "lastTurn" ? conversation.activeTurnId : null;
+  const changesKey = JSON.stringify([identity, cwd, view, turn]);
+  const [loaded, setLoaded] = useState<{ key: string; content?: ChangesPillContent }>();
+  const changesContent = loaded?.key === changesKey ? loaded.content : undefined;
   const changesState = useRef<{
     controller?: AbortController;
-    loadedKey?: string;
     dirty: boolean;
     mounted: boolean;
   }>({ dirty: true, mounted: false });
@@ -107,16 +107,14 @@ export function ConversationStatusPills({
     void readChangesPillContent(transport, threadId, cwd, view, controller.signal)
       .then((content) => {
         if (!state.mounted || state.controller !== controller || controller.signal.aborted) return;
-        state.loadedKey = key;
         state.dirty = false;
-        setChangesContent(content);
+        setLoaded({ key, content });
       })
       .catch((error) => {
         if (!state.mounted || state.controller !== controller || controller.signal.aborted) return;
         if (error instanceof RpcError && error.code === -32601) {
-          state.loadedKey = key;
           state.dirty = false;
-          setChangesContent(undefined);
+          setLoaded({ key });
         }
       });
   }, [changesKey, transport, threadId, cwd, view, tracksChanges]);
@@ -132,18 +130,18 @@ export function ConversationStatusPills({
 
   useEffect(() => {
     const state = changesState.current;
-    if (state.loadedKey !== changesKey) state.dirty = true;
+    if (loaded?.key !== changesKey) state.dirty = true;
     if (!chatVisible) {
       state.controller?.abort();
       return;
     }
     if (state.dirty) refreshChanges();
-  }, [chatVisible, changesKey, refreshChanges]);
+  }, [chatVisible, changesKey, refreshChanges, loaded?.key]);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = transport.subscribe((frame) => {
-      if (frame.method !== "turn/completed" && frame.method !== "item/completed") return;
+      if (!["turn/completed", "item/completed", "item/shellEdits"].includes(frame.method ?? "")) return;
       if (!frame.params || typeof frame.params !== "object" || Array.isArray(frame.params)) return;
       const params = object(frame.params);
       if (params.threadId !== threadId) return;
@@ -315,7 +313,7 @@ function ChangesPillControl({
   const run = useRun();
   const menu = useContextMenu<true>();
   const address = conversation.address;
-  const selectView = (next: ChangesView | null) => {
+  const selectView = (next: ChangesView) => {
     run(() => workspace.selectChangesView(address, next));
   };
   const startFromNow = () => {
@@ -324,13 +322,15 @@ function ChangesPillControl({
       workspace.selectChangesView(address, { kind: "since", turnId, boundary: "end" });
     });
   };
+  const turnTitle = conversation.activeTurnId ? "This Turn" : "Last Turn";
+  const label = view?.kind === "lastTurn" ? turnTitle : content.label;
   const menuTriggers = supportsViews ? menu.triggerProps(true) : {};
   return (
     <>
       <button
         type="button"
         className="status-pill changes-pill"
-        aria-label={changesAccessibleLabel(content)}
+        aria-label={changesAccessibleLabel({ ...content, label })}
         data-testid="review-changes"
         {...menuTriggers}
         onClick={() => {
@@ -338,7 +338,7 @@ function ChangesPillControl({
           onReviewChanges();
         }}
       >
-        {content.label && <span className="status-pill-view">{content.label}</span>}
+        {label && <span className="status-pill-view">{label}</span>}
         {workspace.keptReviewNotes(address).some((note) => !note.anchor.replyId && note.text.trim()) && (
           <MessageSquareText size={13} aria-label="Draft comments" />
         )}
@@ -372,7 +372,10 @@ function ChangesPillControl({
                   {content.label ?? "Since selected turn"}
                 </MenuChoice>
               )}
-              <MenuChoice selected={!view} onSelect={() => selectView(null)}>
+              <MenuChoice
+                selected={!view || (view.kind === "git" && view.source === "branch")}
+                onSelect={() => selectView({ kind: "git", source: "branch" })}
+              >
                 Branch
               </MenuChoice>
               <MenuChoice
@@ -397,7 +400,7 @@ function ChangesPillControl({
                 selected={view?.kind === "lastTurn"}
                 onSelect={() => selectView({ kind: "lastTurn" })}
               >
-                Last Turn
+                {turnTitle}
               </MenuChoice>
             </>
           )}

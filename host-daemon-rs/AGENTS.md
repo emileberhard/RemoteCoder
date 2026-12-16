@@ -710,9 +710,10 @@ Provider failures must leave any retained reading visibly stale.
   so a late older delta cannot restore it. A `thread/deleted` notification
   clears the thread's marks.
 - A thread's `changesView` is the comparison its changes pill counts:
-  `{kind: "lastTurn"}`, `{kind: "git", source}` with a source other than
-  `branch`, or `{kind: "since", turnId, boundary}`. `setChangesView`
-  (`{threadId, view?}`) stores it; an absent view clears it back to Branch.
+  `{kind: "lastTurn"}`, `{kind: "git", source}` including Branch, or `{kind: "since", turnId, boundary}`. `setChangesView`
+  (`{threadId, view?}`) stores it; an absent view follows `defaultChangesView` from the
+  full marks read. It names Last Turn, strictly the newest turn even when
+  empty. Older gateways omit the field and default to Branch.
   The gateway validates only its shape; `changes/turn` reports a start turn
   that history no longer holds ([Change review](../docs/change-review.md#changes-views)).
 - Settlement: a thread's `settlement` is `{state: "settled" | "active",
@@ -823,7 +824,8 @@ Provider failures must leave any retained reading visibly stale.
   through `cluster_history_page` (`src/gateway/conversation_changes.rs`), never
   Git state they could change. Checkouts resolve by the nearest `.git`; the
   last turn's patches come from recorded edits (`src/changes/turn.rs`) and share
-  the change reader's admission, timeout and patch budgets. An exact turnId
+  the change reader's admission, timeout and patch budgets. Direct commits
+  supplement uncovered paths only in the newest turn. An exact turnId
   excludes since, retains recorded occurrences and missing diffs, and never
   uses the working file or time-based child attribution to infer earlier code.
 - History is the app-server v2 `thread/items/list` and `thread/turns/list` on

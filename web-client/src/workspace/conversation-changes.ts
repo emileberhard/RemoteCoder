@@ -204,6 +204,7 @@ function files(value: unknown, root: string | undefined) {
     const headerEnd = patch.indexOf("\n@@");
     return {
       root: string(file.root ?? root, "checkout root"),
+      ...(file.origin == null ? {} : { origin: string(file.origin) }),
       patch,
       path: patchPath(headerEnd >= 0 ? patch.slice(0, headerEnd) : patch),
       hasLineCounts: !patch.startsWith("* Unmerged path "),
@@ -287,7 +288,7 @@ function changeScope(
 }
 export function changesLabel(view?: ChangesView) {
   return view?.kind === "git"
-    ? { uncommitted: "Uncommitted", staged: "Staged", unstaged: "Unstaged" }[view.source]
+    ? { branch: "Branch", uncommitted: "Uncommitted", staged: "Staged", unstaged: "Unstaged" }[view.source]
     : view?.kind === "lastTurn"
       ? "Last Turn"
       : view?.kind === "since"
@@ -366,7 +367,6 @@ export async function readReplyChanges(
     file.replyId = reply.turnId;
     file.editId = id;
     file.originalPath = string(entry.originalPath);
-    if (entry.origin != null) file.origin = string(entry.origin);
     file.laterAt = reply.later.get(file.originalPath);
     if (file.omitted === "notRecorded") file.hasLineCounts = false;
     const group = paths.get(file.originalPath) ?? [];
@@ -494,7 +494,7 @@ export function changesPillLabel(
   since?: { atMs?: number | null },
   now = new Date(),
 ): string | undefined {
-  if (!view) return undefined;
+  if (!view || (view.kind === "git" && view.source === "branch")) return undefined;
   if (view.kind === "git") return changesLabel(view);
   if (view.kind === "lastTurn") return "Last Turn";
   if (typeof since?.atMs === "number" && Number.isFinite(since.atMs))
@@ -603,7 +603,13 @@ export async function readChangesPillContent(
       now,
     );
   if (!directory) return undefined;
-  const summary = await readChangeSummary(reader, threadId, directory, view?.source, signal);
+  const summary = await readChangeSummary(
+    reader,
+    threadId,
+    directory,
+    view?.source === "branch" ? undefined : view?.source,
+    signal,
+  );
   return {
     view,
     label:

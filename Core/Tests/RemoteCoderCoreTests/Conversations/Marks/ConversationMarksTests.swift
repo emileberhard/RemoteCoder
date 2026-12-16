@@ -116,16 +116,16 @@ struct ConversationMarksTests {
         #expect(reloaded.effective.offersSettlement)
     }
 
-    @Test func changesViewsAreOfferedFromSchemaFourAndStandardClearsTheMark() throws {
+    @Test func changesViewsFollowTheHostDefaultUntilExplicitlySelected() throws {
         let since = ChangesView.since(ChangesAnchor(turnID: "turn-2", boundary: .end))
         let older = ConversationMarks(schemaVersion: 3, revision: 1, readBaseline: 0, threads: [:])
         #expect(older.changesView(of: "t") == nil)
         let current = ConversationMarks(schemaVersion: 4, revision: 1, readBaseline: 0, threads: [:])
-        #expect(current.changesView(of: "t") == .standard)
+        #expect(current.changesView(of: "t") == .branch)
         let chosen = current.applying(.setChangesView(threadID: "t", view: since))
         #expect(chosen.changesView(of: "t") == since)
-        let cleared = chosen.applying(.setChangesView(threadID: "t", view: .standard))
-        #expect(cleared.changesView(of: "t") == .standard && cleared.threads["t"]?.changesView == nil)
+        let cleared = chosen.applying(.setChangesView(threadID: "t", view: nil))
+        #expect(cleared.changesView(of: "t") == .branch && cleared.threads["t"]?.changesView == nil)
 
         let change = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
             ConversationMarkChange.setChangesView(threadID: "t", view: nil))) as? NSDictionary
@@ -137,6 +137,11 @@ struct ConversationMarksTests {
         #expect(replica.pending.isEmpty)
         let decoded = try JSONDecoder().decode(ConversationMarks.self, from: Data(#"{"schemaVersion":4,"revision":2,"readBaseline":0,"threads":{"t":{"revision":2,"changesView":{"kind":"lastTurn"}}}}"#.utf8))
         #expect(decoded.changesView(of: "t") == .lastTurn)
+        let host = try JSONDecoder().decode(ConversationMarks.self, from: Data(#"{"schemaVersion":6,"revision":0,"readBaseline":0,"defaultChangesView":{"kind":"lastTurn"},"threads":{}}"#.utf8))
+        #expect(host.changesView(of: "t") == .lastTurn)
+        let branch = host.applying(.setChangesView(threadID: "t", view: .branch))
+        #expect(branch.changesView(of: "t") == .branch)
+        #expect(branch.applying(.setChangesView(threadID: "t", view: nil)).changesView(of: "t") == .lastTurn)
     }
 
     @Test func muteIsOfferedFromSchemaSixAndIsAMarkOfItsOwn() throws {

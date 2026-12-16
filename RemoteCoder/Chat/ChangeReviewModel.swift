@@ -53,7 +53,7 @@ final class ChangeReviewModel {
     let conversation: String?
     let directory: String
     private(set) var reply: ReplyReview?
-    private(set) var view: ChangesView = .standard
+    private(set) var view: ChangesView = .branch
     private(set) var state: State = .loading
     let summary: ChangeSummaryModel?
     private(set) var root: String?
@@ -128,6 +128,7 @@ final class ChangeReviewModel {
     }
 
     func title(of view: ChangesView) -> String {
+        if view == .lastTurn, let summary { return summary.turnTitle }
         if case .since(let anchor) = view {
             if let since, since.anchor == anchor, let label = view.label(since: since) { return label }
             if let content = summary?.content, content.view == view, let label = content.label { return label }
@@ -399,7 +400,7 @@ final class ReviewNoteDraft: Identifiable {
 
 #if DEBUG
 extension ChangeReviewModel {
-    func showPreview(_ state: State, view: ChangesView = .standard, root: String? = nil,
+    func showPreview(_ state: State, view: ChangesView = .branch, root: String? = nil,
                      notes: [ReviewNote] = []) {
         self.state = state
         self.view = view

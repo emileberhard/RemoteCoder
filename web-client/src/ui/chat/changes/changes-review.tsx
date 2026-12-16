@@ -19,7 +19,7 @@ import {
   reviewAnchorKey,
   reviewCommentsPrompt,
 } from "../../../workspace/conversation-changes";
-import type { ChangesView } from "../../../workspace/conversation-marks";
+import { type ChangesView, selectedChangesView } from "../../../workspace/conversation-marks";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
 import { userMessageText } from "../../../workspace/user-message-text";
 import { condensedPath } from "../../../workspace/working-directory-path";
@@ -48,9 +48,8 @@ export const ChangesReview = memo(function ChangesReview({
     workspace.subscribe,
     () => workspace.conversationMarks(address)?.marks?.schemaVersion,
   );
-  const savedView = useSyncExternalStore(
-    workspace.subscribe,
-    () => workspace.conversationMarks(address)?.marks?.threads[address.threadId]?.changesView,
+  const savedView = useSyncExternalStore(workspace.subscribe, () =>
+    selectedChangesView(workspace.conversationMarks(address)?.marks, address.threadId),
   );
   const supportsViews = (schema ?? 0) >= 4;
   const [localView, setLocalView] = useState<ChangesView | null>(null);
@@ -58,8 +57,9 @@ export const ChangesReview = memo(function ChangesReview({
   const identity = addressKey(address);
   const [transport] = useState(() => workspace.featureTransport(address));
   const cwd = conversation.header.cwd;
-  const inventory = useRead(`${identity}:${cwd}:changes`, (signal) =>
-    reply
+  const needsCheckouts = !reply && (!view || view.kind === "git");
+  const inventory = useRead(`${identity}:${cwd}:changes:${needsCheckouts}`, (signal) =>
+    !needsCheckouts
       ? Promise.resolve(undefined)
       : readChangeSummary(transport, address.threadId, cwd, undefined, signal),
   );
@@ -67,11 +67,16 @@ export const ChangesReview = memo(function ChangesReview({
   const directory = selectedRoot ?? inventory.value?.primary ?? cwd;
   const directories = [...new Set([...(inventory.value?.roots ?? []), cwd])];
   const effectiveView =
-    !view && inventory.value?.sources[directory] === "uncommitted"
+    (!view || (view.kind === "git" && view.source === "branch")) &&
+    inventory.value?.sources[directory] === "uncommitted"
       ? { kind: "git" as const, source: "uncommitted" as const }
       : view;
   const read = useRead(
-    JSON.stringify(reply ? [identity, "reply", reply.turnId] : [identity, directory, effectiveView]),
+    JSON.stringify(
+      reply
+        ? [identity, "reply", reply.turnId]
+        : [identity, directory, effectiveView, view?.kind === "lastTurn" ? conversation.activeTurnId : null],
+    ),
     (signal) =>
       reply
         ? readReplyChanges(transport, address.threadId, reply, signal)
@@ -81,7 +86,7 @@ export const ChangesReview = memo(function ChangesReview({
     if (reply) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = transport.subscribe((frame) => {
-      if (!["turn/completed", "item/completed"].includes(frame.method ?? "")) return;
+      if (!["turn/completed", "item/completed", "item/shellEdits"].includes(frame.method ?? "")) return;
       const params = object(frame.params);
       if (
         params.threadId !== address.threadId ||
@@ -176,7 +181,7 @@ export const ChangesReview = memo(function ChangesReview({
       : undefined;
   const home = workspace.homePath(address.hostId);
   const displayPath = (path: string) => condensedPath(path, home);
-  const select = (view: ChangesView | null) => {
+  const select = (view: ChangesView) => {
     if (supportsViews) run(() => workspace.selectChangesView(address, view));
     else setLocalView(view);
   };
@@ -208,7 +213,7 @@ export const ChangesReview = memo(function ChangesReview({
                   value={mode}
                   onChange={(event) => {
                     const mode = event.target.value;
-                    if (mode === "branch") select(null);
+                    if (mode === "branch") select({ kind: "git", source: "branch" });
                     else if (mode === "lastTurn") select({ kind: "lastTurn" });
                     else if (mode === "now") startNow();
                     else if (mode.startsWith("start:"))
@@ -223,7 +228,9 @@ export const ChangesReview = memo(function ChangesReview({
                   <option value="unstaged">Unstaged</option>
                   {supportsViews && (
                     <>
-                      <option value="lastTurn">Last Turn</option>
+                      <option value="lastTurn">
+                        {conversation.activeTurnId ? "This Turn" : "Last Turn"}
+                      </option>
                       {view?.kind === "since" && (
                         <option value="since">{changesPillLabel(view, since)}</option>
                       )}
@@ -294,7 +301,7 @@ export const ChangesReview = memo(function ChangesReview({
                 ? "That turn is no longer in this conversation."
                 : "That turn is further back than the history this can read."}
             </p>
-            <button type="button" onClick={() => select(null)}>
+            <button type="button" onClick={() => select({ kind: "git", source: "branch" })}>
               Show Branch Changes
             </button>
           </div>
