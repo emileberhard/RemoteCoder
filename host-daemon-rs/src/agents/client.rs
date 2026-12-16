@@ -699,14 +699,7 @@ async fn spawn(endpoint: &Endpoint, arguments: SpawnArgs) -> Result<Value> {
 }
 
 async fn refuse_low_codex_usage(endpoint: &Endpoint) -> Result<()> {
-    let local = Endpoint {
-        local: endpoint.local.clone(),
-        host: None,
-    };
-    let windows = match rpc::<_, Value>(&local, "account/rateLimits/read", json!({}))
-        .await
-        .and_then(|limits| crate::accounts::codex_usage_windows(&limits))
-    {
+    let windows = match codex_subscription_usage(&endpoint.local).await {
         Ok(windows) => windows,
         Err(error) => {
             eprintln!("Codex usage is unknown, so the low-usage check was skipped: {error:#}");
@@ -717,6 +710,54 @@ async fn refuse_low_codex_usage(endpoint: &Endpoint) -> Result<()> {
         Some(refusal) => Err(RpcFailure(refusal).into()),
         None => Ok(()),
     }
+}
+
+async fn codex_subscription_usage(
+    local: &GatewayEndpoint,
+) -> Result<Vec<crate::accounts::types::UsageWindow>> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Directory {
+        codex_accounts: Vec<Account>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Account {
+        credential: String,
+        observed_at: Option<f64>,
+        windows: Vec<crate::accounts::types::UsageWindow>,
+    }
+
+    let (status, body) = transport::get(local, "claude/accounts").await?;
+    let accounts = if body["error"]["code"] == "account_management_unavailable" {
+        Vec::new()
+    } else {
+        ensure!(
+            status.is_success(),
+            "the account directory answered {status}"
+        );
+        serde_json::from_value::<Directory>(body)?.codex_accounts
+    };
+    if accounts.is_empty() {
+        let local = Endpoint {
+            local: local.clone(),
+            host: None,
+        };
+        let limits = rpc::<_, Value>(&local, "account/rateLimits/read", json!({})).await?;
+        return crate::accounts::codex_usage_windows(&limits);
+    }
+    let usable = accounts
+        .into_iter()
+        .filter(|account| account.credential == "ready")
+        .map(|account| {
+            ensure!(
+                account.observed_at.is_some(),
+                "a Codex account reports no usage"
+            );
+            Ok(account.windows)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(crate::accounts::combined_usage(&usable))
 }
 
 fn low_codex_usage_refusal(
@@ -1566,9 +1607,35 @@ mod tests {
         used_percent: f64,
         despite_low_usage: bool,
     ) -> (Result<Value>, Vec<Value>) {
+        spawn_with_accounts(model, used_percent, &[], despite_low_usage).await
+    }
+
+    async fn spawn_with_accounts(
+        model: &str,
+        used_percent: f64,
+        router_accounts: &[(&str, f64)],
+        despite_low_usage: bool,
+    ) -> (Result<Value>, Vec<Value>) {
         use futures_util::{SinkExt, StreamExt};
         use std::collections::HashMap;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio_tungstenite::tungstenite::Message;
+
+        let (status, accounts) = if router_accounts.is_empty() {
+            (
+                "503 Service Unavailable",
+                json!({"error":{"code":"account_management_unavailable","message":"llm-router is not configured"}}),
+            )
+        } else {
+            (
+                "200 OK",
+                json!({"codexAccounts": router_accounts.iter().map(|(credential, used)| json!({
+                    "credential": credential,
+                    "observedAt": 1_000_000.0,
+                    "windows": [{"id":"weekly","label":"Weekly","durationMinutes":10080,"usedPercent":used,"resetsAt":1_216_000.0,"model":null}],
+                })).collect::<Vec<_>>()}),
+            )
+        };
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = Endpoint {
@@ -1610,7 +1677,30 @@ mod tests {
         let mut requests = Vec::new();
         let server = async {
             loop {
-                let (stream, _) = listener.accept().await.unwrap();
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut head = [0; 12];
+                while stream.peek(&mut head).await.unwrap() < head.len() {
+                    tokio::task::yield_now().await;
+                }
+                if &head == b"GET /claude/" {
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        request.push(stream.read_u8().await.unwrap());
+                    }
+                    requests.push(json!({"method":"GET /claude/accounts"}));
+                    let body = accounts.to_string();
+                    stream
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                                body.len()
+                            )
+                            .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                    continue;
+                }
                 let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
                 socket
                     .send(Message::Text(json!({"method":"daemon/ready"}).to_string()))
@@ -1706,6 +1796,44 @@ mod tests {
                 !override_usage
             );
         }
+    }
+
+    #[tokio::test]
+    async fn low_codex_usage_counts_every_usable_router_account_together() {
+        let exhausted = ("ready", 100.0);
+        let (result, requests) = spawn_with_accounts(
+            "gpt-6.1-sol",
+            100.0,
+            &[exhausted, ("ready", 21.0), ("expired", 100.0)],
+            false,
+        )
+        .await;
+        assert_eq!(
+            result.unwrap_err().downcast_ref::<RpcFailure>().unwrap().0["kind"],
+            "fixtureAdmission"
+        );
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request["method"] == "account/rateLimits/read")
+        );
+
+        let (result, requests) =
+            spawn_with_accounts("gpt-6.1-sol", 0.0, &[exhausted, ("ready", 84.0)], false).await;
+        let error = result.unwrap_err();
+        let refusal = &error.downcast_ref::<RpcFailure>().unwrap().0;
+        assert_eq!(refusal["kind"], "lowUsage");
+        assert!(
+            refusal["message"]
+                .as_str()
+                .unwrap()
+                .contains("Weekly across 2 accounts: 8% left")
+        );
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request["method"] == "agent/jobs/start")
+        );
     }
 
     #[test]

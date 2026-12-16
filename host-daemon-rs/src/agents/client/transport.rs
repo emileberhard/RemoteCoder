@@ -103,6 +103,21 @@ impl fmt::Display for TransportError {
 
 impl std::error::Error for TransportError {}
 
+pub(super) async fn get(
+    endpoint: &GatewayEndpoint,
+    path: &str,
+) -> anyhow::Result<(reqwest::StatusCode, Value)> {
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .build()?
+        .get(endpoint.url(path))
+        .bearer_auth(endpoint.bearer())
+        .timeout(REQUEST_DEADLINE)
+        .send()
+        .await?;
+    Ok((response.status(), response.json().await?))
+}
+
 pub(super) async fn call(
     endpoint: &GatewayEndpoint,
     method: &str,

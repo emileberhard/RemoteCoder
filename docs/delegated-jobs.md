@@ -321,8 +321,13 @@ use the native family alias or a distinct external catalog ID.
 
 Before a fresh native OpenAI Codex start (resolved `ExecutionSettings::Codex`
 with `modelProvider: "openai"`), `spawn_agent` reads Codex usage from the local
-gateway (`account/rateLimits/read`), also for `--host` starts, assuming cluster
-members share one Codex account. When a general allowance window has 10% or
+gateway, also for `--host` starts. With llm-router Codex accounts, that is the
+account directory (`GET /claude/accounts`): the router picks the login for each
+conversation, so the check averages each general allowance window over every
+account whose credential is ready, treating the accounts as equally large. A
+window that some account does not report is not counted. Without router Codex
+accounts it is the host's own login (`account/rateLimits/read`). When a general
+allowance window has 10% or
 less left, it admits nothing and exits 4 (`kind: lowUsage`); the message asks
 the calling agent to let the user choose between Codex anyway and a model
 outside the OpenAI Codex subscription, such as Claude or an explicit external

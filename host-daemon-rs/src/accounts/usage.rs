@@ -81,6 +81,35 @@ pub(crate) fn codex_usage_windows(limits: &Value) -> Result<Vec<UsageWindow>> {
     Ok(windows)
 }
 
+pub(crate) fn combined_usage(accounts: &[Vec<UsageWindow>]) -> Vec<UsageWindow> {
+    let Some((first, others)) = accounts.split_first() else {
+        return Vec::new();
+    };
+    first
+        .iter()
+        .filter(|window| window.model.is_none())
+        .filter_map(|window| {
+            let mut combined = window.clone();
+            for other in others {
+                let same = other.iter().find(|candidate| {
+                    candidate.model.is_none()
+                        && candidate.duration_minutes == window.duration_minutes
+                })?;
+                combined.used_percent += same.used_percent;
+                combined.resets_at = match (combined.resets_at, same.resets_at) {
+                    (Some(first), Some(second)) => Some(first.min(second)),
+                    (first, second) => first.or(second),
+                };
+            }
+            if !others.is_empty() {
+                combined.used_percent /= accounts.len() as f64;
+                combined.label = format!("{} across {} accounts", combined.label, accounts.len());
+            }
+            Some(combined)
+        })
+        .collect()
+}
+
 pub(crate) fn retain_codex_usage(
     snapshot: &mut AccountSnapshot,
     previous: &AccountSnapshot,
@@ -246,6 +275,37 @@ mod tests {
             assert!(sample.windows.is_empty());
             assert!(sample.observed_at.is_none());
         }
+    }
+
+    #[test]
+    fn combined_usage_averages_only_general_windows_every_account_reports() {
+        let window =
+            |minutes: i64, used_percent: f64, resets_at: f64, model: Option<&str>| UsageWindow {
+                id: "window".into(),
+                label: "Weekly".into(),
+                duration_minutes: Some(minutes),
+                used_percent,
+                resets_at: Some(resets_at),
+                model: model.map(str::to_owned),
+                observed_at: None,
+            };
+        let first = vec![
+            window(10080, 100.0, 900.0, None),
+            window(300, 50.0, 100.0, None),
+            window(10080, 90.0, 900.0, Some("spark")),
+        ];
+        let second = vec![window(10080, 20.0, 400.0, None)];
+
+        let combined = combined_usage(&[first.clone(), second]);
+        assert_eq!(combined.len(), 1);
+        assert_eq!(combined[0].used_percent, 60.0);
+        assert_eq!(combined[0].resets_at, Some(400.0));
+        assert_eq!(combined[0].label, "Weekly across 2 accounts");
+
+        let alone = combined_usage(&[first]);
+        assert_eq!(alone.len(), 2);
+        assert_eq!(alone[0].label, "Weekly");
+        assert_eq!(alone[0].used_percent, 100.0);
     }
 
     #[test]
