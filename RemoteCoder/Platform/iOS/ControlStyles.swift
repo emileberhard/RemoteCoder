@@ -18,9 +18,10 @@ extension View {
     }
 
     func appFullScreenCover<Item: Identifiable, Content: View>(
-        item: Binding<Item?>, @ViewBuilder content: @escaping (Item) -> Content
+        item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping (Item) -> Content
     ) -> some View {
-        fullScreenCover(item: item, content: content)
+        fullScreenCover(item: item, onDismiss: onDismiss, content: content)
     }
 
     func contextMenuPreviewShape(_ shape: some Shape) -> some View {

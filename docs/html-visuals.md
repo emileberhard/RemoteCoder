@@ -116,8 +116,8 @@ inside the page.
 The visuals pill above the composer opens a list of the conversation's visuals,
 newest publication first. A row shows the title, wrapping up to three lines,
 and its version count when it has several; it opens the version that is latest
-when tapped in the viewer, which zooms from and closes back into the row; the
-list stays open behind it. The list and the counts come from the loaded
+when tapped. On iOS the viewer zooms from and closes back into the row, then
+the list collapses. The list and the counts come from the loaded
 history's `VisualCatalog`, so visuals outside the history window are unknown.
 Counts are exact only while the window reaches both the verified newest history
 and the start of the thread (`VisualCatalog.isComplete`); otherwise they read

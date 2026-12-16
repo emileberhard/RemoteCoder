@@ -532,8 +532,12 @@ private struct ChatScreen: View {
         Group {
             chatTranscript
                 #if os(iOS)
-                .appFullScreenCover(item: Binding(get: { screen.viewer.presented },
-                                                  set: { if $0 == nil { screen.closeVisual() } })) { presented in
+                .appFullScreenCover(
+                    item: Binding(get: { screen.viewer.presented }, set: { if $0 == nil { screen.closeVisual() } }),
+                    onDismiss: {
+                        if statusPanel == .visuals { statusPanel = nil }
+                    }
+                ) { presented in
                     VisualViewerCover(screen: screen, opened: presented, composer: visualViewerComposer)
                 }
                 #endif
