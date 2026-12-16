@@ -83,6 +83,7 @@ struct AccountsOverviewView: View {
                     ForEach(codexGroups) { group in
                         AccountSummaryRow(
                             group: group,
+                            isAutomatic: router.state.list?.codexAutomatic.map { $0 == group.sample.identity?.workspace } ?? false,
                             onDetails: { detailAccountID = group.id }
                         )
                         .contextMenu {
@@ -97,7 +98,8 @@ struct AccountsOverviewView: View {
                     ForEach(otherCodexAccounts) { account in
                         VStack(alignment: .leading, spacing: 10) {
                             Text(account.label).scaledFont(.subheadline.weight(.semibold))
-                            Text(account.planTitle).scaledFont(.caption).foregroundStyle(.secondary)
+                            Text(account.id == router.state.list?.codexAutomatic ? "\(account.planTitle) · Automatic" : account.planTitle)
+                                .scaledFont(.caption).foregroundStyle(.secondary)
                             UsageDetailsContent(rows: account.usageRows(now: .now),
                                 notice: router.error.map { usageFailure($0, observedAt: account.observedAt) } ?? account.notice,
                                 isLoading: router.isRefreshing)
@@ -186,6 +188,7 @@ struct AccountsOverviewView: View {
 
 struct AccountSummaryRow: View {
     let group: AccountDirectory.AccountGroup
+    let isAutomatic: Bool
     let onDetails: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -234,7 +237,7 @@ struct AccountSummaryRow: View {
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let plan = group.sample.plan {
-                    Text(plan.capitalized)
+                    Text(isAutomatic ? "\(plan.capitalized) · Automatic" : plan.capitalized)
                         .scaledFont(.caption).foregroundStyle(.secondary)
                 }
             }

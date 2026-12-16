@@ -200,6 +200,37 @@ test("Codex inventory adds unhosted subscriptions only once and keeps the host b
   expect(usage.accounts.map((a) => a.title)).toEqual(["primary@example.test", "second"]);
   expect(usage.account?.title).toBe("primary@example.test");
   expect(usage.accounts[1]?.redeemable).toBe(false);
+  expect(usage.automatic).toBeUndefined();
+  store.dispose();
+  services.dispose();
+});
+test("the Codex ring follows the router's automatic subscription", async () => {
+  const services = hosts();
+  let automatic = "second";
+  const store = new AccountUsageStore(
+    () => services.snapshot,
+    () => {},
+    async (path) =>
+      path.includes("claude/accounts")
+        ? router({ codexAccounts: router().accounts, codexAutomatic: automatic })
+        : directory(
+            account({ identity: { key: "work", workspace: "first", email: "primary@example.test" } }),
+          ),
+  );
+  await store.refresh("codex");
+  await store.refresh("claude", false);
+  const unhosted = store.snapshot(now, { hostId: "mini" }).codex;
+  expect(unhosted.account?.title).toBe("second");
+  expect(unhosted.automatic).toBe(unhosted.accounts[1]?.id);
+  expect(unhosted.weekly?.remainingPercent).toBe(58);
+  automatic = "first";
+  await store.refresh("claude", false);
+  const hosted = store.snapshot(now + 1, { hostId: "mini" }).codex;
+  expect(hosted.account?.title).toBe("primary@example.test");
+  expect(hosted.automatic).toBe(hosted.accounts[0]?.id);
+  automatic = "missing";
+  await store.refresh("claude", false);
+  expect(store.snapshot(now + 2, { hostId: "mini" }).claude.error).toContain("unavailable account");
   store.dispose();
   services.dispose();
 });

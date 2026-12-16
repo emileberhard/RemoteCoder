@@ -15,8 +15,12 @@ remain unavailable while native chat continues to use its own CLI login.
 and Claude subscriptions from llm-router, deduplicated by router account ID
 across hosts. The optional `codexAccounts` array on the router directory adds
 usage for logins with no matching host workspace. Those rows are read-only.
-The active host owns the Codex ring and its reset actions. Older gateways
-omit the array and continue to display host subscriptions.
+llm-router chooses the login for each Codex conversation and reports the one
+new conversations get as `codexAutomatic`. The Codex ring and its popover show
+that login's usage, and the overview marks it **Automatic**, whichever login
+the host's runtime signed in with. Reset actions stay with the active host's
+own login. Older routers and gateways omit `codexAutomatic`, and the ring then
+shows the active host's login.
 The newest successful router list replaces every Claude account
 record and its membership, even when usage becomes unknown after a restart.
 The drawer shows the selected Claude and Codex subscriptions in separate usage

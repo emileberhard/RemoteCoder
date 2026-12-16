@@ -260,10 +260,15 @@ fn route_inventory_preserves_provider_options_and_active_routes() {
     inventory["claude"]["active_route"] = json!({"kind":"anthropic"});
     inventory["claude"]["route_options"] = json!(["subscription", "anthropic", "other"]);
     inventory["codex"] = json!({
+        "automatic": "plus-workspace",
         "active_route": {"kind":"openrouter"},
         "route_options": ["subscription", "openrouter"]
     });
+    let mut unknown = inventory.clone();
+    unknown["codex"]["automatic"] = json!("missing-workspace");
+    assert!(map_directory(unknown).is_err());
     let wire = serde_json::to_value(map_directory(inventory).unwrap()).unwrap();
+    assert_eq!(wire["codexAutomatic"], "plus-workspace");
     assert_eq!(wire["codexAccounts"][1]["windows"][0]["usedPercent"], 25.0);
     assert_eq!(wire["claudeRouteId"], "anthropic");
     assert_eq!(

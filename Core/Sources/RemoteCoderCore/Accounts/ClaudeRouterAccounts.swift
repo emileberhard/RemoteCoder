@@ -20,6 +20,7 @@ struct ClaudeRouterAccountList: Codable, Equatable, Sendable {
     var route: String? = nil
     var claudeRouteId: String? = nil
     var codexAccounts: [ClaudeRouterAccount]? = nil
+    var codexAutomatic: String? = nil
     var codexRoute: String? = nil
     var codexRouteId: String? = nil
     var claudeRouteOptions: [String]? = nil
@@ -32,6 +33,10 @@ struct ClaudeRouterAccountList: Codable, Equatable, Sendable {
     }
 
     var activeCodexRoute: String? { codexRouteId ?? codexRoute }
+
+    var automaticCodexAccount: ClaudeRouterAccount? {
+        codexAutomatic.flatMap { id in codexAccounts?.first { $0.id == id } }
+    }
 
     var reportsRouteOptions: Bool { claudeRouteOptions != nil || codexRouteOptions != nil }
 
@@ -84,6 +89,7 @@ struct ClaudeRouterAccountList: Codable, Equatable, Sendable {
                   }
               }) ?? true,
               Set((codexAccounts ?? []).map(\.id)).count == (codexAccounts ?? []).count,
+              codexAutomatic == nil || automaticCodexAccount != nil,
               (accounts + (codexAccounts ?? [])).allSatisfy({ account in
                   account.windows.allSatisfy { $0.usedPercent.isFinite && (0...100).contains($0.usedPercent) }
               }), copilot?.budget?.isValid ?? true else { throw AccountServiceError.invalidResponse }

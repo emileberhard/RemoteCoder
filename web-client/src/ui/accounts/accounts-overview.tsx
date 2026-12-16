@@ -75,7 +75,7 @@ function CodexAccountRename({ account, close }: { account: UsageAccount; close()
   );
 }
 
-function CodexAccount({ account }: { account: UsageAccount }) {
+function CodexAccount({ account, automatic }: { account: UsageAccount; automatic: boolean }) {
   const [renaming, setRenaming] = useState(false);
   return (
     <div className="account-card">
@@ -91,6 +91,7 @@ function CodexAccount({ account }: { account: UsageAccount }) {
       </div>
       {renaming && <CodexAccountRename account={account} close={() => setRenaming(false)} />}
       {account.plan && <small className="subtle">{capitalized(account.plan)}</small>}
+      {automatic && <small className="subtle">Automatic</small>}
       <div className="account-remaining">
         {(["fiveHour", "weekly"] as const).map((kind) => {
           const row = account.rows.find((row) => row.kind === kind);
@@ -277,7 +278,7 @@ export function AccountsOverview() {
             </label>
           )}
           {codex.accounts.map((account) => (
-            <CodexAccount key={account.id} account={account} />
+            <CodexAccount key={account.id} account={account} automatic={account.id === codex.automatic} />
           ))}
         </section>
       )}

@@ -37,6 +37,7 @@ struct RouterModelChoice {
 }
 #[derive(Default, Deserialize)]
 struct RouterCodex {
+    automatic: Option<String>,
     route: Option<RouterRoute>,
     active_route: Option<RouterRoute>,
     route_options: Option<Vec<String>>,
@@ -134,6 +135,8 @@ struct Directory {
     preference: Option<String>,
     route: Option<String>,
     codex_route: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex_automatic: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     claude_route_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -308,10 +311,17 @@ fn map_directory(value: Value) -> Result<Directory> {
         })
         .transpose()?;
     let RouterCodex {
+        automatic: codex_automatic,
         route,
         active_route,
         route_options,
     } = inventory.codex.unwrap_or_default();
+    ensure!(
+        codex_automatic
+            .as_ref()
+            .is_none_or(|id| codex_ids.contains(id)),
+        "Unknown Codex account choice"
+    );
     ensure!(
         inventory.claude.route.as_ref().is_none_or(|route| matches!(
             route.kind.as_str(),
@@ -331,6 +341,7 @@ fn map_directory(value: Value) -> Result<Directory> {
         preference: inventory.claude.preference,
         route: inventory.claude.route.map(|route| route.kind),
         codex_route: route.map(|route| route.kind),
+        codex_automatic,
         claude_route_id: inventory.claude.active_route.map(|route| route.kind),
         codex_route_id: active_route.map(|route| route.kind),
         claude_route_options: inventory.claude.route_options,

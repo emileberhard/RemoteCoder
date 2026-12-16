@@ -65,6 +65,7 @@ export type ProviderUsage = Readonly<{
   provider: Provider;
   accounts: readonly UsageAccount[];
   account?: UsageAccount;
+  automatic?: string;
   weekly?: UsageRow;
   fiveHour?: UsageRow;
   innerRing?: UsageRow;
@@ -76,7 +77,6 @@ export type AccountUsageSnapshot = Readonly<{
   codex: ProviderUsage;
   claude: ProviderUsage &
     Readonly<{
-      automatic?: string;
       preference?: string | null;
       models?: readonly ClaudeModelAutomaticChoice[];
       choice?: ClaudeChoice;
@@ -119,6 +119,7 @@ export type ClaudeModelAutomaticChoice = Readonly<{
 export type ClaudeUsageDirectory = {
   accounts: ClaudeUsageSample[];
   codexAccounts: ClaudeUsageSample[];
+  codexAutomatic?: string;
   automatic: string;
   preference: string | null;
   models?: ClaudeModelAutomaticChoice[];
@@ -214,12 +215,23 @@ export function parseClaudeUsageDirectory(value: unknown): ClaudeUsageDirectory 
   }
   const accounts = subscriptions(directory.accounts, seen, "claude");
   const codexAccounts = subscriptions(directory.codexAccounts ?? [], new Set(), "codex");
+  const codexAutomatic = directory.codexAutomatic == null ? undefined : string(directory.codexAutomatic);
+  if (codexAutomatic !== undefined && !codexAccounts.some((account) => account.id === codexAutomatic))
+    throw new Error("Codex routing refers to an unavailable account");
   const automatic = identifier(directory.automatic);
   const preference = directory.preference == null ? null : identifier(directory.preference);
   if (!seen.has(automatic) || (preference !== null && !seen.has(preference)))
     throw new Error("Claude routing refers to an unavailable account");
   const models = directory.models == null ? undefined : modelAutomaticChoices(directory.models, seen);
-  return { accounts, codexAccounts, automatic, preference, models, routes: routerRoutes(directory) };
+  return {
+    accounts,
+    codexAccounts,
+    codexAutomatic,
+    automatic,
+    preference,
+    models,
+    routes: routerRoutes(directory),
+  };
 }
 function offers(directory: ClaudeUsageDirectory, selection: RouterSelection) {
   if (selection.provider === "codex")
@@ -493,7 +505,9 @@ export class AccountUsageStore {
             group.sample = effective;
         }
       }
+    const codexAutomatic = this.claude?.codexAutomatic;
     let codexAccount: UsageAccount | undefined;
+    let automaticCodexAccount: UsageAccount | undefined;
     const codexAccounts = [...groups].map(([id, group]): UsageAccount => {
       const sample = group.sample;
       const stale = sample.stale || sample.choice.state !== "ready";
@@ -515,6 +529,8 @@ export class AccountUsageStore {
       };
       if (selectedTarget && account.targets.some((target) => sameBinding(target, selectedTarget)))
         codexAccount = account;
+      if (codexAutomatic !== undefined && sample.choice.identity?.workspace === codexAutomatic)
+        automaticCodexAccount = account;
       return account;
     });
     const codexHosts = [...this.hosts.values()];
@@ -571,16 +587,22 @@ export class AccountUsageStore {
     const claudeAccounts = (this.claude?.accounts ?? []).map(routerAccount);
     const hosted = new Set([...groups.values()].map(({ sample }) => sample.choice.identity?.workspace));
     for (const sample of this.claude?.codexAccounts ?? []) {
-      if (!hosted.has(sample.id)) codexAccounts.push({ ...routerAccount(sample), redeemable: false });
+      if (hosted.has(sample.id)) continue;
+      const account = { ...routerAccount(sample), redeemable: false };
+      if (sample.id === codexAutomatic) automaticCodexAccount = account;
+      codexAccounts.push(account);
     }
     const value: AccountUsageSnapshot = {
-      codex: presentation(
-        "codex",
-        codexAccounts,
-        codexAccount,
-        codexStatus,
-        codexErrors.length ? codexErrors.join("\n") : undefined,
-      ),
+      codex: {
+        ...presentation(
+          "codex",
+          codexAccounts,
+          automaticCodexAccount ?? codexAccount,
+          codexStatus,
+          codexErrors.length ? codexErrors.join("\n") : undefined,
+        ),
+        automatic: automaticCodexAccount?.id,
+      },
       claude: {
         ...presentation(
           "claude",

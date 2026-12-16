@@ -79,7 +79,8 @@ struct UsageRingButton: View {
         let route = router.state.codexRoute
         let copilot = route == "copilot" ? router.copilot : nil
         let external = route.flatMap { ($0 == "subscription" || $0 == "chatgpt") ? nil : router.routeName($0, provider: .codex) }
-        let rows = external == nil ? account?.sample.usageRows ?? [] : copilot?.usageRows(now: .now, failed: router.error != nil) ?? []
+        let automatic = router.state.list?.automaticCodexAccount
+        let rows = external == nil ? automatic?.usageRows(now: .now) ?? account?.sample.usageRows ?? [] : copilot?.usageRows(now: .now, failed: router.error != nil) ?? []
         UsageRingButtonShell(
             workspace: workspace,
             mark: copilot == nil ? .provider(.codex) : .copilot,
@@ -87,12 +88,12 @@ struct UsageRingButton: View {
             status: workspace.providerStatus(of: .codex),
             diameter: diameter,
             tooltip: "Show Codex usage",
-            accessibilityLabel: "Codex usage, \(external ?? account?.title ?? "no account selected")",
+            accessibilityLabel: "Codex usage, \(external ?? automatic?.label ?? account?.title ?? "no account selected")",
             accessibilityIdentifier: "usage-codex",
             refreshTrigger: .showingUsage,
             refresh: {
-                if copilot != nil { await router.refresh(interactive: true) }
-                else { await workspace.accountDirectory.refreshCodex(interactive: true) }
+                await router.refresh(interactive: true)
+                if copilot == nil { await workspace.accountDirectory.refreshCodex(interactive: true) }
             }
         ) { onShowAllAccounts in
             UsageDetailsView(workspace: workspace, onShowAllAccounts: onShowAllAccounts)
@@ -351,9 +352,10 @@ struct UsageDetailsView: View {
         let route = router.state.codexRoute
         let copilot = route == "copilot" ? router.copilot : nil
         let external = route.flatMap { ($0 == "subscription" || $0 == "chatgpt") ? nil : router.routeName($0, provider: .codex) }
+        let automatic = router.state.list?.automaticCodexAccount
         return VStack(alignment: .leading, spacing: 6) {
             Button(action: onShowAllAccounts) {
-                Label(external ?? account?.title ?? "Codex", systemImage: "person.2")
+                Label(external ?? automatic?.label ?? account?.title ?? "Codex", systemImage: "person.2")
                     .scaledFont(.headline)
             }
             .buttonStyle(.plain)
@@ -370,6 +372,11 @@ struct UsageDetailsView: View {
                 UsageDetailsContent(rows: copilot.usageRows(now: .now, failed: router.error != nil), notice: router.error ?? copilot.notice, isLoading: router.isRefreshing)
             } else if external != nil {
                 UsageDetailsContent(rows: [], notice: "Usage unavailable", isLoading: router.isRefreshing)
+            } else if let automatic {
+                AccountResetCount(resets: automatic.resets, isStale: automatic.resets?.isStale(now: .now) != false)
+                UsageDetailsContent(rows: automatic.usageRows(now: .now),
+                    notice: router.error.map { usageFailure($0, observedAt: automatic.observedAt) } ?? automatic.notice,
+                    isLoading: router.isRefreshing)
             } else {
                 AccountResetCount(resets: account?.sample.resets, isStale: account?.sample.stale ?? false)
                 UsageDetailsContent(
