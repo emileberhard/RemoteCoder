@@ -115,7 +115,12 @@ struct ClaudeRouterAccountTests {
         #expect(response.accounts.first?.availability == .cooling)
         #expect(response.accounts.first?.availableAt == 18000)
         let invalid = Data(String(decoding: data, as: UTF8.self).replacingOccurrences(of: "rejected", with: "expired").utf8)
-        #expect(throws: DecodingError.self) { try JSONDecoder().decode(ClaudeRouterAccountList.self, from: invalid) }
+        let expired = try JSONDecoder().decode(ClaudeRouterAccountList.self, from: invalid)
+        #expect(throws: AccountServiceError.self) { try expired.validate() }
+        var directory = response
+        directory.codexAccounts = expired.accounts
+        try directory.validate()
+        #expect(directory.codexAccounts?.first?.notice == "Sign-in required")
     }
 
     @Test

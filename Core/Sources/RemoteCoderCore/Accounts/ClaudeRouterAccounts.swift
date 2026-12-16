@@ -74,6 +74,7 @@ struct ClaudeRouterAccountList: Codable, Equatable, Sendable {
         guard [claudeRouteOptions, codexRouteOptions].allSatisfy({ routes in
                   routes.map { Set($0).count == $0.count } ?? true
               }),
+              accounts.allSatisfy({ $0.credential == .ready || $0.credential == .rejected }),
               ids.count == accounts.count, ids.contains(automatic), preference.map(ids.contains) ?? true,
               models.map({ choices in
                   Set(choices.map(\.model)).count == choices.count && choices.allSatisfy {

@@ -180,7 +180,7 @@ export function parseCodexUsageDirectory(hostId: string, value: unknown): CodexU
 export function parseClaudeUsageDirectory(value: unknown): ClaudeUsageDirectory {
   const directory = object(value);
   const seen = new Set<string>();
-  function subscriptions(input: unknown, seen: Set<string>) {
+  function subscriptions(input: unknown, seen: Set<string>, provider: "codex" | "claude") {
     return array(input, 128).map((value): ClaudeUsageSample => {
       const account = object(value);
       const id = identifier(account.id);
@@ -188,10 +188,12 @@ export function parseClaudeUsageDirectory(value: unknown): ClaudeUsageDirectory 
       const availability = string(account.availability);
       if (
         seen.has(id) ||
-        !["ready", "rejected", "invalid", "expired"].includes(credential) ||
+        !(
+          provider === "codex" ? ["ready", "rejected", "invalid", "expired"] : ["ready", "rejected"]
+        ).includes(credential) ||
         !["available", "cooling", "exhausted", "rejected", "unavailable"].includes(availability)
       )
-        throw new Error("Invalid Claude account usage");
+        throw new Error(`Invalid ${provider} account usage`);
       seen.add(id);
       return {
         id,
@@ -210,8 +212,8 @@ export function parseClaudeUsageDirectory(value: unknown): ClaudeUsageDirectory 
       };
     });
   }
-  const accounts = subscriptions(directory.accounts, seen);
-  const codexAccounts = subscriptions(directory.codexAccounts ?? [], new Set());
+  const accounts = subscriptions(directory.accounts, seen, "claude");
+  const codexAccounts = subscriptions(directory.codexAccounts ?? [], new Set(), "codex");
   const automatic = identifier(directory.automatic);
   const preference = directory.preference == null ? null : identifier(directory.preference);
   if (!seen.has(automatic) || (preference !== null && !seen.has(preference)))
