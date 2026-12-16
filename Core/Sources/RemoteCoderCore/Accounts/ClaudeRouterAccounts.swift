@@ -19,6 +19,7 @@ struct ClaudeRouterAccountList: Codable, Equatable, Sendable {
     var models: [ClaudeModelAutomaticChoice]? = nil
     var route: String? = nil
     var claudeRouteId: String? = nil
+    var codexAccounts: [ClaudeRouterAccount]? = nil
     var codexRoute: String? = nil
     var codexRouteId: String? = nil
     var claudeRouteOptions: [String]? = nil
@@ -81,7 +82,8 @@ struct ClaudeRouterAccountList: Codable, Equatable, Sendable {
                           && ($0.availableAt?.isFinite ?? true)
                   }
               }) ?? true,
-              accounts.allSatisfy({ account in
+              Set((codexAccounts ?? []).map(\.id)).count == (codexAccounts ?? []).count,
+              (accounts + (codexAccounts ?? [])).allSatisfy({ account in
                   account.windows.allSatisfy { $0.usedPercent.isFinite && (0...100).contains($0.usedPercent) }
               }), copilot?.budget?.isValid ?? true else { throw AccountServiceError.invalidResponse }
     }
@@ -147,7 +149,7 @@ struct CopilotRouterAccount: Codable, Equatable, Sendable {
 }
 
 struct ClaudeRouterAccount: Codable, Equatable, Sendable, Identifiable {
-    enum Credential: String, Codable, Sendable { case ready, rejected }
+    enum Credential: String, Codable, Sendable { case ready, rejected, expired, invalid }
     let id: String
     let label: String
     enum Availability: String, Codable, Sendable { case available, cooling, exhausted, rejected, unavailable }
@@ -201,6 +203,7 @@ struct ClaudeRouterAccount: Codable, Equatable, Sendable, Identifiable {
     var notice: String? {
         if let usageError { return usageFailure(usageError, observedAt: observedAt) }
         if credential == .rejected { return "Credential rejected" }
+        if credential != .ready { return "Sign-in required" }
         if windows.isEmpty { return "Usage unavailable" }
         if isUsageStale(observedAt: observedAt, now: .now) { return usageFailure("Last known usage", observedAt: observedAt) }
         return nil

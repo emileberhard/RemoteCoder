@@ -182,6 +182,27 @@ test("unknown usage stays absent and failed refresh retains stale observations",
   services.dispose();
 });
 
+test("Codex inventory adds unhosted subscriptions only once and keeps the host binding", async () => {
+  const services = hosts();
+  const store = new AccountUsageStore(
+    () => services.snapshot,
+    () => {},
+    async (path) =>
+      path.includes("claude/accounts")
+        ? router({ codexAccounts: router().accounts })
+        : directory(
+            account({ identity: { key: "work", workspace: "first", email: "primary@example.test" } }),
+          ),
+  );
+  await store.refresh("codex");
+  await store.refresh("claude", false);
+  const usage = store.snapshot(now, { hostId: "mini" }).codex;
+  expect(usage.accounts.map((a) => a.title)).toEqual(["primary@example.test", "second"]);
+  expect(usage.account?.title).toBe("primary@example.test");
+  expect(usage.accounts[1]?.redeemable).toBe(false);
+  store.dispose();
+  services.dispose();
+});
 test("Claude inventories are shared and staleness follows the native 900-second threshold", async () => {
   const services = hosts(["mini", "book"]);
   const store = new AccountUsageStore(

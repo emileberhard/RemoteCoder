@@ -24,6 +24,8 @@ fn maps_claude_accounts_without_inventing_missing_observations() {
     assert_eq!(directory.automatic, "second");
     assert_eq!(directory.preference.as_deref(), Some("first"));
     assert_eq!(directory.accounts.len(), 2);
+    assert_eq!(directory.codex_accounts.len(), 1);
+    assert_eq!(directory.codex_accounts[0].label, "codex@example.test");
     let account = &directory.accounts[0];
     assert_eq!(account.plan, "max");
     assert_eq!(account.tier.as_deref(), Some("max_20x"));
@@ -250,6 +252,11 @@ fn malformed_resets_degrade_only_the_affected_claude_observation() {
 #[test]
 fn route_inventory_preserves_provider_options_and_active_routes() {
     let mut inventory = payload();
+    inventory["accounts"].as_array_mut().unwrap().push(json!({
+        "id":"plus-workspace","provider":"codex","label":"second@example.test","plan":"plus",
+        "shared":false,"credential":"ready","availability":"available",
+        "usage":{"observed_at":"2026-10-06T07:00:00Z","weekly":{"utilization":0.25,"resets_at":"2026-10-09T16:00:00Z"}}
+    }));
     inventory["claude"]["active_route"] = json!({"kind":"anthropic"});
     inventory["claude"]["route_options"] = json!(["subscription", "anthropic", "other"]);
     inventory["codex"] = json!({
@@ -257,6 +264,7 @@ fn route_inventory_preserves_provider_options_and_active_routes() {
         "route_options": ["subscription", "openrouter"]
     });
     let wire = serde_json::to_value(map_directory(inventory).unwrap()).unwrap();
+    assert_eq!(wire["codexAccounts"][1]["windows"][0]["usedPercent"], 25.0);
     assert_eq!(wire["claudeRouteId"], "anthropic");
     assert_eq!(
         wire["claudeRouteOptions"],

@@ -118,6 +118,7 @@ export type ClaudeModelAutomaticChoice = Readonly<{
 }>;
 export type ClaudeUsageDirectory = {
   accounts: ClaudeUsageSample[];
+  codexAccounts: ClaudeUsageSample[];
   automatic: string;
   preference: string | null;
   models?: ClaudeModelAutomaticChoice[];
@@ -179,40 +180,44 @@ export function parseCodexUsageDirectory(hostId: string, value: unknown): CodexU
 export function parseClaudeUsageDirectory(value: unknown): ClaudeUsageDirectory {
   const directory = object(value);
   const seen = new Set<string>();
-  const accounts = array(directory.accounts, 128).map((value): ClaudeUsageSample => {
-    const account = object(value);
-    const id = identifier(account.id);
-    const credential = string(account.credential);
-    const availability = string(account.availability);
-    if (
-      seen.has(id) ||
-      !["ready", "rejected"].includes(credential) ||
-      !["available", "cooling", "exhausted", "rejected", "unavailable"].includes(availability)
-    )
-      throw new Error("Invalid Claude account usage");
-    seen.add(id);
-    return {
-      id,
-      label: string(account.label),
-      plan: string(account.plan),
-      shared: flag(account.shared),
-      usageError: optionalText(account.usageError),
-      credential: credential as ClaudeUsageSample["credential"],
-      availability,
-      availableAt: optionalNumber(account.availableAt),
-      observedAt: optionalNumber(account.observedAt),
-      windows: usageWindows(account.windows),
-      models: account.models == null ? undefined : array(account.models).map((model) => string(model)),
-      cyberVerified: flag(account.cyberVerified ?? false),
-      resets: parseResets(account.resets),
-    };
-  });
+  function subscriptions(input: unknown, seen: Set<string>) {
+    return array(input, 128).map((value): ClaudeUsageSample => {
+      const account = object(value);
+      const id = identifier(account.id);
+      const credential = string(account.credential);
+      const availability = string(account.availability);
+      if (
+        seen.has(id) ||
+        !["ready", "rejected", "invalid", "expired"].includes(credential) ||
+        !["available", "cooling", "exhausted", "rejected", "unavailable"].includes(availability)
+      )
+        throw new Error("Invalid Claude account usage");
+      seen.add(id);
+      return {
+        id,
+        label: string(account.label),
+        plan: string(account.plan),
+        shared: flag(account.shared),
+        usageError: optionalText(account.usageError),
+        credential: credential === "ready" ? "ready" : "rejected",
+        availability,
+        availableAt: optionalNumber(account.availableAt),
+        observedAt: optionalNumber(account.observedAt),
+        windows: usageWindows(account.windows),
+        models: account.models == null ? undefined : array(account.models).map((model) => string(model)),
+        cyberVerified: flag(account.cyberVerified ?? false),
+        resets: parseResets(account.resets),
+      };
+    });
+  }
+  const accounts = subscriptions(directory.accounts, seen);
+  const codexAccounts = subscriptions(directory.codexAccounts ?? [], new Set());
   const automatic = identifier(directory.automatic);
   const preference = directory.preference == null ? null : identifier(directory.preference);
   if (!seen.has(automatic) || (preference !== null && !seen.has(preference)))
     throw new Error("Claude routing refers to an unavailable account");
   const models = directory.models == null ? undefined : modelAutomaticChoices(directory.models, seen);
-  return { accounts, automatic, preference, models, routes: routerRoutes(directory) };
+  return { accounts, codexAccounts, automatic, preference, models, routes: routerRoutes(directory) };
 }
 function offers(directory: ClaudeUsageDirectory, selection: RouterSelection) {
   if (selection.provider === "codex")
@@ -528,7 +533,7 @@ export class AccountUsageStore {
         : !codexHosts.length || codexHosts.some((state) => state.catalog === undefined)
           ? "unread"
           : "ready";
-    const claudeAccounts = (this.claude?.accounts ?? []).map((sample): UsageAccount => {
+    const routerAccount = (sample: ClaudeUsageSample): UsageAccount => {
       const isStale = (observedAt: number | undefined) =>
         Boolean(this.claudeError || sample.usageError) ||
         sample.credential !== "ready" ||
@@ -560,7 +565,12 @@ export class AccountUsageStore {
                   ? lastKnown("Last known usage", sample.observedAt)
                   : undefined,
       };
-    });
+    };
+    const claudeAccounts = (this.claude?.accounts ?? []).map(routerAccount);
+    const hosted = new Set([...groups.values()].map(({ sample }) => sample.choice.identity?.workspace));
+    for (const sample of this.claude?.codexAccounts ?? []) {
+      if (!hosted.has(sample.id)) codexAccounts.push({ ...routerAccount(sample), redeemable: false });
+    }
     const value: AccountUsageSnapshot = {
       codex: presentation(
         "codex",

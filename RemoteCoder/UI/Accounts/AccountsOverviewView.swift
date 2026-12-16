@@ -23,6 +23,13 @@ struct AccountsOverviewView: View {
     @State private var geminiRead = 0
     private var names: AccountNameStore { workspace.accountDirectory.names }
     private var router: RouterAccountDirectory { workspace.accountDirectory.router }
+    private var codexGroups: [AccountDirectory.AccountGroup] {
+        workspace.accountDirectory.groups.filter { $0.provider == .codex }
+    }
+    private var otherCodexAccounts: [ClaudeRouterAccount] {
+        let workspaces = Set(codexGroups.compactMap { $0.sample.identity?.workspace })
+        return (router.state.list?.codexAccounts ?? []).filter { !workspaces.contains($0.id) }
+    }
     private var geminiDefault: (host: UUID, choices: ConversationProviderChoices)? {
         guard let host = workspace.selectedHostID, let choices = router.conversationProviders[host],
               choices.geminiRoute != nil else { return nil }
@@ -68,20 +75,18 @@ struct AccountsOverviewView: View {
             if let error = router.error {
                 Section { Text(error).scaledFont(.footnote).foregroundStyle(.secondary) }
             }
-            ForEach([AgentProvider.codex].filter { provider in
-                workspace.accountDirectory.groups.contains { $0.provider == provider }
-            }, id: \.self) { provider in
+            if !codexGroups.isEmpty || !otherCodexAccounts.isEmpty {
                 Section {
-                    if provider == .codex, router.state.codexRoutes.count > 1 {
+                    if router.state.codexRoutes.count > 1 {
                         CodexRoutePicker(router: router)
                     }
-                    ForEach(workspace.accountDirectory.groups.filter { $0.provider == provider }) { group in
+                    ForEach(codexGroups) { group in
                         AccountSummaryRow(
                             group: group,
                             onDetails: { detailAccountID = group.id }
                         )
                         .contextMenu {
-                            if group.provider == .codex, let identity = group.sample.identity {
+                            if let identity = group.sample.identity {
                                 Button("Rename", systemImage: "pencil") {
                                     nameDraft = names.nickname(provider: group.provider, identity: identity) ?? ""
                                     renaming = Rename(provider: group.provider, identity: identity)
@@ -89,11 +94,22 @@ struct AccountsOverviewView: View {
                             }
                         }
                     }
+                    ForEach(otherCodexAccounts) { account in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(account.label).scaledFont(.subheadline.weight(.semibold))
+                            Text(account.planTitle).scaledFont(.caption).foregroundStyle(.secondary)
+                            UsageDetailsContent(rows: account.usageRows(now: .now),
+                                notice: router.error.map { usageFailure($0, observedAt: account.observedAt) } ?? account.notice,
+                                isLoading: router.isRefreshing)
+                            AccountResetCount(resets: account.resets, isStale: account.resets?.isStale(now: .now) != false)
+                        }
+                        .padding(.vertical, 6)
+                    }
                 } header: {
                     HStack {
-                        Text(provider.displayName)
+                        Text(AgentProvider.codex.displayName)
                         Spacer()
-                        if provider == .codex { Text("Remaining").textCase(nil) }
+                        Text("Remaining").textCase(nil)
                     }
                 }
             }
@@ -116,7 +132,7 @@ struct AccountsOverviewView: View {
             OrphanedAccountResetsView(redemptions: router.resetRedemptions,
                 accountIDs: Set(router.accounts.map(\.id)),
                 onRetry: { id in Task { await router.retryReset(accountID: id) } })
-            if workspace.accountDirectory.groups.filter({ $0.provider == .codex }).isEmpty, router.accounts.isEmpty, gemini.isEmpty {
+            if codexGroups.isEmpty, otherCodexAccounts.isEmpty, router.accounts.isEmpty, gemini.isEmpty {
                 Section {
                     if workspace.accountDirectory.hosts.contains(where: \.isRefreshing) {
                         ProgressView("Loading accounts…")

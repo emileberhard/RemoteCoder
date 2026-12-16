@@ -48,7 +48,8 @@ struct RouterRoute {
 #[derive(Deserialize)]
 #[serde(tag = "provider", rename_all = "lowercase")]
 enum RouterAccount {
-    Claude(Box<ClaudeAccount>),
+    Claude(Box<SubscriptionAccount>),
+    Codex(Box<SubscriptionAccount>),
     Copilot(Box<CopilotAccount>),
     #[serde(other)]
     Other,
@@ -70,7 +71,7 @@ struct RouterBudget {
     resets_at: Option<String>,
 }
 #[derive(Deserialize)]
-struct ClaudeAccount {
+struct SubscriptionAccount {
     id: String,
     label: String,
     plan: String,
@@ -92,6 +93,8 @@ struct ClaudeAccount {
 enum Credential {
     Ready,
     Rejected,
+    Expired,
+    Invalid,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -141,6 +144,7 @@ struct Directory {
     codex_route_options: Option<Vec<String>>,
     copilot: Option<Copilot>,
     accounts: Vec<Account>,
+    codex_accounts: Vec<Account>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -191,9 +195,26 @@ fn map_directory(value: Value) -> Result<Directory> {
     let mut ids = std::collections::HashSet::new();
     let mut accounts = Vec::new();
     let mut copilot = None;
+    let mut codex_accounts = Vec::new();
+    let mut codex_ids = std::collections::HashSet::new();
     for account in inventory.accounts {
-        let account = match account {
-            RouterAccount::Claude(account) => account,
+        let (account, destination) = match account {
+            RouterAccount::Claude(account) => {
+                ensure!(
+                    valid_id(&account.id) && ids.insert(account.id.clone()),
+                    "Invalid Claude account identity"
+                );
+                (account, &mut accounts)
+            }
+            RouterAccount::Codex(account) => {
+                ensure!(
+                    !account.id.is_empty()
+                        && account.id.len() <= 128
+                        && codex_ids.insert(account.id.clone()),
+                    "Invalid Codex account identity"
+                );
+                (account, &mut codex_accounts)
+            }
             RouterAccount::Copilot(account) => {
                 ensure!(copilot.is_none(), "Duplicate Copilot account");
                 copilot = Some(map_copilot(*account)?);
@@ -201,10 +222,6 @@ fn map_directory(value: Value) -> Result<Directory> {
             }
             RouterAccount::Other => continue,
         };
-        ensure!(
-            valid_id(&account.id) && ids.insert(account.id.clone()),
-            "Invalid Claude account identity"
-        );
         let mut windows = Vec::new();
         let mut observed_at = None;
         if let Some(usage) = account.usage {
@@ -231,7 +248,7 @@ fn map_directory(value: Value) -> Result<Directory> {
                 ),
             }
         }
-        accounts.push(Account {
+        destination.push(Account {
             id: account.id,
             label: account.label,
             plan: account.plan,
@@ -320,6 +337,7 @@ fn map_directory(value: Value) -> Result<Directory> {
         codex_route_options: route_options,
         copilot,
         accounts,
+        codex_accounts,
     })
 }
 fn usage_window(
@@ -331,7 +349,7 @@ fn usage_window(
 ) -> Result<UsageWindow> {
     ensure!(
         window.utilization.is_finite() && window.utilization >= 0.0,
-        "Invalid Claude utilization"
+        "Invalid subscription utilization"
     );
     Ok(UsageWindow {
         id,

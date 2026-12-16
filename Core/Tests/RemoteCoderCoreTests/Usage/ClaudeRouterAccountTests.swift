@@ -157,10 +157,13 @@ struct ClaudeRouterAccountTests {
         let current = try JSONDecoder().decode(ClaudeRouterAccountList.self, from: Data(#"""
         {"automatic":"one","models":[{"model":"fable","automatic":null,"availableAt":1796083200}],
          "preference":null,"route":"copilot","codexRoute":"subscription","accounts":[\#(account)],
+         "codexAccounts":[{"id":"second","label":"second@example.test","plan":"plus","shared":false,"credential":"ready","availability":"available","windows":[]}],
          "copilot":{"label":"octo","plan":"business","availability":"exhausted","availableAt":1796083200,"error":null,
            "budget":{"limitUsd":150,"spentUsd":150.25,"remainingUsd":0,"resetsAt":1796083200}}}
         """#.utf8))
         try current.validate()
+        #expect(current.codexAccounts?.first?.planTitle == "Plus")
+        #expect(!current.offers(.claude(.account("second"))))
         #expect(current.models == [.init(model: "fable", automatic: nil, availableAt: 1796083200)])
         #expect(current.choice == .copilot)
         #expect(current.confirms(.claude(.copilot)))

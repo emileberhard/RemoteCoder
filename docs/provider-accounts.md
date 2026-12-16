@@ -13,7 +13,11 @@ remain unavailable while native chat continues to use its own CLI login.
 
 **Settings → Accounts** shows Codex subscriptions grouped by verified identity
 and Claude subscriptions from llm-router, deduplicated by router account ID
-across hosts. The newest successful router list replaces every Claude account
+across hosts. The optional `codexAccounts` array on the router directory adds
+usage for logins with no matching host workspace. Those rows are read-only.
+The active host owns the Codex ring and its reset actions. Older gateways
+omit the array and continue to display host subscriptions.
+The newest successful router list replaces every Claude account
 record and its membership, even when usage becomes unknown after a restart.
 The drawer shows the selected Claude and Codex subscriptions in separate usage
 rings. Claude rows show the plan (the observed tier, such as Max 20x, when the
