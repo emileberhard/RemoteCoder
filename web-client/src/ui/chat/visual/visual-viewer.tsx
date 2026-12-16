@@ -201,8 +201,11 @@ export function VisualViewer({
   const pinnedEarlier = pins.length > 0 && pins[0]?.version !== entry.latestDigest;
   const showsVersions = entry.versions.length > 1 || pinnedEarlier;
   return (
-    <Dialog title={title} close={close} wide>
-      <div className="visual-viewer">
+    <Dialog
+      title={title}
+      close={close}
+      wide
+      footerActions={
         <div className="visual-viewer-controls">
           {showsVersions && (
             <select
@@ -245,6 +248,9 @@ export function VisualViewer({
             Export HTML
           </button>
         </div>
+      }
+    >
+      <div className="visual-viewer">
         <div ref={stage} className={`visual-viewer-stage ${pointing ? "pointing" : ""}`} />
         {pins.length > 0 && (
           <div className="visual-viewer-pins">

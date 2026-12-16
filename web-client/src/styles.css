@@ -5612,12 +5612,32 @@ details.automation-group {
   color: var(--foreground);
   font-size: 14px;
 }
-.visual-viewer {
-  display: grid;
+.dialog:has(> .visual-viewer)[open] {
+  display: flex;
+  flex-direction: column;
   gap: 12px;
+  padding: 12px;
+}
+.dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.visual-viewer {
+  height: 70dvh;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+}
+.visual-viewer-pins {
+  max-height: 15dvh;
+  overflow: auto;
 }
 .visual-viewer-controls {
   display: flex;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
 }
@@ -5631,7 +5651,7 @@ details.automation-group {
   color: var(--on-accent);
 }
 .visual-viewer-stage {
-  height: 70dvh;
+  height: 100%;
   overflow: hidden;
   border-radius: 10px;
   background: var(--system-bg);

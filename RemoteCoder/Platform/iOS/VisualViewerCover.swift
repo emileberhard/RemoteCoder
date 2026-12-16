@@ -54,8 +54,7 @@ struct VisualViewerCover: View {
                         .toolbar { toolbar(shown) }
                 }
             }
-            .toolbar(removing: .title)
-            .toolbarTitleDisplayMode(.inline)
+            .toolbarVisibility(.hidden, for: .navigationBar)
             .background { ThemedAppBackground() }
             .safeAreaBar(edge: .bottom) {
                 VStack(spacing: 0) {
@@ -79,12 +78,13 @@ struct VisualViewerCover: View {
 
     @ToolbarContentBuilder
     private func toolbar(_ shown: Shown) -> some ToolbarContent {
-        ToolbarItem(placement: .appLeading) {
+        ToolbarItem(placement: .appBottom) {
             Button("Close", systemImage: "xmark", role: .close) { screen.closeVisual() }
                 .appIconButtonFeedback()
                 .accessibilityIdentifier("visual-viewer-close")
         }
-        ToolbarItemGroup(placement: .appTrailing) {
+        ToolbarSpacer(.flexible, placement: .appBottom)
+        ToolbarItemGroup(placement: .appBottom) {
             if shown.visual.versions.count > 1 || shown.pinnedVersion != nil {
                 AppMenu(trigger: .toolbarItem) {
                     Picker("Version", selection: Binding(get: { shown.pinnedVersion },

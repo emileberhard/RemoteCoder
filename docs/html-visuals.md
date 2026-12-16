@@ -64,7 +64,7 @@ page ends with
 padding equal to the bottom safe area, so its last element clears the home
 indicator, the rounded corners and the composer when that is up. The page
 lands on the card's still when that raster matches its width and fades to the
-live page, and scrolls under floating glass controls: Close at the leading edge and Point,
+live page, and scrolls under a floating bottom toolbar with Close at the leading edge and Point,
 Share and, with more than one version or a pinned earlier one, a version menu
 at the trailing edge.
 On iOS a page never zooms on its own: every viewport declaration, the page's own
