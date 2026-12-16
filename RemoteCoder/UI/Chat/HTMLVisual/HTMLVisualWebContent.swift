@@ -49,6 +49,7 @@ final class HTMLVisualWebContent {
     private let websiteDataStore = WKWebsiteDataStore.nonPersistent()
 
     func make(reference: HTMLVisualReference, theme: HTMLVisualTheme, channel: VisualPageChannel?, dialogs: HostHTMLDialogs? = nil,
+              requestMicrophone: @escaping @MainActor () async -> Bool = { false },
               onEvent: @escaping @MainActor (HTMLVisualEvent) -> Void,
               open: @escaping @MainActor (HTMLVisualOpenRequest) -> Void,
               onRegistration: (WKUserContentController) -> Void = { _ in }) async throws -> WebPage {
@@ -61,7 +62,14 @@ final class HTMLVisualWebContent {
         let origin = try Self.baseURL(for: reference)
         var configuration = WebPage.Configuration()
         configuration.websiteDataStore = websiteDataStore
-        if dialogs == nil { configuration.deviceSensorAuthorization = .init(decision: .deny) }
+        if dialogs == nil {
+            configuration.deviceSensorAuthorization = .init(decision: .deny)
+        } else {
+            configuration.deviceSensorAuthorization = .init { permission, frame, requester in
+                await Self.sensorDecision(permission, isMainFrame: frame.isMainFrame, frameOrigin: frame.securityOrigin,
+                    requester: requester, origin: origin, requestMicrophone: requestMicrophone)
+            }
+        }
         #if os(iOS)
         configuration.mediaPlaybackBehavior = .allowsInlinePlayback
         configuration.ignoresViewportScaleLimits = true
@@ -92,6 +100,17 @@ final class HTMLVisualWebContent {
             controller.removeScriptMessageHandler(forName: "rcVisual", contentWorld: .defaultClient)
             throw error
         }
+    }
+
+    static func sensorDecision(_ permission: WebPage.DeviceSensorAuthorization.Permission, isMainFrame: Bool,
+                               frameOrigin: WKSecurityOrigin, requester: WKSecurityOrigin, origin: URL,
+                               requestMicrophone: @MainActor () async -> Bool) async -> WKPermissionDecision {
+        guard case .mediaCapture(.microphone) = permission else { return .prompt }
+        func matches(_ candidate: WKSecurityOrigin) -> Bool {
+            candidate.protocol == "https" && candidate.host == origin.host && candidate.port == (origin.port ?? 0)
+        }
+        guard isMainFrame, matches(requester), matches(frameOrigin) else { return .deny }
+        return await requestMicrophone() ? .grant : .deny
     }
 
     func discardStorage() async {

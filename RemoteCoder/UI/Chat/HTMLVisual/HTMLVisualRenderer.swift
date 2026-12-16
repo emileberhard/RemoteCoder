@@ -40,6 +40,8 @@ final class HTMLVisualInstance: Identifiable {
     let surface: Surface
     var page: WebPage?
     @ObservationIgnored var userContentController: WKUserContentController?
+    var microphoneRevision = 0
+    @ObservationIgnored var acceptsMicrophone = false
     var measured = false
     var height: Double = 180
     enum Status: Equatable { case idle, waiting, loading, live, suspended, unavailable(String) }
@@ -134,6 +136,7 @@ final class HTMLVisualPreparedRaster: Sendable {
 final class HTMLVisualRenderer {
     private(set) var isReady = false
     private let webContent: HTMLVisualWebContent
+    private let microphone: VisualMicrophone?
     private let rasterBudget = HTMLVisualRasterBudget(capacity: HTMLVisualRasterBudget.maximumPixels,
         imagePixels: HTMLVisualRasterBudget.maximumImagePixels)
     private static let sharpPixels = 16 << 20
@@ -171,7 +174,8 @@ final class HTMLVisualRenderer {
     private var persistence: Task<Void, Never>?
     private var pendingHeights: [HTMLVisualLayoutKey: Double] = [:]
 
-    init(cache: HTMLVisualPresentationCache, webContent: HTMLVisualWebContent) {
+    init(cache: HTMLVisualPresentationCache, webContent: HTMLVisualWebContent, microphone: VisualMicrophone? = nil) {
+        self.microphone = microphone
         self.cache = cache
         self.webContent = webContent
     }
@@ -517,6 +521,9 @@ final class HTMLVisualRenderer {
         Self.logger.notice("html visual teardown status=\(String(describing: instance.status)) stored=\(self.snapshots[key]?.image != nil) digest=\(key.digest.prefix(8))")
         #endif
         if instance.requestID == id {
+            instance.requestID = nil
+            instance.dialogs?.cancel()
+            await microphone?.retire(id)
             instance.retirePage()
             instance.capturedImage = nil
             let capture = instance.capture
@@ -525,7 +532,6 @@ final class HTMLVisualRenderer {
             update?.cancel()
             await capture?.value
             await update?.value
-            instance.requestID = nil
             instance.measured = false
             instance.interacting = false
             instance.typing = false
@@ -536,7 +542,6 @@ final class HTMLVisualRenderer {
             instance.onPinChange(instance.pinned)
             instance.onPinChange = { _ in }
             instance.channel = nil
-            instance.dialogs?.cancel()
             instance.dialogs = nil
             instance.activity = nil
         }
@@ -665,6 +670,10 @@ final class HTMLVisualRenderer {
         guard let key = instance.key else { throw CancellationError() }
         let page = try await webContent.make(reference: reference, theme: key.theme,
             channel: instance.channel, dialogs: instance.dialogs,
+            requestMicrophone: { [weak instance, weak microphone] in
+                guard let instance, let microphone else { return false }
+                return await microphone.request(for: instance, id: requestID)
+            },
             onEvent: { [weak self, weak instance] event in
                 guard let self, let instance, instance.requestID == requestID, instance.page != nil else { return }
                 switch event {

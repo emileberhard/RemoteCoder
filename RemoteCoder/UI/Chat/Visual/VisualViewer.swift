@@ -35,7 +35,7 @@ struct VisualViewerContent: View {
                 .ignoresSafeArea(.container, edges: .vertical)
                 .onGeometryChange(for: CGSize.self, of: { $0.size }) { viewport = $0 }
             if let rendering, let width {
-                VisualViewerPage(screen: screen, visual: visual, version: rendering, width: width,
+                VisualViewerPage(screen: screen, visual: visual, version: rendering, width: width, isVisible: still == nil,
                                  pointing: pointing, scrollOffset: scrollOffset,
                                  bottomInset: max(0, screenBottom - safeBottom).rounded()) { page in
                     lastPage = page
@@ -134,6 +134,7 @@ struct VisualViewerPage: View {
     let visual: VisualID
     let version: VisualVersion
     let width: Int
+    let isVisible: Bool
     let pointing: Bool
     let scrollOffset: CGPoint?
     let bottomInset: CGFloat
@@ -141,6 +142,7 @@ struct VisualViewerPage: View {
     @Environment(\.htmlVisualTheme) private var theme
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var instance = HTMLVisualInstance(surface: .viewer)
     @State private var surface = UUID()
     @State private var anchor = HTMLVisualFrameAnchor()
@@ -187,7 +189,11 @@ struct VisualViewerPage: View {
         .onChange(of: layoutKey) { _, key in
             if let key { screen.htmlVisualRenderer.update(instance, key: key) }
         }
-        .task(id: theme != nil) {
+        .onChange(of: isVisible && scenePhase == .active, initial: true) { _, visible in
+            instance.acceptsMicrophone = visible
+        }
+        .onDisappear { instance.acceptsMicrophone = false }
+        .task(id: theme == nil ? nil : instance.microphoneRevision) {
             guard let layoutKey else { return }
             let row = VisualRow(title: visual.title, turnID: nil, version: version, placement: .latest)
             let issues = issues

@@ -944,6 +944,10 @@ entrypoint linked above.
     together.
   - `dev-tools/AGENTS.md` documents the streaming-motion measurement.
 - **HTML visuals.** [HTML visuals](../docs/html-visuals.md) owns the contract.
+  The workspace owns one device-local `VisualMicrophone` across hosts and
+  windows. Never sync its choice or derive it from app-level microphone access.
+  Only live, visible main documents with both WebKit origins matching their
+  version can use it. Keep preview and preparation sensor access disabled.
   Canonical `rcVisual` tool items are projected by `VisualCatalog` from loaded
   publication history. Only the exact standalone assistant marker after a
   publication in the same turn places its row. Never render a visual from raw

@@ -7,7 +7,7 @@ import WebKit
 @MainActor
 final class HostHTMLDialogs: WebPage.DialogPresenting {
     enum Kind {
-        case alert, confirm, prompt
+        case alert, confirm, prompt, visualMicrophone
         case files(multiple: Bool, directories: Bool)
     }
 
@@ -19,6 +19,7 @@ final class HostHTMLDialogs: WebPage.DialogPresenting {
 
     private enum Reply {
         case ok, cancel
+        case visualMicrophone(Bool)
         case text(String)
         case files([URL])
     }
@@ -60,6 +61,17 @@ final class HostHTMLDialogs: WebPage.DialogPresenting {
     var fileTypes: [UTType] {
         if case .files(_, true) = request?.kind { return [.folder] }
         return [.item]
+    }
+
+    func askForVisualMicrophone() async -> Bool? {
+        guard request == nil else { return nil }
+        if case .visualMicrophone(let allowed) = await ask(.visualMicrophone, message: "") { return allowed }
+        return nil
+    }
+
+    func answerVisualMicrophone(_ id: UUID, allow: Bool) {
+        guard case .visualMicrophone = request?.kind else { return }
+        finish(.visualMicrophone(allow), id: id)
     }
 
     func accept() { finish(isTextPrompt ? .text(text) : .ok) }

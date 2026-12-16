@@ -153,7 +153,8 @@ struct HTMLVisualInline: View {
         return captured
     }
     private var identity: Identity {
-        Identity(url: url, source: source.map { ObjectIdentifier($0.documents) }, active: active && key != nil, retry: retry)
+        Identity(url: url, source: source.map { ObjectIdentifier($0.documents) }, active: active && key != nil, retry: retry,
+                 microphoneRevision: instance.microphoneRevision)
     }
     private var measuredHeight: Double {
         if instance.page != nil, instance.measured { return instance.height }
@@ -194,6 +195,10 @@ struct HTMLVisualInline: View {
         #endif
         .onChange(of: pendingPlacement, initial: true) { _, input in
             if let opensInViewer = input?.opensInViewer { decidedOpensInViewer = opensInViewer }
+        }
+        .onChange(of: scenePhase == .active && active && rowVisibility?.isVisible == true
+            && admissionDemand.occurrenceVisible != false && showsLivePage, initial: true) { _, visible in
+            instance.acceptsMicrophone = visible
         }
         .onChange(of: admissionDemand, initial: true) { _, value in instance.admissionDemand = value }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) {
@@ -305,6 +310,7 @@ struct HTMLVisualInline: View {
         }
         .modifier(HostHTMLDialogPresentation(dialogs: dialogs, title: nil))
         .onDisappear {
+            instance.acceptsMicrophone = false
             if blockIndex != nil { rowPresentation?.setPinned(false, for: .htmlVisual(surface)) }
         }
         .accessibilityElement(children: .contain)
@@ -467,6 +473,7 @@ struct HTMLVisualInline: View {
         let source: ObjectIdentifier?
         let active: Bool
         let retry: Int
+        let microphoneRevision: Int
     }
 }
 

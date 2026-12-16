@@ -96,6 +96,19 @@ struct ChatSettingsSection: View {
             }
         }
         .drillDownPickerStyle()
+
+        let microphone = workspace.visualMicrophone
+        Section {
+            Picker("Microphone", selection: Binding(get: { microphone.choice }, set: microphone.setChoice).nativeSelectionFeedback()) {
+                Text("Ask").tag(VisualMicrophone.Choice.ask)
+                Text("Allow").tag(VisualMicrophone.Choice.allow)
+                Text("Don’t Allow").tag(VisualMicrophone.Choice.deny)
+            }
+        } header: {
+            Text("Interactive Visuals")
+        } footer: {
+            Text("If allowed, any visual on this device can start recording and send audio over the network as soon as it appears, without asking again.")
+        }
     }
 }
 

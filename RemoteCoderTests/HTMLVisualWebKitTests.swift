@@ -475,6 +475,101 @@ struct HTMLVisualWebKitTests {
         #expect(result == ["save,send", "Sending needs a tap."])
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func microphoneChoiceSpansLiveVersionsAndRevocationOnlyRetiresGrantedPages() async throws {
+        let scope = AppStorageScope.benchmark()
+        defer { scope.defaults.removePersistentDomain(forName: scope.defaultsDomainName) }
+        let microphone = VisualMicrophone(defaults: scope.defaults) { true }
+        let inline = HTMLVisualInstance(surface: .inline)
+        let viewer = HTMLVisualInstance(surface: .viewer)
+        let first = UUID(), second = UUID()
+        let dialogs = HostHTMLDialogs()
+        inline.dialogs = dialogs
+        viewer.dialogs = HostHTMLDialogs()
+        inline.requestID = first
+        viewer.requestID = second
+        let probe = VisualOriginProbe()
+        for (instance, html) in [(inline, "<body>One"), (viewer, "<body>Two")] {
+            let ref = try reference(html)
+            let page = try await webContent.make(reference: ref, theme: theme, channel: nil, dialogs: instance.dialogs,
+                onEvent: { _ in }, open: { _ in }, onRegistration: { $0.add(probe, name: "origin") })
+            instance.page = page
+            let window = try await host(page, opacity: 1)
+            defer { window.close() }
+            try await HTMLVisualWebContent.load(page, html: html, reference: ref)
+            try await page.callJavaScript("window.webkit.messageHandlers.origin.postMessage(true)", contentWorld: .page)
+            try await wait { probe.origins.count == (instance === inline ? 1 : 2) }
+            instance.status = .live
+            instance.acceptsMicrophone = true
+        }
+        let a = probe.origins[0], b = probe.origins[1]
+        #expect(a.port == 0)
+        let origin = try HTMLVisualWebContent.baseURL(for: reference("<body>One"))
+        func decide(_ permission: WebPage.DeviceSensorAuthorization.Permission, _ main: Bool,
+                    _ frame: WKSecurityOrigin, _ requester: WKSecurityOrigin) async -> WKPermissionDecision {
+            await HTMLVisualWebContent.sensorDecision(permission, isMainFrame: main, frameOrigin: frame,
+                requester: requester, origin: origin) { await microphone.request(for: inline, id: first) }
+        }
+        let mic = WebPage.DeviceSensorAuthorization.Permission.mediaCapture(.microphone)
+        #expect(await decide(mic, false, a, a) == .deny)
+        #expect(await decide(mic, true, a, b) == .deny)
+        #expect(await decide(mic, true, b, a) == .deny)
+        #expect(await decide(.mediaCapture(.camera), true, a, a) == .prompt)
+        #expect(await decide(.mediaCapture(.cameraAndMicrophone), true, a, a) == .prompt)
+        #expect(await decide(.deviceOrientationAndMotion, true, a, a) == .prompt)
+        let request = Task { await decide(mic, true, a, a) }
+        try await wait { dialogs.request != nil }
+        let id = try #require(dialogs.request?.id)
+        let concurrent = Task { await microphone.request(for: viewer, id: second) }
+        dialogs.answerVisualMicrophone(id, allow: true)
+        #expect(await request.value == .grant)
+        #expect(await concurrent.value)
+        #expect(await decide(mic, true, a, a) == .grant)
+        #expect(viewer.dialogs?.request == nil)
+        let relaunched = VisualMicrophone(defaults: scope.defaults) { true }
+        #expect(await relaunched.request(for: viewer, id: second))
+        let unavailable = VisualMicrophone(defaults: scope.defaults) { false }
+        #expect(await !unavailable.request(for: inline, id: first))
+        await microphone.retire(first)
+        microphone.setChoice(.deny)
+        #expect(inline.microphoneRevision == 0)
+        #expect(viewer.microphoneRevision == 1)
+        #expect(await !microphone.request(for: viewer, id: second))
+        #expect(VisualMicrophone(defaults: scope.defaults) { true }.choice == .deny)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancelledOrHiddenVisualNeverDecidesMicrophoneConsent() async throws {
+        let scope = AppStorageScope.benchmark()
+        defer { scope.defaults.removePersistentDomain(forName: scope.defaultsDomainName) }
+        let mic = VisualMicrophone(defaults: scope.defaults) { true }
+        let instance = HTMLVisualInstance(surface: .inline)
+        let id = UUID()
+        instance.requestID = id
+        instance.page = WebPage()
+        instance.status = .live
+        let dialogs = HostHTMLDialogs()
+        instance.dialogs = dialogs
+        #expect(await !mic.request(for: instance, id: id))
+        instance.acceptsMicrophone = true
+        instance.preparing = true
+        #expect(await !mic.request(for: instance, id: id))
+        instance.preparing = false
+        let pending = Task { await mic.request(for: instance, id: id) }
+        try await wait { dialogs.request != nil }
+        let stale = try #require(dialogs.request?.id)
+        dialogs.cancel()
+        #expect(await !pending.value)
+        #expect(mic.choice == .ask)
+        let retry = Task { await mic.request(for: instance, id: id) }
+        try await wait { dialogs.request != nil }
+        dialogs.answerVisualMicrophone(stale, allow: true)
+        let current = try #require(dialogs.request?.id)
+        dialogs.answerVisualMicrophone(current, allow: false)
+        #expect(await !retry.value)
+        #expect(VisualMicrophone(defaults: scope.defaults) { true }.choice == .deny)
+    }
+
     private func reference(_ source: String) throws -> HTMLVisualReference {
         let digest = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
         let url = try #require(URL(string: "rc-visual:" + digest))
@@ -503,6 +598,15 @@ struct HTMLVisualWebKitTests {
         let deadline = ContinuousClock.now + .seconds(5)
         while try await !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         try #require(try await condition())
+    }
+}
+
+@MainActor
+private final class VisualOriginProbe: NSObject, WKScriptMessageHandler {
+    var origins: [WKSecurityOrigin] = []
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        origins.append(message.frameInfo.securityOrigin)
     }
 }
 

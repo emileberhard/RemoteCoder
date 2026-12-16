@@ -19,6 +19,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     let settings: HostStore
     let cluster: ClusterModel
     let browserDictationRole: BrowserDictationRole
+    @ObservationIgnored let visualMicrophone: VisualMicrophone
     @ObservationIgnored let htmlVisuals: HTMLVisualServices
     @ObservationIgnored let siteIcons: SiteIconStore
     @ObservationIgnored let retainedTranscripts = TranscriptSurfaceRetention(capacity: 3)
@@ -129,13 +130,17 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             directory: storage.directory(for: .device).appending(path: "voice-profile"),
             history: { try await dictationLibrary?.localVoiceHistory() })
         self.dictationVoices = dictationVoices
+        let microphone = VisualMicrophone(defaults: defaults) {
+            !voiceCalls.call.isActive && VisualMicrophone.systemAllowsRequest
+        }
+        visualMicrophone = microphone
+        var visualDirectory = storage.root.appending(path: "html-visuals")
         #if DEBUG
-        let htmlVisuals = HTMLVisualServices(directory: ProcessInfo.processInfo.arguments.contains("-html-visual-cold-cache")
-            ? HTMLVisualServices.coldDirectory("html-visuals-cold")
-            : storage.root.appending(path: "html-visuals"))
-        #else
-        let htmlVisuals = HTMLVisualServices(directory: storage.root.appending(path: "html-visuals"))
+        if ProcessInfo.processInfo.arguments.contains("-html-visual-cold-cache") {
+            visualDirectory = HTMLVisualServices.coldDirectory("html-visuals-cold")
+        }
         #endif
+        let htmlVisuals = HTMLVisualServices(directory: visualDirectory, microphone: microphone)
         self.htmlVisuals = htmlVisuals
         siteIcons = SiteIconStore(directory: AppStorageScope.current.caches.appending(path: "RemoteCoder/SiteIcons", directoryHint: .isDirectory))
         self.defaults = defaults

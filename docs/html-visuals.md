@@ -151,12 +151,29 @@ origin and main frame.
 - `remotecoderstate` delivers another surface or device's saved value in
   `event.detail`. The legacy `sent` property returns null.
 
-Inline and expanded native visuals use WebKit's normal permission prompts for
-microphone, camera, motion and orientation. Previews and background preparation
-have no presenter and deny sensor access. An inline page stays mounted while a
-system prompt temporarily makes the scene inactive. Backgrounding still retires
-it. Request access from a user action,
-handle denial and stop media tracks when finished. For example, call
+### Microphone consent
+
+Inline and expanded native visuals share one microphone-only choice on this
+device across hosts, windows, versions, reconnects and relaunches. The first
+eligible request asks about all interactive visuals. **Allow** lets any visual
+start recording and transmit audio when shown, including through scripts loaded
+into the document. **Don’t Allow** denies subsequent microphone-only requests.
+Canceling a prompt or retiring its page saves nothing. Change the choice in
+Settings → Interactive Visuals → Microphone (General on Mac). Leaving Allow
+reloads pages that received a grant to clear WebKit’s cached permissions.
+
+The workspace owns this choice in local defaults outside preference sync.
+Using the OS permission alone would extend an existing dictation grant to
+visuals. Sharing an origin would mix storage across versions. Instead, the
+WebKit policy matches the requester and main frame to the exact version’s
+HTTPS origin and checks live visibility before granting. The system can
+still ask for app access or deny it. Voice Mode blocks new microphone-only
+requests. Camera, combined camera and microphone, motion and orientation use
+normal WebKit consent. Previews and background preparation deny sensor access.
+
+An inline page stays mounted through system prompts and retires on background.
+Request access from a user action, handle denial and stop tracks when finished.
+For example, call
 `navigator.mediaDevices.getUserMedia({audio: true})` from a Talk button.
 Each version has its own HTTPS origin. Blob AudioWorklets and secure WebSockets
 use standard web APIs. The sandbox allows dialogs, file inputs and pointer lock.

@@ -139,7 +139,10 @@ private final class HTMLVisualFixtureModel {
     let renderedMessages = RenderedMessageStore()
     let visuals = HTMLVisualServices(directory: ProcessInfo.processInfo.arguments.contains("-html-visual-cold-cache")
         ? HTMLVisualServices.coldDirectory("html-visual-fixture-cold")
-        : URL.applicationSupportDirectory.appending(path: "RemoteCoder/html-visual-fixture"))
+        : URL.applicationSupportDirectory.appending(path: "RemoteCoder/html-visual-fixture"),
+        microphone: UserDefaults(suiteName: "RemoteCoder.HTMLVisualFixture").map { defaults in
+            VisualMicrophone(defaults: defaults) { VisualMicrophone.systemAllowsRequest }
+        })
     let width = HTMLVisualFixtureModel.argument("-html-visual-fixture-width").flatMap(Double.init).map { CGFloat($0) }
     private(set) var items: [ChatStreamItem] = []
     private(set) var source: HTMLVisualSource?

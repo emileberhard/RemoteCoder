@@ -5,12 +5,12 @@ final class HTMLVisualServices {
     let documents: HTMLVisualDocumentCache
     let renderer: HTMLVisualRenderer
 
-    init(directory: URL) {
+    init(directory: URL, microphone: VisualMicrophone? = nil) {
         documents = HTMLVisualDocumentCache(directory: directory.appending(path: "documents"),
             writer: HTMLVisualDocumentFileWriter())
         renderer = HTMLVisualRenderer(cache: HTMLVisualPresentationCache(
             directory: directory.appending(path: "presentations"), clock: ContinuousClock()),
-            webContent: HTMLVisualWebContent())
+            webContent: HTMLVisualWebContent(), microphone: microphone)
         renderer.startLoading()
     }
 }
