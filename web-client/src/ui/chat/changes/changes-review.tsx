@@ -18,6 +18,7 @@ import {
   reviewAnchor,
   reviewAnchorKey,
   reviewCommentsPrompt,
+  turnChangesTitle,
 } from "../../../workspace/conversation-changes";
 import { type ChangesView, selectedChangesView } from "../../../workspace/conversation-marks";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
@@ -172,6 +173,7 @@ export const ChangesReview = memo(function ChangesReview({
     setFocusedNote(key);
   };
   const noteProps = { notes, focusedNote, setFocusedNote, editNote, deleteNote };
+  const turnTitle = turnChangesTitle(conversation.activeTurnId);
   const mode = view?.kind === "git" ? view.source : (view?.kind ?? "branch");
   const rows = conversation.rows;
   const startPoints = useMemo(() => changesStartPoints(rows.flatMap(promptMessage)), [rows]);
@@ -228,9 +230,7 @@ export const ChangesReview = memo(function ChangesReview({
                   <option value="unstaged">Unstaged</option>
                   {supportsViews && (
                     <>
-                      <option value="lastTurn">
-                        {conversation.activeTurnId ? "This Turn" : "Last Turn"}
-                      </option>
+                      <option value="lastTurn">{turnTitle}</option>
                       {view?.kind === "since" && (
                         <option value="since">{changesPillLabel(view, since)}</option>
                       )}
@@ -338,7 +338,7 @@ export const ChangesReview = memo(function ChangesReview({
                       )}
                   </>
                 ) : result.files.length ? (
-                  `${result.label} · ${result.files.length} ${result.complete ? (result.files.length === 1 ? "file" : "files") : "loaded files"} · ${result.files.every((file) => file.hasLineCounts) ? `+${result.files.reduce((sum, file) => sum + file.additions, 0)} −${result.files.reduce((sum, file) => sum + file.deletions, 0)}` : "Line counts unavailable"}`
+                  `${mode === "lastTurn" ? turnTitle : result.label} · ${result.files.length} ${result.complete ? (result.files.length === 1 ? "file" : "files") : "loaded files"} · ${result.files.every((file) => file.hasLineCounts) ? `+${result.files.reduce((sum, file) => sum + file.additions, 0)} −${result.files.reduce((sum, file) => sum + file.deletions, 0)}` : "Line counts unavailable"}`
                 ) : result.complete ? (
                   "No changes"
                 ) : (

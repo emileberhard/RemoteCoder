@@ -286,6 +286,9 @@ function changeScope(
     });
   }
 }
+export function turnChangesTitle(activeTurnId: string | null | undefined) {
+  return activeTurnId ? "This Turn" : "Last Turn";
+}
 export function changesLabel(view?: ChangesView) {
   return view?.kind === "git"
     ? { branch: "Branch", uncommitted: "Uncommitted", staged: "Staged", unstaged: "Unstaged" }[view.source]

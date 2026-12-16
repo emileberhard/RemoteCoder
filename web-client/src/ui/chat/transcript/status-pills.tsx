@@ -18,6 +18,7 @@ import {
   isChangesPillVisible,
   readChangesPillContent,
   readNewestTurnId,
+  turnChangesTitle,
 } from "../../../workspace/conversation-changes";
 import { type ChangesView, selectedChangesView } from "../../../workspace/conversation-marks";
 import type { Conversation } from "../../../workspace/conversation-session";
@@ -322,7 +323,7 @@ function ChangesPillControl({
       workspace.selectChangesView(address, { kind: "since", turnId, boundary: "end" });
     });
   };
-  const turnTitle = conversation.activeTurnId ? "This Turn" : "Last Turn";
+  const turnTitle = turnChangesTitle(conversation.activeTurnId);
   const label = view?.kind === "lastTurn" ? turnTitle : content.label;
   const menuTriggers = supportsViews ? menu.triggerProps(true) : {};
   return (
