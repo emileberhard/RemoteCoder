@@ -189,7 +189,7 @@ struct VisualViewerPage: View {
         .onChange(of: layoutKey) { _, key in
             if let key { screen.htmlVisualRenderer.update(instance, key: key) }
         }
-        .onChange(of: isVisible && scenePhase == .active, initial: true) { _, visible in
+        .onChange(of: isVisible && scenePhase == .active && instance.status == .live, initial: true) { _, visible in
             instance.setMicrophoneVisibility(visible)
         }
         .onDisappear { instance.setMicrophoneVisibility(false) }

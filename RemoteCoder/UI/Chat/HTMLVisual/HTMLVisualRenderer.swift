@@ -94,6 +94,7 @@ final class HTMLVisualInstance: Identifiable {
     }
 
     func retirePage() {
+        microphonePresentation = .pending
         userContentController?.removeScriptMessageHandler(forName: "rcVisual", contentWorld: .defaultClient)
         userContentController = nil
         page?.stopLoading()

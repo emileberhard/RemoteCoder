@@ -169,8 +169,10 @@ Using the OS permission alone would extend an existing dictation grant to
 visuals. Sharing an origin would mix storage across versions. Instead, the
 WebKit policy matches the requester and main frame to the exact version’s
 HTTPS origin and checks live visibility before granting. The system can
-still ask for app access or deny it. Voice Mode blocks new microphone-only
-requests. Camera, combined camera and microphone, motion and orientation use
+still ask for app access or deny it. While Voice Mode is active, RemoteCoder
+denies microphone-only decisions that WebKit sends it. Starting Voice Mode
+does not interrupt existing recordings or invalidate WebKit’s cached grants.
+Camera, combined camera and microphone, motion and orientation use
 normal WebKit consent. Previews and background preparation deny sensor access.
 
 An inline page stays mounted through system prompts and retires on background.

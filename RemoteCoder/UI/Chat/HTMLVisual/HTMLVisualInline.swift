@@ -197,7 +197,7 @@ struct HTMLVisualInline: View {
             if let opensInViewer = input?.opensInViewer { decidedOpensInViewer = opensInViewer }
         }
         .onChange(of: scenePhase == .active && active && rowVisibility?.isVisible == true
-            && admissionDemand.occurrenceVisible != false && showsLivePage, initial: true) { _, visible in
+            && admissionDemand.occurrenceVisible != false && instance.status == .live && showsLivePage, initial: true) { _, visible in
             instance.setMicrophoneVisibility(visible)
         }
         .onChange(of: admissionDemand, initial: true) { _, value in instance.admissionDemand = value }

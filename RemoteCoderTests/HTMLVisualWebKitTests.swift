@@ -567,8 +567,16 @@ struct HTMLVisualWebKitTests {
         try await wait { dialogs.request != nil }
         dialogs.answerVisualMicrophone(stale, allow: true)
         let current = try #require(dialogs.request?.id)
-        dialogs.answerVisualMicrophone(current, allow: false)
+        instance.setMicrophoneVisibility(false)
+        dialogs.answerVisualMicrophone(current, allow: true)
         #expect(await !retry.value)
+        #expect(VisualMicrophone(defaults: scope.defaults) { true }.choice == .allow)
+        instance.setMicrophoneVisibility(true)
+        mic.setChoice(.ask)
+        let denied = Task { await mic.request(for: instance, id: id) }
+        try await wait { dialogs.request != nil }
+        dialogs.answerVisualMicrophone(try #require(dialogs.request?.id), allow: false)
+        #expect(await !denied.value)
         #expect(VisualMicrophone(defaults: scope.defaults) { true }.choice == .deny)
     }
 

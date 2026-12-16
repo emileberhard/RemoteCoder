@@ -56,7 +56,7 @@ final class VisualMicrophone {
                     let answer = eligible(instance, id: id) ? await dialogs.askForVisualMicrophone() : nil
                     guard !Task.isCancelled else { return }
                     prompt = nil
-                    guard let answer, eligible(instance, id: id) else { return }
+                    guard let answer else { return }
                     setChoice(answer ? .allow : .deny)
                 }
             }
