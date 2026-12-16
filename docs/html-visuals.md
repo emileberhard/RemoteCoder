@@ -151,9 +151,18 @@ origin and main frame.
 - `remotecoderstate` delivers another surface or device's saved value in
   `event.detail`. The legacy `sent` property returns null.
 
-WebKit keeps the visual sandbox and supports native dialogs and file inputs.
-The visual itself can access motion and orientation, embedded frames prompt,
-and camera and microphone access are denied.
+Inline and expanded native visuals use WebKit's normal permission prompts for
+microphone, camera, motion and orientation. Previews and background preparation
+have no presenter and deny sensor access. Request access from a user action,
+handle denial and stop media tracks when finished. For example, call
+`navigator.mediaDevices.getUserMedia({audio: true})` from a Talk button.
+Each version has its own HTTPS origin. Blob AudioWorklets and secure WebSockets
+use standard web APIs. The sandbox allows dialogs, file inputs and pointer lock.
+External links open outside the visual. A navigation cannot replace the main
+document and inherit its command bridge.
+
+The [web client](web-parity.html#WP-072) uses an opaque sandbox origin, which
+prevents direct media capture. Feature-detect media APIs before offering them.
 
 ## State RPCs and storage
 

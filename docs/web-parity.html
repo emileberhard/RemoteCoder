@@ -38,7 +38,7 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 <h1>Web client parity</h1>
 <p class="lead">Every known gap between the browser client (<code>web-client/</code>) and the native iOS/macOS app, ranked by usefulness to a daily user of rc.esmadil.se: how often you hit it, then how badly it breaks the task (wrong or broken before missing), then smaller first.</p>
 <div class="links"><span>2026-12-01</span><a href="https://github.com/emileberhard/tracker/issues/1393">tracker #1393</a><a href="https://github.com/emileberhard/RemoteCoder/blob/main/AGENTS.md">AGENTS.md “Client parity” rule</a></div>
-<p><span class="badge open" data-count="open">open 1</span> <span class="badge in-progress" data-count="in-progress">in-progress 0</span> <span class="badge shipped" data-count="shipped">shipped 70</span> <span class="lead">of 71</span></p>
+<p><span class="badge open" data-count="open">open 2</span> <span class="badge in-progress" data-count="in-progress">in-progress 0</span> <span class="badge shipped" data-count="shipped">shipped 70</span> <span class="lead">of 72</span></p>
 <section class="agents"><h2>For agents</h2><ol>
 <li>Take the first <code>open</code> item in the list that nobody has claimed. List order is the rank; WP numbers are stable IDs, not ranks.</li>
 <li>Implement it in <code>web-client/</code>, mirroring the named native owner and contract; keep the AGENTS.md invariants.</li>
@@ -48,6 +48,11 @@ h2.tier{font-size:15px;margin:18px 0 8px;color:var(--sec);text-transform:upperca
 </ol></section>
 <div class="filters" id="filters" hidden><button type="button" data-f="status" data-v="open" aria-pressed="false">open <b>59</b></button><button type="button" data-f="status" data-v="in-progress" aria-pressed="false">in-progress <b>0</b></button><button type="button" data-f="status" data-v="shipped" aria-pressed="false">shipped <b>8</b></button><button type="button" data-f="area" data-v="composer" aria-pressed="false">composer <b>16</b></button><button type="button" data-f="area" data-v="transcript" aria-pressed="false">transcript <b>21</b></button><button type="button" data-f="area" data-v="drawer" aria-pressed="false">drawer <b>6</b></button><button type="button" data-f="area" data-v="settings" aria-pressed="false">settings <b>9</b></button><button type="button" data-f="area" data-v="accounts" aria-pressed="false">accounts <b>4</b></button><button type="button" data-f="area" data-v="voice" aria-pressed="false">voice <b>4</b></button><button type="button" data-f="area" data-v="files" aria-pressed="false">files <b>3</b></button><button type="button" data-f="area" data-v="other" aria-pressed="false">other <b>4</b></button></div>
 <h2 class="tier" id="next">Next up</h2>
+<article id="WP-072" data-status="open" data-area="transcript" data-size="large" data-gateway="ready">
+<header><span class="id"><a href="#WP-072">WP-072</a></span><h3>Request microphone and camera access from a visual</h3><span class="badge open">open</span></header>
+<p class="impact">Browser visuals share the app’s host and rely on an opaque iframe sandbox. Direct capture needs a separate secure origin and delegated permissions. Keep app cookies, the parent DOM and the command bridge isolated across navigation.</p>
+<dl><dt>Native</dt><dd><a href="html-visuals.md">WebKit permissions</a></dd><dt>Web</dt><dd><a href="../web-client/server/visuals.ts">Visual headers</a> and <a href="../web-client/src/platform/visuals.ts">iframe sandbox</a></dd></dl>
+</article>
 <article id="WP-070" data-status="open" data-area="transcript" data-size="small" data-gateway="ready">
 <header><span class="id"><a href="#WP-070">WP-070</a></span><h3>Return to Latest on send while reading older messages</h3><span class="badge open">open</span></header>
 <p class="meta"><span>transcript</span><span>small</span><span class="gw ready">Gateway ready</span></p>

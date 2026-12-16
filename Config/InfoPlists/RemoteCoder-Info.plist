@@ -49,7 +49,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Take photos you attach to messages or ask your coding agent to capture.</string>
+	<string>Take photos for messages or your coding agent, and use the camera in interactive visuals you approve.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>RemoteCoder connects directly to your gateway when both are on the same network.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
@@ -62,9 +62,9 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>RemoteCoder uses your location for agent-guided navigation and live tour commentary.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>RemoteCoder uses the microphone for realtime voice conversations and message dictation, and learns to recognize your voice on this device.</string>
+	<string>RemoteCoder uses the microphone for voice conversations, dictation, on-device voice recognition, and interactive visuals you approve.</string>
 	<key>NSMotionUsageDescription</key>
-	<string>RemoteCoder uses motion data to improve navigation altitude and route accuracy.</string>
+	<string>RemoteCoder uses motion data to improve navigation altitude and route accuracy and in interactive visuals you approve.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save photos you take with RemoteCoder to your camera roll.</string>
 	<key>NSSupportsLiveActivities</key>

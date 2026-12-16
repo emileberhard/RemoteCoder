@@ -30,6 +30,15 @@ struct HTMLVisualWebKitTests {
                 const mark=(key,value)=>document.body.dataset[key]=String(value);
                 fetch('\(endpoint)/fetch').catch(()=>{});
                 try { new WebSocket('wss://127.0.0.1:\(server.port)/socket'); } catch {}
+                mark('capture',isSecureContext && typeof navigator.mediaDevices?.getUserMedia === 'function');
+                const context = new OfflineAudioContext(1,128,48000);
+                const module = URL.createObjectURL(new Blob([
+                    "registerProcessor('talk',class extends AudioWorkletProcessor { process() { return false; } })"
+                ],{type:'text/javascript'}));
+                context.audioWorklet.addModule(module).then(()=>{
+                    new AudioWorkletNode(context,'talk');
+                    mark('worklet','ok');
+                }).catch(error=>mark('worklet',error)).finally(()=>URL.revokeObjectURL(module));
                 mark('eval',eval('6*7'));
                 WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0])).then(()=>mark('wasm','ok'),error=>mark('wasm',error));
                 const worker=new Worker(URL.createObjectURL(new Blob(['postMessage(6*7)'],{type:'text/javascript'})));
@@ -37,11 +46,11 @@ struct HTMLVisualWebKitTests {
             </script></body>
             """
         let reference = try reference(source)
-        let page = try await webContent.make(reference: reference, theme: theme, channel: nil, onEvent: { _ in }, open: { _ in Issue.record("Resource loading must never open a native link") })
+        let page = try await webContent.make(reference: reference, theme: theme, channel: nil, dialogs: HostHTMLDialogs(), onEvent: { _ in }, open: { _ in Issue.record("Resource loading must never open a native link") })
         let hosted = try await host(page, opacity: 1)
         defer { hosted.close(); page.stopLoading() }
         try await HTMLVisualWebContent.load(page, html: source, reference: reference)
-        let marks = ["eval": "42", "wasm": "ok", "worker": "42"]
+        let marks = ["eval": "42", "wasm": "ok", "worker": "42", "capture": "true", "worklet": "ok"]
         let onlyObjectViolations = { (observed: [String: String]) in
             Set(observed["violations", default: ""].split(separator: " ")) == ["object-src"]
         }

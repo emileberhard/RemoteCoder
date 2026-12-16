@@ -61,14 +61,7 @@ final class HTMLVisualWebContent {
         let origin = try Self.baseURL(for: reference)
         var configuration = WebPage.Configuration()
         configuration.websiteDataStore = websiteDataStore
-        configuration.deviceSensorAuthorization = .init { permission, frame, _ in
-            switch permission {
-            case .deviceOrientationAndMotion: frame.isMainFrame ? .grant : .prompt
-            case .mediaCapture: .deny
-            @unknown default: .prompt
-            }
-        }
-        configuration.allowsAirPlayForMediaPlayback = false
+        if dialogs == nil { configuration.deviceSensorAuthorization = .init(decision: .deny) }
         #if os(iOS)
         configuration.mediaPlaybackBehavior = .allowsInlinePlayback
         configuration.ignoresViewportScaleLimits = true
@@ -247,7 +240,7 @@ final class HTMLVisualWebContent {
         theme.variables
     }
 
-    private static let contentSecurityPolicy = "sandbox allow-scripts allow-same-origin allow-forms; default-src * wss: data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    private static let contentSecurityPolicy = "sandbox allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock; default-src * wss: data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'"
 
     private static let channelScript = """
         (() => {
