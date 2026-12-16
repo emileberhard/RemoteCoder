@@ -500,7 +500,7 @@ struct HTMLVisualWebKitTests {
             try await page.callJavaScript("window.webkit.messageHandlers.origin.postMessage(true)", contentWorld: .page)
             try await wait { probe.origins.count == (instance === inline ? 1 : 2) }
             instance.status = .live
-            instance.acceptsMicrophone = true
+            instance.setMicrophoneVisibility(true)
         }
         let a = probe.origins[0], b = probe.origins[1]
         #expect(a.port == 0)
@@ -520,7 +520,7 @@ struct HTMLVisualWebKitTests {
         let request = Task { await decide(mic, true, a, a) }
         try await wait { dialogs.request != nil }
         let id = try #require(dialogs.request?.id)
-        let concurrent = Task { await microphone.request(for: viewer, id: second) }
+        let concurrent = Task.immediate { await microphone.request(for: viewer, id: second) }
         dialogs.answerVisualMicrophone(id, allow: true)
         #expect(await request.value == .grant)
         #expect(await concurrent.value)
@@ -550,8 +550,10 @@ struct HTMLVisualWebKitTests {
         instance.status = .live
         let dialogs = HostHTMLDialogs()
         instance.dialogs = dialogs
+        instance.setMicrophoneVisibility(true)
+        instance.setMicrophoneVisibility(false)
         #expect(await !mic.request(for: instance, id: id))
-        instance.acceptsMicrophone = true
+        instance.setMicrophoneVisibility(true)
         instance.preparing = true
         #expect(await !mic.request(for: instance, id: id))
         instance.preparing = false
@@ -568,6 +570,44 @@ struct HTMLVisualWebKitTests {
         dialogs.answerVisualMicrophone(current, allow: false)
         #expect(await !retry.value)
         #expect(VisualMicrophone(defaults: scope.defaults) { true }.choice == .deny)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func loadTimeMicrophoneRequestWaitsForPresentationAndHandsOffOnRetirement() async throws {
+        let scope = AppStorageScope.benchmark()
+        defer { scope.defaults.removePersistentDomain(forName: scope.defaultsDomainName) }
+        let mic = VisualMicrophone(defaults: scope.defaults) { true }
+        let inline = HTMLVisualInstance(surface: .inline)
+        let viewer = HTMLVisualInstance(surface: .viewer)
+        let first = UUID(), second = UUID()
+        let dialogs = HostHTMLDialogs(), expanded = HostHTMLDialogs()
+        inline.dialogs = dialogs
+        inline.requestID = first
+        inline.page = WebPage()
+        inline.status = .loading
+        let loading = Task.immediate { await mic.request(for: inline, id: first) }
+        inline.setMicrophoneVisibility(true)
+        inline.status = .live
+        try await wait { dialogs.request != nil }
+        viewer.dialogs = expanded
+        viewer.requestID = second
+        viewer.page = WebPage()
+        viewer.status = .live
+        let covered = Task.immediate { await mic.request(for: viewer, id: second) }
+        viewer.setMicrophoneVisibility(true)
+        let visible = Task.immediate { await mic.request(for: viewer, id: second) }
+        inline.retirePage()
+        dialogs.cancel()
+        #expect(await !loading.value)
+        try await wait { expanded.request != nil }
+        expanded.answerVisualMicrophone(try #require(expanded.request?.id), allow: true)
+        #expect(await covered.value)
+        #expect(await visible.value)
+        inline.page = WebPage()
+        inline.status = .loading
+        let retired = Task.immediate { await mic.request(for: inline, id: first) }
+        inline.retirePage()
+        #expect(await !retired.value)
     }
 
     private func reference(_ source: String) throws -> HTMLVisualReference {

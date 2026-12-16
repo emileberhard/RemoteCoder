@@ -41,7 +41,14 @@ final class HTMLVisualInstance: Identifiable {
     var page: WebPage?
     @ObservationIgnored var userContentController: WKUserContentController?
     var microphoneRevision = 0
-    @ObservationIgnored var acceptsMicrophone = false
+    enum Presentation { case pending, visible, hidden }
+    private(set) var microphonePresentation = Presentation.pending
+
+    func setMicrophoneVisibility(_ visible: Bool) {
+        if visible { microphonePresentation = .visible }
+        else if microphonePresentation == .visible { microphonePresentation = .hidden }
+    }
+
     var measured = false
     var height: Double = 180
     enum Status: Equatable { case idle, waiting, loading, live, suspended, unavailable(String) }

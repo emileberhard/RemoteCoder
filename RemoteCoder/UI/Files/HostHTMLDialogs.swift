@@ -120,6 +120,7 @@ final class HostHTMLDialogs: WebPage.DialogPresenting {
 
     private func ask(_ kind: Kind, message: String, defaultText: String = "") async -> Reply {
         guard !closed, allowsPresentation else { return .cancel }
+        if case .visualMicrophone = request?.kind { return .cancel }
         onRequest(Task.isCancelled)
         let id = UUID()
         return await withTaskCancellationHandler {

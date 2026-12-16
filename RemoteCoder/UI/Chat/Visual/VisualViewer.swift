@@ -190,9 +190,9 @@ struct VisualViewerPage: View {
             if let key { screen.htmlVisualRenderer.update(instance, key: key) }
         }
         .onChange(of: isVisible && scenePhase == .active, initial: true) { _, visible in
-            instance.acceptsMicrophone = visible
+            instance.setMicrophoneVisibility(visible)
         }
-        .onDisappear { instance.acceptsMicrophone = false }
+        .onDisappear { instance.setMicrophoneVisibility(false) }
         .task(id: theme == nil ? nil : instance.microphoneRevision) {
             guard let layoutKey else { return }
             let row = VisualRow(title: visual.title, turnID: nil, version: version, placement: .latest)

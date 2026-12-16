@@ -270,6 +270,13 @@ struct HostHTMLWebKitTests {
         try await script.value
         #expect(try await page.callJavaScript("return document.body.dataset.response;", contentWorld: .defaultClient) as? String == "Native response")
         #expect(dialogs.request == nil)
+
+        let permission = Task.immediate { await dialogs.askForVisualMicrophone() }
+        let id = try #require(dialogs.request?.id)
+        _ = try await page.callJavaScript("alert('Page alert')", contentWorld: .page)
+        #expect(dialogs.request?.id == id)
+        dialogs.close()
+        #expect(await permission.value == nil)
     }
 
     @Test(.timeLimit(.minutes(1)))

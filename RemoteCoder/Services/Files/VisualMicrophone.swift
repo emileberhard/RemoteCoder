@@ -40,8 +40,16 @@ final class VisualMicrophone {
     }
 
     func request(for instance: HTMLVisualInstance, id: UUID) async -> Bool {
-        guard eligible(instance, id: id), let dialogs = instance.dialogs else { return false }
+        guard !instance.preparing, let dialogs = instance.dialogs, available(), choice != .deny else { return false }
+        if waitingForPresentation(instance, id: id) {
+            for await waiting in Observations({ @MainActor [self] in waitingForPresentation(instance, id: id) }) {
+                if !waiting { break }
+            }
+        }
+        guard !Task.isCancelled, eligible(instance, id: id) else { return false }
+        if let prompt { await prompt.value }
         if choice == .ask {
+            guard !Task.isCancelled, eligible(instance, id: id) else { return false }
             if prompt == nil {
                 prompt = Task {
                     guard !Task.isCancelled else { return }
@@ -59,9 +67,14 @@ final class VisualMicrophone {
         return true
     }
 
+    private func waitingForPresentation(_ instance: HTMLVisualInstance, id: UUID) -> Bool {
+        instance.requestID == id && instance.page != nil && (instance.status == .loading
+            || (instance.status == .live && instance.microphonePresentation == .pending))
+    }
+
     private func eligible(_ instance: HTMLVisualInstance, id: UUID) -> Bool {
         instance.requestID == id && instance.page != nil && instance.status == .live
-            && !instance.preparing && instance.acceptsMicrophone && available()
+            && !instance.preparing && instance.microphonePresentation == .visible && available()
     }
 
     func retire(_ id: UUID) async {

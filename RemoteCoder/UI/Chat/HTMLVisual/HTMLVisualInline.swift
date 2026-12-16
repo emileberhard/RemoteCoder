@@ -198,7 +198,7 @@ struct HTMLVisualInline: View {
         }
         .onChange(of: scenePhase == .active && active && rowVisibility?.isVisible == true
             && admissionDemand.occurrenceVisible != false && showsLivePage, initial: true) { _, visible in
-            instance.acceptsMicrophone = visible
+            instance.setMicrophoneVisibility(visible)
         }
         .onChange(of: admissionDemand, initial: true) { _, value in instance.admissionDemand = value }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) {
@@ -310,7 +310,7 @@ struct HTMLVisualInline: View {
         }
         .modifier(HostHTMLDialogPresentation(dialogs: dialogs, title: nil))
         .onDisappear {
-            instance.acceptsMicrophone = false
+            instance.setMicrophoneVisibility(false)
             if blockIndex != nil { rowPresentation?.setPinned(false, for: .htmlVisual(surface)) }
         }
         .accessibilityElement(children: .contain)

@@ -158,7 +158,9 @@ device across hosts, windows, versions, reconnects and relaunches. The first
 eligible request asks about all interactive visuals. **Allow** lets any visual
 start recording and transmit audio when shown, including through scripts loaded
 into the document. **Don’t Allow** denies subsequent microphone-only requests.
-Canceling a prompt or retiring its page saves nothing. Change the choice in
+Requests during load wait for the page to appear. Canceling a prompt or
+retiring its page saves nothing. Another visible page waiting for the choice
+can then present it. Change the choice in
 Settings → Interactive Visuals → Microphone (General on Mac). Leaving Allow
 reloads pages that received a grant to clear WebKit’s cached permissions.
 
