@@ -532,12 +532,8 @@ private struct ChatScreen: View {
         Group {
             chatTranscript
                 #if os(iOS)
-                .appFullScreenCover(
-                    item: Binding(get: { screen.viewer.presented }, set: { if $0 == nil { screen.closeVisual() } }),
-                    onDismiss: {
-                        if statusPanel == .visuals { statusPanel = nil }
-                    }
-                ) { presented in
+                .appFullScreenCover(item: Binding(get: { screen.viewer.presented },
+                                                  set: { if $0 == nil { screen.closeVisual() } })) { presented in
                     VisualViewerCover(screen: screen, opened: presented, composer: visualViewerComposer)
                 }
                 #endif
@@ -586,7 +582,11 @@ private struct ChatScreen: View {
         }
         #if os(iOS)
         .onChange(of: screen.viewer.presented?.id) { _, visual in
-            if visual != nil { dismissComposerFocus() }
+            guard visual != nil else { return }
+            dismissComposerFocus()
+            if statusPanel == .visuals {
+                withTransaction(\.disablesAnimations, true) { statusPanel = nil }
+            }
         }
         .fullScreenCover(item: $voiceModeEntry) { entry in
             VoiceModeView(screen: voiceScreen, entry: entry, isPresented: Binding(

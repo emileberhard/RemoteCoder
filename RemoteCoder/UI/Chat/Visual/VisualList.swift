@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct VisualsPill: View {
+    static let transitionSource = "visuals-pill"
+
     let catalog: VisualCatalog
     let isExpanded: Bool
     let action: () -> Void
@@ -13,6 +15,7 @@ struct VisualsPill: View {
             }
             .monospacedDigit()
         }
+        .chromeTransitionSource(Self.transitionSource)
         .accessibilityLabel(label)
         .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
         .accessibilityHint(isExpanded ? "Hides visuals" : "Shows visuals")
@@ -45,7 +48,7 @@ private struct VisualListRow: View {
     let onOpen: (_ title: String, _ source: String) -> Void
 
     var body: some View {
-        Button { onOpen(visual.title, source) } label: {
+        Button { onOpen(visual.title, VisualsPill.transitionSource) } label: {
             HStack(spacing: 10) {
                 Image(systemName: "rectangle.on.rectangle")
                     .foregroundStyle(.tint)
@@ -73,11 +76,8 @@ private struct VisualListRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(ResponsiveButtonStyle(feedback: .buttonPress, pressedScale: 0.99, pressedOpacity: 0.7))
-        .chromeTransitionSource(source)
         .accessibilityElement(children: .combine)
         .accessibilityHint("Opens the visual")
         .accessibilityIdentifier("visual-\(visual.title)")
     }
-
-    private var source: String { "visual-list-\(visual.id.base64EncodedString())" }
 }
