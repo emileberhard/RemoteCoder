@@ -1,4 +1,6 @@
+import { providerTraits } from "../protocol/agent-provider";
 import { identifier, object, optionalString, type Provider, string } from "../protocol/boundary";
+import { type SwitchHeader, switchHeader } from "../protocol/conversation-switching";
 import type { Thread } from "../protocol/generated/v2/Thread";
 export type ConversationAgentRelation = {
   parentThreadId: string;
@@ -31,9 +33,27 @@ export type ConversationHeader = Pick<
   forkedFromThreadId: string | null;
   spawnedAsSubAgent: boolean;
   agentClassification: ConversationAgentClassification;
+  switching?: SwitchHeader;
 };
 export function conversationHeader(value: unknown, provider: Provider): ConversationHeader {
   const record = object(value);
+  const switching = record.rcConversation == null ? undefined : switchHeader(record.rcConversation);
+  const header = threadHeader(record, provider);
+  return switching ? withSwitchHeader(header, switching) : header;
+}
+export function withSwitchHeader(header: ConversationHeader, switching: SwitchHeader): ConversationHeader {
+  const { modelProvider: _native, ...rest } = header;
+  const selection = switching.selection;
+  return {
+    ...rest,
+    provider: selection.provider,
+    model: selection.model,
+    reasoningEffort: selection.effort as ConversationHeader["reasoningEffort"],
+    ...(selection.route ? { modelProvider: selection.route } : {}),
+    switching,
+  };
+}
+function threadHeader(record: Record<string, unknown>, provider: Provider): ConversationHeader {
   const status = object(record.status);
   identifier(status.type);
   const timestamp = (key: string) => {
@@ -86,6 +106,22 @@ export function agentRelation(value: unknown): ConversationAgentRelation {
     agentId: identifier(relation.agentId),
   };
 }
+export function replaysFromGatewayHistory(header: ConversationHeader) {
+  return header.switching
+    ? header.switching.observationMode === "gateway"
+    : providerTraits(header.provider).replaysFromGatewayHistory;
+}
+export function forksAtTurnBoundaries(header: ConversationHeader) {
+  return header.switching?.switched
+    ? header.switching.actions.has("fork")
+    : providerTraits(header.provider).forksAtTurnBoundaries;
+}
+export function subscribesToGatewayContent(header: ConversationHeader) {
+  return header.switching ? header.switching.observationMode === "gateway" : header.provider === "claude";
+}
+export function asksQuestions(header: ConversationHeader) {
+  return header.switching?.switched === true || header.provider === "codex";
+}
 export function isNativeAgent(header: ConversationHeader) {
   return header.nativeParentThreadId !== null || header.spawnedAsSubAgent;
 }
@@ -122,6 +158,9 @@ export function retainHeaderKnowledge(
         : header.agentClassification,
     nativeParentThreadId: header.nativeParentThreadId ?? previous.nativeParentThreadId,
     spawnedAsSubAgent: header.spawnedAsSubAgent || previous.spawnedAsSubAgent,
+    ...(previous.switching && (!header.switching || header.switching.revision <= previous.switching.revision)
+      ? withSwitchHeader(header, previous.switching)
+      : {}),
   };
 }
 

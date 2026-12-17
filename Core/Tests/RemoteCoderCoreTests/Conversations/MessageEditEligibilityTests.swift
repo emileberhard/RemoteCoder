@@ -60,15 +60,15 @@ struct MessageEditEligibilityTests: ConversationHistoryFixtures {
         #expect(snapshot.editBases[local.id] == .afterTurn("t2"))
     }
 
-    @Test func anAntigravityChatOffersNeitherEditNorFork() throws {
+    @Test func editAndForkPointsDoNotDependOnTheThreadPrefix() throws {
         let turns: [Turn] = [("t1", .completed, exchange("first")), ("t2", .completed, exchange("second"))]
         let codex = project(turns, older: nil)
         #expect(codex.editBases.count == 2)
         #expect(!codex.forkBoundaries.isEmpty)
 
         let gemini = project(turns, older: nil, threadID: "antigravity_0b7f3c1e-8c1d-4c2a-9a55-2f4e6d1b9c01")
-        #expect(gemini.editBases.isEmpty)
-        #expect(gemini.forkBoundaries.isEmpty)
+        #expect(gemini.editBases.count == codex.editBases.count)
+        #expect(gemini.forkBoundaries.count == codex.forkBoundaries.count)
     }
 
     private func project(_ turns: [Turn], older: String?, summaries: Set<String>? = nil,

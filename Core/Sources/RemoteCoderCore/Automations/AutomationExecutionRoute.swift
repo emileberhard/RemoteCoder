@@ -12,4 +12,8 @@ struct AutomationExecutionRoute: Equatable, Sendable {
               let thread = fields["thread_id"]?.stringValue, !thread.isEmpty else { return nil }
         self.host = host; threadID = thread
     }
+
+    init(boundChat host: String, threadID: String) {
+        self.host = host; self.threadID = threadID
+    }
 }

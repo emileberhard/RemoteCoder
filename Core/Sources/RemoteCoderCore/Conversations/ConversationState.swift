@@ -55,6 +55,7 @@ struct ConversationState: Sendable {
         var completionObservedLive: Bool?
         var hasDiscardedLiveItems = false
         var shellEdits: CodexAppServerV2.ShellEdits?
+        var harnessSwitch: TurnSwitch?
 
         var reportsOutcome: Bool {
             guard terminal, !isActive else { return false }
@@ -383,6 +384,7 @@ struct ConversationState: Sendable {
             turn.order.removeAll { turn.items[$0] == nil }
             turn.startedAt = turn.startedAt ?? saved.startedAt
             turn.completedAt = turn.completedAt ?? saved.completedAt
+            turn.harnessSwitch = turn.harnessSwitch ?? saved.harnessSwitch
             if turns[id] == nil {
                 turn.terminal = saved.terminal; turn.terminalStatus = saved.terminalStatus; turn.isActive = live && saved.isActive
                 turn.terminalError = saved.terminalError; turn.completionObservedLive = saved.completionObservedLive
@@ -711,9 +713,9 @@ struct ConversationState: Sendable {
         markPersistedChange()
     }
 
-    private mutating func recordTurnCompletion(header: Int64?, observed turns: [CodexAppServerV2.Turn]) {
-        recordTurnCompletion(at: header)
-        guard threadID?.hasPrefix("claude_") == false else { return }
+    private mutating func recordTurnCompletion(of header: ConversationHeader, observed turns: [CodexAppServerV2.Turn]) {
+        recordTurnCompletion(at: header.lastTurnCompletedAt)
+        guard header.switching?.switched == true || threadID?.hasPrefix("claude_") == false else { return }
         recordTurnCompletion(at: turns.lazy.compactMap(\.completedAt).max())
     }
 
@@ -759,8 +761,9 @@ struct ConversationState: Sendable {
         let knownItemCount = turn.order.count
         let observed = event.note.receivedAt ?? .now
         switch event.note.server {
-        case .turnStarted:
+        case .turnStarted(_, let harnessSwitch):
             turn.startedAt = turn.startedAt ?? observed
+            if let harnessSwitch { turn.harnessSwitch = harnessSwitch }
             if turn.terminalStatus != .completed && turn.terminalStatus != .failed, !replay || !turn.terminal {
                 turn.isActive = true; turn.terminal = false; turn.terminalStatus = nil; turn.terminalError = nil
                 turn.completionObservedLive = nil; turn.completedAt = nil
@@ -885,7 +888,7 @@ struct ConversationState: Sendable {
         let applied = snapshot.source == .storedTail
             ? adoptStoredTail(snapshot.window)
             : adopt(snapshot.update, resulting: snapshot.window, read: read)
-        recordTurnCompletion(header: snapshot.header.lastTurnCompletedAt, observed: window?.turns.compactMap(\.metadata) ?? [])
+        recordTurnCompletion(of: snapshot.header, observed: window?.turns.compactMap(\.metadata) ?? [])
         let rereadsTail = applied && snapshot.update?.placement.readsTail == true && snapshot.window.newer == nil
         if rereadsTail || applied && snapshot.source == .storedTail { hasVerifiedTail = snapshot.source == .gateway }
         if applied, snapshot.update?.placement == .reset, snapshot.window.newer != nil { hasVerifiedTail = false }
@@ -977,6 +980,7 @@ struct ConversationState: Sendable {
         for observed in window.turns {
             var turn = ensureTurn(identities[observed.id] ?? resolvedTurnID(observed.id))
             if let metadata = observed.metadata {
+                if let harnessSwitch = metadata.rcSwitch { turn.harnessSwitch = harnessSwitch }
                 turn.startedAt = turn.startedAt ?? metadata.startedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 turn.completedAt = turn.completedAt ?? metadata.completedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
                 if metadata.status != .inProgress {
@@ -1026,7 +1030,7 @@ struct ConversationState: Sendable {
         read: HistoryRead
     ) {
         guard header.id == threadID else { return }
-        recordTurnCompletion(header: header.lastTurnCompletedAt, observed: history.turns)
+        recordTurnCompletion(of: header, observed: history.turns)
         rememberExpandedActivity()
         if let update = history.update {
             var fresh = HistoryWindow()
@@ -1036,6 +1040,7 @@ struct ConversationState: Sendable {
         let metadata = (checkpoint.activeTurn.map { [$0] } ?? []) + (history.update?.metadata.flatMap(\.page.elements) ?? [])
         for observed in metadata + history.turns {
             var turn = ensureTurn(resolvedTurnID(observed.id))
+            if let harnessSwitch = observed.rcSwitch { turn.harnessSwitch = harnessSwitch }
             turn.startedAt = observed.startedAt.map { Date(timeIntervalSince1970: Double($0)) } ?? turn.startedAt
             if observed.status != .inProgress {
                 turn.terminal = true

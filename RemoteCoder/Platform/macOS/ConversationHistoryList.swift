@@ -381,7 +381,7 @@ struct ConversationSourceRow: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.row == rhs.row && lhs.hostName == rhs.hostName }
 
     var body: some View {
-        let provider = AgentProvider.provider(forThreadID: row.address.threadID)
+        let provider = row.provider
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: dotSpacing) {
                 Circle()

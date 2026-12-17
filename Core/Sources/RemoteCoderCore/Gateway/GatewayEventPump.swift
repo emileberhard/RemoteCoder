@@ -258,7 +258,10 @@ final class GatewayEventPump {
 
     private func takeReplayAfter() async -> UInt64? {
         let floor = await gateway.takePendingReplayFloor()
-        return cursor.replayAfter(pendingReplayFloor: floor)
+        let after = cursor.replayAfter(pendingReplayFloor: floor)
+        let resume = after.flatMap { sequence in cursor.epoch.map { ContentSubscriptionResume(epoch: $0, afterSequence: sequence) } }
+        await gateway.resumeContentSubscriptions(resume)
+        return after
     }
 
     private func threadClosed(_ threadID: String, receipt: GatewayWireReceipt?) {
@@ -372,6 +375,7 @@ final class GatewayEventPump {
                     }
                     await conversations.adoptNotificationEpoch(ready.epoch)
                     cursor.adoptConnection(epoch: ready.epoch, deliveredThrough: ready.sequence)
+                    await target.value?.apply(.conversationSwitching(ready.conversationSwitching), replay: false, generation: generation)
                     await target.value?.apply(.providerHealth(ready.providerHealth), replay: false, generation: generation)
                     if let status = ready.antigravityStatus {
                         await target.value?.apply(.antigravityStatus(status), replay: false, generation: generation)

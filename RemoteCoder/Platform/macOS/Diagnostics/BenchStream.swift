@@ -21,7 +21,7 @@ struct BenchStream: Sendable {
             item: .agentMessage(id: "\(address.turnID)-reply", text: text), startedAtOrdinal: nil,
             startedAtMs: nil, completedAtMs: nil, encodedBytes: text.utf8.count)
         do {
-            try await send("turn/started", .turnStarted(address), session: session, address: address)
+            try await send("turn/started", .turnStarted(address, harnessSwitch: nil), session: session, address: address)
             try await send("item/completed", .itemCompleted(item), session: session, address: address)
             try await send("turn/completed", .turnCompleted(.init(address: address, status: .completed,
                 completedAt: nil, errorMessage: nil)), session: session, address: address)
@@ -56,7 +56,7 @@ struct BenchStream: Sendable {
                   startedAtMs: nil, completedAtMs: nil, encodedBytes: text.utf8.count)
         }
         do {
-            try await send(.turnStarted(address), method: "turn/started")
+            try await send(.turnStarted(address, harnessSwitch: nil), method: "turn/started")
             try await send(.itemCompleted(reply("\(address.turnID)-table", text: table)), method: "item/completed")
             for index in 0..<40 {
                 try Task.checkCancellation()
@@ -133,7 +133,7 @@ struct BenchStream: Sendable {
         var text = ""
         var itemID = self.itemID
         do {
-            try await send("turn/started", .turnStarted(address))
+            try await send("turn/started", .turnStarted(address, harnessSwitch: nil))
             if plan.kind == .tableAppearance {
                 let table = Self.source(for: .table)
                 let text = table.0 + table.1

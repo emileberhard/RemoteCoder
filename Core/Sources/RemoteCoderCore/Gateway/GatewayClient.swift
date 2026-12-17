@@ -161,6 +161,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         return supportsDictationAudio
     }
     var supportsConversationRoutes: Bool { daemonReady?.conversationRoutes == true }
+    var supportsConversationSwitching: Bool { daemonReady?.conversationSwitching == true }
 
     static let providerOptIn = "antigravity, antigravity-routes"
 
@@ -176,6 +177,8 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
     private var contentSubscriptionFailure: ClientError?
     private(set) var contentSubscriptionState = ContentSubscriptionState.unknown
     private var contentSubscriptionSync: (id: UUID, task: Task<Void, Error>)?
+    private var contentResume: ContentSubscriptionResume?
+    private var resumableContentThreads: Set<String> = []
 
     private var pending = RequestTable()
     private var observationCleanupTasks: [String: Task<Void, Never>] = [:]
@@ -810,6 +813,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         initializeInFlight = nil
         contentSubscriptionSync?.task.cancel()
         contentSubscriptionSync = nil
+        if case .subscribed(let threads) = contentSubscriptionState { resumableContentThreads = threads }
         contentSubscriptionState = .unknown
         route = nil
         for request in pending.removeAll() {
@@ -1028,7 +1032,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
             contentSubscriptionFailure = .subscriptionCapacity(actual: threadIDs.count,
                 limit: ConversationContentSubscriptionLimits.maximumThreads)
         } else if threadIDs.contains(where: {
-            !$0.hasPrefix("claude_") || $0 == "claude_" || $0.utf8.count > ConversationContentSubscriptionLimits.maximumThreadIDBytes
+            $0.isEmpty || $0 == "claude_" || $0.utf8.count > ConversationContentSubscriptionLimits.maximumThreadIDBytes
         }) {
             contentSubscriptionFailure = .invalidSubscriptionThreadID
         } else {
@@ -1082,9 +1086,19 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
                 let threads = contentSubscriptionThreads
                 let revision = contentSubscriptionRevision
                 do {
-                    _ = try await callConnected(method: "conversation/subscriptions/set",
-                        params: .object(["threadIds": .array(threads.sorted().map(JSONValue.string))]), timeout: timeouts.request)
+                    let resume = supportsConversationSwitching ? contentResume : nil
+                    let response = try await callConnected(method: "conversation/subscriptions/set",
+                        params: contentSubscriptionParams(threads, resume: resume), timeout: timeouts.request)
                     guard generation == connectionGeneration else { throw ClientError.connectionClosed }
+                    if resume != nil {
+                        contentResume = nil
+                        resumableContentThreads = []
+                        let resync = ContentSubscriptionResume.resyncRequired(in: response)
+                        if !resync.isEmpty {
+                            logger.notice("Conversation subscriptions require resync count=\(resync.count)")
+                            hub.emit(.historyGap(threads: resync, allThreads: false))
+                        }
+                    }
                     if contentSubscriptionFailure == nil, threads == contentSubscriptionThreads {
                         contentSubscriptionState = .subscribed(threads)
                     }
@@ -1116,6 +1130,18 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         }
         contentSubscriptionSync = (id, task)
         return task
+    }
+
+    private func contentSubscriptionParams(_ threads: Set<String>, resume: ContentSubscriptionResume?) -> JSONValue {
+        guard supportsConversationSwitching else {
+            return .object(["threadIds": .array(threads.filter { $0.hasPrefix("claude_") }.sorted().map(JSONValue.string))])
+        }
+        return .object(["threadIds": .array(threads.sorted().map(JSONValue.string)),
+                        "cursors": .array(resume?.cursors(for: threads.intersection(resumableContentThreads)) ?? [])])
+    }
+
+    func resumeContentSubscriptions(_ resume: ContentSubscriptionResume?) {
+        contentResume = resume
     }
 
     private static var clientTitle: String {
@@ -1790,5 +1816,23 @@ extension GatewayClient {
              ClientError.retired: return true
         default: return false
         }
+    }
+}
+
+struct ContentSubscriptionResume: Equatable, Sendable {
+    let epoch: String
+    let afterSequence: UInt64
+
+    func cursors(for threads: Set<String>) -> [JSONValue] {
+        threads.sorted().map {
+            .object(["threadId": .string($0), "epoch": .string(epoch), "afterSequence": .number(Double(afterSequence))])
+        }
+    }
+
+    static func resyncRequired(in response: JSONValue) -> Set<String> {
+        Set(response.objectValue?["subscriptions"]?.arrayValue?.compactMap { entry in
+            guard let fields = entry.objectValue, fields["resyncRequired"] == .bool(true) else { return nil }
+            return fields["threadId"]?.stringValue
+        } ?? [])
     }
 }

@@ -499,6 +499,7 @@ struct HistoryServiceTests {
         case .viewedDocument(let media): "viewed-media:\(media.path)"
         case .visual(let visual): "published-visual:\(visual.version.reference.digest)"
         case .compaction(let marker): "compaction:\(marker.compaction.itemID ?? marker.id)"
+        case .harnessSwitch(let marker): marker.id
         }
     }
 

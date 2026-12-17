@@ -43,6 +43,7 @@ struct ConversationHeader: Codable, Identifiable, Equatable, Sendable {
         set { agentClassification = newValue.map(ConversationAgentClassification.child) ?? .unresolved }
     }
     var pendingHistorySince: Date?
+    var switching: ConversationSwitchHeader?
 
     init(_ thread: CodexAppServerV2.Thread) {
         let spawn = thread.source.objectValue?["subAgent"]?.objectValue?["thread_spawn"]?.objectValue
@@ -65,6 +66,7 @@ struct ConversationHeader: Codable, Identifiable, Equatable, Sendable {
         forkedFromThreadID = thread.forkedFromId
         canAcceptDirectInput = thread.canAcceptDirectInput
         agentClassification = thread.agentRelation.map(ConversationAgentClassification.child) ?? .unresolved
+        switching = thread.rcConversation
         switch thread.parentTag {
         case .absent: break
         case .root: agentClassification = .root
@@ -76,7 +78,7 @@ struct ConversationHeader: Codable, Identifiable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, preview, name, model, modelProvider, reasoningEffort, extra, createdAt, updatedAt, lastTurnCompletedAt, recencyAt
         case path, cwd, status, spawnedAsSubAgent, nativeParentThreadID, forkedFromThreadID, canAcceptDirectInput, agentRelation
-        case agentClassification, pendingHistorySince
+        case agentClassification, pendingHistorySince, switching
     }
 
     init(from decoder: Decoder) throws {
@@ -103,6 +105,7 @@ struct ConversationHeader: Codable, Identifiable, Equatable, Sendable {
         agentClassification = try values.decodeIfPresent(ConversationAgentClassification.self, forKey: .agentClassification)
             ?? legacyRelation.map(ConversationAgentClassification.child) ?? .unresolved
         pendingHistorySince = try values.decodeIfPresent(Date.self, forKey: .pendingHistorySince)
+        switching = try? values.decodeIfPresent(ConversationSwitchHeader.self, forKey: .switching)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -128,6 +131,7 @@ struct ConversationHeader: Codable, Identifiable, Equatable, Sendable {
         try values.encodeIfPresent(agentRelation, forKey: .agentRelation)
         try values.encode(agentClassification, forKey: .agentClassification)
         try values.encodeIfPresent(pendingHistorySince, forKey: .pendingHistorySince)
+        try values.encodeIfPresent(switching, forKey: .switching)
     }
 
     @concurrent static func prepare(_ thread: CodexAppServerV2.Thread) async -> Self {
@@ -174,6 +178,8 @@ struct ConversationHeader: Codable, Identifiable, Equatable, Sendable {
     }
 
     var acceptsDirectInput: Bool { canAcceptDirectInput ?? !spawnedAsSubAgent }
+
+    var agentProvider: AgentProvider { switching?.selection.provider ?? AgentProvider.provider(forThreadID: id) }
 
     var title: String? {
         if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return name }

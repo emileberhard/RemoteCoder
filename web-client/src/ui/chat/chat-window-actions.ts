@@ -43,7 +43,7 @@ export function useChatWindowActions(chatWindow: ChatWindow): ChatWindowActions 
   const row = workspace.selectedConversationRowState;
   return useMemo<ChatWindowActions>(() => {
     const address = conversation?.address;
-    const link = address && codexDesktopLink(address);
+    const link = address && codexDesktopLink(address, conversation.header.switching?.switched === true);
     const fast = workspace.choices().some((choice) => choice.id === workspace.draft.model && choice.fast);
     const visibleRows = () => sidebar.sections.flatMap((section) => section.rows);
     return {

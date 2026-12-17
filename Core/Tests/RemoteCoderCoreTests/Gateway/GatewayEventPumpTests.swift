@@ -463,7 +463,10 @@ private final class PausedReplaySink: GatewayEventSink {
     }
 
     func apply(gatewayEvent event: RoutedGatewayEvent, replay: Bool) async {
-        if case .providerHealth = event { return }
+        switch event {
+        case .providerHealth, .conversationSwitching: return
+        default: break
+        }
         #expect(replay)
         if paused {
             await withCheckedContinuation {

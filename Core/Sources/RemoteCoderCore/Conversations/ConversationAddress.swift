@@ -13,8 +13,8 @@ struct ConversationAddress: Hashable, Codable, Sendable, Identifiable {
 
     static func id(targetID: String, threadID: String) -> String { "\(targetID)|\(threadID)" }
 
-    var codexDesktopLink: String? {
-        guard AgentProvider.provider(forThreadID: threadID) == .codex else { return nil }
+    func codexDesktopLink(switched: Bool) -> String? {
+        guard !switched, AgentProvider.provider(forThreadID: threadID) == .codex else { return nil }
         return "codex://threads/\(threadID)"
     }
 }

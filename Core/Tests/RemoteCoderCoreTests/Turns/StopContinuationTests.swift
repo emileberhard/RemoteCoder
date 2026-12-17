@@ -651,3 +651,8 @@ actor StopSocket {
         waiters.removeAll()
     }
 }
+
+extension StopFixture {
+    func switchedConversation(threadID: String) -> ConversationSwitchHeader? { nil }
+    func switchSelectionConflicted(threadID: String) {}
+}

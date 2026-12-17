@@ -181,7 +181,7 @@ struct ConversationRow: View, Equatable {
                     .foregroundStyle(.green)
                     .accessibilityLabel("Probably done")
             }
-            let provider = AgentProvider.provider(forThreadID: row.address.threadID)
+            let provider = row.provider
             Image(provider.markImage)
                 .resizable()
                 .scaledToFit()

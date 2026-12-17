@@ -111,7 +111,7 @@ struct AgentIncomingCallTests {
             (callID, .ending, push.expiresAt, "codex"),
             (callID, .connected, push.expiresAt, "codex"),
             (callID, .ringing, now.timeIntervalSince1970, "codex"),
-            (callID, .ringing, push.expiresAt, "claude"),
+            (callID, .ringing, push.expiresAt, "unknown-harness"),
         ] {
             let status = AgentCallStatus(
                 callId: id, conversationThreadId: "original", provider: provider,

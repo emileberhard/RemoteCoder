@@ -17,6 +17,8 @@ protocol TurnDispatchHost: AnyObject {
                        requestedServiceTier: CodexAppServerV2.ServiceTierOverride?, admittedSettings: TurnDispatcher.Settings?) async
     func selectionIsCurrent(revision: UInt64, threadID: String) -> Bool
     func queueSupport(threadID: String) async -> Bool?
+    func switchedConversation(threadID: String) -> ConversationSwitchHeader?
+    func switchSelectionConflicted(threadID: String)
 }
 
 extension TurnDispatchHost {
@@ -35,7 +37,7 @@ final class TurnDispatcher {
 
         func admitted(to thread: CodexAppServerV2.Thread, catalog: CodexModelCatalog? = nil) -> Self {
             let provider = AgentProvider.provider(forThreadID: thread.id)
-            let modelProvider = ThreadModelProvider(thread.modelProvider, threadID: thread.id)
+            let modelProvider = ThreadModelProvider(thread.modelProvider, provider: provider)
             let id = thread.model ?? model.id
             let changedRoute = provider != model.provider || id != model.id ||
                 modelProvider?.externalID != model.modelProvider?.id
@@ -272,13 +274,21 @@ final class TurnDispatcher {
                 guard !isClosed else { throw CancellationError() }
                 var additionalContext = submission.interactionMode.additionalContext
                 additionalContext[SteerContext.additionalContextKey] = .init(kind: .application, value: context)
+                if host.switchedConversation(threadID: activeTurn.threadID) != nil {
+                    let receipt = try await submitToSwitchedChat(threadID: activeTurn.threadID, submission: submission,
+                        ifActive: .steer, expectedRevision: nil, expectedTurnID: activeTurn.turnID,
+                        additionalContext: additionalContext)
+                    await settle(receipt, submission: submission, session: session, registersTurn: false)
+                    return
+                }
                 _ = try await gateway.steerTurn(threadID: activeTurn.threadID, expectedTurnID: activeTurn.turnID,
                     clientUserMessageID: submission.userMessageID.uuidString, input: submission.input,
                     additionalContext: additionalContext)
                 await session.accepted(submission.userMessageID, turnID: activeTurn.turnID)
             } catch {
                 if case .turnNotRunning = (error as? GatewayRPCFailure)?.kind,
-                   stoppedTurns[key] == nil, !isClosed, !Task.isCancelled {
+                   stoppedTurns[key] == nil, !isClosed, !Task.isCancelled,
+                   host.switchedConversation(threadID: activeTurn.threadID) == nil {
                     host.retireGatewayJob(threadID: activeTurn.threadID, turnID: activeTurn.turnID, jobID: activeTurn.jobID)
                     startTurn(submission, in: .existing(activeTurn.threadID))
                 } else {
@@ -328,8 +338,9 @@ final class TurnDispatcher {
                 let activity = try await gateway.readActiveTurns()
                 try Task.checkCancellation()
                 guard !isClosed else { return }
-                let idle = activity.canConfirmInactivity(for: threadID)
-                    && ConversationActivity(snapshot: activity).state(for: threadID) == .idle
+                let idle = activity.canConfirmInactivity(for: threadID, switched: host?.switchedConversation(threadID: threadID))
+                    && ConversationActivity(snapshot: activity, harnesses: host?.switchedConversation(threadID: threadID)
+                        .map { [threadID: $0.coverageHarnesses] } ?? [:]).state(for: threadID) == .idle
                 await session.applyQueue(listing, read: read, threadIsIdle: idle)
             } catch is CancellationError {
             } catch {
@@ -368,11 +379,13 @@ final class TurnDispatcher {
                 try await gateway.verifyDispatchAllowed(to: threadID)
                 try Task.checkCancellation()
                 guard !isClosed else { return }
-                let thread = try await gateway.startOrResumeThread(threadID: threadID, model: settings.model.id,
-                    cwd: settings.workingDirectory, serviceTier: settings.serviceTier,
-                    provider: AgentProvider.provider(forThreadID: threadID))
-                await host.threadStarted(thread, session: session, settingsRevision: settings.selectionRevision,
-                                         requestedServiceTier: settings.serviceTier, admittedSettings: nil)
+                if host.switchedConversation(threadID: threadID) == nil {
+                    let thread = try await gateway.startOrResumeThread(threadID: threadID, model: settings.model.id,
+                        cwd: settings.workingDirectory, serviceTier: settings.serviceTier,
+                        provider: AgentProvider.provider(forThreadID: threadID))
+                    await host.threadStarted(thread, session: session, settingsRevision: settings.selectionRevision,
+                                             requestedServiceTier: settings.serviceTier, admittedSettings: nil)
+                }
                 try Task.checkCancellation()
                 guard !isClosed else { return }
                 let turnID = try await gateway.startQueuedMessage(threadID: threadID, queuedSubmissionID: queued.id)
@@ -462,6 +475,10 @@ final class TurnDispatcher {
 
     func startTurn(_ submission: Submission, in target: ThreadTarget) {
         guard let host, !isClosed else { return }
+        if let threadID = target.threadID, let header = host.switchedConversation(threadID: threadID) {
+            startSwitchedTurn(submission, threadID: threadID, revision: header.revision)
+            return
+        }
         let sessionID = target.threadID
         let feedback = host.feedbackForCurrentConversation()
         let conversationID = submission.conversationID
@@ -487,7 +504,8 @@ final class TurnDispatcher {
                 // a new one takes its provider from the selected model.
                 let provider = switch target {
                 case .existing(let threadID): AgentProvider.provider(forThreadID: threadID)
-                case .fork(let point): AgentProvider.provider(forThreadID: point.threadID)
+                case .fork(let point): host.switchedConversation(threadID: point.threadID)?.selection.provider
+                    ?? AgentProvider.provider(forThreadID: point.threadID)
                 case .start: settings.model.provider
                 }
                 let cwd = settings.workingDirectory
@@ -578,6 +596,110 @@ final class TurnDispatcher {
                     guard !isClosed, await session.deliveryIsUncertain(userMessageID) else { return }
                 }
             }
+        }
+    }
+
+    private func startSwitchedTurn(_ submission: Submission, threadID: String, revision: UInt64) {
+        let conversationID = submission.conversationID
+        lock(conversationID: conversationID, sessionID: threadID)
+        tasks.start(UUID()) { [self] in
+            defer { unlock(conversationID: conversationID, sessionID: threadID) }
+            let session = await conversations.session(conversationID: conversationID, threadID: threadID)
+            var dispatchAttempted = false
+            do {
+                try Task.checkCancellation()
+                try await gateway.verifyDispatchAllowed(to: threadID)
+                try Task.checkCancellation()
+                guard !isClosed else { return }
+                await drafts.bind(submission.draft, to: threadID)
+                await sessionIndex.record(sessionID: threadID, conversationID: conversationID)
+                guard !isClosed else { return }
+                dispatchAttempted = true
+                let receipt = try await submitToSwitchedChat(threadID: threadID, submission: submission, ifActive: .queue,
+                    expectedRevision: revision, expectedTurnID: nil,
+                    additionalContext: submission.interactionMode.additionalContext)
+                await settle(receipt, submission: submission, session: session, registersTurn: true)
+            } catch is CancellationError {
+                await session.submissionFailed(submission.userMessageID,
+                    failure: dispatchAttempted ? .uncertain("Sending was interrupted") : .notDispatched)
+            } catch {
+                host?.feedbackForCurrentConversation()(.error)
+                let failure: ConversationState.SubmissionFailure = if GatewayClient.failedBeforeSending(error) { .notDispatched }
+                    else if dispatchAttempted { Self.inputDeliveryFailure(error) } else { .rejected(error.localizedDescription) }
+                await session.submissionFailed(submission.userMessageID, failure: failure)
+                if case .uncertain = failure { await host?.reconcileInputDelivery(threadID: threadID) }
+            }
+        }
+    }
+
+    private func submitToSwitchedChat(
+        threadID: String, submission: Submission, ifActive: ConversationInputSubmission.WhenActive,
+        expectedRevision: UInt64?, expectedTurnID: String?,
+        additionalContext: [String: CodexAppServerV2.AdditionalContextEntry]
+    ) async throws -> ConversationInputReceipt {
+        let inputID = submission.userMessageID.uuidString
+        let deadline = ContinuousClock.now + Self.receiptReadWindow
+        var receipt: ConversationInputReceipt?
+        var unresolved: (any Error)?
+        do {
+            receipt = try await gateway.submitConversationInput(threadID: threadID, inputID: inputID,
+                input: submission.input, ifActive: ifActive, expectedRevision: expectedRevision,
+                expectedTurnID: expectedTurnID, additionalContext: additionalContext,
+                cyberAccessProgram: expectedTurnID == nil ? submission.settings.model.automaticCyberAccessProgram : nil)
+        } catch {
+            guard case .uncertain = Self.inputDeliveryFailure(error) else { throw error }
+            logger.notice("switched input thread=\(threadID) input=\(inputID) submit unresolved: \(error.localizedDescription)")
+            unresolved = error
+        }
+        var delay = Duration.milliseconds(500)
+        while receipt?.outcome ?? .pending == .pending, ContinuousClock.now < deadline {
+            try await Task.sleep(for: delay)
+            try Task.checkCancellation()
+            guard !isClosed else { throw CancellationError() }
+            delay = min(delay * 2, .seconds(5))
+            do {
+                receipt = try await gateway.readConversationInput(threadID: threadID, inputID: inputID)
+            } catch {
+                logger.notice("switched input thread=\(threadID) input=\(inputID) read failed: \(error.localizedDescription)")
+                guard Self.readIsRetryable(error) else { break }
+            }
+        }
+        guard let receipt else { throw unresolved ?? GatewayClient.ClientError.requestTimedOut(method: "conversation/input/read") }
+        logger.notice("switched input thread=\(threadID) input=\(inputID) disposition=\(String(describing: receipt.disposition))")
+        return receipt
+    }
+
+    private static func readIsRetryable(_ error: any Error) -> Bool {
+        if error is GatewayRPCFailure { return false }
+        if case GatewayClient.ClientError.serverError = error { return false }
+        return true
+    }
+
+    static let receiptReadWindow = Duration.seconds(120)
+
+    private func settle(_ receipt: ConversationInputReceipt, submission: Submission, session: ConversationSession,
+                        registersTurn: Bool) async {
+        let messageID = submission.userMessageID
+        switch receipt.outcome {
+        case .startedTurn(let turnID), .steered(let turnID):
+            if registersTurn, let host, !turns.hasCompleted(threadID: receipt.threadId, turnID: turnID) {
+                let jobID = GatewayNotificationRouting.jobID(threadID: receipt.threadId, turnID: turnID)
+                host.turnsChanged(turns.acceptDispatch(ActiveJob(id: jobID, threadID: receipt.threadId),
+                    turn: TrackedTurn(threadID: receipt.threadId, turnID: turnID, jobID: jobID),
+                    conversationID: submission.conversationID))
+                host.synchronizeConversationActivity()
+            }
+            await session.accepted(messageID, turnID: turnID)
+        case .notSent(let reason):
+            host?.feedbackForCurrentConversation()(.error)
+            await session.submissionFailed(messageID, failure: .rejected(reason))
+            if receipt.disposition == .conflict { host?.switchSelectionConflicted(threadID: receipt.threadId) }
+        case .pending:
+            await session.submissionFailed(messageID, failure: .uncertain("The gateway hasn't confirmed this message yet."))
+            await host?.reconcileInputDelivery(threadID: receipt.threadId)
+        case .uncertain(let reason):
+            await session.submissionFailed(messageID, failure: .uncertain(reason))
+            await host?.reconcileInputDelivery(threadID: receipt.threadId)
         }
     }
 

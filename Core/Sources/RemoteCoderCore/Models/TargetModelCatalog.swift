@@ -32,6 +32,11 @@ struct TargetModelCatalog {
         return options.contains { $0.id == selection.id } ? options : options + [selection]
     }
 
+    func switchOptions(including selection: ModelOption) -> [ModelOption] {
+        let options = AgentProvider.allCases.flatMap(options(for:))
+        return options.contains { $0.id == selection.id && $0.provider == selection.provider } ? options : options + [selection]
+    }
+
     func newChatUnavailableReason(for provider: AgentProvider?) -> String {
         switch provider ?? preferredProvider {
         case .claude: return "No Claude Code models are shown. Choose models in Settings."
@@ -92,9 +97,8 @@ struct TargetModelCatalog {
         return service.catalog == nil ? .listNotLoaded : .notOffered
     }
 
-    func option(id: String, threadID: String, modelProvider: ThreadModelProvider?, effort: String?, reportedSpeed: ConversationSpeed?) -> ModelOption? {
+    func option(id: String, provider: AgentProvider, modelProvider: ThreadModelProvider?, effort: String?, reportedSpeed: ConversationSpeed?) -> ModelOption? {
         guard !id.isEmpty else { return nil }
-        let provider = AgentProvider.provider(forThreadID: threadID)
         if let option = service.catalog?.entry(for: id)?.option {
             if option.provider == provider, modelProvider == nil || option.modelProvider?.id == modelProvider?.externalID {
                 return option

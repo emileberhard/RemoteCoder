@@ -40,6 +40,15 @@ struct AutomationsView: View {
     @State private var filter: AutomationInventoryFilter = .active
     @State private var editor: AutomationEditorSession?
     @State private var editorPresented = false
+    @State private var adoption: ChatAdoption?
+    @State private var adoptionError: String?
+
+    private struct ChatAdoption {
+        let item: AutomationSummary
+        let link: AutomationChatLink
+        let header: ConversationSwitchHeader
+        let others: [AutomationSummary]
+    }
 
     private var surfaceVisible: Bool { settingsVisible && presented && !editorPresented }
     private var lifecycleKey: String { "\(surfaceVisible)|\(workspace.automationAuthorityIsConnected)|\(filter.rawValue)|\(query)" }
@@ -67,7 +76,13 @@ struct AutomationsView: View {
                 if drafts.isFull { Text("Twenty drafts are kept. Save or discard a draft before starting another.").scaledFont(.footnote).foregroundStyle(.secondary) }
             }
             Section("Automations") {
-                ForEach((inventory?.items ?? []).filter { !$0.isSource }) { item in inventoryLink(item) }
+                ForEach((inventory?.items ?? []).filter { !$0.isSource }) { item in
+                    inventoryLink(item)
+                    if let link = item.chat, link.overridesChat {
+                        Button("Follow the chat’s model") { Task { await prepareAdoption(item, link: link) } }
+                    }
+                }
+                if let adoptionError { Label(adoptionError, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
             }
             if (inventory?.items ?? []).contains(where: \.isSource) {
                 Section("Sources") {
@@ -107,6 +122,20 @@ struct AutomationsView: View {
             await authority.refresh(filter: filter, search: query, force: true)
             await workspace.accountDirectory.refreshCodex(interactive: false)
         }
+        .confirmationDialog(adoption.map { "Run \($0.item.label) on \($0.header.selection.provider.settingsTitle) · \($0.header.selection.model)?" } ?? "",
+                            isPresented: Binding(get: { adoption != nil }, set: { if !$0 { adoption = nil } }),
+                            titleVisibility: .visible, presenting: adoption) { pending in
+            Button("Follow the chat’s model") { Task { await adopt(pending, rules: [pending.item]) } }
+            if !pending.others.isEmpty {
+                Button("Make all \(pending.others.count + 1) follow") { Task { await adopt(pending, rules: [pending.item] + pending.others) } }
+            }
+        } message: { pending in
+            if pending.others.isEmpty {
+                Text("Its own model choice is replaced, and later chat changes apply to it.")
+            } else {
+                Text("Its own model choice is replaced, and later chat changes apply to it. \(pending.others.map(\.label).formatted()) also keep their own model for this chat.")
+            }
+        }
         .sheet(isPresented: $editorPresented) {
             if let editor {
                 NavigationStack {
@@ -117,6 +146,22 @@ struct AutomationsView: View {
                 .chatPresentationDiagnostics("sheet-automation-create")
             }
         }
+    }
+
+    private func prepareAdoption(_ item: AutomationSummary, link: AutomationChatLink) async {
+        adoptionError = nil
+        do {
+            let header = try await workspace.resolveAutomationChat(host: link.gatewayHost, threadID: link.threadID)
+            let others = (inventory?.items ?? []).pinned(linkedTo: link).filter { $0.id != item.id }
+            adoption = ChatAdoption(item: item, link: link, header: header, others: others)
+        } catch { adoptionError = error.localizedDescription }
+    }
+
+    private func adopt(_ pending: ChatAdoption, rules: [AutomationSummary]) async {
+        guard let request = AutomationChatLink.adoption(of: pending.header, gatewayHost: pending.link.gatewayHost,
+                                                        rules: rules, requestID: UUID().uuidString) else { return }
+        do { _ = try await authority.mutate(AutomationMutation(operation: .save, request: request)) }
+        catch { adoptionError = error.localizedDescription }
     }
 
     private func inventoryLink(_ item: AutomationSummary) -> some View {
@@ -133,6 +178,13 @@ struct AutomationsView: View {
                     Text((item.kind?.capitalized ?? "Event") + " source" + (item.managed == true ? " · Managed by service" : ""))
                         .scaledFont(.subheadline).foregroundStyle(.secondary)
                 } else { Text(item.triggerDescription).scaledFont(.subheadline).foregroundStyle(.secondary) }
+                if let link = item.chat {
+                    if link.overridesChat {
+                        Label("Overrides the chat’s model", systemImage: "exclamationmark.triangle").scaledFont(.caption)
+                    } else if link.followsChat {
+                        Label("Follows the chat’s model", systemImage: "link").scaledFont(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if let next = item.nextDueLabel { Text("Next: \(next)").scaledFont(.caption) }
                 else if item.completed == true { Text("Schedule completed").scaledFont(.caption) }
                 if let run = item.lastRun {

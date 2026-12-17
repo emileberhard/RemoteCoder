@@ -1,12 +1,11 @@
 import { conversationAddress } from "../execution-context";
-import { providerForThread } from "../protocol/agent-provider";
 import { type Address, addressKey, array, identifier, object, type Provider } from "../protocol/boundary";
 import type { ConversationHeader } from "./conversation-header";
 import { isDelegatedAgent } from "./conversation-header";
 import type { ConversationMarks } from "./conversation-marks";
 import { conversationTitle } from "./conversation-sidebar-projection";
 import { type GatewayIdentities, gatewayUuid } from "./gateway-identity";
-import type { HostState } from "./host-services";
+import { type HostState, threadProvider } from "./host-services";
 import { failure } from "./load-state";
 
 const maximumTerms = 8;
@@ -201,7 +200,7 @@ function titleMatches(hosts: readonly ConversationSearchHost[], query: SearchQue
         section: "titles",
         headline: { kind: "title", text: title },
         recency: headerRecency(header),
-        provider: providerForThread(header.id),
+        provider: header.provider,
         folder: folder(header.cwd),
         hostName: showsHost ? state.host.name : undefined,
         additionalHitCount: 0,
@@ -267,7 +266,7 @@ function keywordAnswer(
               : { kind: "untitled" },
         excerpt: knownTitle === undefined ? undefined : excerpt,
         recency,
-        provider: providerForThread(threadId),
+        provider: threadProvider(host.state, threadId),
         folder: folder(typeof conversation.cwd === "string" ? conversation.cwd : undefined),
         hostName: showsHost ? host.state.host.name : undefined,
         additionalHitCount: Math.max(0, hitCount - (excerpt ? 1 : 0)),
@@ -324,7 +323,7 @@ function meaningRows(
           { text: typeof conversation.excerpt === "string" ? conversation.excerpt : "", strong: false },
         ],
         recency,
-        provider: providerForThread(threadId),
+        provider: threadProvider(host.state, threadId),
         folder: folder(typeof conversation.cwd === "string" ? conversation.cwd : undefined),
         hostName: showsHost ? host.state.host.name : undefined,
         additionalHitCount: 0,

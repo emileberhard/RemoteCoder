@@ -57,7 +57,7 @@ struct VoiceCallSettingsBar: View {
 
     private func controls(_ selectedModel: ModelOption) -> some View {
         ConversationSettingsControls(
-            models: screen.pickerModelOptions(for: selectedModel),
+            models: bound.map { screen.voicePickerModelOptions(for: selectedModel, threadID: $0.threadId) } ?? [selectedModel],
             model: Binding(get: { selectedModel }, set: { option in
                 guard let bound else { return }
                 screen.selectModel(option, for: bound.threadId)

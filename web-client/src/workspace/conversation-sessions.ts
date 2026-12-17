@@ -1,5 +1,4 @@
 import { conversationAddress, decodeAddress, type ExecutionTarget, sameBinding } from "../execution-context";
-import { providerForThread } from "../protocol/agent-provider";
 import {
   type Address,
   addressKey,
@@ -10,10 +9,15 @@ import {
   type Questions,
   string,
 } from "../protocol/boundary";
+import { type SwitchHeader, subscriptionStates, switchHeader } from "../protocol/conversation-switching";
 import type { MarkdownBlocks } from "../rendering";
-import { type ConversationHeader, conversationHeader } from "./conversation-header";
+import {
+  type ConversationHeader,
+  conversationHeader,
+  subscribesToGatewayContent,
+} from "./conversation-header";
 import { type Conversation, ConversationSession, type Renderer } from "./conversation-session";
-import type { HostServices, HostState } from "./host-services";
+import { type HostServices, type HostState, threadProvider } from "./host-services";
 import { failure } from "./load-state";
 import type { SubmissionReceipt } from "./turn-dispatcher";
 
@@ -27,6 +31,8 @@ type ClaudeSubscriptions = {
 export class ConversationSessions {
   private readonly sessions = new Map<string, ConversationSession>();
   private readonly claudeSubscriptions = new WeakMap<HostState, ClaudeSubscriptions>();
+  private readonly headerReads = new Map<string, number>();
+  private headerRead = 0;
   private pending = 0;
   private renderer?: Renderer;
   constructor(
@@ -132,7 +138,81 @@ export class ConversationSessions {
       }
       session = this.create(host, address, header, false);
     }
-    await session.load();
+    await Promise.all([session.load(), this.rereadSwitchHeader(host, address.threadId)]);
+  }
+  rereadSwitchHeader(host: HostState, threadId: string): Promise<void> {
+    const key = addressKey({ ...host.target, threadId });
+    const read = ++this.headerRead;
+    this.headerReads.set(key, read);
+    const cached = this.sessions.get(key)?.snapshot.header.switching;
+    return this.hosts.readSwitchHeader(host, threadId).then(
+      async (header) => {
+        if (this.headerReads.get(key) !== read) return;
+        this.headerReads.delete(key);
+        if (header) await this.acceptSwitchHeader(host, header);
+      },
+      (error: unknown) => {
+        if (this.headerReads.get(key) === read) this.headerReads.delete(key);
+        if (!cached && this.hosts.present(host)) this.hosts.setError(host, error);
+      },
+    );
+  }
+  async resume(host: HostState): Promise<Set<ConversationSession>> {
+    const resumed = new Set<ConversationSession>();
+    const candidates = [...this.sessions.values()].filter(
+      (session) => sameBinding(session.snapshot.address, host.target) && session.replayCursor,
+    );
+    if (!host.conversationSwitching || !candidates.length) return resumed;
+    const owner = this.claudeSubscriptions.get(host) ?? { desired: "" };
+    this.claudeSubscriptions.set(host, owner);
+    await owner.pending?.catch(() => undefined);
+    const intent = this.desiredSubscriptions(host);
+    const threadIds: string[] = JSON.parse(intent);
+    const resuming = candidates.filter((session) => threadIds.includes(session.snapshot.address.threadId));
+    const cursors = resuming.flatMap((session) => session.replayCursor ?? []);
+    owner.desired = intent;
+    for (const session of resuming) session.beginResume();
+    const operation = host.rpc.capture(
+      "conversation/subscriptions/set",
+      { threadIds, cursors },
+      { signal: host.controller.signal },
+    );
+    owner.pending = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    let captured: Awaited<typeof operation>;
+    try {
+      captured = await operation;
+      if (
+        !this.hosts.present(host) ||
+        this.claudeSubscriptions.get(host) !== owner ||
+        host.controller.signal.aborted
+      )
+        throw new DOMException("Canceled", "AbortError");
+      owner.applied = intent;
+      owner.failed = undefined;
+      owner.error = undefined;
+    } catch (error) {
+      for (const session of resuming) session.abandonResume();
+      throw error;
+    } finally {
+      owner.pending = undefined;
+    }
+    const states = subscriptionStates(captured.value);
+    await Promise.all(
+      resuming.map(async (session) => {
+        const threadId = session.snapshot.address.threadId;
+        const state = states.get(threadId);
+        if (!state || !(await session.resume(state, captured.receipt.connection).catch(() => false))) {
+          session.abandonResume();
+          return;
+        }
+        resumed.add(session);
+        await this.rereadSwitchHeader(host, threadId);
+      }),
+    );
+    return resumed;
   }
   evict(key: string) {
     const session = this.sessions.get(key);
@@ -140,7 +220,7 @@ export class ConversationSessions {
     const conversation = session.snapshot;
     session.dispose();
     this.sessions.delete(key);
-    if (conversation.header.provider === "claude") {
+    if (subscribesToGatewayContent(conversation.header)) {
       const host = this.hosts.get(conversation.address);
       void this.syncClaudeSubscriptions(host).catch((error) => {
         if (this.hosts.present(host)) {
@@ -157,18 +237,21 @@ export class ConversationSessions {
   disconnected(host: HostState) {
     if (host.status !== "connecting") this.claudeSubscriptions.delete(host);
     for (const session of this.sessions.values())
-      if (sameBinding(session.snapshot.address, host.target)) session.disconnected();
+      if (sameBinding(session.snapshot.address, host.target)) session.disconnected(host.notificationCursor);
   }
-  syncClaudeSubscriptions(host: HostState): Promise<void> {
-    const desired = JSON.stringify(
+  private desiredSubscriptions(host: HostState) {
+    return JSON.stringify(
       [...this.snapshot.values()]
         .filter(
           (conversation) =>
-            sameBinding(conversation.address, host.target) && conversation.header.provider === "claude",
+            sameBinding(conversation.address, host.target) && subscribesToGatewayContent(conversation.header),
         )
         .map((conversation) => conversation.address.threadId)
         .sort(),
     );
+  }
+  syncClaudeSubscriptions(host: HostState): Promise<void> {
+    const desired = this.desiredSubscriptions(host);
     const owner = this.claudeSubscriptions.get(host) ?? { desired };
     this.claudeSubscriptions.set(host, owner);
     owner.desired = desired;
@@ -181,7 +264,9 @@ export class ConversationSessions {
         try {
           await host.rpc.call(
             "conversation/subscriptions/set",
-            { threadIds: JSON.parse(intent) },
+            host.conversationSwitching
+              ? { threadIds: JSON.parse(intent), cursors: [] }
+              : { threadIds: JSON.parse(intent) },
             { signal: host.controller.signal },
           );
           if (
@@ -239,6 +324,19 @@ export class ConversationSessions {
     }
     const session = threadId ? this.sessions.get(addressKey({ ...target, threadId })) : undefined;
     if (session && !sameBinding(session.snapshot.address, target)) return;
+    if (notification.method === "conversation/changed") {
+      const header = switchHeader(params);
+      this.headerReads.delete(addressKey({ ...target, threadId: header.threadId }));
+      void this.acceptSwitchHeader(host, header);
+      return;
+    }
+    if (
+      threadId &&
+      notification.receipt &&
+      (notification.method === "turn/started" || notification.method === "turn/completed") &&
+      (session?.snapshot.header ?? host.threads.find((thread) => thread.id === threadId))?.switching?.switched
+    )
+      void this.rereadSwitchHeader(host, threadId);
     if (notification.method === "thread/name/updated") {
       const id = identifier(params.threadId);
       const name = params.threadName === null ? null : string(params.threadName);
@@ -253,12 +351,25 @@ export class ConversationSessions {
     }
     if (notification.method === "thread/started") {
       const record = object(params.thread);
-      this.hosts.recordThread(host, conversationHeader(record, providerForThread(identifier(record.id))));
+      this.hosts.recordThread(host, conversationHeader(record, threadProvider(host, identifier(record.id))));
       void this.hosts.refreshAgentClassifications(host);
       this.publish();
       return;
     }
     if (notification.method === "turn/completed") this.publish();
+  }
+  acceptSwitchHeader(host: HostState, header: SwitchHeader) {
+    this.hosts.applySwitchHeader(host, header);
+    const session = this.sessions.get(addressKey({ ...host.target, threadId: header.threadId }));
+    const reload =
+      session && sameBinding(session.snapshot.address, host.target) && session.applySwitchHeader(header)
+        ? session.load()
+        : undefined;
+    void this.syncClaudeSubscriptions(host).catch((error) => {
+      if (this.hosts.present(host)) this.hosts.setError(host, error);
+    });
+    this.publish();
+    return reload;
   }
   markdownReady(id: string, result: MarkdownBlocks) {
     const separator = id.indexOf("\u0000");

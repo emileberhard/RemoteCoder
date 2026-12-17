@@ -4,6 +4,7 @@ import Foundation
 final class QuestionReadCoordinator {
     private let remote: any QuestionRemote
     private let sessions: ConversationSessions
+    private let asksQuestions: @MainActor (String) -> Bool
     private let receive: @MainActor (String, [Int64]?) -> Void
     private var interests: [String: Set<String>] = [:]
     private struct Version { let epoch: String; let revision: UInt64 }
@@ -15,15 +16,16 @@ final class QuestionReadCoordinator {
     private var task: Task<Void, Never>?
     private var stopped = false
 
-    init(remote: any QuestionRemote, sessions: ConversationSessions,
+    init(remote: any QuestionRemote, sessions: ConversationSessions, asksQuestions: @escaping @MainActor (String) -> Bool,
          receive: @escaping @MainActor (String, [Int64]?) -> Void) {
         self.remote = remote
         self.sessions = sessions
+        self.asksQuestions = asksQuestions
         self.receive = receive
     }
 
     func request(threadID: String, itemIDs: [String] = []) {
-        guard !stopped, AgentProvider.provider(forThreadID: threadID).asksAsyncQuestions else { return }
+        guard !stopped, asksQuestions(threadID) else { return }
         recency.removeAll { $0 == threadID }
         recency.append(threadID)
         while recency.count > 32 {

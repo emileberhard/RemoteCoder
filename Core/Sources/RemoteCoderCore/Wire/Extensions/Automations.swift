@@ -17,6 +17,7 @@ struct AutomationDefinition: Codable, Equatable, Sendable {
     var enabled: Bool { fields["enabled"] == .bool(true) }
     var isSource: Bool { id.hasPrefix("source/") }
     var agent: [String: JSONValue]? { fields["run"]?.objectValue?["agent"]?.objectValue }
+    var followsChat: Bool { agent?["follow_chat"] == .bool(true) }
     var triggers: [[String: JSONValue]] {
         if let array = fields["when"]?.arrayValue { return array.compactMap(\.objectValue) }
         return fields["when"]?.objectValue.map { [$0] } ?? []
@@ -99,6 +100,43 @@ struct AutomationRequest: Encodable, Equatable, Sendable {
     var outputLimit: Int?
 }
 
+struct AutomationChatLink: Decodable, Equatable, Sendable {
+    let gatewayHost: String
+    let threadID: String
+    let followsChat: Bool
+    let overridesChat: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case gatewayHost = "gateway_host", threadID = "thread_id", followsChat = "follow_chat", overridesChat = "override"
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        gatewayHost = try values.decode(String.self, forKey: .gatewayHost)
+        threadID = try values.decode(String.self, forKey: .threadID)
+        followsChat = try values.decodeIfPresent(Bool.self, forKey: .followsChat) ?? false
+        overridesChat = try values.decodeIfPresent(Bool.self, forKey: .overridesChat) ?? false
+    }
+
+    func links(_ other: Self) -> Bool { gatewayHost == other.gatewayHost && threadID == other.threadID }
+
+    static func adoption(of header: ConversationSwitchHeader, gatewayHost: String, rules: [AutomationSummary],
+                         requestID: String) -> AutomationRequest? {
+        guard let primary = rules.first else { return nil }
+        let revisions = Dictionary(rules.map { ($0.id, JSONValue.number(Double($0.revision))) }) { first, _ in first }
+        return AutomationRequest(id: primary.id, data: ["follow_chat": .object([
+            "thread_id": .string(header.threadId), "gateway_host": .string(gatewayHost),
+            "revision": .number(Double(header.revision)), "rules": .object(revisions)
+        ])], requestId: requestID, expectedRevision: primary.revision)
+    }
+}
+
+extension [AutomationSummary] {
+    func pinned(linkedTo link: AutomationChatLink) -> [AutomationSummary] {
+        filter { $0.chat.map { $0.overridesChat && $0.links(link) } == true }
+    }
+}
+
 struct AutomationRunSummary: Decodable, Identifiable, Equatable, Sendable {
     let id: String
     let state: String
@@ -124,8 +162,9 @@ struct AutomationSummary: Decodable, Identifiable, Sendable {
     let expired: Bool?
     let managed: Bool?
     let nextDueTimezone: String?
+    let chat: AutomationChatLink?
     enum CodingKeys: String, CodingKey {
-        case id, revision, name, enabled, archived, completed, when, kind, expired, managed
+        case id, revision, name, enabled, archived, completed, when, kind, expired, managed, chat
         case nextDue = "next_due", lastRun = "last_run", nextDueTimezone = "next_due_timezone"
     }
     var nextDueLabel: String? = nil

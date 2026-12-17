@@ -30,7 +30,7 @@ struct AgentCallStatus: Decodable, Sendable {
         guard callId == push.callId, state == .delivering || state == .ringing,
               expiresAt.isFinite, expiresAt > date.timeIntervalSince1970,
               !conversationThreadId.isEmpty, !cwd.isEmpty, !model.isEmpty,
-              AgentProvider.provider(forThreadID: conversationThreadId).rawValue == provider else {
+              AgentProvider(rawValue: provider) != nil else {
             throw AgentIncomingCallError.unavailable
         }
         return RealtimeVoiceConversationContext(

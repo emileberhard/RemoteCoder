@@ -1,5 +1,6 @@
 import { providerForThread } from "../protocol/agent-provider";
-import { array, identifier, object } from "../protocol/boundary";
+import { array, identifier, object, type Provider } from "../protocol/boundary";
+import { coverageHarnesses, type SwitchHeader } from "../protocol/conversation-switching";
 import type { ConversationHeader } from "./conversation-header";
 export type ConversationActivityState = "working" | "waiting" | "idle" | "unknown";
 
@@ -32,12 +33,13 @@ export function conversationActivity(
         times.set(id, Math.max(times.get(id) ?? -Infinity, session.waitingSince));
       }
     }
-  const available = (id: string) => {
-    const provider = providerForThread(id);
-    if (provider === "claude") return external?.claudeAvailable === true;
-    if (provider === "antigravity") return coverage.antigravity === true;
-    return external?.codexAvailable === true && coverage.codex === true;
-  };
+  const covers = harnessCoverage(coverage, external);
+  const switched = new Map(
+    threads.flatMap((thread) =>
+      thread.switching?.switched ? [[thread.id, coverageHarnesses(thread.switching)] as const] : [],
+    ),
+  );
+  const available = (id: string) => [...(switched.get(id) ?? [providerForThread(id)])].every(covers);
   const state = (id: string): ConversationActivityState =>
     active.has(id) ? "working" : available(id) ? (sessions.get(id) ?? "idle") : "unknown";
   const owners = snapshot.agentOwners == null ? {} : object(snapshot.agentOwners);
@@ -100,6 +102,7 @@ export function dispatchBlock(
   value: unknown,
   threadId: string,
   hasManagedTurn: boolean,
+  switching?: SwitchHeader,
 ): DispatchBlock | undefined {
   if (hasManagedTurn) return undefined;
   if (value === undefined) return "unknown";
@@ -108,13 +111,10 @@ export function dispatchBlock(
   if (array(snapshot.activeTurns, 1000).some((entry) => object(entry).threadId === threadId))
     return undefined;
   const external = snapshot.externalActivity == null ? undefined : object(snapshot.externalActivity);
-  const provider = providerForThread(threadId);
-  const covered =
-    provider === "claude"
-      ? external?.claudeAvailable === true
-      : provider === "antigravity"
-        ? coverage.antigravity === true
-        : external?.codexAvailable === true && coverage.codex === true;
+  const covers = harnessCoverage(coverage, external);
+  const covered = [
+    ...(switching?.switched ? coverageHarnesses(switching) : [providerForThread(threadId)]),
+  ].every(covers);
   if (!external || !covered) return "unknown";
   const sessions = array(external.sessions, 4000)
     .map(object)
@@ -125,4 +125,13 @@ export function dispatchBlock(
   const state = sessions[0]?.state ?? "idle";
   if (state === "idle") return undefined;
   return state === "working" || state === "waiting" ? "externalWork" : "unknown";
+}
+
+function harnessCoverage(coverage: Record<string, unknown>, external: Record<string, unknown> | undefined) {
+  return (provider: Provider) =>
+    provider === "claude"
+      ? external?.claudeAvailable === true
+      : provider === "antigravity"
+        ? coverage.antigravity === true
+        : external?.codexAvailable === true && coverage.codex === true;
 }

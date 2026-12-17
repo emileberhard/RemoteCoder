@@ -13,6 +13,7 @@ enum ChatStreamItem: Identifiable, Sendable, Equatable {
     case viewedDocument(ViewedMedia)
     case visual(VisualRow)
     case compaction(CompactionMarker)
+    case harnessSwitch(HarnessSwitchMarker)
 
     static func questionRowID(itemID: String) -> String { "question-\(itemID)" }
     static func activityRowID(eventID: String) -> String { "activity-\(eventID)" }
@@ -53,8 +54,17 @@ enum ChatStreamItem: Identifiable, Sendable, Equatable {
             return visual.rowID
         case .compaction(let marker):
             return marker.id
+        case .harnessSwitch(let marker):
+            return marker.id
         }
     }
+}
+
+struct HarnessSwitchMarker: Sendable, Equatable {
+    let turnID: String
+    let change: TurnSwitch
+
+    var id: String { "harness-switch-\(turnID)" }
 }
 
 /// Canonical markers keep their position and identity through completion and history reads.

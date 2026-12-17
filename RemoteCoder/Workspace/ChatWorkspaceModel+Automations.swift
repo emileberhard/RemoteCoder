@@ -52,10 +52,47 @@ extension ChatWorkspaceModel {
         return address
     }
 
+    func resolveAutomationChat(host name: String, threadID: String) async throws -> ConversationSwitchHeader {
+        guard let host = automationExecutionHost(name), let target = model(for: host.id),
+              let header = try await target.resolveSwitchHeader(threadID: threadID)
+        else { throw AutomationNavigationError.unavailable }
+        return header
+    }
+
+    func cachedAutomationChat(host name: String, threadID: String) -> ConversationSwitchHeader? {
+        automationExecutionHost(name).flatMap { model(for: $0.id)?.switchDirectory.header(for: threadID) }
+    }
+
+    func linkedAutomations(hostID: UUID, threadID: String) -> LinkedAutomations? {
+        guard let authority = automationAuthority else { return nil }
+        let cached = [AutomationInventoryFilter.all, .active, .paused].compactMap { authority.cachedInventory(for: $0)?.items }
+        var seen = Set<String>()
+        let items = cached.joined().filter { item in
+            guard let link = item.chat, link.threadID == threadID, seen.insert(item.id).inserted else { return false }
+            return automationExecutionHost(link.gatewayHost)?.id == hostID
+        }
+        guard let link = items.first?.chat else { return nil }
+        return LinkedAutomations(authority: authority, link: link, following: items.filter { $0.chat?.followsChat == true }.count,
+                                 pinned: items.pinned(linkedTo: link))
+    }
+
     func automationConversation(_ run: AutomationRunDetail) -> ConversationAddress? {
         guard let route = AutomationExecutionRoute(receipt: run.receipt),
               let host = automationExecutionHost(route.host) else { return nil }
         return ConversationAddress(hostID: host.id, threadID: route.threadID)
+    }
+}
+
+struct LinkedAutomations {
+    let authority: AutomationManagement
+    let link: AutomationChatLink
+    let following: Int
+    let pinned: [AutomationSummary]
+
+    var summary: String {
+        [following > 0 ? "\(following) automation\(following == 1 ? "" : "s") follow\(following == 1 ? "s" : "") this chat" : nil,
+         pinned.isEmpty ? nil : "\(pinned.count) keep\(pinned.count == 1 ? "s its" : " their") own model"]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 }
 

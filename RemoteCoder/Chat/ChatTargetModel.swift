@@ -96,7 +96,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         case lifecycle, metadataStatus, metadataAction, inventoryRefresh, scheduledActivityRead
         case conversationActivity, historyAutoRefresh, historyInvalidation(String), warmConversations
         case routeMove, codexModelCacheLoad, codexModelRefresh, takeOver, marksSync, historyHeaderRecovery, historyRetry
-        case titleRegeneration(String), titleRename(String), createdThreadHistory(String)
+        case titleRegeneration(String), titleRename(String), createdThreadHistory(String), switchHeaderRead(String)
     }
     /// Turn dispatch is unstructured on purpose — a send must outlive the view
     /// that started it — so the model owns the handles and cancels them when its
@@ -111,6 +111,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     @ObservationIgnored var onActiveSessionChange: (@MainActor (ChatTargetModel) -> Void)?
 
     let turns = TurnRegistry()
+    @ObservationIgnored let switchDirectory = ConversationSwitchDirectory()
+    @ObservationIgnored private(set) var supportsConversationSwitching = false
 
     @ObservationIgnored private lazy var eventPump = GatewayEventPump(gateway: gateway, conversations: conversations, sink: self)
     @ObservationIgnored private var scheduledActivityDue: ContinuousClock.Instant?
@@ -256,6 +258,9 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
     @ObservationIgnored lazy var questions = QuestionReplica(
         hostID: hostID, remote: gateway, sessions: conversations,
+        asksQuestions: { [weak self] threadID in
+            self?.switchedConversation(threadID: threadID) != nil || AgentProvider.provider(forThreadID: threadID).asksAsyncQuestions
+        },
         presentedPrompt: { [weak self] address in self?.screens.lazy.compactMap { $0.questionPrompt(for: address) }.first })
 
     /// Off-main pre-parsed presentation per message; bubbles only display.
@@ -345,6 +350,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
 
     @ObservationIgnored var agentHosts: @MainActor () -> [ConversationAgentsHost] = { [] }
     @ObservationIgnored var agentCoverage: @MainActor () -> [ClusterCoverage] = { [] }
+    @ObservationIgnored var linkedAutomations: @MainActor (String) -> LinkedAutomations? = { _ in nil }
 
     func agentPlacementChanged() {
         let visible = isOnScreen ? Set(presentingScreens.compactMap { $0.conversationAgents?.id }) : []
@@ -374,7 +380,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         if isOnScreen {
             for screen in presentingScreens.prefix(Self.presentingScreenCapacity) {
                 guard let thread = screen.activeSessionID,
-                      !AgentProvider.provider(forThreadID: thread).replaysFromGatewayHistory,
+                      !switchDirectory.replaysFromGatewayHistory(threadID: thread),
                       let session = screen.selectedConversation else { continue }
                 desired[thread] = session
             }
@@ -1184,27 +1190,100 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     func supports(_ feature: AntigravityFeature, threadID: String) -> Bool {
-        supports(feature, provider: AgentProvider.provider(forThreadID: threadID))
+        if let header = switchDirectory.header(for: threadID) {
+            let action: ConversationSwitchHeader.Action? = switch feature {
+            case .titleRegeneration: .rename
+            case .compaction: .compact
+            case .fork: .fork
+            case .changes: .changes
+            case .queue: .queue
+            case .voice: .voice
+            case .agents: nil
+            }
+            if let allowed = action.flatMap(header.allows) { return allowed }
+        }
+        return supports(feature, provider: AgentProvider.provider(forThreadID: threadID))
     }
 
     func supportsQueue(threadID: String) -> Bool {
+        if let allowed = switchDirectory.header(for: threadID)?.allows(.queue) { return allowed }
         switch AgentProvider.provider(forThreadID: threadID) {
-        case .codex: true
-        case .claude: directories.information?.claudeQueue == true
-        case .antigravity: supports(.queue, threadID: threadID)
+        case .codex: return true
+        case .claude: return directories.information?.claudeQueue == true
+        case .antigravity: return supports(.queue, threadID: threadID)
         }
     }
 
+    func forksAtTurnBoundaries(threadID: String) -> Bool {
+        switchDirectory.forksAtTurnBoundaries(threadID: threadID)
+    }
+
     func supportsItemForks(threadID: String) -> Bool {
-        switch AgentProvider.provider(forThreadID: threadID) {
-        case .codex: directories.information?.codexItemFork == true
-        case .claude: directories.information?.claudeItemFork == true
-        case .antigravity: false
+        let header = switchDirectory.header(for: threadID)
+        if header?.allows(.fork) == false { return false }
+        switch header.flatMap({ $0.switched ? $0.selection.provider : nil }) ?? AgentProvider.provider(forThreadID: threadID) {
+        case .codex: return directories.information?.codexItemFork == true
+        case .claude: return directories.information?.claudeItemFork == true
+        case .antigravity: return false
+        }
+    }
+
+    func switchedConversation(threadID: String) -> ConversationSwitchHeader? {
+        switchDirectory.switchedHeader(for: threadID)
+    }
+
+    func acceptSwitchHeader(_ header: ConversationSwitchHeader, authoritative: Bool) {
+        guard acceptsWork else { return }
+        let replayedBefore = switchDirectory.replaysFromGatewayHistory(threadID: header.threadId)
+        guard switchDirectory.accept(header, authoritative: authoritative) else { return }
+        let modes = switchDirectory.observationModes
+        Task { [conversations] in await conversations.setObservationModes(modes) }
+        for screen in screens where screen.activeSessionID == header.threadId { screen.adoptSwitchHeader(header) }
+        guard replayedBefore != (header.observationMode == .gateway) else { return }
+        reconcileObservation()
+        guard header.observationMode == .gateway else { return }
+        for screen in screens where screen.activeSessionID == header.threadId {
+            guard let owner = screen.selectedConversation else { continue }
+            ownedTasks.start(.historyInvalidation(header.threadId)) { [weak self] in
+                await self?.replayOpenedGatewayTurn(threadID: header.threadId, owner: owner)
+            }
+        }
+    }
+
+    func switchSelectionConflicted(threadID: String) {
+        Task { [weak self] in
+            do { _ = try await self?.resolveSwitchHeader(threadID: threadID) } catch {
+                self?.logger.notice("Could not reread conversation selection thread=\(threadID): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func resolveSwitchHeader(threadID: String) async throws -> ConversationSwitchHeader? {
+        guard await gateway.supportsConversationSwitching else { return nil }
+        let header = try await gateway.resolveConversation(threadID: threadID)
+        guard acceptsWork, header.threadId == threadID else { return nil }
+        acceptSwitchHeader(header, authoritative: true)
+        return switchDirectory.header(for: threadID)
+    }
+
+    private func rereadSwitchHeader(threadID: String) {
+        guard switchDirectory.switchedHeader(for: threadID) != nil else { return }
+        ownedTasks.start(.switchHeaderRead(threadID)) { [weak self] in
+            guard let self else { return }
+            do {
+                let header = try await gateway.resolveConversation(threadID: threadID)
+                guard !Task.isCancelled, acceptsWork, header.threadId == threadID else { return }
+                acceptSwitchHeader(header, authoritative: true)
+            } catch {
+                guard !Task.isCancelled else { return }
+                logger.notice("Could not reread conversation execution thread=\(threadID): \(error.localizedDescription)")
+            }
         }
     }
 
     func queueSupport(threadID: String) async -> Bool? {
-        switch AgentProvider.provider(forThreadID: threadID) {
+        if let allowed = switchDirectory.header(for: threadID)?.allows(.queue) { return allowed }
+        return switch AgentProvider.provider(forThreadID: threadID) {
         case .codex: true
         case .claude: await directories.resolveInformation().map { $0.claudeQueue == true }
         case .antigravity: antigravityStatus.map { $0.features.contains(.queue) }
@@ -1376,7 +1455,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         let outcome = turns.apply(reported, observedAt: now)
         turnsChanged(outcome.change)
         let snapshot = outcome.snapshot
-        let activity = ConversationActivity(snapshot: snapshot)
+        let activity = ConversationActivity(snapshot: snapshot, harnesses: switchDirectory.switchedCoverageHarnesses)
         if conversationActivity != activity { conversationActivity = activity }
         turnStops.reopen(
             stillRunning: Set(snapshot.activeTurns.map { RunningTurn(threadID: $0.threadId, turnID: $0.turnId) }),
@@ -1388,7 +1467,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         for entry in snapshot.activeTurns {
             guard isShown(entry.threadId), let active = turns.turn(forThread: entry.threadId) else { continue }
             synchronizeConversationActivity()
-            if AgentProvider.provider(forThreadID: entry.threadId).replaysFromGatewayHistory {
+            if switchDirectory.replaysFromGatewayHistory(threadID: entry.threadId) {
                 if let startedAtSequence = entry.startedAtSequence {
                     replayActiveGatewayTurnNotificationsIfNeeded(active, afterSequence: startedAtSequence - 1, epoch: snapshot.epoch)
                 }
@@ -1610,7 +1689,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         case .settings: true
         case .turnEvent(let turnEvent):
             isShown(turnEvent.threadID)
-                && !AgentProvider.provider(forThreadID: turnEvent.threadID).replaysFromGatewayHistory
+                && !switchDirectory.replaysFromGatewayHistory(threadID: turnEvent.threadID)
                 && observation.state(of: turnEvent.threadID) != .detached
         default: false
         }
@@ -1641,7 +1720,12 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         case .antigravityStatus(let status):
             guard !replay else { return }
             adoptAntigravityStatus(status)
+        case .conversationSwitching(let supported):
+            supportsConversationSwitching = supported
+        case .conversationChanged(let header):
+            acceptSwitchHeader(header, authoritative: true)
         case .settings(let notification, _):
+            guard switchDirectory.switchedHeader(for: notification.threadId) == nil else { return }
             await metadataService.observeSettings(notification, observedAt: .now)
             guard !isRetired else { return }
             let reportedSpeed = notification.threadSettings.speedSelection
@@ -1649,7 +1733,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
             let shown = screenShowing(notification.threadId)
             let previousSpeed = shown?.speedState ?? .readback(nil, remembered: nil)
             guard screens.allSatisfy({ $0.pendingSettings[notification.threadId] == nil }),
-                  let model = modelCatalog.option(id: notification.threadSettings.model, threadID: notification.threadId,
+                  let model = modelCatalog.option(id: notification.threadSettings.model,
+                                          provider: switchDirectory.nextProvider(threadID: notification.threadId),
                                           modelProvider: shown?.activeModelProvider,
                                           effort: notification.threadSettings.effort?.rawValue,
                                           reportedSpeed: reportsTier ? reportedSpeed
@@ -1673,7 +1758,10 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         case .queueChanged(let threadID):
             dispatcher.reconcileQueue(threadID: threadID)
         case .historyInvalidated(let threadID, let removed, _):
-            if removed { await visualStates.forget(ConversationAddress(hostID: hostID, threadID: threadID)) }
+            if removed {
+                switchDirectory.forget(threadID: threadID)
+                await visualStates.forget(ConversationAddress(hostID: hostID, threadID: threadID))
+            }
             let service = historyService
             await conversations.invalidate(threadID: threadID)
             conversationWarmer.invalidate(threadID)
@@ -1749,8 +1837,12 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     private func applyTurnLifecycle(_ turnEvent: TurnScopedGatewayEvent, replay: Bool) async {
         guard acceptsCurrentGatewayDelivery else { return }
         applyTurnScopedGatewayEvent(turnEvent, replay: replay, feedback: feedbackForCurrentConversation())
-        if case .turnCompleted(let completion) = turnEvent.note.server, !turnEvent.threadID.hasPrefix("claude_"),
-           let completedAt = completion.completedAt {
+        switch turnEvent.note.server {
+        case .turnStarted, .turnCompleted: if !replay { rereadSwitchHeader(threadID: turnEvent.threadID) }
+        default: break
+        }
+        if case .turnCompleted(let completion) = turnEvent.note.server, let completedAt = completion.completedAt,
+           switchDirectory.switchedHeader(for: turnEvent.threadID) != nil || !turnEvent.threadID.hasPrefix("claude_") {
             await conversationList.recordTurnCompletion(threadID: turnEvent.threadID, completedAt: completedAt)
         }
     }
@@ -2124,7 +2216,11 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
                   let shown = screenShowing(threadID), let thread = shown.activeConversation else { return }
             let saved = await metadataService.metadata(for: threadID)
             guard acceptsWork, shown.activeSessionID == threadID else { return }
-            shown.restorePicker(from: thread, saved: saved)
+            if supportsConversationSwitching {
+                if let header = switchDirectory.header(for: threadID) { shown.adoptSwitchHeader(header) }
+            } else {
+                shown.restorePicker(from: thread, saved: saved)
+            }
             shown.refreshReasoningVisibility()
         }
     }

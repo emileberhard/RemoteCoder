@@ -40,13 +40,13 @@ struct TargetModelCatalogTests {
         #expect(catalog.options(for: .codex).allSatisfy { $0.provider == .codex })
         #expect(catalog.provider(forModelID: "antigravity/gemini-4-neon") == .antigravity)
         #expect(catalog.provider(forModelID: "gemini-4-neon") == .claude)
-        let reopenedNeon = catalog.option(id: "antigravity/gemini-4-neon", threadID: "antigravity_existing",
-                                          modelProvider: ThreadModelProvider("antigravity", threadID: "antigravity_existing"),
+        let reopenedNeon = catalog.option(id: "antigravity/gemini-4-neon", provider: .antigravity,
+                                          modelProvider: ThreadModelProvider("antigravity", provider: .antigravity),
                                           effort: nil, reportedSpeed: nil)
         #expect(reopenedNeon?.isListed == true)
         #expect(reopenedNeon?.provider == .antigravity)
-        let reopenedRoute = catalog.option(id: "gemini-4-neon", threadID: "claude_existing",
-                                           modelProvider: ThreadModelProvider("router", threadID: "claude_existing"),
+        let reopenedRoute = catalog.option(id: "gemini-4-neon", provider: .claude,
+                                           modelProvider: ThreadModelProvider("router", provider: .claude),
                                            effort: nil, reportedSpeed: nil)
         #expect(reopenedRoute?.isListed == true)
         #expect(reopenedRoute?.pickerTitle == "Gemini 4 Neon · Router")
@@ -56,7 +56,7 @@ struct TargetModelCatalogTests {
         #expect(defaultModel?.reasoningEfforts.isEmpty == true)
         preferences.setModelVisible(false, for: entry)
         #expect(catalog.options(for: .antigravity).map(\.id) == ["antigravity/gemini-4-argon"])
-        let retired = catalog.option(id: "router/google/gemini-3.8-flash", threadID: "claude_existing",
+        let retired = catalog.option(id: "router/google/gemini-3.8-flash", provider: .claude,
                                      modelProvider: .external(id: "router"), effort: nil, reportedSpeed: nil)
         #expect(retired?.isMissingClaudeGemini == true)
         #expect(reopenedRoute?.isMissingClaudeGemini == false)
@@ -84,7 +84,7 @@ struct TargetModelCatalogTests {
         #expect(catalog.configured(id: "claude-mythos-5-2").model?.id == "mythos")
         preferences.setClaudeModelVisible(false, id: "mythos")
         #expect(catalog.options(for: .claude).map(\.id) == ["relay/other"])
-        #expect(catalog.option(id: "mythos", threadID: "claude_existing", modelProvider: nil, effort: nil, reportedSpeed: nil)?.isListed == true)
+        #expect(catalog.option(id: "mythos", provider: .claude, modelProvider: nil, effort: nil, reportedSpeed: nil)?.isListed == true)
     }
 
     @Test func anExistingConversationOffersOnlyModelsOfItsModelProvider() async throws {
@@ -98,8 +98,8 @@ struct TargetModelCatalogTests {
         }
         await service.refresh()
         let catalog = TargetModelCatalog(service: service, preferences: ModelPickerPreferences(defaults: defaults), defaults: defaults)
-        let external = try #require(catalog.option(id: "relay/model-a", threadID: "t", modelProvider: nil, effort: nil, reportedSpeed: nil))
-        let native = try #require(catalog.option(id: CodexModelFixtures.solID, threadID: "t", modelProvider: nil, effort: nil, reportedSpeed: nil))
+        let external = try #require(catalog.option(id: "relay/model-a", provider: .codex, modelProvider: nil, effort: nil, reportedSpeed: nil))
+        let native = try #require(catalog.option(id: CodexModelFixtures.solID, provider: .codex, modelProvider: nil, effort: nil, reportedSpeed: nil))
 
         #expect(external.pickerTitle == "Model A · Relay")
         #expect(native.pickerTitle == "GPT-6.1 Sol")
@@ -117,9 +117,9 @@ struct TargetModelCatalogTests {
         let defaults = try #require(UserDefaults(suiteName: "TargetModelCatalogTests.\(UUID())"))
         let service = CodexModelCatalogService(directory: .temporaryDirectory) { _ in throw URLError(.notConnectedToInternet) }
         let catalog = TargetModelCatalog(service: service, preferences: ModelPickerPreferences(defaults: defaults), defaults: defaults)
-        let external = try #require(catalog.option(id: "copilot/gemini-4-argon", threadID: "t",
+        let external = try #require(catalog.option(id: "copilot/gemini-4-argon", provider: .codex,
             modelProvider: .external(id: "copilot"), effort: "high", reportedSpeed: nil))
-        let native = try #require(catalog.option(id: "copilot/gemini-4-argon", threadID: "t",
+        let native = try #require(catalog.option(id: "copilot/gemini-4-argon", provider: .codex,
             modelProvider: .native, effort: nil, reportedSpeed: nil))
 
         #expect(external.pickerTitle == "Gemini 4 Argon · Copilot")
@@ -158,22 +158,22 @@ struct TargetModelCatalogTests {
         #expect(!catalog.options(for: .codex).contains(selected))
         #expect(catalog.pickerOptions(including: selected, threadModelProvider: .external(id: "relay")) == [selected])
 
-        let existing = try #require(catalog.option(id: selected.id, threadID: "codex-existing", modelProvider: .external(id: "relay"), effort: "high", reportedSpeed: .fast))
+        let existing = try #require(catalog.option(id: selected.id, provider: .codex, modelProvider: .external(id: "relay"), effort: "high", reportedSpeed: .fast))
         #expect(existing.provider == .codex)
         #expect(existing.isListed)
         #expect(existing.pickerTitle == "Model A · Relay")
         #expect(existing.reasoningEfforts == [.low, .medium, .high])
         #expect(!existing.supportsFastMode)
         #expect(!existing.acceptsImages)
-        let wrongRoute = try #require(catalog.option(id: selected.id, threadID: "codex-existing", modelProvider: .external(id: "other"), effort: "high", reportedSpeed: nil))
+        let wrongRoute = try #require(catalog.option(id: selected.id, provider: .codex, modelProvider: .external(id: "other"), effort: "high", reportedSpeed: nil))
         #expect(!wrongRoute.isListed)
         #expect(wrongRoute.modelProvider?.id == "other")
-        let native = try #require(catalog.option(id: CodexModelFixtures.solID, threadID: "claude_existing", modelProvider: .native, effort: nil, reportedSpeed: nil))
+        let native = try #require(catalog.option(id: CodexModelFixtures.solID, provider: .claude, modelProvider: .native, effort: nil, reportedSpeed: nil))
         #expect(!native.isListed)
         #expect(native.provider == .claude)
-        let restored = try #require(catalog.option(id: selected.id, threadID: "claude_existing", modelProvider: .external(id: "relay"), effort: nil, reportedSpeed: nil))
+        let restored = try #require(catalog.option(id: selected.id, provider: .claude, modelProvider: .external(id: "relay"), effort: nil, reportedSpeed: nil))
         #expect(restored == selected)
-        let unknown = try #require(catalog.option(id: "relay/removed", threadID: "claude_existing", modelProvider: .external(id: "relay"), effort: "high", reportedSpeed: nil))
+        let unknown = try #require(catalog.option(id: "relay/removed", provider: .claude, modelProvider: .external(id: "relay"), effort: "high", reportedSpeed: nil))
         #expect(unknown.provider == .claude)
         #expect(unknown.modelProvider?.id == "relay")
         #expect(catalog.pickerOptions(including: unknown, threadModelProvider: .external(id: "relay")).map(\.id) == [selected.id, unknown.id])
@@ -197,7 +197,7 @@ struct TargetModelCatalogTests {
         #expect(catalog.options(for: .claude).map(\.id) == ["fable", "sonnet", "haiku"])
         #expect(catalog.newChatDefault(for: nil, health: nil).model?.id == "fable")
         #expect(catalog.configured(id: "claude-opus-5").model == opus)
-        #expect(catalog.option(id: "claude-opus-5", threadID: "claude_existing", modelProvider: nil, effort: nil, reportedSpeed: nil) == opus)
+        #expect(catalog.option(id: "claude-opus-5", provider: .claude, modelProvider: nil, effort: nil, reportedSpeed: nil) == opus)
         #expect(catalog.pickerOptions(including: opus, threadModelProvider: nil).map(\.id) == ["fable", "sonnet", "haiku", "opus"])
 
         preferences.setClaudeModelVisible(false, id: "fable")

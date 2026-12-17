@@ -10,8 +10,10 @@ import type { UserInput as CodexUserInput } from "./generated/v2/UserInput";
 export type Provider = "codex" | "claude" | "antigravity";
 export type Address = ConversationAddress;
 export const addressKey = conversationKey;
-export function codexDesktopLink(address: Address): string | undefined {
-  return providerForThread(address.threadId) === "codex" ? `codex://threads/${address.threadId}` : undefined;
+export function codexDesktopLink(address: Address, switched: boolean): string | undefined {
+  return !switched && providerForThread(address.threadId) === "codex"
+    ? `codex://threads/${address.threadId}`
+    : undefined;
 }
 export type Host = {
   id: string;
@@ -137,6 +139,7 @@ export type Receipt = { connection: number; sequence: number };
 export type Frame = {
   receipt?: Receipt;
   rcClaudeLive?: { epoch: string; sequence: number };
+  rcSequence?: number;
   id?: string | number;
   method?: string;
   params?: unknown;
@@ -178,6 +181,11 @@ export function frame(value: unknown): Frame {
     if (!Number.isSafeInteger(marker.sequence) || Number(marker.sequence) < 0)
       throw new Error("Invalid Claude live sequence");
   }
+  if (
+    result.rcSequence !== undefined &&
+    (!Number.isSafeInteger(result.rcSequence) || Number(result.rcSequence) < 0)
+  )
+    throw new Error("Invalid notification sequence");
   if (result.error !== undefined) {
     const error = object(result.error);
     string(error.message);

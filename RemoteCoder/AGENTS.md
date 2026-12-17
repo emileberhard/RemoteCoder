@@ -413,6 +413,12 @@ entrypoint linked above.
     retried on that connection; a changed valid intent or reconnect can retry.
     Unknown-method codes (`-32601`, or older gateways' `-32600`) mark the
     connection unsupported until reconnect, preserving legacy content fanout.
+    On a conversation-switching gateway the set also carries switched chats the
+    gateway observes, of any thread prefix, and opts into public addressing
+    with `cursors`; older gateways still receive only Claude ids. After a
+    reconnect the first set carries the pump's replay position for every
+    resubscribed chat, and chats the reply marks `resyncRequired` reload
+    through the `historyGap` path.
     The compatibility register owns its removal condition. Stale results cannot
     acknowledge a different intent. The 64-thread/512-byte ID checks reject
     locally before sending, without truncation or blocking initialization/reads.
@@ -1438,8 +1444,38 @@ entrypoint linked above.
   `ClaudeRouterAccountState.offeredModels`); account rows mark Cyber
   Verification Program accounts with a shield. New chats follow the configured
   model policy.
-- **Providers.** Picking a model picks the provider for a new chat; an existing
-  chat's provider comes from its thread id.
+- **Providers.** Picking a model picks the provider for a new chat. On a gateway
+  advertising `capabilities.conversationSwitching`, an existing chat's provider,
+  model, route and actions come from its gateway header
+  (`ConversationSwitchHeader`, contract in `docs/model-switching.md`), owned per
+  host by `ChatTargetModel.switchDirectory`. Rows, reads, `conversation/resolve`,
+  saves and `conversation/changed` feed it; a lower revision never replaces a
+  higher one, and only those authoritative sources replace an equal one, as
+  when a turn's execution changes. A switched chat's turn start and completion
+  reread it. The thread-id prefix decides only for chats without a header and
+  for older gateways; never add a new prefix decision for an existing chat.
+  - Header actions gate fork, compaction, voice, queue, changes and rename
+    (`ConversationSwitchHeader.allows`): an unlisted action is refused with
+    `actionUnavailable`, a listed one on a switched chat is allowed, and an
+    unswitched chat leaves it to its harness. Activity, questions, route labels
+    and the desktop link read the header too.
+  - The picker offers every harness when the header lists `switch`, marks
+    choices that hand off with `arrow.triangle.swap`, shows
+    `switchDisabledReason` and keeps a running turn's own model as
+    "Running on …" beside the next choice. One pick saves through the revisioned
+    `conversation/settings/update` form with a request id minted per pick; it
+    sends nothing, a lost acknowledgement resends the same request id, a
+    conflict adopts the returned header, and header-managed chats write no
+    picker metadata and ignore native `thread/settings/updated`. Voice Mode's
+    picker offers the same switch for harnesses that support voice. The
+    composer names automations linked to the chat and can adopt pinned ones.
+  - A switched chat sends through `conversation/input/submit` with the user
+    message id as `inputId` and never opens a native session itself. A pending
+    claim, or a submit whose acknowledgement was lost, is read again by the same
+    id, never resent; `missing`, `outcomeUnknownExecutionInactive` and unknown dispositions hold
+    the message as uncertain. Explicit steering names its exact
+    turn and never falls back to a start. `turn.rcSwitch` projects one
+    `HarnessSwitchDivider` on that turn, live and from history.
 - Deep links: `remotecoder://chat/new` starts a new chat and focuses the
   composer. `remotecoder://chat/voice` opens Voice Mode on the current
   conversation. `remotecoder://chat/voice?fresh=1` first starts a fresh chat with
@@ -2405,6 +2441,8 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
     `conversation/settings/update` requests. Reconnect keeps loaded thread
     settings and merges the latest acknowledged selection after every
     preparation suspension.
-  - Changes stay within the conversation's provider, and switching provider
-    starts a new chat. `startNewConversation()` restores the new-chat settings. A call
-    already in flight is rejoined, never restarted.
+  - Without a gateway header, changes stay within the conversation's provider,
+    and switching provider starts a new chat. A header-managed chat saves its
+    choice through the header form like the composer. `startNewConversation()`
+    restores the new-chat settings. A call already in flight is rejoined, never
+    restarted.

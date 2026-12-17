@@ -32,6 +32,7 @@ test("native activity requires external coverage, rolls delegated work up and re
     ["claude_unknown", "unknown"],
   ]);
   expect(activity.waitingSince.get("waiting")).toBe(1700000000);
-  expect(codexDesktopLink({ hostId: "mini", threadId: "root" })).toBe("codex://threads/root");
-  expect(codexDesktopLink({ hostId: "mini", threadId: "claude_unknown" })).toBeUndefined();
+  expect(codexDesktopLink({ hostId: "mini", threadId: "root" }, false)).toBe("codex://threads/root");
+  expect(codexDesktopLink({ hostId: "mini", threadId: "root" }, true)).toBeUndefined();
+  expect(codexDesktopLink({ hostId: "mini", threadId: "claude_unknown" }, false)).toBeUndefined();
 });

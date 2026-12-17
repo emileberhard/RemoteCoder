@@ -13,7 +13,7 @@ struct QuestionReadCoordinatorTests {
         let registry = sessions(storage: temporary.storage)
         let retained = await registry.session(threadID: "retained")
         let remote = QuestionReadFixture()
-        let replica = QuestionReplica(hostID: UUID(), remote: remote, sessions: registry, presentedPrompt: { _ in nil })
+        let replica = QuestionReplica(hostID: UUID(), remote: remote, sessions: registry, asksQuestions: { _ in true }, presentedPrompt: { _ in nil })
         replica.requestScopes(["retained", "unopened"])
         await remote.waitForRead()
         await remote.completeWithPendingQuestions(askedAtMs: askedAtMs)
@@ -35,7 +35,7 @@ struct QuestionReadCoordinatorTests {
         defer { temporary.cleanUp() }
         let remote = QuestionReadFixture()
         let registry = sessions(storage: temporary.storage)
-        let replica = QuestionReplica(hostID: UUID(), remote: remote, sessions: registry, presentedPrompt: { _ in nil })
+        let replica = QuestionReplica(hostID: UUID(), remote: remote, sessions: registry, asksQuestions: { _ in true }, presentedPrompt: { _ in nil })
         replica.requestAddedScopes(["retained"])
         await remote.waitForRead()
         await remote.completeWithPendingQuestions(askedAtMs: nil)
@@ -60,7 +60,7 @@ struct QuestionReadCoordinatorTests {
         defer { temporary.cleanUp() }
         let remote = QuestionReadFixture()
         let registry = sessions(storage: temporary.storage)
-        let replica = QuestionReplica(hostID: UUID(), remote: remote, sessions: registry, presentedPrompt: { _ in nil })
+        let replica = QuestionReplica(hostID: UUID(), remote: remote, sessions: registry, asksQuestions: { _ in true }, presentedPrompt: { _ in nil })
         replica.requestAddedScopes(["selected", "other"])
         await remote.waitForRead()
         if attentionReadFinished {
@@ -104,7 +104,7 @@ struct QuestionReadCoordinatorTests {
         let remote = QuestionReadFixture()
         var received: [(String, [Int64]?)] = []
         let registry = sessions(storage: temporary.storage)
-        let reader = QuestionReadCoordinator(remote: remote, sessions: registry) { received.append(($0, $1)) }
+        let reader = QuestionReadCoordinator(remote: remote, sessions: registry, asksQuestions: { _ in true }) { received.append(($0, $1)) }
         reader.request(threadID: "thread")
         await remote.waitForRead()
         for _ in 0..<20 { reader.changed(threadID: "thread", epoch: "e", revision: 1, itemIDs: []) }
@@ -131,7 +131,7 @@ struct QuestionReadCoordinatorTests {
         _ = try await session.mergeQuestions(.init(threadId: "retained", epoch: "e", revision: 0,
             coverage: .ready, reason: nil, records: [], pendingItemIds: [], missingItemIds: []))
         let remote = QuestionReadFixture()
-        let replica = QuestionReplica(hostID: UUID(), remote: remote, sessions: registry, presentedPrompt: { _ in nil })
+        let replica = QuestionReplica(hostID: UUID(), remote: remote, sessions: registry, asksQuestions: { _ in true }, presentedPrompt: { _ in nil })
         replica.requestAddedScopes(["retained"])
         await remote.waitForRead()
         await remote.fail()
@@ -154,7 +154,7 @@ struct QuestionReadCoordinatorTests {
         defer { temporary.cleanUp() }
         let remote = QuestionReadFixture()
         var received = 0
-        let reader = QuestionReadCoordinator(remote: remote, sessions: sessions(storage: temporary.storage)) { _, _ in received += 1 }
+        let reader = QuestionReadCoordinator(remote: remote, sessions: sessions(storage: temporary.storage), asksQuestions: { _ in true }) { _, _ in received += 1 }
         reader.request(threadID: "thread")
         await remote.waitForRead()
         let task = reader.stop()

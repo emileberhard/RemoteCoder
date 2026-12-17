@@ -1,5 +1,6 @@
 import { providerForThread } from "../protocol/agent-provider";
 import { array, identifier, object, type Provider, string } from "../protocol/boundary";
+import type { ConversationHeader } from "./conversation-header";
 
 import { type UsageWindow, usageWindows } from "./usage-window";
 
@@ -227,10 +228,14 @@ export function conversationRouteSelection(
 export function conversationRouteOptions(choices: ConversationProviderChoices, threadId: string) {
   return choices[providerForThread(threadId)];
 }
-export function conversationRouteName(choices: ConversationProviderChoices, threadId: string) {
-  const route = conversationRouteSelection(choices, threadId);
+export function conversationRouteName(choices: ConversationProviderChoices, thread: ConversationHeader) {
+  if (thread.switching?.switched) {
+    const { provider, route } = thread.switching.selection;
+    return route ? (choices[provider].find((option) => option.id === route)?.name ?? route) : undefined;
+  }
+  const route = conversationRouteSelection(choices, thread.id);
   return route
-    ? (conversationRouteOptions(choices, threadId).find((option) => option.id === route)?.name ?? route)
+    ? (conversationRouteOptions(choices, thread.id).find((option) => option.id === route)?.name ?? route)
     : undefined;
 }
 export function offersConversationRoute(

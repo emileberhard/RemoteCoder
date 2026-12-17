@@ -43,6 +43,7 @@ extension ConversationSearchLocation {
             case .question(let question): return question.turnID == turnId
             case .visual(let visual): return visual.turnID == turnId
             case .compaction(let marker): return marker.compaction.turnID == turnId
+            case .harnessSwitch(let marker): return marker.turnID == turnId
             case .turnOutcome(let outcome): return outcome.turnID == turnId
             default: return false
             }

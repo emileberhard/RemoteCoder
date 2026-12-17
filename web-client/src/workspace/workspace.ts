@@ -30,6 +30,12 @@ import {
   questionEnvelope,
   string,
 } from "../protocol/boundary";
+import {
+  actionUnavailable,
+  allowsAction,
+  allowsSwitching,
+  type SwitchAction,
+} from "../protocol/conversation-switching";
 import type { MarkdownBlocks } from "../rendering";
 import { type ResetOffer, type ResetRedemption, ResetRedemptions } from "./account-resets";
 import {
@@ -76,7 +82,7 @@ import {
   locateSearchItem,
   type SearchSectionKind,
 } from "./conversation-search";
-import type { Conversation, Renderer, RequestCard } from "./conversation-session";
+import type { Conversation, ConversationSession, Renderer, RequestCard } from "./conversation-session";
 import { ConversationSessions } from "./conversation-sessions";
 import { ConversationSettingsSelection } from "./conversation-settings-selection";
 import { ConversationSidebarModel } from "./conversation-sidebar-model";
@@ -87,8 +93,15 @@ import { type FavoriteFolder, favoriteFolders } from "./favorite-folder";
 import { type ForegroundAlert, ForegroundAlerts } from "./foreground-alerts";
 import { GatewayIdentities } from "./gateway-identity";
 import { HostDirectories } from "./host-directories";
-import { HostServices, type HostState, type ModelChoice, type RpcFactory } from "./host-services";
+import {
+  HostServices,
+  type HostState,
+  type ModelChoice,
+  type RpcFactory,
+  threadProvider,
+} from "./host-services";
 import { KeyboardShortcuts, type ShortcutOverrides, type StoredShortcut } from "./keyboard-shortcuts";
+import { LinkedAutomationIndex, type LinkedAutomations, type LinkedRule } from "./linked-automations";
 import { failure } from "./load-state";
 import { modelImpaired } from "./provider-health";
 import { editableRouteBudgets, type RouterSelection } from "./router-routes";
@@ -98,11 +111,17 @@ import { type VisualIdentity, VisualPages } from "./visual-pages";
 
 function itemForkSupported(
   forks: Readonly<{ codex: boolean; claude: boolean }> | undefined,
-  address: Address,
+  provider: Provider,
 ) {
-  const provider = providerForThread(address.threadId);
   return provider === "codex" || provider === "claude" ? forks?.[provider] === true : false;
 }
+const featureActions: Partial<Record<AntigravityFeature, SwitchAction>> = {
+  fork: "fork",
+  compaction: "compact",
+  voice: "voice",
+  changes: "changes",
+  queue: "queue",
+};
 export type Snapshot = {
   hosts: HostState[];
   selectedHostId?: string;
@@ -182,6 +201,7 @@ export class Workspace {
   private readonly storage: Storage | undefined;
   private readonly tokenUsage: TokenUsageRecords;
   private readonly gatewayWarnings = new Map<string, string>();
+  private readonly automationLinks = new LinkedAutomationIndex();
   private readonly uploads: AttachmentUploads;
   constructor(
     rpcFactory?: RpcFactory,
@@ -314,6 +334,7 @@ export class Workspace {
       () => this.accountUsageStore.selectedClaudeFamilies(),
       storage,
       () => this.publish(),
+      (address, header) => this.sessions.acceptSwitchHeader(this.hosts.get(address), header),
     );
     this.dispatcher = new TurnDispatcher(
       this.hosts,
@@ -630,9 +651,14 @@ export class Workspace {
     try {
       await this.refreshHost(target);
       if (controller.signal.aborted || !this.hosts.present(host) || host.restoreRead !== read) return;
+      const resumed = await this.sessions.resume(host).catch(() => new Set<ConversationSession>());
+      if (controller.signal.aborted || !this.hosts.present(host) || host.restoreRead !== read) return;
       await Promise.allSettled(
         [...this.sessions.snapshot.values()]
-          .filter((conversation) => sameBinding(conversation.address, target))
+          .filter((conversation) => {
+            const session = this.sessions.get(conversation.address);
+            return sameBinding(conversation.address, target) && !(session && resumed.has(session));
+          })
           .map((conversation) => this.loadConversation(conversation.address)),
       );
     } catch (error) {
@@ -1012,7 +1038,21 @@ export class Workspace {
     );
     const unavailable = this.settings.missingClaudeGemini(choice);
     if (unavailable) return Promise.reject(new Error(unavailable.reason));
+    const selected = this.selectedConversation;
+    if (selected && allowsAction(selected.header.switching, "voice") === false)
+      return Promise.reject(new Error(actionUnavailable));
     return this.dispatcher.prepareVoiceConversation();
+  }
+  voiceChoices(address: Address) {
+    const conversation = this.sessions.get(address)?.snapshot;
+    if (!conversation) return [];
+    const host = this.hosts.get(address);
+    const switches = allowsSwitching(conversation.header.switching);
+    return this.choices().filter((choice) =>
+      switches
+        ? supportsFeature(host.antigravity, choice.provider, "voice")
+        : choice.provider === conversation.header.provider,
+    );
   }
   async send(mode: "send" | "queue" = "send", override?: string) {
     if (!override && this.pendingUploads.length) throw new Error("Wait for files to finish uploading");
@@ -1120,6 +1160,7 @@ export class Workspace {
       this.sidebar.activityValue(host),
       conversation.address.threadId,
       typeof conversation.activeTurnId === "string",
+      conversation.header.switching,
     );
   }
   get selectedExternalActivity() {
@@ -1223,13 +1264,16 @@ export class Workspace {
     });
   }
   private async forkThrough(address: Address, lastTurnId: string | null, lastItemId?: string) {
+    if (!this.supports(address, "fork")) throw new Error(actionUnavailable);
     if (
       lastItemId &&
-      !itemForkSupported(await this.hostDirectories(address.hostId).resolveItemForks(), address)
+      !itemForkSupported(
+        await this.hostDirectories(address.hostId).resolveItemForks(),
+        this.forkProvider(address),
+      )
     )
       throw new Error("This host can't fork from a message inside a turn. Update its runtime to fork here.");
     const host = this.hosts.get(address);
-    const provider = providerForThread(address.threadId);
     const selection = this.selection;
     if (lastTurnId && !lastItemId) {
       let cursor: string | null = null;
@@ -1276,17 +1320,58 @@ export class Workspace {
       ),
     );
     if (!this.hosts.present(host)) return;
-    const header = conversationHeader(result.thread, provider);
+    const thread = object(result.thread);
+    const header = conversationHeader(thread, providerForThread(identifier(thread.id)));
     this.hosts.recordThread(host, header);
     if (selection === this.selection) await this.selectConversation({ ...host.target, threadId: header.id });
     else this.publish();
   }
-  readonly supports = (address: Address, feature: AntigravityFeature) =>
-    supportsFeature(this.hosts.get(address).antigravity, providerForThread(address.threadId), feature);
+  private switchHeaderAt(address: Address) {
+    return (
+      this.sessions.get(address)?.snapshot.header ??
+      this.hosts.get(address).threads.find((thread) => thread.id === address.threadId)
+    )?.switching;
+  }
+  private forkProvider(address: Address) {
+    const switching = this.switchHeaderAt(address);
+    return switching?.switched
+      ? switching.selection.provider
+      : threadProvider(this.hosts.get(address), address.threadId);
+  }
+  readonly supports = (address: Address, feature: AntigravityFeature) => {
+    const action = featureActions[feature];
+    return (
+      (action && allowsAction(this.switchHeaderAt(address), action)) ??
+      supportsFeature(
+        this.hosts.get(address).antigravity,
+        threadProvider(this.hosts.get(address), address.threadId),
+        feature,
+      )
+    );
+  };
+  readonly resolveSwitchHeader = (address: Address) =>
+    this.hosts.resolveSwitchHeader(this.hosts.get(address), address.threadId);
+  readonly cachedSwitchHeader = (address: Address) => this.switchHeaderAt(address);
+  recordAutomations(owner: ExecutionTarget, rules: readonly LinkedRule[]) {
+    this.automationLinks.record(owner, rules);
+    this.publish();
+  }
+  automationsFollowed(ids: readonly string[]) {
+    this.automationLinks.followed(ids);
+    this.publish();
+  }
+  get linkedAutomations(): LinkedAutomations | undefined {
+    const conversation = this.selectedConversation;
+    return conversation?.header.switching ? this.automationLinks.linked(conversation.address) : undefined;
+  }
   readonly claudeQueue = (hostId: string) =>
     this.directoryOwners.get(hostId)?.directories.claudeQueue === true;
   readonly supportsItemForks = (address: Address) =>
-    itemForkSupported(this.directoryOwners.get(address.hostId)?.directories.itemForks, address);
+    allowsAction(this.switchHeaderAt(address), "fork") !== false &&
+    itemForkSupported(
+      this.directoryOwners.get(address.hostId)?.directories.itemForks,
+      this.forkProvider(address),
+    );
   readonly homePath = (hostId: string) => {
     const state = this.directoryOwners.get(hostId)?.directories.home;
     return state?.status === "ready" ? state.value : undefined;
@@ -1874,7 +1959,7 @@ export class Workspace {
       this.alerts.present(`question:${record.itemId}`, {
         address,
         outcome: "question",
-        title: `${providerNames[providerForThread(threadId)]} has a question`,
+        title: `${providerNames[threadProvider(host, threadId)]} has a question`,
         body: record.questions[0]?.title ?? "",
       });
   }
@@ -1900,7 +1985,7 @@ export class Workspace {
     const event = `turn:${identifier(turn.id)}`;
     const address = conversationAddress(host.target, threadId);
     if (!this.alerts.admits(event, address) || this.silencesAlert(host, address)) return;
-    const label = providerNames[providerForThread(threadId)];
+    const label = providerNames[threadProvider(host, threadId)];
     const preview = await this.lastReplyPreview(host, threadId).catch(() => undefined);
     const body = preview || (status === "completed" ? "Task finished." : `Turn ended: ${status}`);
     if (this.disposed || !this.hosts.present(host) || this.silencesAlert(host, address)) return;

@@ -19,6 +19,12 @@ import { Fragment, type Ref, useCallback, useImperativeHandle, useMemo, useRef, 
 import { droppedFiles } from "../../../platform/dropped-files";
 import { providerNames } from "../../../protocol/agent-provider";
 import type { Provider } from "../../../protocol/boundary";
+import {
+  actionUnavailable,
+  allowsAction,
+  allowsSwitching,
+  distinctActiveExecution,
+} from "../../../protocol/conversation-switching";
 import { supportsFeature } from "../../../workspace/antigravity-status";
 import { draftHasContent } from "../../../workspace/composer-draft-store";
 import { dispatchBlockLabel } from "../../../workspace/conversation-activity";
@@ -43,6 +49,7 @@ import { AttachmentTiles } from "./attachment-tiles";
 import { ContextWindowGauge } from "./context-window-gauge";
 import { ComposerRecording, ComposerTextField } from "./draft-recording";
 import { ForkDraftLink } from "./fork-draft-link";
+import { LinkedAutomationsNotice } from "./linked-automations-notice";
 import { ObservationErrorControl } from "./observation-error";
 import { ReasoningGauge } from "./reasoning-gauge";
 import { SpeedControl } from "./speed-control";
@@ -72,10 +79,22 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
   const draft = workspace.draft;
   const choices = workspace.choices();
   const provider = conversation?.header.provider;
+  const switching = conversation?.header.switching;
+  const switchable = allowsSwitching(switching);
   const available = useMemo(
-    () => choices.filter((choice) => !provider || choice.provider === provider),
-    [choices, provider],
+    () => choices.filter((choice) => !provider || switchable || choice.provider === provider),
+    [choices, provider, switchable],
   );
+  const running = distinctActiveExecution(switching);
+  const runningName =
+    running &&
+    (choices.find((choice) => choice.provider === running.provider && choice.id === running.model)?.name ??
+      running.model ??
+      providerNames[running.provider]);
+  const handsOff = (choice: { provider: Provider; modelProvider?: string }) =>
+    switching !== undefined &&
+    (choice.provider !== switching.selection.provider ||
+      (choice.modelProvider ?? null) !== switching.selection.route);
   const choice = available.find((choice) => choice.id === draft.model && choice.provider === draft.provider);
   const { state: dictation, owner, recentAudio } = useDictation();
   const supported =
@@ -94,6 +113,7 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
   const providerNotice = workspace.providerNotice(choice);
   const unavailable = workspace.modelUnavailable(choice);
   const settingsFeedback = workspace.settingsFeedback;
+  const linkedAutomations = workspace.linkedAutomations;
   const gatewayWarning = workspace.gatewayWarning;
   const draftSaveError = workspace.draftSaveError;
   const metadata = conversation ? workspace.metadataStatus : undefined;
@@ -139,7 +159,8 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
   const commandProvider = provider ?? draft.provider;
   const suggestions =
     !draft.dictationClips?.length &&
-    supportsFeature(workspace.selectedHost?.antigravity, commandProvider, "compaction")
+    (allowsAction(switching, "compact") ??
+      supportsFeature(workspace.selectedHost?.antigravity, commandProvider, "compaction"))
       ? slashCommandSuggestions(draft.text)
       : [];
   const sendDisabledReason = pendingRecording
@@ -176,13 +197,16 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
       : working
         ? "Send steering message"
         : "Send message";
+  const voiceGated = allowsAction(switching, "voice") === false;
   const canQueue =
     working &&
     hasContent &&
     !sendDisabledReason &&
-    (conversation?.header.provider === "codex" ||
-      (conversation?.header.provider === "claude" && workspace.claudeQueue(conversation.address.hostId)) ||
-      (conversation?.header.provider === "antigravity" && workspace.supports(conversation.address, "queue")));
+    (allowsAction(switching, "queue") ??
+      (conversation?.header.provider === "codex" ||
+        (conversation?.header.provider === "claude" && workspace.claudeQueue(conversation.address.hostId)) ||
+        (conversation?.header.provider === "antigravity" &&
+          workspace.supports(conversation.address, "queue"))));
   const fieldActions = {
     send: () => send("send"),
     stop: stopState === "ready" ? () => run(() => workspace.interrupt()) : undefined,
@@ -377,6 +401,7 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
                             <option key={choice.id} value={`${choice.provider}:${choice.id}`}>
                               {[
                                 workspace.modelImpaired(choice) ? "⚠︎" : "",
+                                handsOff(choice) ? "⇄" : "",
                                 choice.name,
                                 choice.daybreakBlue ? "· Daybreak Blue" : "",
                               ]
@@ -388,9 +413,15 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
                       )
                     );
                   })}
+                  {switching?.switchDisabledReason && (
+                    <option value="switch-disabled" disabled>
+                      {switching.switchDisabledReason}
+                    </option>
+                  )}
                 </select>
                 <ChevronDown size={14} strokeWidth={2.4} />
               </div>
+              {runningName && <span className="running-model">Running on {runningName}</span>}
               <span className="composer-spacer" />
               {conversation?.observationError && (
                 <ObservationErrorControl
@@ -430,6 +461,9 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
                   <X size={14} />
                 </IconButton>
               </div>
+            )}
+            {linkedAutomations && conversation && (
+              <LinkedAutomationsNotice linked={linkedAutomations} address={conversation.address} />
             )}
             {gatewayWarning && (
               <div className="composer-notice neutral">
@@ -544,9 +578,10 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
                 </button>
               )}
               <IconButton
-                label="Open Voice Mode"
+                label={voiceGated ? `Voice Mode: ${actionUnavailable}` : "Open Voice Mode"}
                 onClick={() => voice.open()}
                 disabled={
+                  voiceGated ||
                   !workspace.selectedHost ||
                   workspace.isSubmitting ||
                   (conversation !== undefined && conversation.status !== "ready")

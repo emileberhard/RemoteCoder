@@ -1,6 +1,5 @@
 import { conversationAddress, type ExecutionTarget } from "../execution-context";
-import { providerForThread } from "../protocol/agent-provider";
-import { type Address, addressKey } from "../protocol/boundary";
+import { type Address, addressKey, codexDesktopLink, type Provider } from "../protocol/boundary";
 import { type AntigravityStatus, supportsFeature } from "./antigravity-status";
 import type { Draft } from "./composer-draft-store";
 import type { ConversationActivityState } from "./conversation-activity";
@@ -73,6 +72,8 @@ export type ConversationSidebarRow = Readonly<{
   notifications: "unavailable" | "enabled" | "muted";
   inferenceProvider?: string;
   canChooseInferenceProvider: boolean;
+  provider: Provider;
+  desktopLink?: string;
 }>;
 export type ConversationSectionSummary = Readonly<{
   fold: "expanded" | "folded" | "searching";
@@ -176,6 +177,7 @@ function rank(thread: ConversationHeader, host: RankInput, now: number): Rank {
 function rowMarkState(
   marks: ConversationMarks | undefined,
   threadId: string,
+  provider: Provider,
   pin: boolean,
   settled: boolean,
   unread: boolean | null,
@@ -195,7 +197,7 @@ function rowMarkState(
     canRename: !!marks && (marks.schemaVersion >= 5 || pin),
     canRegenerateName:
       !!marks &&
-      supportsFeature(antigravity, providerForThread(threadId), "titleRegeneration") &&
+      supportsFeature(antigravity, provider, "titleRegeneration") &&
       (marks.schemaVersion >= 5 || !pin),
     isUnread: unread,
     settlement,
@@ -236,6 +238,7 @@ export function conversationRowMarkState(
     ...rowMarkState(
       host.marks,
       thread.id,
+      thread.provider,
       pin,
       !pin && held.isSettled,
       live.isUnread,
@@ -348,6 +351,7 @@ export function projectConversationSidebar(
       const markState = rowMarkState(
         marks,
         thread.id,
+        thread.provider,
         pin,
         settled,
         live.isUnread,
@@ -372,10 +376,13 @@ export function projectConversationSidebar(
         workingDirectory: condensedPath(thread.cwd, host.homePath),
         ...markState,
         isAutomation: marks?.threads[thread.id]?.purpose === "automation",
-        inferenceProvider: host.providers && conversationRouteName(host.providers, thread.id),
+        inferenceProvider: host.providers && conversationRouteName(host.providers, thread),
         canChooseInferenceProvider:
           host.providers !== undefined &&
+          !thread.switching?.switched &&
           offersConversationRoute(host.providers, thread.id, thread.modelProvider),
+        provider: thread.provider,
+        desktopLink: codexDesktopLink(address, thread.switching?.switched === true),
         isSelected,
         isLoading: host.loadingThreadId === thread.id,
         activity,

@@ -54,7 +54,7 @@ struct ConversationHistoryActions {
             items.append(ContextMenuItem(title: "Open Parent Chat", systemImage: "arrow.turn.up.left") { _ = open(source) })
         }
         if let toggle = settlementToggle(for: row) { items.append(toggle) }
-        if let link = row.address.codexDesktopLink {
+        if let link = row.address.codexDesktopLink(switched: row.switchedProvider != nil) {
             items.append(ContextMenuItem(title: "Copy link", systemImage: "link") { HapticService.shared.copy(link) })
         } else {
             let threadID = row.address.threadID

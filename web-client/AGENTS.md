@@ -30,7 +30,7 @@ All paths below are under `src/workspace/`.
 | `conversation-sidebar-navigation.ts` | Visible neighbors and circular question-first attention traversal | `ConversationSidebarNavigation` |
 | `conversation-header.ts` | Header decoding, native ancestry and drawer classification vocabulary | `ConversationHeader` |
 | `conversation-agent-classifier.ts` | Coalesced, host-scoped ancestry reads in batches of 200; warnings preserve unresolved entries | `GatewayHistoryService.classifyAgents` |
-| `conversation-sessions.ts` | Bounded session admission/eviction and serialized Claude subscription intent | Native `ConversationSessions`; unlike `RecentConversationCache`, retains owners rather than presentation copies |
+| `conversation-sessions.ts` | Bounded session admission/eviction, conversation header resolution and serialized gateway content subscription intent | Native `ConversationSessions`; unlike `RecentConversationCache`, retains owners rather than presentation copies |
 | `conversation-session.ts` | One transcript, bounded rows, rendering revisions, history/observation barriers, activity, questions and queue replicas | `ConversationSession`/`ConversationState`, `HistoryWindow`, `QuestionReplica` |
 | `composer-draft-store.ts` | Draft revisions, retention and browser persistence | `ComposerDraftStore` |
 | `drawer-undo.ts` | Single-use action undo and its five-second deadline | `DrawerUndo`; web owns the deadline with the action |
@@ -51,8 +51,65 @@ callbacks connect the owners. A native actor/threading model is not replicated
 on the browser's single event loop. Multiple browser windows or persistent
 offline transcript caching would require revisiting selection and retention.
 
-`src/protocol/agent-provider.ts` owns thread-provider classification;
-`codexDesktopLink` lives beside `Address` in `protocol/boundary.ts`.
+`src/protocol/agent-provider.ts` owns thread-provider classification for
+threads without a conversation header; `codexDesktopLink` lives beside
+`Address` in `protocol/boundary.ts`.
+
+## Conversation switching
+
+On a host whose `daemon/ready` reports `capabilities.conversationSwitching`,
+`src/protocol/conversation-switching.ts` decodes the gateway's conversation
+header, turn markers and input receipts, and the header is the only provider
+authority for its thread. `conversationHeader()` folds `thread.rcConversation`
+into `ConversationHeader.switching` and derives provider, model, effort and
+route from its selection; read a thread's provider through the header
+(`threadProvider`, `replaysFromGatewayHistory`, `forksAtTurnBoundaries`,
+`subscribesToGatewayContent`) rather than its id prefix. Sending, steering
+and confirming inactivity also require activity coverage of the selected and
+running harness. Resolved and notified headers apply at an equal or newer
+revision, through `HostServices.applySwitchHeader` and
+`ConversationSessions.acceptSwitchHeader`, which reload a session whose
+observation mode changed; a list summary at the same revision never replaces
+them. A live turn start or completion on a switched chat rereads its header
+through `ConversationSessions.rereadSwitchHeader`, where the latest read wins.
+
+- Header actions gate operations: `allowsAction` is false for an unlisted
+  action, true for a listed one on a switched chat, and otherwise leaves it to
+  the harness. `Workspace.supports` maps fork, compaction, voice, changes and
+  queue onto them, and a refused operation says `actionUnavailable`. A fork
+  takes its identity from the returned thread. Only an unswitched Codex chat
+  offers the desktop link.
+- The picker, including Voice Mode's for harnesses that support voice, lists
+  every harness for a chat whose header allows `switch` and saves through
+  `conversation/settings/update` with `expectedRevision`. A save sends nothing;
+  a transport failure resends the same request id, and a conflict adopts the
+  returned header and restores the saved selection.
+- A switched chat sends through `conversation/input/submit` with the user
+  message id as `inputId`: start uses `ifActive: "queue"`, an explicit steer
+  uses `ifActive: "steer"` with `expectedTurnId` and never becomes a start.
+  Pending receipts, and a submit whose acknowledgement was lost, are read back
+  by `conversation/input/read` within a bounded window; `missing`,
+  `outcomeUnknownExecutionInactive` and unknown outcomes stay uncertain and are never resent.
+  Explicit Queue keeps `thread/queue/*`.
+- Capable hosts take `conversation/subscriptions/set` for every
+  gateway-observed chat, not only Claude ids. `HostContext.notificationCursor`
+  follows the connection's ready epoch and `rcSequence`; a ready session on
+  that connection keeps it as its resume cursor at disconnect. On reconnect
+  `ConversationSessions.resume` sends those cursors, buffers live frames, pages
+  `daemon/replayNotifications` for each chat up to the returned watermark, then
+  applies buffered frames above it. A resync, epoch change, gap, skipped
+  notification or a streaming ordinary Claude reply reloads the chat instead.
+- Switched chats show a transcript divider before each turn carrying
+  `rcSwitch`; partial or unavailable context coverage is called out.
+- An automation bound to a chat shows whether it follows or overrides the
+  chat's model. Adoption resolves the chat header and sends
+  `followChatRequest`: `automations/set` keyed by the primary rule's id and
+  revision, with `data.follow_chat.rules` naming every adopted rule. The panel
+  confirms one rule or all pinned rules of that chat. Inventories it loads feed
+  `LinkedAutomationIndex`, so the composer names linked automations and offers
+  the same confirmed adoption. A follow-chat rule's editor shows the chat's
+  resolved model, its last known one or unavailable, and opens the chat.
+- The demo fixture advertises switching and has one switched chat.
 
 ## Invariants
 

@@ -168,19 +168,26 @@ struct AutomationEditorView: View {
                 Text("Agent").tag("agent"); Text("Command").tag("command")
             }
             if isAgent {
-                Picker("Provider", selection: Binding(get: { session.draft.text(at: agentPath + ["provider"]) }, set: { session.draft.chooseProvider($0) })) {
-                    Text("Codex").tag("codex"); Text("Claude").tag("claude")
+                if session.draft.definition.followsChat {
+                    executionHostPicker
                     let agent = session.draft.definition.agent ?? [:]
-                    let host = agent["gateway_host"]?.stringValue ?? ""
-                    if !workspace.automationModels(host: host, provider: "antigravity").isEmpty {
-                        Text("Gemini").tag("antigravity")
-                    } else if agent["provider"]?.stringValue == "antigravity" {
-                        Text("Gemini (saved, unavailable)").tag("antigravity")
+                    FollowedChatModel(workspace: workspace, host: agent["gateway_host"]?.stringValue ?? "",
+                                      threadID: agent["session_id"]?.stringValue ?? "")
+                } else {
+                    Picker("Provider", selection: Binding(get: { session.draft.text(at: agentPath + ["provider"]) }, set: { session.draft.chooseProvider($0) })) {
+                        Text("Codex").tag("codex"); Text("Claude").tag("claude")
+                        let agent = session.draft.definition.agent ?? [:]
+                        let host = agent["gateway_host"]?.stringValue ?? ""
+                        if !workspace.automationModels(host: host, provider: "antigravity").isEmpty {
+                            Text("Gemini").tag("antigravity")
+                        } else if agent["provider"]?.stringValue == "antigravity" {
+                            Text("Gemini (saved, unavailable)").tag("antigravity")
+                        }
                     }
+                    executionHostPicker
+                    modelPicker
+                    effortPicker
                 }
-                executionHostPicker
-                modelPicker
-                effortPicker
                 TextEditor(text: text(agentPath + ["prompt"])).frame(minHeight: 180).accessibilityLabel("Prompt")
                 Picker("Session", selection: text(agentPath + ["session"])) {
                     Text("Fresh").tag("fresh"); Text("Persistent").tag("persistent")
@@ -366,6 +373,47 @@ struct AutomationEditorView: View {
         switch kind {
         case "at": "Date and time"; case "every": "Interval (for example 30m)"; case "cron": "Five-field cron expression"
         case "event": "Event type"; default: "Messages conversation ID or name"
+        }
+    }
+}
+
+private struct FollowedChatModel: View {
+    let workspace: ChatWorkspaceModel
+    let host: String
+    let threadID: String
+    @Environment(\.automationConversationOpener) private var openConversation
+    @State private var resolved: ConversationSwitchHeader?
+    @State private var failed = false
+    @State private var openError: String?
+
+    var body: some View {
+        let shown = resolved ?? workspace.cachedAutomationChat(host: host, threadID: threadID)
+        LabeledContent("Model") {
+            if let shown {
+                Text("\(shown.selection.provider.settingsTitle) · \(shown.selection.model)\(resolved == nil && failed ? " (last known)" : "")")
+            } else {
+                Text(failed ? "Follows the chat · unavailable" : "Follows the chat")
+            }
+        }
+        .task(id: "\(host)|\(threadID)") {
+            resolved = nil
+            failed = false
+            guard !threadID.isEmpty else { failed = true; return }
+            do { resolved = try await workspace.resolveAutomationChat(host: host, threadID: threadID) }
+            catch is CancellationError {}
+            catch { failed = true }
+        }
+        if let openConversation, !threadID.isEmpty {
+            Button("Open chat") {
+                Task {
+                    do {
+                        if try await openConversation(AutomationExecutionRoute(boundChat: host, threadID: threadID)) == false {
+                            openError = "Finish dictation before opening this conversation."
+                        }
+                    } catch { openError = error.localizedDescription }
+                }
+            }
+            if let openError { Text(openError).scaledFont(.footnote).foregroundStyle(.secondary) }
         }
     }
 }
