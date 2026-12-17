@@ -397,12 +397,21 @@ async function run() {
     for (const client of [first, second]) {
         assert.deepEqual(lifecycle(client.events, threadId, native), ["turn/started", "turn/completed"]);
     }
-    const rollouts = Array.from(new Bun.Glob("**/rollout-*.jsonl").scanSync({ cwd: lab.root, absolute: true, dot: true }));
-    assert.equal(rollouts.length, 1);
-    const alias = JSON.parse((await Bun.file(rollouts[0]).text()).split("\n")[0]).payload.id;
+    const abandoned = new Set([stale, claimed.stale]);
+    const accepted = [];
+    for (const file of new Bun.Glob("**/rollout-*.jsonl").scanSync({ cwd: lab.root, absolute: true, dot: true })) {
+        const records = (await Bun.file(file).text()).trim().split("\n").map(line => JSON.parse(line));
+        const id = records[0].payload.id;
+        if (abandoned.has(id)) {
+            assert(records.every(record => record.type === "session_meta"), "An unused destination received work");
+        } else {
+            assert(records.some(record => record.type === "input_acceptance"));
+            accepted.push({ id, file });
+        }
+    }
+    assert.equal(accepted.length, 1);
+    const [{ id: alias, file: rollout }] = accepted;
     assert(alias && alias !== threadId);
-    assert.notEqual(alias, stale);
-    assert.notEqual(alias, claimed.stale);
     console.log(JSON.stringify({ restartedBeforeSend: true, freshDestination: true }));
     assert.equal((await first.call("conversation/resolve", { threadId: alias })).threadId, threadId);
     const back = await change(second, codex, "claude", "sonnet");
@@ -446,7 +455,7 @@ async function run() {
     assert(!missed.some(event => event.method.endsWith("/delta")));
     checkItemEvents(missed, threadId, wake);
     const rows = await returning.call("thread/list", { limit: 50 });
-    assert(!rows.data.some(row => row.id === alias));
+    assert(!rows.data.some(row => row.id === alias || abandoned.has(row.id)), "A private destination leaked into history");
     const turns = await returning.call("thread/turns/list", { threadId, limit: 20, sortDirection: "asc" });
     for (const turn of [native, wake]) assert.equal(turns.data.filter(row => row.id === turn).length, 1);
     for (const [id, provider] of [[native, "codex"], [wake, "claude"]]) {
@@ -456,7 +465,7 @@ async function run() {
     }
     await checkHistory(returning, threadId, [turns.data[0].id, native, wake], "asc");
     const busy = await busySwitch(live, returning, recovered, alias);
-    const policies = await checkScopedAccess(live, threadId, rollouts[0]);
+    const policies = await checkScopedAccess(live, threadId, rollout);
     console.log(JSON.stringify({ threadId, busy, policies, revisions: [codex.revision, back.revision], codexRequests: model.requests.length,
         observedClients: 2, handoff: "opening + return delta", native, wake, replay: lifecycle(missed, threadId, wake), turns: turns.data.length }));
 }
