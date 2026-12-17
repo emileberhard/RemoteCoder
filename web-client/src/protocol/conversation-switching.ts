@@ -170,7 +170,7 @@ export function distinctActiveExecution(header: SwitchHeader | undefined): Switc
   if (!header || !active) return undefined;
   return active.provider !== header.selection.provider ||
     (active.model !== null && active.model !== header.selection.model) ||
-    (active.effort !== null && active.effort !== header.selection.effort)
+    (active.effort !== null && header.selection.effort !== null && active.effort !== header.selection.effort)
     ? active
     : undefined;
 }

@@ -62,6 +62,15 @@ test("a switched header drops unknown actions and exposes the still-running exec
   expect(
     distinctActiveExecution(switchHeader({ ...wire, active: { ...sameModel, effort: null } })),
   ).toBeUndefined();
+  expect(
+    distinctActiveExecution(
+      switchHeader({
+        ...wire,
+        selection: { ...wire.selection, effort: null },
+        active: { ...sameModel, effort: "low" },
+      }),
+    ),
+  ).toBeUndefined();
 });
 
 test("an unswitched header leaves listed actions to the provider and refuses unlisted ones", () => {
