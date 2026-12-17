@@ -1,0 +1,50 @@
+# Model switching protocol
+
+The gateway advertises `conversationSwitching: true` in `daemon/ready` params. Resolution is a read, also usable by authenticated headless callers. Keep the existing paths with older hosts for ordinary chats. Fail closed if a switched chat cannot be operated safely. All identifiers below are opaque strings scoped by the connected host. Revisions and sequences are nonnegative integers. Optional fields may be absent or null.
+
+## Resolve and save
+
+`conversation/resolve` accepts `{threadId}` (public ID or verified native alias) and returns the header directly. An unknown or ambiguous ID fails. Also expose the header as `thread.rcConversation` on switched rows and reads. Send `conversation/changed` with that header as params on each committed change. Ignore stale revisions.
+
+```json
+{
+  "threadId": "public-id",
+  "cwd": "/workspace",
+  "revision": 3,
+  "selection": {"provider":"codex","model":"catalog-id","effort":"high","route":null,"serviceTier":null,"summary":null},
+  "observationMode": "gateway",
+  "switched": true,
+  "actions": ["switch","start","steer","interrupt"],
+  "active": {"turnId":"original-turn","provider":"claude","model":"previous-model"}
+}
+```
+
+Provider is the harness (`codex`, `claude`, `antigravity`). Use the host model catalog including external model IDs. The last four selection fields are nullable. Active is optional. Mode is `gateway` or `native`. The switch action authorizes showing the picker, subject to target validation. Optional `switchDisabledReason` explains unavailable switching. Preserve the active execution independently. The first accepted turn after a change carries `turn.rcSwitch` with `{provider,model,revision,coverage}` in live and historical data. Coverage is `native`, `complete`, `partial` or `unavailable`.
+
+`conversation/settings/update` takes `{threadId,requestId,expectedRevision,selection}` and returns `{status:"saved"|"conflict",conversation:Header}`. Reuse the same request ID for transport retries. Validate the complete choice before commit. No send, route mutation or scheduler write on save. Do not silently downgrade an incompatible choice.
+
+## Submit and reconcile
+
+`conversation/input/submit` takes `{threadId,inputId,input,ifActive,expectedRevision?,expectedTurnId?,constraints?,automation?}`. Input is the ordered turn/start input array, including existing attachment fields. Interactive submissions carry expectedRevision. Explicit steering requires expectedTurnId and cannot become a start. ifActive is queue, skip or steer. For interactive queue controls keep thread/queue methods with the stable public ID. A wait response never owns a queue entry.
+
+A bound scheduler submits a run ID as inputId. It includes the event and prompt in its existing ordered text input, plus `automation:{id,runId}` and `constraints:{access,cwd?,account?}`. Access is full-access or read-only. Account constrains Claude execution. Server authentication owns attribution. These fields cannot confer permissions. Incompatible targets are blocked. A worker cannot grant itself an automation identity.
+
+`conversation/input/read` takes `{threadId,inputId}`. Both calls return `{threadId,inputId,disposition,attempt?,revision?,turnId?,provider?,mode?,reason?}`. Attempt is an integer. Mode is start or steer. Use public threadId and native turnId. Match duplicate inputs before checking revisions. Changed payload under the same ID conflicts.
+
+| Disposition | Caller behavior |
+| --- | --- |
+| wait | Unclaimed, retain with sender. Retry identical request when eligible. |
+| claimed, sending, unknown | Poll read by ID, never start another send. Preserve custody across restart. |
+| accepted, recovering | Require turnId for a start, inspect exact turn through turn/inspect and existing output pages. |
+| delivered | Final steering receipt with turnId. No shared turn completion implied. |
+| skipped, blocked, conflict | Final decision with reason. Refresh on conflict. |
+| notStarted | Only after proven non-start. A new attempt requires explicit retry authorization with the previous attempt number in retryAttempt. |
+| missing | Read found no evidence. Hold uncertain submissions for reconciliation. |
+
+## Observe
+
+`conversation/subscriptions/set` atomically replaces the whole set using `{threadIds:[...],cursors:[{threadId,epoch,afterSequence}]}`. Include cursors even when empty to opt into public addressing. Keep the old form for legacy Claude subscriptions. Limit 64 distinct IDs. Return `{subscriptions:[{threadId,epoch,watermark,resyncRequired}]}`. Use existing daemon/replayNotifications with threadId, epoch and afterSequence through the watermark, buffering newer events. Resync on gaps. Only live traffic contains text deltas. Keep public IDs in existing notification shapes, private exact execution identity at the gateway.
+
+## Automation editor
+
+Bound agent definitions use `agent.session_id`, `agent.gateway_host` and `agent.follow_chat: true`. Omit provider, model and effort. Resolve the header at the execution host for display and editing. Preserve constraints and the existing fresh/persistent distinction. Explicit adoption through automations/set carries `data.follow_chat` with `{thread_id,gateway_host,revision,rules}`. Rules maps affected definition IDs to their expected revisions. Submit after the user has chosen to replace conflicting overrides and saved the chat choice. Ordinary edits preserve references. Legacy rules keep their immutable run snapshots.
