@@ -204,6 +204,63 @@ test("Codex inventory adds unhosted subscriptions only once and keeps the host b
   store.dispose();
   services.dispose();
 });
+test("one scoped refresh checks hosted and unhosted managed logins after a pending cached read", async () => {
+  const services = hosts(["mini", "book", "linux"]);
+  const pending = deferred<unknown>();
+  const calls: string[] = [];
+  const store = new AccountUsageStore(
+    () => services.snapshot,
+    () => {},
+    async (path, init) => {
+      if (path.endsWith("claude/accounts")) return pending.promise;
+      if (path.endsWith("claude/accounts/refresh")) {
+        const scope = JSON.parse(String(init?.body)).scope;
+        calls.push(scope);
+        if (calls.length === 6)
+          return router({ automatic: "second", codexInventoryError: "Codex unavailable" });
+        return router({
+          codexAccounts: router().accounts.map((row) => ({
+            ...row,
+            plan: "pro",
+            usageError: scope === "all" && row.id === "second" ? "Refresh failed" : undefined,
+          })),
+        });
+      }
+      calls.push("host");
+      return {
+        ...directory(
+          account({ identity: { key: "verified", workspace: "first", email: "one@example.test" } }),
+        ),
+        managedCodex: true,
+      };
+    },
+  );
+  await store.refresh("codex", false);
+  const old = store.refresh("claude", false);
+  const tap = store.refresh("codex");
+  pending.resolve(router({ codexAccounts: router().accounts }));
+  await Promise.all([old, tap]);
+  const usage = store.snapshot(now, { hostId: "mini" }).codex;
+  expect(usage.account?.targets).toHaveLength(3);
+  expect(usage.weekly?.remainingPercent).toBe(58);
+  expect(usage.accounts.map((a) => [a.plan, a.redeemable])).toEqual([
+    ["pro", true],
+    ["pro", false],
+  ]);
+  await store.refresh("all");
+  const refreshed = store.snapshot(now, { hostId: "mini" }).codex;
+  expect(refreshed.accounts[1]?.notice).toContain("Refresh failed · Last checked");
+  expect(refreshed.weekly?.stale).toBe(false);
+  expect(calls).toEqual(["host", "host", "host", "codex", "all"]);
+  await store.refresh("all");
+  const partial = store.snapshot(now, { hostId: "mini" });
+  expect(partial.claude.automatic).toBe("second");
+  expect(partial.codex.accounts[1]?.notice).toContain("Codex unavailable");
+  expect(partial.codex.weekly?.stale).toBe(true);
+  store.dispose();
+  services.dispose();
+});
+
 test("the Codex ring follows the router's automatic subscription", async () => {
   const services = hosts();
   let automatic = "second";

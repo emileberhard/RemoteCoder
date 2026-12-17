@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Directory {
     pub schema_version: u8,
+    pub managed_codex: bool,
     pub accounts: Vec<AccountSnapshot>,
     pub retired_claude_account_ids: Vec<AccountId>,
     pub retired_codex_account_ids: Vec<AccountId>,
@@ -166,6 +167,7 @@ impl Accounts {
             retired_claude_account_ids,
             retired_codex_account_ids,
             schema_version: 2,
+            managed_codex: self.host.uses_router_quota(),
             accounts,
             refreshing: !refreshing.is_empty() || !reset_refreshing.is_empty(),
         }

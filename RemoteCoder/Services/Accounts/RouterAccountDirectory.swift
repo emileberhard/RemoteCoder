@@ -164,22 +164,21 @@ final class RouterAccountDirectory {
 
     func requestRead() {
         guard !hosts.isEmpty, !isSelecting, task == nil else { return }
-        _ = startRefresh(interactive: false)
+        _ = startRefresh(.cached)
     }
 
-    func refresh(interactive: Bool) async {
+    func refresh(_ read: RouterAccountRead) async {
         await resetRedemptions.restore()
         guard !hosts.isEmpty else { error = "No gateway is available for Claude accounts."; return }
-        if let task {
+        while let task {
             let fence = revision
             await task.value
-            guard interactive, !Task.isCancelled, revision == fence else { return }
-            if let next = self.task { await next.value; return }
+            guard read != .cached, !Task.isCancelled, revision == fence else { return }
         }
-        await startRefresh(interactive: interactive).value
+        await startRefresh(read).value
     }
 
-    private func startRefresh(interactive: Bool) -> Task<Void, Never> {
+    private func startRefresh(_ read: RouterAccountRead) -> Task<Void, Never> {
         let fence = revision
         let operationID = UUID()
         self.operationID = operationID
@@ -194,12 +193,12 @@ final class RouterAccountDirectory {
                 guard !Task.isCancelled, revision == fence else { return }
                 guard let client = clients[host.id] else { continue }
                 do {
-                    let inventory = try await (interactive ? client.refreshClaudeAccounts() : client.claudeAccounts())
+                    let inventory = try await client.readRouterAccounts(read)
                     guard !Task.isCancelled, revision == fence else { return }
                     try state.accept(inventory)
                     respondingHostID = host.id
                     succeeded = true
-                    if interactive || inventory.reportsRouteOptions { break }
+                    if read != .cached || inventory.reportsRouteOptions { break }
                 } catch {
                     guard !Task.isCancelled, revision == fence else { return }
                     failures.insert("\(host.displayName): \(error.localizedDescription)")
@@ -362,8 +361,8 @@ final class RouterAccountDirectory {
         }
     }
 
-    func refresh(interactive: Bool, resumingResetsWithin fence: UUID) async {
-        await refresh(interactive: interactive)
+    func refresh(_ read: RouterAccountRead, resumingResetsWithin fence: UUID) async {
+        await refresh(read)
         guard !Task.isCancelled else { return }
         resetRedemptions.resume(now: .now, fence: fence, operation: { [weak self] _, attempt in
             guard let self else { throw CancellationError() }
@@ -374,7 +373,7 @@ final class RouterAccountDirectory {
     private func refreshAfterReset() async {
         if !isSelecting { stopReading() }
         if let task { await task.value }
-        await refresh(interactive: true)
+        await refresh(.claude)
     }
 
     private func client(for host: GatewayHostConfiguration) -> AccountAPIClient {

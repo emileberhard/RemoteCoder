@@ -2,7 +2,7 @@ use super::server::{HttpState, auth::Authorized};
 use crate::accounts::types::UsageWindow;
 use crate::gateway::conversation_routes::{self, RouteError};
 use crate::providers::claude::valid_id;
-use crate::providers::router::RouterError;
+use crate::providers::router::{RefreshScope, RouterError};
 use crate::time::parse_rfc3339_unix_seconds as timestamp;
 use anyhow::{Result, ensure};
 use axum::{
@@ -37,6 +37,7 @@ struct RouterModelChoice {
 }
 #[derive(Default, Deserialize)]
 struct RouterCodex {
+    inventory: Option<String>,
     automatic: Option<String>,
     route: Option<RouterRoute>,
     active_route: Option<RouterRoute>,
@@ -112,6 +113,7 @@ struct RouterUsage {
     five_hour: Option<RouterWindow>,
     weekly: Option<RouterWindow>,
     model_limits: Option<Value>,
+    codex_buckets: Option<Value>,
 }
 #[derive(Deserialize)]
 struct RouterWindow {
@@ -137,6 +139,8 @@ struct Directory {
     codex_route: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     codex_automatic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    codex_inventory_error: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     claude_route_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -243,6 +247,11 @@ fn map_directory(value: Value) -> Result<Directory> {
                     )?);
                 }
             }
+            if let Some(buckets) = usage.codex_buckets {
+                windows.extend(crate::accounts::codex_usage_windows(
+                    &json!({"rateLimitsByLimitId": buckets}),
+                )?);
+            }
             match model_windows(usage.model_limits) {
                 Ok(model_windows) => windows.extend(model_windows),
                 Err(_) => tracing::warn!(
@@ -311,6 +320,7 @@ fn map_directory(value: Value) -> Result<Directory> {
         })
         .transpose()?;
     let RouterCodex {
+        inventory: codex_inventory,
         automatic: codex_automatic,
         route,
         active_route,
@@ -342,6 +352,8 @@ fn map_directory(value: Value) -> Result<Directory> {
         route: inventory.claude.route.map(|route| route.kind),
         codex_route: route.map(|route| route.kind),
         codex_automatic,
+        codex_inventory_error: (codex_inventory.as_deref() == Some("unavailable"))
+            .then_some("Codex account list unavailable"),
         claude_route_id: inventory.claude.active_route.map(|route| route.kind),
         codex_route_id: active_route.map(|route| route.kind),
         claude_route_options: inventory.claude.route_options,
@@ -784,13 +796,16 @@ pub(super) async fn route_gemini(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Refresh {}
+pub(super) struct Refresh {
+    #[serde(default)]
+    scope: RefreshScope,
+}
 pub(super) async fn refresh(
     State(state): State<HttpState>,
     _: Authorized,
-    Json(_): Json<Refresh>,
+    Json(request): Json<Refresh>,
 ) -> Response {
-    response(state.router.refresh_claude_accounts().await)
+    response(state.router.refresh_accounts(request.scope).await)
 }
 
 #[cfg(test)]

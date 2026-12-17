@@ -16,7 +16,7 @@ struct RouterAccountDirectoryTests {
         defer { directory.stopReading() }
         await gateway.setClaudeAccounts(list(selected: "one"), selection: list(selected: "two"), failsSelection: true)
         directory.reconcile([host])
-        await directory.refresh(interactive: false)
+        await directory.refresh(.cached)
         #expect(directory.state.preference == "one")
         await directory.select(.claude(.account("two")))
         #expect(directory.state.preference == "one")
@@ -25,7 +25,7 @@ struct RouterAccountDirectoryTests {
         await directory.select(.claude(.account("two")))
         #expect(directory.state.preference == "two")
         #expect(directory.error == nil)
-        await directory.refresh(interactive: true)
+        await directory.refresh(.claude)
         let requests = await gateway.routerHTTPRequests
         #expect(requests.map(\.path) == ["/claude/accounts", "/claude/accounts", "/claude/accounts/preference", "/claude/accounts", "/claude/accounts", "/claude/accounts/preference", "/claude/accounts/refresh"])
         let selection = try JSONDecoder().decode([String: String].self, from: requests[2].body)
@@ -34,6 +34,58 @@ struct RouterAccountDirectoryTests {
         #expect(requests[2].method == "PUT")
         #expect(requests[6].method == "POST")
         #expect(String(data: requests[6].body, encoding: .utf8) == "{}")
+    }
+
+    @Test func managedRefreshUsesOneInventoryAndPreservesTheHostBinding() async throws {
+        let gateway = try FakeGatewayServer()
+        let port = try await gateway.start()
+        defer { await gateway.stop() }
+        let temporary = TemporaryHostStorage()
+        defer { temporary.cleanUp() }
+        let directory = AccountDirectory(defaults: .standard, storage: temporary.storage, beginBackgroundExecution: { _ in {} },
+            routes: GatewayRoutes.isolated, isConnected: { _ in true })
+        defer { directory.stop() }
+        let host = configuration(name: "Mini", port: port)
+        directory.reconcile([host])
+        let identity = ProviderAccountIdentity(key: "verified", email: "one@example.test", workspace: "one")
+        let snapshot = ProviderAccountSnapshot(id: "default-codex", provider: .codex, label: "Main", enabled: true,
+            generation: 1, isDefault: true, identity: identity, plan: "plus", state: .ready, windows: [],
+            observedAt: 100, stale: false, error: nil, activeTurns: 0, incomingCallRoutingId: nil)
+        var hostInventory = AccountDirectoryResponse(schemaVersion: 2, accounts: [snapshot], refreshing: false)
+        hostInventory.managedCodex = true
+        await gateway.serveAccounts(hostInventory)
+        await directory.refreshCodex(interactive: false)
+        var inventory = list(selected: "one")
+        inventory.codexAccounts = ["one", "two"].map { id in
+            ClaudeRouterAccount(id: id, label: id, plan: "pro", shared: false, credential: .ready,
+                availability: .available, availableAt: nil, windows: [.init(id: "weekly", label: "Week",
+                    durationMinutes: 10080, usedPercent: 12, resetsAt: nil, model: nil)], observedAt: Date.now.timeIntervalSince1970)
+        }
+        await gateway.setClaudeAccounts(inventory, selection: nil, failsSelection: false)
+        await directory.refreshCodex(interactive: true)
+        let group = try #require(directory.groups.first)
+        #expect(group.hosts.map(\.host.id) == [host.id])
+        #expect(group.sample.identity == identity)
+        #expect(group.sample.plan == "pro")
+        #expect(group.sample.windows.first?.usedPercent == 12)
+        #expect(!group.sample.stale)
+        #expect(directory.router.state.list?.codexAccounts?.last?.plan == "pro")
+        inventory.codexAccounts?[0].usageError = "Check failed"
+        await gateway.setClaudeAccounts(inventory, selection: nil, failsSelection: false)
+        await directory.refresh(interactive: true)
+        #expect(directory.groups.first?.sample.usageNotice?.hasPrefix("Check failed") == true)
+        let requests = await gateway.routerHTTPRequests
+        #expect(requests.map(\.path) == ["/claude/accounts/refresh", "/claude/accounts/refresh"])
+        let scopes = try requests.map { try JSONDecoder().decode([String: String].self, from: $0.body)["scope"] }
+        #expect(scopes == ["codex", "all"])
+        var partial = list(selected: "two")
+        partial.codexInventoryError = "Codex account list unavailable"
+        await gateway.setClaudeAccounts(partial, selection: nil, failsSelection: false)
+        await directory.refresh(interactive: true)
+        #expect(directory.router.state.automatic == "two")
+        #expect(directory.router.state.list?.codexAccounts?.last?.usageError == partial.codexInventoryError)
+        #expect(directory.groups.first?.sample.windows.first?.usedPercent == 12)
+        #expect(directory.groups.first?.sample.stale == true)
     }
 
     @Test func explicitRefreshStillProbesWhenAReadIsAlreadyRunning() async throws {
@@ -48,9 +100,9 @@ struct RouterAccountDirectoryTests {
         defer { directory.stopReading() }
         directory.reconcile([GatewayHostConfiguration(id: UUID(), name: "Test gateway", hostname: "127.0.0.1",
             port: port, authToken: "test-token", transport: .trustedNetwork)])
-        async let read: Void = directory.refresh(interactive: false)
+        async let read: Void = directory.refresh(.cached)
         await gateway.waitForClaudeRead()
-        async let refresh: Void = directory.refresh(interactive: true)
+        async let refresh: Void = directory.refresh(.claude)
         await gateway.releaseClaudeRead()
         await read
         await refresh
@@ -71,7 +123,7 @@ struct RouterAccountDirectoryTests {
         let directory = RouterAccountDirectory(storage: temporary.storage, beginBackgroundExecution: { _ in {} }, routes: GatewayRoutes.isolated, isConnected: { _ in true })
         defer { directory.stopReading() }
         directory.reconcile([configuration(name: "Mini", port: firstPort), configuration(name: "Book", port: secondPort)])
-        await directory.refresh(interactive: false)
+        await directory.refresh(.cached)
         #expect(directory.error == nil)
         #expect(directory.canSelect)
         let removed = ClaudeRouterAccountList(automatic: "two", preference: nil, accounts: [
@@ -79,12 +131,12 @@ struct RouterAccountDirectoryTests {
                 credential: .rejected, availability: .unavailable, availableAt: nil, windows: [], observedAt: nil)
         ])
         await first.setClaudeAccounts(removed, selection: nil, failsSelection: false)
-        await directory.refresh(interactive: false)
+        await directory.refresh(.cached)
         #expect(directory.accounts.map(\.id) == ["two"])
         #expect(directory.effectiveAccount?.credential == .rejected)
         #expect(directory.error == nil)
         await first.failClaudeRead(true)
-        await directory.refresh(interactive: false)
+        await directory.refresh(.cached)
         #expect(directory.error == "Book: Router unavailable\nMini: Router unavailable")
         #expect(!directory.canSelect)
         #expect(directory.accounts.map(\.id) == ["two"])
@@ -106,7 +158,7 @@ struct RouterAccountDirectoryTests {
         var preferred = configuration(name: "Mini", port: firstPort)
         let fallback = configuration(name: "Book", port: secondPort)
         directory.reconcile([preferred, fallback])
-        await directory.refresh(interactive: false)
+        await directory.refresh(.cached)
         preferred.name = "Renamed Mini"
         directory.reconcile([preferred, fallback])
         #expect(directory.canSelect)
@@ -132,7 +184,7 @@ struct RouterAccountDirectoryTests {
         let directory = RouterAccountDirectory(storage: temporary.storage, beginBackgroundExecution: { _ in {} }, routes: GatewayRoutes.isolated, isConnected: { _ in true })
         defer { directory.stopReading() }
         directory.reconcile([configuration(name: "Mini", port: port)])
-        await directory.refresh(interactive: false)
+        await directory.refresh(.cached)
         await gateway.dropClaudeSelectionResponse()
         await directory.select(.claude(.account("two")))
         #expect(directory.state.preference == "two")
@@ -181,7 +233,7 @@ struct RouterAccountDirectoryTests {
         defer { directory.stopReading() }
         directory.reconcile([configuration(name: "Mini", port: port)])
         await gateway.setClaudeAccounts(list(selected: "one"), selection: nil, failsSelection: false)
-        await directory.refresh(interactive: false)
+        await directory.refresh(.cached)
         await directory.select(.claude(.copilot))
         #expect(directory.error == "copilot unavailable.")
         var routed = list(selected: "one")
@@ -192,7 +244,7 @@ struct RouterAccountDirectoryTests {
         var codex = routed
         codex.codexRoute = "copilot"
         await gateway.setClaudeAccounts(routed, selection: codex, failsSelection: false)
-        await directory.refresh(interactive: false)
+        await directory.refresh(.cached)
         await directory.select(.codex("copilot"))
         #expect(directory.error == nil)
         #expect(directory.state.codexRoute == "copilot")

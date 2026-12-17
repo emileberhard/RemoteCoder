@@ -1,5 +1,9 @@
 import Foundation
 
+enum RouterAccountRead: String, Sendable {
+    case cached, claude, codex, all
+}
+
 actor AccountAPIClient {
     private let host: GatewayHostConfiguration
     private let routes: @MainActor @Sendable () -> GatewayRoutes?
@@ -13,8 +17,10 @@ actor AccountAPIClient {
         try await claudeRequest(path: "claude/accounts", method: "GET", body: nil)
     }
 
-    func refreshClaudeAccounts() async throws -> ClaudeRouterAccountList {
-        try await claudeRequest(path: "claude/accounts/refresh", method: "POST", body: Data("{}".utf8))
+    func readRouterAccounts(_ read: RouterAccountRead) async throws -> ClaudeRouterAccountList {
+        if read == .cached { return try await claudeAccounts() }
+        let body = try JSONEncoder().encode(read == .claude ? [:] : ["scope": read.rawValue])
+        return try await claudeRequest(path: "claude/accounts/refresh", method: "POST", body: body)
     }
 
     func setClaudePreference(_ preference: ClaudeAccountPreference) async throws -> ClaudeRouterAccountList {

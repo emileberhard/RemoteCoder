@@ -21,6 +21,7 @@ struct ClaudeRouterAccountList: Codable, Equatable, Sendable {
     var claudeRouteId: String? = nil
     var codexAccounts: [ClaudeRouterAccount]? = nil
     var codexAutomatic: String? = nil
+    var codexInventoryError: String? = nil
     var codexRoute: String? = nil
     var codexRouteId: String? = nil
     var claudeRouteOptions: [String]? = nil
@@ -188,7 +189,7 @@ struct ClaudeRouterAccount: Codable, Equatable, Sendable, Identifiable {
             warningObservedAt: observedAt.map(Date.init(timeIntervalSince1970:)), now: now)
     }
 
-    private func isUsageStale(observedAt: Double?, now: Date) -> Bool {
+    func isUsageStale(observedAt: Double?, now: Date) -> Bool {
         guard usageError == nil, credential == .ready, let observedAt else { return true }
         return now.timeIntervalSince1970 - observedAt > 900
     }
@@ -241,7 +242,17 @@ struct ClaudeRouterAccountState {
 
     mutating func accept(_ response: ClaudeRouterAccountList) throws {
         try response.validate()
-        list = response
+        var next = response
+        if let error = response.codexInventoryError {
+            next.codexAutomatic = list?.codexAutomatic
+            next.codexAccounts = list?.codexAccounts?.map { account in
+                var previous = account
+                previous.usageError = error
+                previous.resets = nil
+                return previous
+            }
+        }
+        list = next
     }
 }
 

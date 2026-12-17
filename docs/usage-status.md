@@ -1,6 +1,6 @@
 # Subscription usage
 
-Codex reports its managed runtime's native account observations. Claude account
+Managed Codex usage comes from the shared router inventory. Standalone Codex uses the native runtime. Claude account
 inventory, subscription selection and reset redemption below require an
 explicitly configured router. Without one, native Claude chat remains available
 and router-only usage stays unavailable.
@@ -96,7 +96,9 @@ reaches the existing indicator from ACP `usage_update`.
 
 Opening a view reads the latest account directory. A ring tap, Refresh, or
 pull requests a new observation, even during an older read. The router owns
-automatic reuse for routed accounts. Native Codex and Gemini use their host.
+automatic reuse for routed accounts. The Codex ring and details request every
+managed login through one gateway, including logins used by no host. Accounts
+requests all providers together. Standalone Codex and Gemini use their host.
 Only verified matching accounts share an explicit quota request. Keep host
 availability separate. A failed check preserves eligible last-known values
 with their original observation time. Use the quota plan when reported.

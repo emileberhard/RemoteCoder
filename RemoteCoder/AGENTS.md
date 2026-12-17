@@ -1770,7 +1770,9 @@ entrypoint linked above.
   - When a router is configured, Claude subscriptions come from llm-router, deduplicated by router account ID
     across hosts. The newest successful router list is authoritative wholesale.
     Within a refresh, a gateway that reports route options takes precedence over
-    one that omits them. The app owns quota staleness. Opening uses automatic reads. Ring taps and explicit refreshes await a fresh provider check for each verified account. Selection publishes only after
+    one that omits them. The app owns quota staleness. Opening uses automatic reads. Use one scoped inventory refresh for all managed Codex logins on a ring tap
+    and the combined scope for Accounts. Match by verified workspace. Keep host
+    bindings for reset actions and standalone usage. Selection publishes only after
     router confirmation and never changes a conversation's host-default target.
     Failover's active account is distinct from the selected preference.
   - Native Claude uses its CLI login; router mode delegates account creation,

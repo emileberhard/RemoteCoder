@@ -291,7 +291,11 @@ pub(super) async fn claude(
             let _ = sender.send(result);
             if refresh {
                 let result = shutdown
-                    .run_until_cancelled(state.router.refresh_claude_accounts())
+                    .run_until_cancelled(
+                        state
+                            .router
+                            .refresh_accounts(crate::providers::router::RefreshScope::Claude),
+                    )
                     .await;
                 if matches!(result, Some(Err(_))) {
                     tracing::warn!("Claude account refresh after reset failed");
