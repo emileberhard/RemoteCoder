@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use tokio::sync::OwnedMutexGuard;
 
-use super::submit::{Submission, SubmitRequest};
+use super::submit::{Retry, Submission, SubmitRequest};
 use crate::chats::{Disposition, IfActive};
 use crate::gateway::Gateway;
 use crate::providers::queued_messages::{
@@ -315,7 +315,7 @@ impl Gateway {
                         RpcError::new(RpcCode::InvalidParams, "No queued message to start")
                     })?;
                 let reply = self
-                    .submit_queued(chat, &entry, guard)
+                    .submit_queued(chat, &entry, guard, Retry::StartNow)
                     .await?
                     .settled()
                     .await;
@@ -347,6 +347,7 @@ impl Gateway {
         chat: &str,
         entry: &QueuedMessage,
         guard: OwnedMutexGuard<()>,
+        retry: Retry,
     ) -> Result<Submission, RpcError> {
         let mut request = SubmitRequest::new(chat, &entry.id, entry.input.clone(), IfActive::Queue);
         if let Some(previous) = self
@@ -359,7 +360,8 @@ impl Gateway {
         {
             request.retry_attempt = Some(previous.attempt);
         }
-        self.submit_locked(chat, PRODUCER, request, guard).await
+        self.submit_locked(chat, PRODUCER, request, guard, retry)
+            .await
     }
 
     async fn settle_queued(&self, chat: &str, id: &str, reply: &Value) {
@@ -435,7 +437,10 @@ impl Gateway {
         let Some(head) = queue.entries.first().cloned() else {
             return;
         };
-        match self.submit_queued(chat, &head, guard).await {
+        match self
+            .submit_queued(chat, &head, guard, Retry::TransientOnly)
+            .await
+        {
             Ok(submission) => {
                 let reply = submission.settled().await;
                 self.settle_queued(chat, &head.id, &reply).await;

@@ -284,6 +284,11 @@ fn reply(record: &InputRecord) -> Value {
     reply
 }
 
+pub(super) enum Retry {
+    TransientOnly,
+    StartNow,
+}
+
 pub(in crate::gateway) struct Submission {
     pub(in crate::gateway) reply: Value,
     outcome: Option<oneshot::Receiver<Value>>,
@@ -419,7 +424,8 @@ impl Gateway {
         request: SubmitRequest,
     ) -> Result<Submission, RpcError> {
         let guard = self.chats.lock(chat).await;
-        self.submit_locked(chat, producer, request, guard).await
+        self.submit_locked(chat, producer, request, guard, Retry::TransientOnly)
+            .await
     }
 
     pub(super) async fn submit_locked(
@@ -428,6 +434,7 @@ impl Gateway {
         producer: &str,
         request: SubmitRequest,
         guard: tokio::sync::OwnedMutexGuard<()>,
+        retry: Retry,
     ) -> Result<Submission, RpcError> {
         let held = self.recheck_hold(chat).await?;
         let fingerprint = request.fingerprint();
@@ -450,7 +457,7 @@ impl Gateway {
             match request.retry_attempt {
                 Some(previous)
                     if existing.disposition == Disposition::NotStarted
-                        && existing.retryable
+                        && (existing.retryable || matches!(retry, Retry::StartNow))
                         && previous == existing.attempt =>
                 {
                     attempt = previous + 1;
@@ -1650,8 +1657,10 @@ impl Gateway {
                 for delay in RECONCILE_DELAYS {
                     tokio::time::sleep(Duration::from_secs(delay)).await;
                     let _guard = gateway.chats.lock(&record.chat).await;
-                    if gateway.reconcile_chat_input(record.clone()).await? {
-                        return Ok(());
+                    match gateway.reconcile_chat_input(record.clone()).await {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => {}
+                        Err(error) => tracing::warn!(%error, chat = %record.chat, "could not check input evidence"),
                     }
                 }
                 let _guard = gateway.chats.lock(&record.chat).await;

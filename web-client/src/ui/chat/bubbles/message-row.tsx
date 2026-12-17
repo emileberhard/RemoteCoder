@@ -467,6 +467,8 @@ export const MessageRow = memo(function MessageRow({
         )}
       </TimelineEventRow>
     );
+  if (item.type === "unknown" && item.wireType === "rcHistoryUnavailable")
+    return <p className="muted">This part of the chat is unavailable.</p>;
   if (item.type === "contextCompaction")
     return <CompactionDivider phase={compaction ?? { kind: "completed" }} address={address} />;
   if (item.type === "imageGeneration")

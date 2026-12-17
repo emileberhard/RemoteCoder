@@ -310,6 +310,10 @@ enum ConversationItemPresentation {
             // Compaction is a persistent transcript boundary, not a tool activity.
             return nil
 
+        case .unknown(let id, "rcHistoryUnavailable", _):
+            return JobTimelineEvent(id: "\(jobID)-\(id)", sequence: sequence, kind: .status,
+                                    title: "This part of the chat is unavailable.", subtitle: nil, timestamp: timestamp, details: [])
+
         case .unknown(let id, let type, let payload):
             return JobTimelineEvent(
                 id: "\(jobID)-\(id)",

@@ -453,3 +453,93 @@ async fn only_a_missing_native_thread_releases_a_held_first_start() {
     );
     assert!(!final_receipt.retryable);
 }
+
+#[tokio::test]
+async fn start_now_retries_a_proven_refusal_after_a_model_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let gateway = TestGateway::with_native_runtime(directory.path());
+    let mut control = FakeControl::attach(&gateway, 32).await.requests;
+    *gateway.control_init_result.lock().await = Some(json!({}));
+    let responder = {
+        let gateway = Arc::clone(&gateway);
+        tokio::spawn(async move {
+            let mut starts = Vec::new();
+            while let Some(raw) = control.recv().await {
+                let request: Value = serde_json::from_str(&raw).unwrap();
+                let result = match request["method"].as_str().unwrap() {
+                    "thread/turns/list" | "thread/items/list" => {
+                        Ok(json!({"data":[],"nextCursor":null}))
+                    }
+                    "thread/read" | "thread/resume" => {
+                        Ok(json!({"thread":{"id":CHAT,"cwd":"/work","status":{"type":"idle"}}}))
+                    }
+                    "turn/start" => {
+                        starts.push(request["params"].clone());
+                        if starts.len() == 1 {
+                            Err(json!({"code":-32602,"message":"model unavailable"}))
+                        } else {
+                            Ok(json!({"turn":{"id":"recovered","status":"inProgress","items":[]}}))
+                        }
+                    }
+                    _ => Ok(json!({})),
+                };
+                if let Some(id) = request["id"].as_str()
+                    && let Some(reply) = gateway.control_requests.lock().unwrap().remove(id)
+                {
+                    let _ = reply.send(result);
+                }
+                if starts.len() == 2 {
+                    return starts;
+                }
+            }
+            starts
+        })
+    };
+    save(&gateway, 0, selection("first", "high")).await;
+    gateway
+        .chat_queue_rpc(
+            CHAT,
+            "thread/queue/add",
+            &json!({
+                "clientUserMessageId":"queued", "input":[{"type":"text","text":"follow up"}]
+            }),
+        )
+        .await
+        .unwrap();
+    let params = json!({"queuedSubmissionId":"queued"});
+    assert!(
+        gateway
+            .chat_queue_rpc(CHAT, "thread/queue/start", &params)
+            .await
+            .is_err()
+    );
+    let refused = gateway
+        .chats
+        .store
+        .input(CHAT, "queue", "queued")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refused.disposition, Disposition::NotStarted);
+    assert!(!refused.retryable);
+    let list = gateway
+        .chat_queue_rpc(CHAT, "thread/queue/list", &json!({}))
+        .await
+        .unwrap();
+    assert!(list["hold"].is_object());
+    save(&gateway, 1, selection("second", "high")).await;
+    let result = gateway
+        .chat_queue_rpc(CHAT, "thread/queue/start", &params)
+        .await
+        .unwrap();
+    assert_eq!(result["turn"]["id"], "recovered");
+    let starts = responder.await.unwrap();
+    assert_eq!(starts[0]["model"], "first");
+    assert_eq!(starts[1]["model"], "second");
+    assert_eq!(starts[1]["clientUserMessageId"], "queued#2");
+    let list = gateway
+        .chat_queue_rpc(CHAT, "thread/queue/list", &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list["data"], json!([]));
+}

@@ -2597,7 +2597,7 @@ gateway side keeps these invariants:
 - **History.** Keep public order, native identity and the switch marker in the
   timeline. Bind the exact turn, claim and member coverage transactionally.
   Native members own turn contents, status, errors and times. Use native
-  paging for a single member even after an effort or model change.
+  paging for a single member even after an effort or model change. Mark a confirmed gap separately from native status. An inconclusive scan fails the page.
 - **Observation.** Control-observed native notifications are projected once by
   `chat_view` onto the public ID, with `rcSwitch` on turns and secondary
   lifecycle events dropped. Only the current control connection owns live
@@ -2618,6 +2618,7 @@ gateway side keeps these invariants:
 - **Queue.** The chat queue reuses `QueuedMessages` and `QueueDrains` under
   `<state>/chats/queue`, removes an entry only on a final outcome that may have
   run, holds after a refusal or three transient failures, and Stop holds it.
+  Only explicit Start now may retry a proven, non-transient refusal.
   Native queue mutations and conversion use the same chat lock. Select and
   claim a queued entry under this lock so removal cannot race dispatch.
   Unconsumed Claude input holds admission between results. Index the previous

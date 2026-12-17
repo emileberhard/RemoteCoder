@@ -466,6 +466,22 @@ async function run() {
     await checkHistory(returning, threadId, [turns.data[0].id, native, wake], "asc");
     const busy = await busySwitch(live, returning, recovered, alias);
     const policies = await checkScopedAccess(live, threadId, rollout);
+    await lab.stop();
+    const missing = "claude-turn-synthetic-gap";
+    changeStoppedStore(db => {
+        db.run("UPDATE chats SET position=position+1 WHERE id=?", threadId);
+        db.run(`INSERT INTO timeline(chat,position,member,turn)
+            SELECT id,position,id,? FROM chats WHERE id=?`, missing, threadId);
+    });
+    await lab.start();
+    const withGap = await observer();
+    const afterGap = await withGap.call("thread/turns/list", { threadId, limit: 30, itemsView: "notLoaded" });
+    assert.equal(afterGap.rcUnavailableTurns[0].id, missing);
+    assert(afterGap.data.some(turn => turn.id === native));
+    const gapItems = await withGap.call("thread/items/list", { threadId, limit: 3, sortDirection: "desc" });
+    assert.equal(gapItems.data[0].item.type, "rcHistoryUnavailable");
+    assert(gapItems.data.some(entry => entry.turnId !== missing));
+    console.log(JSON.stringify({ missingTurn: "marked", olderHistory: "readable" }));
     console.log(JSON.stringify({ threadId, busy, policies, revisions: [codex.revision, back.revision], codexRequests: model.requests.length,
         observedClients: 2, handoff: "opening + return delta", native, wake, replay: lifecycle(missed, threadId, wake), turns: turns.data.length }));
 }

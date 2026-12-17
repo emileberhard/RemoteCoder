@@ -39,6 +39,14 @@ struct ConversationSwitchingTests {
         #expect(!directory.forksAtTurnBoundaries(threadID: "codex-chat"))
     }
 
+    @Test func missingHistoryAppearsAsAStatusInsteadOfAnAgentReply() throws {
+        let item = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self,
+            from: Data(#"{"type":"rcHistoryUnavailable","id":"gap-1"}"#.utf8))
+        let event = ConversationItemPresentation.event(jobID: "turn", sequence: 0, timestamp: nil, item: item)
+        #expect(event?.kind == .status)
+        #expect(event?.title == "This part of the chat is unavailable.")
+    }
+
     @Test func aRunningTurnOnAnotherEffortIsItsOwnChoice() throws {
         let running = Self.header().replacingOccurrences(of: #""provider":"codex","model":"rcjob-mock"}"#,
                                                           with: #""provider":"claude","model":"sonnet","effort":"low"}"#)
