@@ -117,9 +117,10 @@ export function forksAtTurnBoundaries(header: ConversationHeader) {
     : providerTraits(header.provider).forksAtTurnBoundaries;
 }
 export function subscribesToGatewayContent(header: ConversationHeader) {
-  return header.switching?.switched
-    ? header.switching.observationMode === "gateway"
-    : header.provider === "claude";
+  return header.switching ? header.switching.observationMode === "gateway" : header.provider === "claude";
+}
+export function asksQuestions(header: ConversationHeader) {
+  return header.switching?.switched === true || header.provider === "codex";
 }
 export function isNativeAgent(header: ConversationHeader) {
   return header.nativeParentThreadId !== null || header.spawnedAsSubAgent;
@@ -157,7 +158,7 @@ export function retainHeaderKnowledge(
         : header.agentClassification,
     nativeParentThreadId: header.nativeParentThreadId ?? previous.nativeParentThreadId,
     spawnedAsSubAgent: header.spawnedAsSubAgent || previous.spawnedAsSubAgent,
-    ...(previous.switching && (!header.switching || header.switching.revision < previous.switching.revision)
+    ...(previous.switching && (!header.switching || header.switching.revision <= previous.switching.revision)
       ? withSwitchHeader(header, previous.switching)
       : {}),
   };

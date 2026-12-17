@@ -99,6 +99,7 @@ export class MemoryStorage implements Storage {
 }
 export class Harness implements Rpc {
   sequence = 0;
+  connection = 1;
   marks: ConversationMarks = { schemaVersion: 3, revision: 0, readBaseline: 0, threads: {} };
   favoritePaths: string[] = [];
   favoriteRevision = 0;
@@ -111,10 +112,13 @@ export class Harness implements Rpc {
   constructor(readonly event: (frame: Frame) => void) {}
   async capture(method: string, params: unknown = {}): Promise<Captured> {
     const value = await this.call(method, params);
-    return { value, receipt: { connection: 1, sequence: ++this.sequence } };
+    return { value, receipt: { connection: this.connection, sequence: ++this.sequence } };
   }
   emit(method: string, params: unknown, rcClaudeLive?: Frame["rcClaudeLive"]) {
-    this.event({ method, params, rcClaudeLive, receipt: { connection: 1, sequence: ++this.sequence } });
+    this.emitFrame({ method, params, rcClaudeLive });
+  }
+  emitFrame(frame: Frame) {
+    this.event({ ...frame, receipt: { connection: this.connection, sequence: ++this.sequence } });
   }
   async call(method: string, value: unknown = {}): Promise<unknown> {
     const params = object(value);

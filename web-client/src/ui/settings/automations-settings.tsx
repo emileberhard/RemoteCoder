@@ -1,3 +1,4 @@
+import { conversationAddress } from "../../execution-context";
 import { identifier, object, string } from "../../protocol/boundary";
 import type { AutomationExecution } from "../automations/automation-editor-fields";
 import { AutomationsPanel } from "../automations/automations-panel";
@@ -71,6 +72,7 @@ export function AutomationsSettings({ close }: { close(): void }) {
       </p>
     );
   const reports = owner.value.reports;
+  const ownerTarget = { hostId: owner.value.owner.hostId };
   const candidates = hosts.flatMap((state) => {
     const hostname = reports.find((report) => report.hostId === state.host.id)?.info.hostname;
     return hostname ? [{ state, url: state.host.url, hostname }] : [];
@@ -92,6 +94,22 @@ export function AutomationsSettings({ close }: { close(): void }) {
       if (!header) throw new Error(`${name} can't share this chat's model with automations`);
       return header;
     },
+    cachedChat(name, threadId) {
+      const match = automationExecutionHost(name, candidates);
+      return match && workspace.cachedSwitchHeader({ ...match.state.target, threadId });
+    },
+    record(rules) {
+      workspace.recordAutomations(
+        ownerTarget,
+        rules.flatMap(({ chat, ...rule }) => {
+          const match = chat && automationExecutionHost(chat.gatewayHost, candidates);
+          return chat && match
+            ? [{ ...rule, chat, address: conversationAddress(match.state.target, chat.threadId) }]
+            : [];
+        }),
+      );
+    },
+    followed: (ids) => workspace.automationsFollowed(ids),
     conversation(name, threadId) {
       const match = automationExecutionHost(name, candidates);
       return (

@@ -1,6 +1,13 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { providerNames } from "../../protocol/agent-provider";
 import { array, identifier, object, string } from "../../protocol/boundary";
+import type { SwitchHeader } from "../../protocol/conversation-switching";
+import {
+  type AutomationChat,
+  automationChat,
+  followChatRequest,
+  pinnedTo,
+} from "../../workspace/linked-automations";
 import {
   automationValue,
   boolean,
@@ -132,29 +139,26 @@ export function AutomationsPanel({
   const [selected, setSelected] = useState<string>();
   const [creating, setCreating] = useState(false);
   const [adoptionError, setAdoptionError] = useState<string>();
+  const [pendingAdoption, setPendingAdoption] = useState<ChatAdoption>();
   const adoption = useMutation(transport, "automations:follow-chat");
-  async function followChat(item: { id: string; revision: number; name?: string }, chat: AutomationChat) {
+  async function prepareAdoption(item: InventoryItem, chat: AutomationChat) {
     setAdoptionError(undefined);
     try {
       const header = await execution.resolveChat(chat.gatewayHost, chat.threadId);
-      const target = `${providerNames[header.selection.provider]} · ${header.selection.model}`;
-      if (
-        !window.confirm(
-          `Run ${item.name || item.id} on ${target}? Its own model choice is replaced, and later chat changes apply to it.`,
-        )
-      )
-        return;
-      await adoption.run("automations/set", {
-        requestId: crypto.randomUUID(),
-        data: {
-          follow_chat: {
-            thread_id: header.threadId,
-            gateway_host: chat.gatewayHost,
-            revision: header.revision,
-            rules: { [item.id]: item.revision },
-          },
-        },
-      });
+      const others = pinnedTo(inventory.value?.items ?? [], chat).filter((other) => other.id !== item.id);
+      setPendingAdoption({ item, chat, header, others });
+    } catch (error) {
+      setAdoptionError(failure(error));
+    }
+  }
+  async function adopt(pending: ChatAdoption, rules: readonly InventoryItem[]) {
+    setPendingAdoption(undefined);
+    try {
+      await adoption.run(
+        "automations/set",
+        followChatRequest(pending.header, pending.chat.gatewayHost, rules, crypto.randomUUID()),
+      );
+      execution.followed(rules.map((rule) => rule.id));
       inventory.refresh();
     } catch (error) {
       setAdoptionError(failure(error));
@@ -203,6 +207,11 @@ export function AutomationsPanel({
     },
   );
   const available = Boolean(inventory.value && !inventory.loading && !inventory.error);
+  const record = useRef(execution.record);
+  record.current = execution.record;
+  useEffect(() => {
+    if (inventory.value) record.current(inventory.value.items);
+  }, [inventory.value]);
   return (
     <>
       <div className="panel-toolbar">
@@ -295,10 +304,17 @@ export function AutomationsPanel({
               <button
                 type="button"
                 disabled={!available || adoption.pending !== undefined}
-                onClick={() => item.chat && void followChat(item, item.chat)}
+                onClick={() => item.chat && void prepareAdoption(item, item.chat)}
               >
                 Follow the chat’s model
               </button>
+            )}
+            {pendingAdoption?.item.id === item.id && (
+              <AdoptionConfirmation
+                pending={pendingAdoption}
+                adopt={(rules) => void adopt(pendingAdoption, rules)}
+                cancel={() => setPendingAdoption(undefined)}
+              />
             )}
           </Fragment>
         ))}
@@ -346,21 +362,51 @@ export function AutomationsPanel({
     </>
   );
 }
-type AutomationChat = Readonly<{
-  gatewayHost: string;
-  threadId: string;
-  followsChat: boolean;
-  overridesChat: boolean;
+type InventoryItem = Readonly<{ id: string; revision: number; name?: string; chat?: AutomationChat }>;
+type ChatAdoption = Readonly<{
+  item: InventoryItem;
+  chat: AutomationChat;
+  header: SwitchHeader;
+  others: readonly InventoryItem[];
 }>;
-export function automationChat(value: unknown): AutomationChat | undefined {
-  if (value == null) return undefined;
-  const chat = object(value);
-  return {
-    gatewayHost: string(chat.gateway_host),
-    threadId: identifier(chat.thread_id),
-    followsChat: chat.follow_chat === true,
-    overridesChat: chat.override === true,
-  };
+const ruleLabel = (rule: InventoryItem) => rule.name || rule.id;
+function AdoptionConfirmation({
+  pending,
+  adopt,
+  cancel,
+}: {
+  pending: ChatAdoption;
+  adopt(rules: readonly InventoryItem[]): void;
+  cancel(): void;
+}) {
+  const { item, header, others } = pending;
+  return (
+    <div className="panel-notice">
+      <p>
+        <strong>
+          Run {ruleLabel(item)} on {providerNames[header.selection.provider]} · {header.selection.model}?
+        </strong>
+      </p>
+      <p>
+        Its own model choice is replaced, and later chat changes apply to it.
+        {others.length > 0 &&
+          ` ${new Intl.ListFormat(undefined).format(others.map(ruleLabel))} also keep their own model for this chat.`}
+      </p>
+      <div className="panel-actions">
+        <button type="button" className="primary" onClick={() => adopt([item])}>
+          Follow the chat’s model
+        </button>
+        {others.length > 0 && (
+          <button type="button" onClick={() => adopt([item, ...others])}>
+            Make all {others.length + 1} follow
+          </button>
+        )}
+        <button type="button" onClick={cancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
 }
 function AutomationDetail({
   transport,

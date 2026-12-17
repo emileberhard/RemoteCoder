@@ -128,7 +128,35 @@ export function allowsSwitching(header: SwitchHeader | undefined) {
 }
 
 export function allowsAction(header: SwitchHeader | undefined, action: SwitchAction): boolean | undefined {
-  return header?.switched ? header.actions.has(action) : undefined;
+  if (!header) return undefined;
+  if (!header.actions.has(action)) return false;
+  return header.switched ? true : undefined;
+}
+
+export const actionUnavailable = "Not available in this chat.";
+
+export function coverageHarnesses(header: SwitchHeader): ReadonlySet<Provider> {
+  return new Set([header.selection.provider, ...(header.active ? [header.active.provider] : [])]);
+}
+
+export type SubscriptionState = Readonly<{ epoch: string; watermark: number; resyncRequired: boolean }>;
+export type ReplayCursor = Readonly<{ epoch: string; sequence: number }>;
+
+export function subscriptionStates(value: unknown): Map<string, SubscriptionState> {
+  return new Map(
+    array(object(value).subscriptions, 64).map((entry) => {
+      const state = object(entry);
+      if (typeof state.resyncRequired !== "boolean") throw new Error("Gateway sent an invalid subscription");
+      return [
+        identifier(state.threadId),
+        {
+          epoch: identifier(state.epoch),
+          watermark: revision(state.watermark),
+          resyncRequired: state.resyncRequired,
+        },
+      ];
+    }),
+  );
 }
 
 export function distinctActiveExecution(header: SwitchHeader | undefined): SwitchExecution | undefined {
@@ -176,9 +204,12 @@ export function receiptOutcome(receipt: InputReceipt): ReceiptOutcome {
       return receipt.turnId
         ? { kind: "steered", turnId: receipt.turnId }
         : { kind: "uncertain", reason: "The gateway delivered the message without naming its turn." };
+    case "unknown":
+      return receipt.reason === "inactiveUnknown"
+        ? { kind: "uncertain", reason: "The chat stopped before confirming this message." }
+        : { kind: "pending" };
     case "claimed":
     case "sending":
-    case "unknown":
       return { kind: "pending" };
     case "wait":
       return { kind: "notSent", reason: receipt.reason ?? "The chat was busy, so this message wasn't sent." };

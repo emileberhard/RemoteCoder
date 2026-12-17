@@ -14,6 +14,7 @@ import {
 import type { LocalDictationAudio } from "../../platform/dictation";
 import { LevelMeter } from "../../platform/level-meter";
 import { effectiveVoice, voiceTitle } from "../../platform/voice";
+import { providerNames } from "../../protocol/agent-provider";
 import { type Address, addressKey } from "../../protocol/boundary";
 import { defaultTranscriptionModel } from "../../transcription-settings";
 import type { Conversation } from "../../workspace/conversation-session";
@@ -723,10 +724,8 @@ export function VoicePanel() {
     workspace.selectedConversation &&
     addressKey(workspace.selectedConversation.address) === addressKey(conversation.address);
   const draft = workspace.draft;
-  const choices = shown
-    ? workspace.choices().filter((entry) => entry.provider === conversation.header.provider)
-    : [];
-  const choice = choices.find((entry) => entry.id === draft.model);
+  const choices = shown ? workspace.voiceChoices(conversation.address) : [];
+  const choice = choices.find((entry) => entry.id === draft.model && entry.provider === draft.provider);
   return (
     <section className="voice-panel" aria-label="Voice Mode">
       <div className="dialog-header">
@@ -773,17 +772,21 @@ export function VoicePanel() {
             <label>
               Model
               <select
-                value={choice ? choice.id : ""}
+                value={choice ? `${choice.provider}:${choice.id}` : ""}
                 onChange={(event) =>
                   void workspace
-                    .chooseModel(choices.find((entry) => entry.id === event.target.value))
+                    .chooseModel(
+                      choices.find((entry) => `${entry.provider}:${entry.id}` === event.target.value),
+                    )
                     .catch((error) => workspace.report(error))
                 }
               >
                 {!choice && <option value="">Choose model</option>}
                 {choices.map((entry) => (
-                  <option key={entry.id} value={entry.id}>
-                    {entry.name}
+                  <option key={`${entry.provider}:${entry.id}`} value={`${entry.provider}:${entry.id}`}>
+                    {choices.some((other) => other.provider !== entry.provider)
+                      ? `${providerNames[entry.provider]} · ${entry.name}`
+                      : entry.name}
                   </option>
                 ))}
               </select>

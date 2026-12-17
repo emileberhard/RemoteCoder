@@ -19,7 +19,13 @@ import {
   type QueuedSubmission,
   string,
 } from "../protocol/boundary";
-import { inputReceipt, receiptOutcome } from "../protocol/conversation-switching";
+import {
+  actionUnavailable,
+  allowsAction,
+  type InputReceipt,
+  inputReceipt,
+  receiptOutcome,
+} from "../protocol/conversation-switching";
 import { supportsFeature } from "./antigravity-status";
 import { appendAttachedFiles } from "./attached-files";
 import {
@@ -94,21 +100,35 @@ async function submitToSwitchedChat(
   params: Record<string, unknown> & { threadId: string; inputId: string },
   options: { beforeSend?: () => void; signal: AbortSignal },
 ): Promise<{ turnId: string }> {
-  let receipt = inputReceipt(await rpc.call("conversation/input/submit", params, options));
+  let receipt: InputReceipt | undefined;
+  let unresolved: unknown;
+  try {
+    receipt = inputReceipt(await rpc.call("conversation/input/submit", params, options));
+  } catch (error) {
+    if (error instanceof RpcError || error instanceof DraftChangedBeforeSending || options.signal.aborted)
+      throw error;
+    unresolved = error;
+  }
   let delay = 500;
   const deadline = Date.now() + receiptReadWindowMs;
-  while (receiptOutcome(receipt).kind === "pending" && Date.now() < deadline) {
+  while ((!receipt || receiptOutcome(receipt).kind === "pending") && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, delay));
     options.signal.throwIfAborted();
-    receipt = inputReceipt(
-      await rpc.call(
-        "conversation/input/read",
-        { threadId: params.threadId, inputId: params.inputId },
-        { signal: options.signal },
-      ),
-    );
     delay = Math.min(delay * 2, 5000);
+    try {
+      receipt = inputReceipt(
+        await rpc.call(
+          "conversation/input/read",
+          { threadId: params.threadId, inputId: params.inputId },
+          { signal: options.signal },
+        ),
+      );
+    } catch (error) {
+      if (options.signal.aborted) throw error;
+      if (error instanceof RpcError) break;
+    }
   }
+  if (!receipt) throw unresolved;
   const outcome = receiptOutcome(receipt);
   switch (outcome.kind) {
     case "started":
@@ -885,7 +905,12 @@ export class TurnDispatcher {
   compactionUnavailableReason(): string | undefined {
     const { host, conversation, draft } = this.current();
     if (!conversation) return "Open an existing conversation to compact its context.";
-    if (!supportsFeature(host?.antigravity, conversation.header.provider, "compaction"))
+    const compacts = allowsAction(conversation.header.switching, "compact");
+    if (compacts === false) return actionUnavailable;
+    if (
+      compacts === undefined &&
+      !supportsFeature(host?.antigravity, conversation.header.provider, "compaction")
+    )
       return `Compaction isn't available in ${providerNames[conversation.header.provider]} chats.`;
     if (conversation.status !== "ready") return "Wait for the conversation to finish loading.";
     if (compactionBlocksSending(this.compactions.get(addressKey(conversation.address))))

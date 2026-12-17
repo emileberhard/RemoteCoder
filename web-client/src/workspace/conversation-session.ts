@@ -9,6 +9,7 @@ import {
   type Entry,
   entry,
   type Frame,
+  frame,
   type Item,
   identifier,
   inputParts,
@@ -23,7 +24,14 @@ import {
   shellEdits,
   string,
 } from "../protocol/boundary";
-import { type SwitchHeader, type TurnSwitch, turnSwitch } from "../protocol/conversation-switching";
+import {
+  coverageHarnesses,
+  type ReplayCursor,
+  type SubscriptionState,
+  type SwitchHeader,
+  type TurnSwitch,
+  turnSwitch,
+} from "../protocol/conversation-switching";
 import type { MarkdownBlocks } from "../rendering";
 import { type ConversationTokenUsage, threadTokenUsage } from "./context-window-usage";
 import {
@@ -33,7 +41,7 @@ import {
   retainHeaderKnowledge,
   withSwitchHeader,
 } from "./conversation-header";
-import type { HostServices, HostState } from "./host-services";
+import type { HostServices, HostState, NotificationCursor } from "./host-services";
 import { failure, type Load } from "./load-state";
 import type { SubmissionReceipt } from "./turn-dispatcher";
 export type Row = {
@@ -55,12 +63,16 @@ export type TurnStatus = Readonly<{
 }>;
 const turnStatusLimit = 512;
 const turnMetadataPages = 20;
+const replayPageLimit = 1000;
+const replayFrameLimit = 8192;
+const replayByteLimit = 4 * 1024 * 1024;
 export type RequestCard = { id: string | number; method: string; params: Record<string, unknown> };
 type ConversationState = {
   resumeRequired: boolean;
   bytes: number;
   observationBuffer?: { events: Frame[]; bytes: number };
   observationReceipt?: Receipt;
+  resumeCursor?: ReplayCursor;
   claudeCheckpoint?: { epoch: string; sequence: number; turnId: string };
   questionRead: number;
   queueRead: number;
@@ -176,7 +188,16 @@ export class ConversationSession {
     conversation.observation = undefined;
     conversation.observationReceipt = undefined;
   }
-  disconnected() {
+  disconnected(cursor: NotificationCursor | undefined) {
+    const conversation = this.state;
+    conversation.resumeCursor =
+      cursor &&
+      conversation.status === "ready" &&
+      !conversation.observationBuffer &&
+      conversation.observationReceipt?.connection === cursor.connection &&
+      replaysFromGatewayHistory(conversation.header)
+        ? { epoch: cursor.epoch, sequence: cursor.sequence }
+        : undefined;
     this.state.activeTurnId = undefined;
     this.state.claudeCheckpoint = undefined;
     this.state.rows = this.state.rows.map((row) => (row.livePrefix ? { ...row, livePrefix: false } : row));
@@ -188,7 +209,7 @@ export class ConversationSession {
   }
   applySwitchHeader(next: SwitchHeader) {
     const header = this.state.header;
-    if ((header.switching?.revision ?? -1) >= next.revision) return false;
+    if ((header.switching?.revision ?? -1) > next.revision) return false;
     this.state.header = withSwitchHeader(header, next);
     return replaysFromGatewayHistory(header) !== replaysFromGatewayHistory(this.state.header);
   }
@@ -226,9 +247,11 @@ export class ConversationSession {
   }
   applyActivity(active: Record<string, unknown>[], coverage: Record<string, unknown>) {
     const turn = active.find((turn) => turn.threadId === this.state.address.threadId);
+    const switching = this.state.header.switching;
+    const harnesses = switching?.switched ? coverageHarnesses(switching) : [this.state.header.provider];
     this.state.activeTurnId = turn
       ? identifier(turn.turnId)
-      : coverage[this.state.header.provider] === true
+      : [...harnesses].every((harness) => coverage[harness] === true)
         ? null
         : undefined;
     if (this.state.status !== "loading") this.reconcileSteers();
@@ -252,6 +275,7 @@ export class ConversationSession {
     current.observationError = undefined;
     const controller = current.controller;
     current.observationBuffer = { events: [], bytes: 0 };
+    current.resumeCursor = undefined;
     current.claudeCheckpoint = undefined;
     current.rows = current.rows.map((row) => (row.livePrefix ? { ...row, livePrefix: false } : row));
     this.publish();
@@ -469,6 +493,117 @@ export class ConversationSession {
       current.status = "failed";
       current.error = failure(error);
       this.publish();
+      throw error;
+    }
+  }
+  get replayCursor() {
+    const conversation = this.state;
+    return conversation.resumeCursor &&
+      conversation.status === "ready" &&
+      !conversation.observationBuffer &&
+      replaysFromGatewayHistory(conversation.header)
+      ? {
+          threadId: conversation.address.threadId,
+          epoch: conversation.resumeCursor.epoch,
+          afterSequence: conversation.resumeCursor.sequence,
+        }
+      : undefined;
+  }
+  beginResume() {
+    this.state.observationBuffer = { events: [], bytes: 0 };
+  }
+  abandonResume() {
+    this.state.resumeCursor = undefined;
+    this.state.observationBuffer = undefined;
+    return false;
+  }
+  async resume(subscription: SubscriptionState, connection: number): Promise<boolean> {
+    const current = this.state;
+    const cursor = current.resumeCursor;
+    const host = this.host;
+    const controller = current.controller;
+    const checked = () => {
+      if (controller.signal.aborted || current.controller !== controller || !this.actions.present(this))
+        throw new DOMException("Canceled", "AbortError");
+    };
+    if (
+      !cursor ||
+      !current.observationBuffer ||
+      subscription.resyncRequired ||
+      subscription.epoch !== cursor.epoch ||
+      subscription.watermark < cursor.sequence
+    )
+      return this.abandonResume();
+    try {
+      const replayed: Frame[] = [];
+      let bytes = 0;
+      let position = cursor.sequence;
+      while (position < subscription.watermark) {
+        const page = object(
+          await host.rpc.call(
+            "daemon/replayNotifications",
+            {
+              threadId: current.address.threadId,
+              epoch: cursor.epoch,
+              afterSequence: position,
+              limit: replayPageLimit,
+            },
+            { signal: controller.signal },
+          ),
+        );
+        checked();
+        if (
+          page.epoch !== cursor.epoch ||
+          page.gapBefore !== false ||
+          array(page.skipped, replayPageLimit).length
+        )
+          return this.abandonResume();
+        let last = position;
+        for (const value of array(page.notifications, replayPageLimit)) {
+          const notification = object(value);
+          const sequence = notification.sequence;
+          if (typeof sequence !== "number" || !Number.isSafeInteger(sequence) || sequence <= last)
+            throw new Error("Replayed notifications are out of order");
+          last = sequence;
+          if (sequence > subscription.watermark) break;
+          bytes += JSON.stringify(notification.message).length * 2;
+          if (replayed.length >= replayFrameLimit || bytes > replayByteLimit) return this.abandonResume();
+          replayed.push({ ...frame(notification.message), rcSequence: sequence });
+        }
+        const through = page.throughSequence;
+        if (typeof through !== "number" || !Number.isSafeInteger(through) || through < last)
+          throw new Error("Notification replay reported an invalid position");
+        if (page.hasMore !== true) break;
+        if (through <= position) throw new Error("Notification replay did not advance");
+        position = through;
+      }
+      const buffered = current.observationBuffer?.events ?? [];
+      current.observationBuffer = undefined;
+      current.resumeCursor = undefined;
+      current.observationReceipt = { connection, sequence: 0 };
+      for (const notification of replayed) this.actions.replay(host.target, notification);
+      current.rows = current.rows.map((row) => (row.livePrefix ? { ...row, livePrefix: false } : row));
+      for (const notification of buffered)
+        if (notification.rcSequence === undefined || notification.rcSequence > subscription.watermark)
+          this.actions.replay(host.target, notification);
+      this.actions.reconcileReceipts(current);
+      this.reconcileSteers();
+      this.publish();
+      const activityRead = this.hosts.beginActivityRead(host);
+      const activity = await host.rpc.call("daemon/activeTurns", {}, { signal: controller.signal });
+      checked();
+      if (host.activityRead === activityRead) this.actions.applyActivity(host, activity);
+      if (
+        current.header.provider === "claude" &&
+        !current.header.switching?.switched &&
+        current.rows.some((row) => row.entry.isComplete === false)
+      )
+        return false;
+      this.publish();
+      await Promise.allSettled([this.refreshQuestions(), this.refreshQueue()]);
+      return true;
+    } catch (error) {
+      if (!controller.signal.aborted) current.observationBuffer = undefined;
       throw error;
     }
   }

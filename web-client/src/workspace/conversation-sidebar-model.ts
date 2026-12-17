@@ -11,7 +11,12 @@ import type { Draft } from "./composer-draft-store";
 import type { ConversationActivityState } from "./conversation-activity";
 import { type ConversationActivity, conversationActivity } from "./conversation-activity";
 import type { ConversationDrawerArrangement } from "./conversation-drawer-preferences";
-import { type ConversationHeader, isDelegatedAgent, latestActivityAt } from "./conversation-header";
+import {
+  asksQuestions,
+  type ConversationHeader,
+  isDelegatedAgent,
+  latestActivityAt,
+} from "./conversation-header";
 import {
   type ConversationMarkChange,
   isPinned,
@@ -126,7 +131,7 @@ export class ConversationSidebarModel {
     state.errors = [];
     const read = ++state.activityRead;
     const ids = host.threads
-      .filter((thread) => !isDelegatedAgent(thread) && thread.provider === "codex")
+      .filter((thread) => !isDelegatedAgent(thread) && asksQuestions(thread))
       .slice(0, 32)
       .map((thread) => thread.id);
     await Promise.allSettled([
@@ -185,7 +190,10 @@ export class ConversationSidebarModel {
     if (asked.length) this.questionsAsked(host, threadId, asked);
   }
   private requestQuestions(state: HostInputState, ids: readonly string[]) {
-    for (const id of ids) if (providerForThread(id) === "codex") state.questionRequested.add(id);
+    for (const id of ids) {
+      const thread = state.host.threads.find((candidate) => candidate.id === id);
+      if (thread ? asksQuestions(thread) : providerForThread(id) === "codex") state.questionRequested.add(id);
+    }
     while (state.questionRequested.size > 32)
       state.questionRequested.delete(state.questionRequested.values().next().value as string);
     if (state.questionTask) return state.questionTask;

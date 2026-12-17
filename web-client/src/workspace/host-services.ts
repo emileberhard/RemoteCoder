@@ -21,7 +21,7 @@ import {
   type Provider,
 } from "../protocol/boundary";
 import claudeCatalog from "../protocol/claude-models.json";
-import { type SwitchHeader, switchHeader } from "../protocol/conversation-switching";
+import { type ReplayCursor, type SwitchHeader, switchHeader } from "../protocol/conversation-switching";
 import { AccountUsageStore } from "./account-usage-store";
 import { type AntigravityStatus, antigravityStatus, replacesAntigravityStatus } from "./antigravity-status";
 import { ConversationAgentClassifier } from "./conversation-agent-classifier";
@@ -76,6 +76,7 @@ type HostContext = {
   antigravity?: AntigravityStatus;
   conversationRoutes?: boolean;
   conversationSwitching?: boolean;
+  notificationCursor?: NotificationCursor;
   dictationAudioV1?: boolean;
   providerHealth?: ProviderHealth;
   version: Load<GatewayVersion>;
@@ -85,6 +86,7 @@ type HostContext = {
 };
 
 export type HostState = Readonly<HostContext>;
+export type NotificationCursor = ReplayCursor & Readonly<{ connection: number }>;
 export type RpcFactory = (host: Host, event: (frame: Frame) => void, target: ExecutionTarget) => Rpc;
 type PinnedHeaderRecovery = {
   ids: Set<string>;
@@ -215,18 +217,21 @@ export class HostServices {
   applySwitchHeader(host: HostState, header: SwitchHeader) {
     const context = this.mutable(host);
     context.threads = host.threads.map((thread) =>
-      thread.id === header.threadId && (thread.switching?.revision ?? -1) < header.revision
+      thread.id === header.threadId && (thread.switching?.revision ?? -1) <= header.revision
         ? withSwitchHeader(thread, header)
         : thread,
     );
   }
-  async resolveSwitchHeader(host: HostState, threadId: string): Promise<SwitchHeader | undefined> {
+  async readSwitchHeader(host: HostState, threadId: string): Promise<SwitchHeader | undefined> {
     if (!host.conversationSwitching) return undefined;
     const header = switchHeader(
       await host.rpc.call("conversation/resolve", { threadId }, { signal: host.controller.signal }),
     );
-    if (!this.present(host) || header.threadId !== threadId) return undefined;
-    this.applySwitchHeader(host, header);
+    return this.present(host) && header.threadId === threadId ? header : undefined;
+  }
+  async resolveSwitchHeader(host: HostState, threadId: string): Promise<SwitchHeader | undefined> {
+    const header = await this.readSwitchHeader(host, threadId);
+    if (header) this.applySwitchHeader(host, header);
     return header;
   }
   applyProviderHealth(host: HostState, params: Record<string, unknown>) {
@@ -352,20 +357,16 @@ export class HostServices {
       rpc: undefined as unknown as Rpc,
       controller: new AbortController(),
     };
-    if (this.rpcFactory)
-      state.rpc = this.rpcFactory(
-        configuration,
-        (frame) => {
-          if (this.present(state)) this.actions.event(target, frame);
-        },
-        target,
-      );
+    const receive = (frame: Frame) => {
+      if (!this.present(state)) return;
+      advanceCursor(state, frame);
+      this.actions.event(target, frame);
+    };
+    if (this.rpcFactory) state.rpc = this.rpcFactory(configuration, receive, target);
     else {
       const connection = new GatewayConnection(
         configuration.id,
-        (frame) => {
-          if (this.present(state)) this.actions.event(target, frame);
-        },
+        receive,
         (status, error) => {
           if (state.status === "connected" && status !== "connected") state.lastSeen = Date.now();
           if (state.status !== "connected" && status === "connected") state.observedSince = Date.now();
@@ -810,4 +811,27 @@ export class HostServices {
     }
     this.featureListeners.clear();
   }
+}
+
+function advanceCursor(state: HostContext, frame: Frame) {
+  const connection = frame.receipt?.connection;
+  if (connection === undefined) return;
+  if (frame.method === "daemon/ready") {
+    const params = object(frame.params ?? {});
+    state.notificationCursor =
+      typeof params.notificationEpoch === "string" &&
+      params.notificationEpoch &&
+      Number.isSafeInteger(params.notificationSequence) &&
+      Number(params.notificationSequence) >= 0
+        ? { connection, epoch: params.notificationEpoch, sequence: Number(params.notificationSequence) }
+        : undefined;
+    return;
+  }
+  const cursor = state.notificationCursor;
+  if (
+    cursor?.connection === connection &&
+    frame.rcSequence !== undefined &&
+    frame.rcSequence > cursor.sequence
+  )
+    state.notificationCursor = { ...cursor, sequence: frame.rcSequence };
 }

@@ -20,6 +20,7 @@ import { droppedFiles } from "../../../platform/dropped-files";
 import { providerNames } from "../../../protocol/agent-provider";
 import type { Provider } from "../../../protocol/boundary";
 import {
+  actionUnavailable,
   allowsAction,
   allowsSwitching,
   distinctActiveExecution,
@@ -48,6 +49,7 @@ import { AttachmentTiles } from "./attachment-tiles";
 import { ContextWindowGauge } from "./context-window-gauge";
 import { ComposerRecording, ComposerTextField } from "./draft-recording";
 import { ForkDraftLink } from "./fork-draft-link";
+import { LinkedAutomationsNotice } from "./linked-automations-notice";
 import { ObservationErrorControl } from "./observation-error";
 import { ReasoningGauge } from "./reasoning-gauge";
 import { SpeedControl } from "./speed-control";
@@ -111,6 +113,7 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
   const providerNotice = workspace.providerNotice(choice);
   const unavailable = workspace.modelUnavailable(choice);
   const settingsFeedback = workspace.settingsFeedback;
+  const linkedAutomations = workspace.linkedAutomations;
   const gatewayWarning = workspace.gatewayWarning;
   const draftSaveError = workspace.draftSaveError;
   const metadata = conversation ? workspace.metadataStatus : undefined;
@@ -156,7 +159,8 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
   const commandProvider = provider ?? draft.provider;
   const suggestions =
     !draft.dictationClips?.length &&
-    supportsFeature(workspace.selectedHost?.antigravity, commandProvider, "compaction")
+    (allowsAction(switching, "compact") ??
+      supportsFeature(workspace.selectedHost?.antigravity, commandProvider, "compaction"))
       ? slashCommandSuggestions(draft.text)
       : [];
   const sendDisabledReason = pendingRecording
@@ -193,6 +197,7 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
       : working
         ? "Send steering message"
         : "Send message";
+  const voiceGated = allowsAction(switching, "voice") === false;
   const canQueue =
     working &&
     hasContent &&
@@ -457,6 +462,9 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
                 </IconButton>
               </div>
             )}
+            {linkedAutomations && conversation && (
+              <LinkedAutomationsNotice linked={linkedAutomations} address={conversation.address} />
+            )}
             {gatewayWarning && (
               <div className="composer-notice neutral">
                 <span>{gatewayWarning}</span>
@@ -570,9 +578,10 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
                 </button>
               )}
               <IconButton
-                label="Open Voice Mode"
+                label={voiceGated ? `Voice Mode: ${actionUnavailable}` : "Open Voice Mode"}
                 onClick={() => voice.open()}
                 disabled={
+                  voiceGated ||
                   !workspace.selectedHost ||
                   workspace.isSubmitting ||
                   (conversation !== undefined && conversation.status !== "ready")

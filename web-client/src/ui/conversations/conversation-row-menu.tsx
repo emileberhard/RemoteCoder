@@ -16,7 +16,7 @@ import {
   WandSparkles,
   Waypoints,
 } from "lucide-react";
-import { type Address, codexDesktopLink } from "../../protocol/boundary";
+import type { Address } from "../../protocol/boundary";
 import type { ConversationSidebarRow } from "../../workspace/conversation-sidebar-projection";
 import { chatCommands } from "../chat/chat-commands";
 import { MenuItem } from "../design-system/menu";
@@ -41,7 +41,7 @@ export function ConversationRowMenu({
   const workspace = useWorkspace();
   const run = useRun();
   const { address, title } = row;
-  const link = codexDesktopLink(address);
+  const link = row.desktopLink;
   const ForkIcon = chatCommands.fork.Icon;
   return (
     <>

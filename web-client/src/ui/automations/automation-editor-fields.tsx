@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { providerNames } from "../../protocol/agent-provider";
 import type { SwitchHeader } from "../../protocol/conversation-switching";
 import type { ModelChoice } from "../../workspace/host-services";
+import type { AutomationChat } from "../../workspace/linked-automations";
 
 type Definition = Record<string, unknown>;
 type Change = (definition: Definition) => void;
@@ -10,6 +12,9 @@ export type AutomationExecution = Readonly<{
   models(name: string, provider: string): readonly ModelChoice[];
   conversation(name: string, threadId: string): (() => void) | undefined;
   resolveChat(name: string, threadId: string): Promise<SwitchHeader>;
+  cachedChat(name: string, threadId: string): SwitchHeader | undefined;
+  record(rules: readonly { id: string; revision: number; name?: string; chat?: AutomationChat }[]): void;
+  followed(ids: readonly string[]): void;
 }>;
 
 const record = (value: unknown) =>
@@ -342,6 +347,57 @@ export function TriggerFields({ definition, change }: { definition: Definition; 
   );
 }
 
+function FollowedChatModel({
+  execution,
+  host,
+  threadId,
+}: {
+  execution: AutomationExecution;
+  host: string;
+  threadId: string;
+}) {
+  const [read, setRead] = useState<{ key: string; header?: SwitchHeader; failed: boolean }>();
+  const key = `${host}\u0000${threadId}`;
+  const reader = useRef(execution);
+  reader.current = execution;
+  useEffect(() => {
+    let current = true;
+    if (!threadId) {
+      setRead({ key, failed: true });
+      return;
+    }
+    reader.current.resolveChat(host, threadId).then(
+      (header) => current && setRead({ key, header, failed: false }),
+      () => current && setRead({ key, failed: true }),
+    );
+    return () => {
+      current = false;
+    };
+  }, [key, host, threadId]);
+  const settled = read?.key === key ? read : undefined;
+  const shown = settled?.header ?? (threadId ? execution.cachedChat(host, threadId) : undefined);
+  const open = threadId ? execution.conversation(host, threadId) : undefined;
+  return (
+    <>
+      <label>
+        Model
+        <output>
+          {shown
+            ? `${providerNames[shown.selection.provider]} · ${shown.selection.model}${settled?.failed ? " (last known)" : ""}`
+            : settled?.failed
+              ? "Follows the chat · unavailable"
+              : "Follows the chat"}
+        </output>
+      </label>
+      {open && (
+        <button type="button" onClick={open}>
+          Open chat
+        </button>
+      )}
+    </>
+  );
+}
+
 export function ActionFields({
   definition,
   change,
@@ -442,10 +498,7 @@ export function ActionFields({
             </select>
           </label>
           {followsChat ? (
-            <label>
-              Model
-              <output>Follows the chat</output>
-            </label>
+            <FollowedChatModel execution={execution} host={host} threadId={text(agent.session_id)} />
           ) : (
             <>
               <label>

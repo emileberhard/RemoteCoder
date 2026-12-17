@@ -1,5 +1,5 @@
 import { conversationAddress, type ExecutionTarget } from "../execution-context";
-import { type Address, addressKey, type Provider } from "../protocol/boundary";
+import { type Address, addressKey, codexDesktopLink, type Provider } from "../protocol/boundary";
 import { type AntigravityStatus, supportsFeature } from "./antigravity-status";
 import type { Draft } from "./composer-draft-store";
 import type { ConversationActivityState } from "./conversation-activity";
@@ -73,6 +73,7 @@ export type ConversationSidebarRow = Readonly<{
   inferenceProvider?: string;
   canChooseInferenceProvider: boolean;
   provider: Provider;
+  desktopLink?: string;
 }>;
 export type ConversationSectionSummary = Readonly<{
   fold: "expanded" | "folded" | "searching";
@@ -375,12 +376,13 @@ export function projectConversationSidebar(
         workingDirectory: condensedPath(thread.cwd, host.homePath),
         ...markState,
         isAutomation: marks?.threads[thread.id]?.purpose === "automation",
-        inferenceProvider: host.providers && conversationRouteName(host.providers, thread.id),
+        inferenceProvider: host.providers && conversationRouteName(host.providers, thread),
         canChooseInferenceProvider:
           host.providers !== undefined &&
           !thread.switching?.switched &&
           offersConversationRoute(host.providers, thread.id, thread.modelProvider),
         provider: thread.provider,
+        desktopLink: codexDesktopLink(address, thread.switching?.switched === true),
         isSelected,
         isLoading: host.loadingThreadId === thread.id,
         activity,

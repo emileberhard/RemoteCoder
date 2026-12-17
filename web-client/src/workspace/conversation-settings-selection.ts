@@ -1,4 +1,5 @@
 import { type ExecutionTarget, persistentTargetKey, sameBinding, targetKey } from "../execution-context";
+import { RpcError } from "../gateway";
 import { canonicalModelID, clampedEffort, reasoningEffort, reasoningLevels } from "../preferences";
 import { antigravityModelPrefix } from "../protocol/agent-provider";
 import { type Address, addressKey, object, type Provider } from "../protocol/boundary";
@@ -43,6 +44,7 @@ type PickerUpdate = {
   reject: (error: unknown) => void;
 };
 type PickerSync = { confirmed: PickerSettings; running: boolean; pending?: PickerUpdate };
+const saveAttempts = 5;
 export type SettingsFeedback =
   | {
       kind: "failure";
@@ -736,25 +738,40 @@ export class ConversationSettingsSelection {
   }
   private async saveSelection(conversation: Conversation, switching: SwitchHeader, update: PickerUpdate) {
     const current = switching.selection;
-    const result = object(
-      await this.hosts.get(conversation.address).rpc.call(
-        "conversation/settings/update",
-        {
-          threadId: conversation.address.threadId,
-          requestId: update.requestId,
-          expectedRevision: switching.revision,
-          selection: {
-            provider: update.choice.provider,
-            model: update.settings.model,
-            effort: update.settings.effort || null,
-            route: update.choice.modelProvider ?? null,
-            serviceTier: update.serviceTier === undefined ? current.serviceTier : update.serviceTier,
-            summary: update.choice.provider === current.provider ? current.summary : null,
-          },
-        },
-        { timeout: 90000, signal: conversation.controller.signal },
-      ),
-    );
+    const params = {
+      threadId: conversation.address.threadId,
+      requestId: update.requestId,
+      expectedRevision: switching.revision,
+      selection: {
+        provider: update.choice.provider,
+        model: update.settings.model,
+        effort: update.settings.effort || null,
+        route: update.choice.modelProvider ?? null,
+        serviceTier: update.serviceTier === undefined ? current.serviceTier : update.serviceTier,
+        summary: update.choice.provider === current.provider ? current.summary : null,
+      },
+    };
+    let result: Record<string, unknown>;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        result = object(
+          await this.hosts.get(conversation.address).rpc.call("conversation/settings/update", params, {
+            timeout: 90000,
+            signal: conversation.controller.signal,
+          }),
+        );
+        break;
+      } catch (error) {
+        if (
+          error instanceof RpcError ||
+          (error instanceof DOMException && error.name === "AbortError") ||
+          attempt >= saveAttempts ||
+          this.isRetired()
+        )
+          throw error;
+        await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** (attempt - 1)));
+      }
+    }
     const saved = switchHeader(result.conversation);
     if (saved.threadId !== conversation.address.threadId)
       throw new Error("The gateway saved a different conversation");
