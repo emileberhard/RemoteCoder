@@ -525,6 +525,28 @@ impl ChatStore {
         .await
     }
 
+    pub(crate) async fn origin_turns(
+        &self,
+        chat: &str,
+        turns: Vec<String>,
+    ) -> Result<HashMap<String, TimelineTurn>> {
+        if turns.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let chat = chat.to_owned();
+        self.run(move|db|{
+            let slots=vec!["?";turns.len()].join(",");
+            let mut statement=db.prepare(&format!("SELECT position,member,turn,switch FROM timeline WHERE member=? AND turn IN ({slots})"))?;
+            let args=rusqlite::params_from_iter(std::iter::once(chat).chain(turns));
+            let mut result=HashMap::new();
+            for row in statement.query_map(args,timeline_row)? {
+                let row=row??;
+                result.insert(row.turn.clone(),row);
+            }
+            Ok(result)
+        }).await
+    }
+
     pub(crate) async fn indexed_turns(&self, chat: &str, member: &str) -> Result<HashSet<String>> {
         let (chat, member) = (chat.to_owned(), member.to_owned());
         self.run(move |db| {

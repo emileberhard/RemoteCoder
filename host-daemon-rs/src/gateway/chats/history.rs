@@ -166,17 +166,6 @@ impl Cursor {
         }
     }
 
-    fn rows_after(&self, direction: Direction) -> (Option<u64>, Option<u64>) {
-        match self {
-            Self::Timeline {
-                open: Some((position, _)),
-                ..
-            } => direction.through(*position),
-            Self::Timeline { bound, .. } => direction.beyond(*bound),
-            Self::Origin { .. } => (None, None),
-        }
-    }
-
     fn reached(&self) -> Option<u64> {
         match self {
             Self::Timeline {
@@ -243,7 +232,7 @@ impl MemberScan {
         let limit = if self.wide {
             MAX_PAGE
         } else {
-            (skip + self.remaining.len()).min(MAX_PAGE)
+            skip.saturating_add(self.remaining.len()).min(MAX_PAGE)
         };
         Some((cursor.clone(), *skip, limit))
     }
@@ -328,7 +317,7 @@ fn rewrite_thread(value: &mut Value, chat: &str) {
                 object.insert("threadId".into(), json!(chat));
             }
             for (key, child) in object.iter_mut() {
-                if key != "item" {
+                if key != "item" && key != "items" {
                     rewrite_thread(child, chat);
                 }
             }
@@ -474,31 +463,33 @@ fn merge_rows(
     members: Vec<MemberScan>,
     scans: &mut BTreeMap<String, Scan>,
     data: &mut Vec<Value>,
-    unavailable: &mut Vec<Value>,
-) {
+) -> Result<(), RpcError> {
     let mut found = HashMap::new();
-    let mut reasons = HashMap::new();
     for member in members {
-        reasons.insert(member.member.clone(), member.missing_reason());
+        if let Some(turn) = member.remaining.iter().next() {
+            tracing::warn!(%turn, reason=member.missing_reason(),"could not find a switched turn in native history");
+            return Err(RpcError::new(
+                crate::rpc::error::RpcCode::Unavailable,
+                format!(
+                    "The provider’s history could not be read for turn {turn}. Reload to try again."
+                ),
+            ));
+        }
         for (turn, value) in member.found {
             found.insert((member.member.clone(), turn), value);
         }
         scans.insert(member.member, member.resume);
     }
     for row in rows {
-        match found.remove(&(row.member.clone(), row.turn.clone())) {
-            Some(mut turn) => {
-                if let Some(marker) = &row.switch {
-                    turn["rcSwitch"] = marker.clone();
-                }
-                data.push(turn);
-            }
-            None => unavailable.push(json!({
-                "id": row.turn,
-                "reason": reasons.get(&row.member).copied().unwrap_or("notFound"),
-            })),
+        let mut turn = found
+            .remove(&(row.member.clone(), row.turn.clone()))
+            .ok_or_else(|| invalid("missing turn in conversation history"))?;
+        if let Some(marker) = &row.switch {
+            turn["rcSwitch"] = marker.clone();
         }
+        data.push(turn);
     }
+    Ok(())
 }
 
 impl Gateway {
@@ -565,9 +556,6 @@ impl Gateway {
             let mut turns = take_entries(&mut page);
             turns.reverse();
             response["thread"]["turns"] = Value::Array(turns);
-            if let Some(unavailable) = page.get_mut("rcUnavailableTurns").map(Value::take) {
-                response["thread"]["rcUnavailableTurns"] = unavailable;
-            }
         } else if let Some(thread) = response["thread"].as_object_mut() {
             thread.remove("turns");
         }
@@ -640,20 +628,20 @@ impl Gateway {
         limit: usize,
     ) -> RpcResult {
         let members = self.chat_members(chat).await.map_err(RpcError::from)?;
+        if let [member] = members.as_slice()
+            && member.native == chat
+            && let Some(scan) = cursor.origin_scan(chat, direction)
+        {
+            return self
+                .origin_page(chat, listing, &cursor, scan, direction, limit)
+                .await;
+        }
         let indexed = self
             .chats
             .store
             .indexed_turns(chat, chat)
             .await
             .map_err(RpcError::from)?;
-        if let [member] = members.as_slice()
-            && member.native == chat
-            && let Some(scan) = cursor.origin_scan(chat, direction)
-        {
-            return self
-                .origin_page(chat, listing, &cursor, scan, direction, limit, &indexed)
-                .await;
-        }
         Box::pin(self.mixed_page(chat, listing, cursor, direction, limit, &indexed)).await
     }
 
@@ -696,7 +684,6 @@ impl Gateway {
         Ok(page)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn origin_page(
         &self,
         chat: &str,
@@ -705,7 +692,6 @@ impl Gateway {
         scan: Scan,
         direction: Direction,
         limit: usize,
-        indexed: &HashSet<String>,
     ) -> RpcResult {
         let Scan::At {
             cursor: inner,
@@ -719,7 +705,7 @@ impl Gateway {
                 chat,
                 listing,
                 inner,
-                (skip + limit).min(MAX_PAGE),
+                skip.saturating_add(limit).min(MAX_PAGE),
                 direction,
             )
             .await?;
@@ -728,7 +714,7 @@ impl Gateway {
         entries.drain(..skip.min(entries.len()));
         let key = listing.turn_key();
         let placement = self
-            .place(chat, cursor, direction, &turn_ids(&entries, key), indexed)
+            .place(chat, cursor, direction, turn_ids(&entries, key))
             .await?;
         if let Listing::Turns(_) = listing {
             mark_switches(&mut entries, &placement.rows);
@@ -759,53 +745,9 @@ impl Gateway {
         chat: &str,
         cursor: &Cursor,
         direction: Direction,
-        turns: &[String],
-        indexed: &HashSet<String>,
+        turns: Vec<String>,
     ) -> Result<Placement, RpcError> {
-        let wanted: HashSet<&str> = turns
-            .iter()
-            .map(String::as_str)
-            .filter(|turn| indexed.contains(*turn))
-            .collect();
-        let probe = direction.descending() && !matches!(cursor, Cursor::Origin { .. });
-        let mut rows = HashMap::new();
-        let mut remaining = false;
-        if !wanted.is_empty() || probe {
-            let (before, after) = cursor.rows_after(direction);
-            let fetched = self
-                .chats
-                .store
-                .timeline(
-                    chat,
-                    before,
-                    after,
-                    wanted.len() + 1,
-                    direction.descending(),
-                )
-                .await
-                .map_err(RpcError::from)?;
-            for row in fetched {
-                if wanted.contains(row.turn.as_str()) {
-                    rows.insert(row.turn.clone(), row);
-                } else {
-                    remaining |= probe;
-                }
-            }
-        }
-        for turn in wanted {
-            if rows.contains_key(turn) {
-                continue;
-            }
-            let found = self
-                .chats
-                .store
-                .turn(chat, turn)
-                .await
-                .map_err(RpcError::from)?;
-            if let Some(row) = single(found, chat, turn)? {
-                rows.insert(turn.to_owned(), row);
-            }
-        }
+        let rows = self.chats.store.origin_turns(chat, turns).await?;
         let reached = rows
             .values()
             .map(|row| row.position)
@@ -817,6 +759,14 @@ impl Gateway {
                 }
             })
             .or(cursor.reached());
+        let remaining = direction.descending()
+            && !matches!(cursor, Cursor::Origin { .. })
+            && !self
+                .chats
+                .store
+                .timeline(chat, reached, None, 1, true)
+                .await?
+                .is_empty();
         Ok(Placement {
             rows,
             reached,
@@ -835,27 +785,19 @@ impl Gateway {
     ) -> RpcResult {
         let mut cursor = Some(cursor);
         let mut data = Vec::new();
-        let mut unavailable = Vec::new();
         let mut reads = 0;
         let mut wide = false;
-        while data.len() + unavailable.len() < limit {
+        while data.len() < limit {
             let Some(current) = cursor.take() else {
                 break;
             };
-            let left = limit - data.len() - unavailable.len();
+            let left = limit - data.len();
             match current {
                 Cursor::Timeline { bound, open, scans } => {
                     cursor = match listing {
                         Listing::Turns(view) => {
                             self.timeline_turns(
-                                chat,
-                                bound,
-                                scans,
-                                direction,
-                                left,
-                                view,
-                                &mut data,
-                                &mut unavailable,
+                                chat, bound, scans, direction, left, view, &mut data,
                             )
                             .await?
                         }
@@ -882,7 +824,7 @@ impl Gateway {
                     let width = if wide {
                         MAX_PAGE
                     } else {
-                        (skip + left).min(MAX_PAGE)
+                        skip.saturating_add(left).min(MAX_PAGE)
                     };
                     let page = self
                         .member_page(chat, listing, inner.clone(), width, direction)
@@ -908,15 +850,10 @@ impl Gateway {
         if let Listing::Items = listing {
             without_ordinals(&mut data);
         }
-        let mut page = json!({"data": data, "nextCursor": cursor.map(|cursor| cursor.encode())});
-        if !unavailable.is_empty() {
-            tracing::warn!(%chat, missing = unavailable.len(), "switched chat history is missing native turns");
-            page["rcUnavailableTurns"] = Value::Array(unavailable);
-        }
-        Ok(page)
+        rewrite_thread(&mut data, chat);
+        Ok(json!({"data":data, "nextCursor": cursor.map(|cursor| cursor.encode())}))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn timeline_turns(
         &self,
         chat: &str,
@@ -926,7 +863,6 @@ impl Gateway {
         left: usize,
         view: &str,
         data: &mut Vec<Value>,
-        unavailable: &mut Vec<Value>,
     ) -> Result<Option<Cursor>, RpcError> {
         let (before, after) = direction.beyond(bound);
         let rows = self
@@ -957,7 +893,7 @@ impl Gateway {
         .await
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
-        merge_rows(&rows, members, &mut scans, data, unavailable);
+        merge_rows(&rows, members, &mut scans, data)?;
         Ok(match rows.last() {
             Some(last) if rows.len() == left => Some(Cursor::Timeline {
                 bound: Some(last.position),
@@ -1018,11 +954,7 @@ impl Gateway {
                 )
                 .await
                 .map_err(RpcError::from)?;
-            let mut entries = Value::Array(take_entries(&mut page));
-            rewrite_thread(&mut entries, chat);
-            if let Value::Array(entries) = entries {
-                data.extend(entries);
-            }
+            data.extend(take_entries(&mut page));
             if let Some(next) = page["nextCursor"].as_str() {
                 return Ok(Some(Cursor::Timeline {
                     bound: Some(row.position),
@@ -1365,23 +1297,21 @@ mod tests {
         first.absorb(None, 0, page(&["t3"], None));
         let mut second = scanning("b", START, &["t2"]);
         second.absorb(None, 0, page(&["t2"], Some("n")));
-        let (mut scans, mut data, mut unavailable) = (BTreeMap::new(), Vec::new(), Vec::new());
-        merge_rows(
-            &rows,
-            vec![first, second],
-            &mut scans,
-            &mut data,
-            &mut unavailable,
-        );
+        let mut data = Vec::new();
+        let mut scans = BTreeMap::new();
+        let missing = scanning("a", START, &["t1"]);
+        assert!(merge_rows(&rows, vec![missing], &mut scans, &mut data).is_err());
+        assert!(data.is_empty());
+        first.absorb(None, 0, page(&["t1"], None));
+        merge_rows(&rows, vec![first, second], &mut scans, &mut data).unwrap();
         assert_eq!(
             data.iter()
                 .map(|turn| turn["id"].clone())
                 .collect::<Vec<_>>(),
-            [json!("t3"), json!("t2")]
+            [json!("t3"), json!("t2"), json!("t1")]
         );
         assert_eq!(data[1]["rcSwitch"], marker);
         assert_eq!(data[0]["status"], "completed");
-        assert_eq!(unavailable, [json!({"id":"t1","reason":"notFound"})]);
         assert_eq!(scans["a"], at(None, 1));
         assert_eq!(scans["b"], at(Some("n"), 0));
     }
@@ -1520,7 +1450,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(first["data"], native["data"]);
-        assert!(first.get("rcUnavailableTurns").is_none());
         let next = first["nextCursor"].as_str().unwrap();
         assert_eq!(
             Cursor::parse(&json!({"cursor": next}), Direction::Desc),
