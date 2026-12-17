@@ -1223,22 +1223,7 @@ impl Gateway {
                 json!({"approvalPolicy":"never","sandboxPolicy":{"type":"dangerFullAccess"}}),
             );
         }
-        let resumed = self
-            .call_control(
-                "thread/resume",
-                json!({"threadId": chat, "excludeTurns": true}),
-            )
-            .await
-            .map_err(|error| format!("memberUnavailable: {error:#}"))?;
-        match (resumed.get("approvalPolicy"), resumed.get("sandbox")) {
-            (Some(approval), Some(sandbox)) if !approval.is_null() && sandbox.is_object() => {
-                Ok(json!({"approvalPolicy": approval, "sandboxPolicy": sandbox}))
-            }
-            _ => Err(
-                "memberUnavailable: the original Codex execution did not report its access policy"
-                    .into(),
-            ),
-        }
+        self.codex_thread_access(chat).await
     }
 
     #[allow(clippy::too_many_arguments)]

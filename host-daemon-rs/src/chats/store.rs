@@ -677,7 +677,7 @@ impl ChatStore {
 }
 
 fn open(directory: Option<&Path>) -> Result<Connection> {
-    let db = match directory {
+    let mut db = match directory {
         Some(directory) => {
             ensure_private_directory(directory)?;
             Connection::open(directory.join("chats.sqlite3"))?
@@ -717,6 +717,16 @@ fn open(directory: Option<&Path>) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS access_overrides(
            native TEXT PRIMARY KEY, chat TEXT NOT NULL, restore TEXT NOT NULL, at INTEGER NOT NULL);"
     ))?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let has_selection: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('inputs') WHERE name='selection')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_selection {
+        tx.execute("ALTER TABLE inputs ADD COLUMN selection TEXT", [])?;
+    }
+    tx.commit()?;
     Ok(db)
 }
 
@@ -1173,6 +1183,24 @@ mod tests {
         reopened.load().await.unwrap();
         assert_eq!(reopened.switched_chat("claude_x").as_deref(), Some("c"));
         assert_eq!(reopened.members("c").await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn reopening_an_earlier_claim_keeps_its_identity_and_unknown_selection() {
+        let directory = tempfile::tempdir().unwrap();
+        {
+            let path = directory.path().join("chats");
+            let db = open(Some(&path)).unwrap();
+            write_input(&db, &record("chat", "run", Disposition::Sending)).unwrap();
+            db.execute("ALTER TABLE inputs DROP COLUMN selection", [])
+                .unwrap();
+        }
+        let store = ChatStore::new(Some(directory.path()));
+        let claims = store.unresolved_inputs().await.unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].input_id, "run");
+        assert_eq!(claims[0].disposition, Disposition::Sending);
+        assert_eq!(claims[0].selection, None);
     }
 
     #[tokio::test]
