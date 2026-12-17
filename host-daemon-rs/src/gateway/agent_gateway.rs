@@ -30,7 +30,7 @@ pub(super) const CHILD_STOP_CONCURRENCY: usize = 4;
 pub(super) const NO_ACTIVE_TURN: &str = "no active turn to interrupt";
 pub(super) const THREAD_NOT_LOADED: &str = "thread not found";
 
-pub(super) fn parse_native_error(text: &str) -> Option<RpcError> {
+fn parse_native_error(text: &str) -> Option<RpcError> {
     serde_json::from_str::<Value>(text)
         .ok()
         .filter(|native| native["code"].is_i64())

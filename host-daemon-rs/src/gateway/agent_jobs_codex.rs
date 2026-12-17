@@ -331,7 +331,7 @@ impl Gateway {
         if let Err(error) = &response
             && super::control::NativeRejection::refused_input(error).is_some()
         {
-            self.clear_unaccepted_input(thread, input).await?;
+            self.clear_pending_input(&key).await?;
         }
         if let Ok(response) = &response {
             let turn_id = response
@@ -354,7 +354,11 @@ impl Gateway {
 
     pub(super) async fn clear_unaccepted_input(&self, thread: &str, input: &str) -> Result<()> {
         let key = format!("0:{}", input_request_id(thread, input));
-        let removed = self.core.lock().await.turns.take_pending(&key).is_some();
+        self.clear_pending_input(&key).await
+    }
+
+    async fn clear_pending_input(&self, key: &str) -> Result<()> {
+        let removed = self.core.lock().await.turns.take_pending(key).is_some();
         if removed {
             self.commit_turn_state().await?;
         }
@@ -458,7 +462,7 @@ mod tests {
             (
                 "expected",
                 Some(Err(
-                    json!({"code":-32600,"message":"no active turn to steer"}).to_string(),
+                    json!({"code":-32600,"message":"no active turn to steer"}),
                 )),
             ),
         ] {

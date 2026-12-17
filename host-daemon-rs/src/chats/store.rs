@@ -323,23 +323,23 @@ impl ChatStore {
 
     pub(crate) async fn discard_unstarted(&self, chat: &str, native: &str) -> Result<bool> {
         let (chat, native, index) = (chat.to_owned(), native.to_owned(), Arc::clone(&self.index));
-        self.run(move |db|{
-            let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let removed=tx.execute(
+        self.run(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let removed = tx.execute(
                 "DELETE FROM members WHERE chat=?1 AND native=?2 AND native<>chat AND harness='codex' AND state='minted' AND coverage=0
                  AND NOT EXISTS(SELECT 1 FROM timeline WHERE member=?2)
                  AND NOT EXISTS(SELECT 1 FROM inputs WHERE chat=?1 AND member=?2 AND
                   (turn IS NOT NULL OR disposition IN ('claimed','sending','accepted','recovering','delivered')
                    OR (disposition='unknown' AND coalesce(reason,'')<>?3)))",
-                params![chat,native,INACTIVE_UNKNOWN],
+                params![chat, native, INACTIVE_UNKNOWN],
             )?;
-            if removed == 0 {return Ok(false);}
+            if removed == 0 { return Ok(false); }
             tx.execute("DELETE FROM access_overrides WHERE native=?", [&native])?;
-            let away=diverged(&tx,&chat)?;
+            let away = diverged(&tx, &chat)?;
             tx.commit()?;
-            let mut index=index.write().expect("chat index poisoned");
+            let mut index = index.write().expect("chat index poisoned");
             index.members.remove(&native);
-            if !away {index.diverged.remove(&chat);}
+            if !away { index.diverged.remove(&chat); }
             Ok(true)
         }).await
     }
@@ -450,7 +450,7 @@ impl ChatStore {
                 "SELECT {INPUT_COLUMNS} FROM inputs WHERE disposition IN ('claimed','sending') OR (disposition='unknown' AND coalesce(reason,'') NOT IN (?1,?2)) ORDER BY created_at,rowid"
             ))?;
             let rows = statement
-                .query_map(params![INACTIVE_UNKNOWN,EVIDENCE_UNAVAILABLE], input_row)?
+                .query_map(params![INACTIVE_UNKNOWN, EVIDENCE_UNAVAILABLE], input_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows.into_iter().collect()
         })
@@ -475,8 +475,16 @@ impl ChatStore {
 
     pub(crate) async fn input_hold(&self, chat: &str) -> Result<Option<InputRecord>> {
         let chat = chat.to_owned();
-        self.run(move |db| db.query_row(&format!("SELECT {INPUT_COLUMNS} FROM inputs WHERE chat=?1 AND disposition='unknown' AND reason=?2 LIMIT 1"),
-                                params![chat,EVIDENCE_UNAVAILABLE], input_row).optional()?.transpose()).await
+        self.run(move |db| {
+            let sql = format!(
+                "SELECT {INPUT_COLUMNS} FROM inputs
+                 WHERE chat=?1 AND disposition='unknown' AND reason=?2 LIMIT 1"
+            );
+            db.query_row(&sql, params![chat, EVIDENCE_UNAVAILABLE], input_row)
+                .optional()?
+                .transpose()
+        })
+        .await
     }
 
     pub(crate) async fn timeline(
@@ -534,17 +542,22 @@ impl ChatStore {
             return Ok(HashMap::new());
         }
         let chat = chat.to_owned();
-        self.run(move|db|{
-            let slots=vec!["?";turns.len()].join(",");
-            let mut statement=db.prepare(&format!("SELECT position,member,turn,switch FROM timeline WHERE member=? AND turn IN ({slots})"))?;
-            let args=rusqlite::params_from_iter(std::iter::once(chat).chain(turns));
-            let mut result=HashMap::new();
-            for row in statement.query_map(args,timeline_row)? {
-                let row=row??;
-                result.insert(row.turn.clone(),row);
+        self.run(move |db| {
+            let slots = vec!["?"; turns.len()].join(",");
+            let sql = format!(
+                "SELECT position,member,turn,switch FROM timeline
+                 WHERE member=? AND turn IN ({slots})"
+            );
+            let mut statement = db.prepare(&sql)?;
+            let args = rusqlite::params_from_iter(std::iter::once(chat).chain(turns));
+            let mut result = HashMap::new();
+            for row in statement.query_map(args, timeline_row)? {
+                let row = row??;
+                result.insert(row.turn.clone(), row);
             }
             Ok(result)
-        }).await
+        })
+        .await
     }
 
     pub(crate) async fn indexed_turns(&self, chat: &str, member: &str) -> Result<HashSet<String>> {
@@ -700,7 +713,7 @@ fn diverged(db: &Connection, chat: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM chats c JOIN members m ON m.chat=c.id
          WHERE c.id=?1 AND (m.native<>c.id OR (c.target IS NOT NULL AND m.model_provider IS NOT c.target)))",
-        [chat],|row|row.get(0),
+        [chat], |row| row.get(0),
     )?)
 }
 
@@ -731,15 +744,25 @@ fn bind_turn(
             "INSERT INTO timeline(chat,position,member,turn) VALUES(?,?,?,?)",
             params![chat, position, member, turn],
         )?;
-        ensure!(db.execute("UPDATE members SET coverage=max(coverage,?3),state='resumable' WHERE chat=?1 AND native=?2",
-                params![chat,member,position])?==1,"the conversation member is absent");
+        let count = db.execute(
+            "UPDATE members SET coverage=max(coverage,?3),state='resumable'
+             WHERE chat=?1 AND native=?2",
+            params![chat, member, position],
+        )?;
+        ensure!(count == 1, "the conversation member is absent");
     }
     let pending;
     let claim = if let Some(claim) = accepted {
         claim
     } else if existing.is_none() {
-        pending=db.query_row(&format!("SELECT {INPUT_COLUMNS} FROM inputs WHERE chat=? AND member=? AND mode='start' AND disposition='sending'"),
-            params![chat,member],input_row).optional()?.transpose()?;
+        let sql = format!(
+            "SELECT {INPUT_COLUMNS} FROM inputs
+             WHERE chat=? AND member=? AND mode='start' AND disposition='sending'"
+        );
+        pending = db
+            .query_row(&sql, params![chat, member], input_row)
+            .optional()?
+            .transpose()?;
         let Some(claim) = pending.as_ref() else {
             return Ok(None);
         };
@@ -750,6 +773,7 @@ fn bind_turn(
     let (Some(selection), Some(revision)) = (&claim.selection, claim.revision) else {
         return Ok(None);
     };
+    let revision = i64::try_from(revision)?;
     let marker = json!({"revision":revision,"provider":selection.provider,"model":selection.model,
         "coverage":claim.coverage.unwrap_or(super::Coverage::Unavailable)});
     if accepted.is_none() {
@@ -885,7 +909,7 @@ fn member_row(row: &Row<'_>) -> rusqlite::Result<Result<Member>> {
 
 fn timeline_row(row: &Row<'_>) -> rusqlite::Result<Result<TimelineTurn>> {
     let switch = row.get::<_, Option<String>>(3)?;
-    let position = row.get::<_, u64>(0)?;
+    let position = row.get::<_, i64>(0)? as u64;
     let member = row.get(1)?;
     let turn = row.get(2)?;
     Ok(switch

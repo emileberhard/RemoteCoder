@@ -1576,10 +1576,7 @@ impl Gateway {
                         break;
                     }
                 };
-                let entries = page["data"]
-                    .as_array()
-                    .ok_or_else(|| anyhow::anyhow!("missing history evidence"))?;
-                for entry in entries {
+                for entry in page["data"].as_array().into_iter().flatten() {
                     let id = turn
                         .or_else(|| entry["turnId"].as_str())
                         .ok_or("handoffUnavailable: missing turn identity")?;

@@ -1,5 +1,4 @@
 //! Native conversation changes must remain fenced after the requesting socket leaves.
-use super::agent_gateway::parse_native_error;
 use super::{Gateway, NativeMutationTransport, PendingControlReply, SEND_TIMEOUT_SECONDS};
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult, log_diagnostic_ws_frame};
@@ -287,12 +286,7 @@ impl Gateway {
                         .context(UNVERIFIED_NATIVE_CHANGE),
                 )
             })?
-            .map_err(|text| {
-                NativeMutationError::Native(
-                    parse_native_error(&text)
-                        .unwrap_or_else(|| RpcError::new(RpcCode::Internal, text)),
-                )
-            })
+            .map_err(|error| NativeMutationError::Native(RpcError::from_wire(&error)))
     }
 }
 
