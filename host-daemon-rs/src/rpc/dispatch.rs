@@ -1191,15 +1191,16 @@ pub(crate) fn chat_scope(method: &str) -> ChatScope {
         | "visual/state/write"
         | "conversation/projects/resolve"
         | "conversation/takeOver"
-        | "conversation/questions/read"
-        | "conversation/question/dismiss"
+        | "voice/session/start" => ChatScope::Public,
+        "conversation/questions/read" | "conversation/question/dismiss" | "calls/request" => {
+            ChatScope::Resolving
+        }
+        "thread/fork"
+        | "thread/compact/start"
         | "changes/read"
         | "changes/summary"
         | "changes/checkouts"
-        | "changes/turn"
-        | "voice/session/start"
-        | "calls/request" => ChatScope::Public,
-        "thread/fork" | "thread/compact/start" => ChatScope::Origin,
+        | "changes/turn" => ChatScope::Origin,
         method
             if method.starts_with("agent/")
                 || method.starts_with("cluster/")
@@ -1472,9 +1473,13 @@ mod tests {
             ("conversation/input/submit", ChatScope::Resolving),
             ("thread/name/set", ChatScope::Public),
             ("voice/session/start", ChatScope::Public),
-            ("calls/request", ChatScope::Public),
+            ("calls/request", ChatScope::Resolving),
+            ("conversation/question/dismiss", ChatScope::Resolving),
             ("thread/fork", ChatScope::Origin),
             ("thread/compact/start", ChatScope::Origin),
+            ("changes/turn", ChatScope::Origin),
+            ("thread/delete", ChatScope::Unsupported),
+            ("thread/rollback", ChatScope::Unsupported),
             ("automations/list", ChatScope::Unscoped),
             ("calls/status", ChatScope::Unscoped),
             ("turn/start", ChatScope::Unsupported),

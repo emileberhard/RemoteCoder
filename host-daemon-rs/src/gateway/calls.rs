@@ -266,6 +266,12 @@ impl CallState {
     }
 }
 
+#[derive(Clone)]
+struct CallOwner {
+    thread: String,
+    provider: Option<Provider>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CallRecord {
@@ -337,9 +343,11 @@ impl CallRecord {
         ))
     }
 
-    fn owned_by(&self, caller: &Caller) -> bool {
-        caller.thread_id.as_deref() == Some(self.conversation_thread_id.as_str())
-            && self.provider == caller.provider.as_str()
+    fn owned_by(&self, owner: &CallOwner) -> bool {
+        self.conversation_thread_id == owner.thread
+            && owner
+                .provider
+                .is_none_or(|provider| self.provider == provider.as_str())
     }
 
     fn status(&self) -> Value {
@@ -460,10 +468,10 @@ impl CallStore {
             .context("unknown callId")
     }
 
-    fn record_for_request(&self, caller: &Caller, request_id: &str) -> Option<&CallRecord> {
+    fn record_for_request(&self, owner: &CallOwner, request_id: &str) -> Option<&CallRecord> {
         self.records
             .iter()
-            .find(|record| record.owned_by(caller) && record.request.request_id == request_id)
+            .find(|record| record.owned_by(owner) && record.request.request_id == request_id)
     }
 
     fn admit(&mut self, record: CallRecord, now: f64) -> Result<()> {
@@ -807,7 +815,9 @@ impl Gateway {
             }
             // This is an authenticated operator surface. Agent tools never accept an identity argument.
             "calls/request" => {
-                let conversation_thread_id = required_string(&params, "conversationThreadId")?;
+                let requested = required_string(&params, "conversationThreadId")?;
+                let chat = self.switched_chat(requested);
+                let conversation_thread_id = chat.as_deref().unwrap_or(requested);
                 let caller = Caller {
                     turn_id: None,
                     provider: if crate::providers::claude::is_claude_thread_id(
@@ -826,23 +836,42 @@ impl Gateway {
         }
     }
 
+    fn call_owner(&self, caller: &Caller) -> Result<CallOwner> {
+        let thread = caller
+            .thread_id
+            .as_deref()
+            .context("calling requires an exact managed conversation")?;
+        Ok(match self.switched_chat(thread) {
+            Some(chat) => CallOwner {
+                thread: chat,
+                provider: None,
+            },
+            None => CallOwner {
+                thread: thread.to_owned(),
+                provider: Some(caller.provider),
+            },
+        })
+    }
+
+    fn owns_call(&self, caller: &Caller, record: &CallRecord) -> bool {
+        self.call_owner(caller)
+            .is_ok_and(|owner| record.owned_by(&owner))
+    }
+
     pub(crate) async fn request_agent_call(
         self: &Arc<Self>,
         caller: &Caller,
         request: RequestCall,
     ) -> Result<Value> {
         request.validate()?;
-        let thread_id = caller
-            .thread_id
-            .as_deref()
-            .context("calling requires an exact managed conversation")?;
-        let _admission = self.admission.admit(thread_id)?;
+        let owner = self.call_owner(caller)?;
+        let _admission = self.admission.admit(&owner.thread)?;
         if let Some(record) = self
             .calls
             .state
             .lock()
             .await
-            .record_for_request(caller, &request.request_id)
+            .record_for_request(&owner, &request.request_id)
         {
             ensure!(
                 record.request == request,
@@ -852,7 +881,13 @@ impl Gateway {
         }
         ensure!(!self.is_draining(), "gateway is restarting");
         call_principal(self.user_name.as_deref(), request.to != "self")?;
-        let (cwd, model, effort) = self.verify_call_origin(caller).await?;
+        let (cwd, model, effort, provider) = match owner.provider {
+            Some(provider) => {
+                let (cwd, model, effort) = self.verify_call_origin(caller).await?;
+                (cwd, model, effort, provider.as_str())
+            }
+            None => self.switched_call_origin(&owner.thread).await?,
+        };
         self.claude_settings
             .router
             .as_ref()
@@ -868,11 +903,10 @@ impl Gateway {
         ensure!(!self.voice.has_owner(), "a voice call is already active");
         let registered_device = self.apns.devices().voip_destination().await?;
         let admission = {
-            let caller = caller.clone();
-            let thread_id = thread_id.to_string();
+            let owner = owner.clone();
             self.calls
                 .update(move |store| {
-                    if let Some(record) = store.record_for_request(&caller, &request.request_id) {
+                    if let Some(record) = store.record_for_request(&owner, &request.request_id) {
                         ensure!(
                             record.request == request,
                             "requestId reused with different call parameters"
@@ -890,8 +924,8 @@ impl Gateway {
                     let now = unix_seconds();
                     let record = CallRecord {
                         call_id: new_session_uuid(),
-                        conversation_thread_id: thread_id,
-                        provider: caller.provider.as_str().to_string(),
+                        conversation_thread_id: owner.thread.clone(),
+                        provider: provider.to_string(),
                         request,
                         cwd,
                         model,
@@ -969,7 +1003,7 @@ impl Gateway {
     pub(crate) async fn agent_call_status(&self, caller: &Caller, call_id: &str) -> Result<Value> {
         let record = self.calls.get(call_id).await?;
         ensure!(
-            record.owned_by(caller),
+            self.owns_call(caller, &record),
             "call belongs to another conversation"
         );
         Ok(record.status())
@@ -983,7 +1017,7 @@ impl Gateway {
         let transition = self.voice.transition().await;
         let record = self.calls.get(call_id).await?;
         ensure!(
-            record.owned_by(caller),
+            self.owns_call(caller, &record),
             "call belongs to another conversation"
         );
         if record.request.to == "self"
@@ -1035,7 +1069,7 @@ impl Gateway {
         message: &str,
     ) -> Result<()> {
         ensure!(
-            self.calls.get(call_id).await?.owned_by(caller),
+            self.owns_call(caller, &self.calls.get(call_id).await?),
             "call belongs to another conversation"
         );
         self.steer_agent_call(call_id, message).await

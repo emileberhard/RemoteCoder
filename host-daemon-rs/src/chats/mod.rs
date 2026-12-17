@@ -221,6 +221,7 @@ pub(crate) struct InputRecord {
     pub retryable: bool,
     pub access: Option<String>,
     pub account: Option<String>,
+    pub selection: Option<Selection>,
 }
 
 impl InputRecord {

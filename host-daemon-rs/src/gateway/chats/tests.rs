@@ -1,0 +1,298 @@
+use super::*;
+use crate::chats::{Disposition, InputMode, InputRecord, MemberState};
+use crate::gateway::AppServerActiveTurn;
+use crate::test_support::{FakeControl, TestGateway};
+
+const CHAT: &str = "chat-1";
+
+fn selection(model: &str, effort: &str) -> Selection {
+    Selection {
+        provider: Harness::Codex,
+        model: model.into(),
+        effort: Some(effort.into()),
+        route: None,
+        service_tier: None,
+        summary: None,
+    }
+}
+
+async fn save(gateway: &TestGateway, revision: u64, selection: Selection) {
+    gateway
+        .chats
+        .store
+        .save_selection(SaveRequest {
+            chat: CHAT.into(),
+            cwd: "/work".into(),
+            origin: Harness::Codex,
+            origin_model_provider: Some("codex:openai".into()),
+            request_id: format!("save-{revision}"),
+            fingerprint: format!("save-{revision}"),
+            expected_revision: revision,
+            selection,
+            target: Some("codex:openai".into()),
+            switched: true,
+        })
+        .await
+        .unwrap();
+}
+
+async fn add(gateway: &TestGateway, native: &str, harness: Harness, provider: &str) {
+    gateway
+        .chats
+        .store
+        .add_member(Member {
+            native: native.into(),
+            chat: CHAT.into(),
+            harness,
+            model_provider: Some(provider.into()),
+            state: MemberState::Resumable,
+            coverage: 0,
+        })
+        .await
+        .unwrap();
+}
+
+async fn claim(gateway: &TestGateway, input: &str, turn: &str, access: &str, chosen: Selection) {
+    gateway
+        .chats
+        .store
+        .claim(InputRecord {
+            chat: CHAT.into(),
+            producer: "operator".into(),
+            input_id: input.into(),
+            fingerprint: input.into(),
+            disposition: Disposition::Accepted,
+            attempt: 1,
+            revision: Some(1),
+            member: Some(CHAT.into()),
+            provider: Some(Harness::Codex),
+            mode: Some(InputMode::Start),
+            turn_id: Some(turn.into()),
+            reason: None,
+            request: None,
+            retryable: false,
+            access: Some(access.into()),
+            account: None,
+            selection: Some(chosen),
+        })
+        .await
+        .unwrap();
+}
+
+async fn run(gateway: &TestGateway, thread: &str, turn: Option<&str>) {
+    let mut core = gateway.core.lock().await;
+    match turn {
+        Some(turn) => {
+            core.app_server_active_turns_by_thread.insert(
+                thread.into(),
+                AppServerActiveTurn {
+                    thread_id: thread.into(),
+                    turn_id: turn.into(),
+                    started_at_unix_seconds: None,
+                    last_seen_at_unix_seconds: 1.0,
+                },
+            );
+        }
+        None => {
+            core.app_server_active_turns_by_thread.remove(thread);
+        }
+    }
+}
+
+async fn idle_codex(gateway: &TestGateway) -> tokio::task::JoinHandle<()> {
+    let mut control = FakeControl::attach(gateway, 16).await.requests;
+    let gateway = Arc::clone(gateway);
+    tokio::spawn(async move {
+        while let Some(raw) = control.recv().await {
+            let request: Value = serde_json::from_str(&raw).unwrap();
+            let result = match request["method"].as_str() {
+                Some("thread/turns/list") => json!({"data":[],"nextCursor":null}),
+                _ => json!({}),
+            };
+            if let Some(id) = request["id"].as_str()
+                && let Some(reply) = gateway.control_requests.lock().unwrap().remove(id)
+            {
+                let _ = reply.send(Ok(result));
+            }
+        }
+    })
+}
+
+fn route(gateway: &TestGateway, method: &str, params: Value) -> ChatRoute {
+    let object = json!({"method": method, "params": params});
+    gateway.chat_route(method, object.as_object().unwrap())
+}
+
+#[tokio::test]
+async fn the_running_turn_reports_its_frozen_claim_while_the_next_choice_changes() {
+    let gateway = TestGateway::new();
+    let control = idle_codex(&gateway).await;
+    save(&gateway, 0, selection("gpt-a", "high")).await;
+    claim(
+        &gateway,
+        "input-1",
+        "turn-7",
+        "full-access",
+        selection("gpt-a", "high"),
+    )
+    .await;
+    save(&gateway, 1, selection("gpt-b", "low")).await;
+    run(&gateway, CHAT, Some("turn-7")).await;
+    let header = gateway.chat_header(CHAT).await.unwrap();
+    assert_eq!(header["selection"]["model"], "gpt-b");
+    assert_eq!(
+        header["active"],
+        json!({"turnId":"turn-7","provider":"codex","model":"gpt-a","effort":"high"})
+    );
+    assert!(
+        header["actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("changes"))
+    );
+    add(&gateway, "claude_member", Harness::Claude, "claude:claude").await;
+    let header = gateway.chat_header(CHAT).await.unwrap();
+    assert!(
+        !header["actions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("changes"))
+    );
+    control.abort();
+}
+
+#[tokio::test]
+async fn native_operations_follow_the_origin_and_unrouted_methods_never_reach_a_member() {
+    let gateway = TestGateway::new();
+    save(&gateway, 0, selection("gpt-a", "high")).await;
+    let refused = |route: ChatRoute| matches!(route, ChatRoute::Refuse(_));
+    let chat = json!({"threadId": CHAT});
+    assert!(matches!(
+        route(&gateway, "changes/turn", chat.clone()),
+        ChatRoute::Unchanged
+    ));
+    assert!(refused(route(&gateway, "thread/delete", chat.clone())));
+    assert!(refused(route(&gateway, "thread/rollback", chat.clone())));
+    add(&gateway, "claude_member", Harness::Claude, "claude:claude").await;
+    assert!(refused(route(&gateway, "changes/turn", chat.clone())));
+    assert!(refused(route(
+        &gateway,
+        "changes/turn",
+        json!({"threadId":"claude_member"})
+    )));
+    assert!(refused(route(
+        &gateway,
+        "thread/unsubscribe",
+        json!({"threadId":"plain","sourceThreadIds":["claude_member"]})
+    )));
+    for (method, params) in [
+        (
+            "calls/request",
+            json!({"conversationThreadId":"claude_member"}),
+        ),
+        (
+            "agent/conversation/items",
+            json!({"threadId":"claude_member"}),
+        ),
+        ("thread/unsubscribe", json!({"threadId":"plain"})),
+    ] {
+        assert!(matches!(
+            route(&gateway, method, params),
+            ChatRoute::Unchanged
+        ));
+    }
+    assert!(matches!(
+        route(
+            &gateway,
+            "turn/interrupt",
+            json!({"threadId":"claude_member"})
+        ),
+        ChatRoute::Owned(_)
+    ));
+}
+
+#[tokio::test]
+async fn questions_resolve_to_exactly_one_codex_execution() {
+    let gateway = TestGateway::new();
+    save(&gateway, 0, selection("gpt-a", "high")).await;
+    add(&gateway, "claude_member", Harness::Claude, "claude:claude").await;
+    assert_eq!(gateway.question_thread("plain").await.unwrap(), "plain");
+    assert_eq!(gateway.question_thread(CHAT).await.unwrap(), CHAT);
+    assert!(gateway.question_thread("claude_member").await.is_err());
+    add(&gateway, "thread-b", Harness::Codex, "codex:other").await;
+    assert!(gateway.question_thread(CHAT).await.is_err());
+    assert_eq!(
+        gateway.question_thread("thread-b").await.unwrap(),
+        "thread-b"
+    );
+}
+
+#[tokio::test]
+async fn read_only_turns_scope_agent_tools_and_unknown_activity_stays_read_only() {
+    let gateway = TestGateway::new();
+    let control = idle_codex(&gateway).await;
+    save(&gateway, 0, selection("gpt-a", "high")).await;
+    assert_eq!(gateway.read_only_turn_root(CHAT).await.unwrap(), None);
+    claim(
+        &gateway,
+        "input-1",
+        "turn-7",
+        submit::READ_ONLY,
+        selection("gpt-a", "high"),
+    )
+    .await;
+    claim(
+        &gateway,
+        "input-2",
+        "turn-8",
+        "full-access",
+        selection("gpt-a", "high"),
+    )
+    .await;
+    let work = Some(std::path::PathBuf::from("/work"));
+    run(&gateway, CHAT, Some("turn-7")).await;
+    assert_eq!(gateway.read_only_turn_root(CHAT).await.unwrap(), work);
+    run(&gateway, CHAT, Some("turn-8")).await;
+    assert_eq!(gateway.read_only_turn_root(CHAT).await.unwrap(), None);
+    run(&gateway, CHAT, None).await;
+    assert_eq!(gateway.read_only_turn_root(CHAT).await.unwrap(), work);
+    control.abort();
+}
+
+#[tokio::test]
+async fn voice_tails_go_to_the_running_execution_or_the_saved_target() {
+    let gateway = TestGateway::new();
+    let control = idle_codex(&gateway).await;
+    save(&gateway, 0, selection("gpt-a", "high")).await;
+    add(&gateway, "thread-b", Harness::Codex, "codex:other").await;
+    gateway
+        .chats
+        .store
+        .save_selection(SaveRequest {
+            chat: CHAT.into(),
+            cwd: "/work".into(),
+            origin: Harness::Codex,
+            origin_model_provider: Some("codex:openai".into()),
+            request_id: "save-target".into(),
+            fingerprint: "save-target".into(),
+            expected_revision: 1,
+            selection: selection("gpt-b", "low"),
+            target: Some("codex:other".into()),
+            switched: true,
+        })
+        .await
+        .unwrap();
+    let tail = |member: Option<Member>| member.map(|member| member.native);
+    assert_eq!(
+        tail(gateway.chat_tail_member(CHAT).await.unwrap()).as_deref(),
+        Some("thread-b")
+    );
+    run(&gateway, CHAT, Some("turn-7")).await;
+    assert_eq!(
+        tail(gateway.chat_tail_member(CHAT).await.unwrap()).as_deref(),
+        Some(CHAT)
+    );
+    run(&gateway, "thread-b", Some("turn-9")).await;
+    assert_eq!(tail(gateway.chat_tail_member(CHAT).await.unwrap()), None);
+    control.abort();
+}

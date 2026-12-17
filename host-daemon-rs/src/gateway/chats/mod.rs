@@ -18,6 +18,8 @@ mod observe;
 mod queue;
 mod routing;
 mod submit;
+#[cfg(test)]
+mod tests;
 
 pub(super) use observe::ChatView;
 pub(super) use routing::ChatRoute;
@@ -233,11 +235,7 @@ impl Gateway {
         let mut active = None;
         for member in &members {
             if let Activity::Running(turn) = self.member_activity(member).await {
-                let model = self
-                    .native_selection(member.harness, &member.native)
-                    .await
-                    .map(|selection| selection.model);
-                active = Some(json!({"turnId":turn,"provider":member.harness,"model":model}));
+                active = Some(self.active_execution(chat, member, &turn).await);
                 break;
             }
         }
@@ -264,6 +262,26 @@ impl Gateway {
             header["switchDisabledReason"] = json!(reason);
         }
         Ok(header)
+    }
+
+    async fn active_execution(&self, chat: &str, member: &Member, turn: &str) -> Value {
+        let selection = match self.chats.store.turn_input(chat, turn).await {
+            Ok(Some(record))
+                if record.member.as_deref() == Some(member.native.as_str())
+                    && record.selection.is_some() =>
+            {
+                record.selection
+            }
+            Ok(_) => self.native_selection(member.harness, &member.native).await,
+            Err(error) => {
+                tracing::warn!(%error, %chat, %turn, "the running turn's claim is unreadable");
+                None
+            }
+        };
+        let (model, effort) = selection.map_or((None, None), |selection| {
+            (Some(selection.model), selection.effort)
+        });
+        json!({"turnId":turn,"provider":member.harness,"model":model,"effort":effort})
     }
 
     async fn effective_selection(
@@ -317,6 +335,114 @@ impl Gateway {
             }
         }
         running
+    }
+
+    pub(super) async fn chat_tail_member(&self, chat: &str) -> Result<Option<Member>, RpcError> {
+        let members = self.chat_members(chat).await.map_err(RpcError::from)?;
+        let mut running = Vec::new();
+        for member in &members {
+            match self.member_activity(member).await {
+                Activity::Running(_) => running.push(member.clone()),
+                Activity::Pending => return Ok(None),
+                Activity::Idle => {}
+            }
+        }
+        if running.len() > 1 {
+            return Ok(None);
+        }
+        if let Some(member) = running.pop() {
+            return Ok(Some(member));
+        }
+        let target = self
+            .chats
+            .store
+            .chat(chat)
+            .await
+            .map_err(RpcError::from)?
+            .and_then(|stored| stored.target);
+        Ok(members.into_iter().find(|member| match &target {
+            Some(target) => member.model_provider.as_deref() == Some(target.as_str()),
+            None => member.native == chat,
+        }))
+    }
+
+    pub(in crate::gateway) async fn read_only_turn_root(
+        &self,
+        thread: &str,
+    ) -> Result<Option<std::path::PathBuf>> {
+        let chat = self
+            .switched_chat(thread)
+            .unwrap_or_else(|| thread.to_owned());
+        if !self.chats.store.read_only_member(&chat, thread).await? {
+            return Ok(None);
+        }
+        let member = self
+            .chat_members(&chat)
+            .await?
+            .into_iter()
+            .find(|member| member.native == thread)
+            .ok_or_else(|| anyhow::anyhow!("the read-only conversation member is unknown"))?;
+        if let Activity::Running(turn) = self.member_activity(&member).await
+            && self
+                .chats
+                .store
+                .turn_input(&chat, &turn)
+                .await?
+                .is_none_or(|record| record.access.as_deref() != Some(submit::READ_ONLY))
+        {
+            return Ok(None);
+        }
+        let cwd = match self.chats.store.chat(&chat).await? {
+            Some(stored) => stored.cwd,
+            None => self
+                .review_header(&chat)
+                .await
+                .ok()
+                .and_then(|header| header_cwd(&header))
+                .ok_or_else(|| anyhow::anyhow!("the read-only turn's directory is unknown"))?,
+        };
+        Ok(Some(cwd.into()))
+    }
+
+    pub(super) async fn question_thread(&self, requested: &str) -> Result<String, String> {
+        let Some(chat) = self.switched_chat(requested) else {
+            return Ok(requested.to_owned());
+        };
+        let members = self
+            .chat_members(&chat)
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        let mut codex = members.into_iter().filter(|member| {
+            member.harness == Harness::Codex && (requested == chat || member.native == requested)
+        });
+        match (codex.next(), codex.next()) {
+            (Some(member), None) => Ok(member.native),
+            (None, _) => Err("Async question state is available for Codex executions only".into()),
+            (Some(_), Some(_)) => {
+                Err("Questions span several Codex executions in this conversation".into())
+            }
+        }
+    }
+
+    pub(super) async fn switched_call_origin(
+        &self,
+        chat: &str,
+    ) -> Result<(String, String, Option<String>, &'static str)> {
+        let stored = self
+            .chats
+            .store
+            .chat(chat)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the switched conversation has no saved state"))?;
+        let selection = stored
+            .selection
+            .ok_or_else(|| anyhow::anyhow!("the switched conversation has no saved selection"))?;
+        Ok((
+            stored.cwd,
+            selection.model,
+            selection.effort,
+            selection.provider.as_str(),
+        ))
     }
 
     pub(super) async fn voice_chat_selection(
@@ -734,10 +860,9 @@ fn chat_actions(native_operations: bool) -> Vec<&'static str> {
         "queue",
         "voice",
         "rename",
-        "changes",
     ];
     if native_operations {
-        actions.extend(["fork", "compact"]);
+        actions.extend(["changes", "fork", "compact"]);
     }
     actions
 }
