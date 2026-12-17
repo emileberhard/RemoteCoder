@@ -285,21 +285,33 @@ impl Gateway {
     }
 
     pub(crate) async fn job_start_codex_input(self: &Arc<Self>, params: Value) -> Result<Value> {
-        ensure!(!self.is_draining(), "the gateway is draining");
+        let not_sent =
+            |error: anyhow::Error| anyhow::Error::new(StartNotSent(format!("{error:#}")));
+        ensure!(
+            !self.is_draining(),
+            StartNotSent("the gateway is draining".into())
+        );
         let thread = params["threadId"]
             .as_str()
-            .context("threadId is required")?;
+            .context("threadId is required")
+            .map_err(not_sent)?;
         let input = params["clientUserMessageId"]
             .as_str()
             .filter(|id| !id.is_empty())
-            .context("a stable clientUserMessageId is required")?;
+            .context("a stable clientUserMessageId is required")
+            .map_err(not_sent)?;
         let id = json!(format!("agent-input:{thread}:{input}"));
         let request = json!({"id":id,"method":"turn/start","params":params});
-        let object = request.as_object().context("invalid turn request")?;
-        let _admission = self.admit_request(Some("turn/start"), object)?;
+        let object = request
+            .as_object()
+            .context("invalid turn request")
+            .map_err(not_sent)?;
+        let _admission = self
+            .admit_request(Some("turn/start"), object)
+            .map_err(not_sent)?;
         self.validate_dispatch("turn/start", object)
             .await
-            .map_err(|error| anyhow::anyhow!("{}", error.message))?;
+            .map_err(|error| not_sent(anyhow::anyhow!("{}", error.message)))?;
         let key = format!("0:{id}");
         let exists = self
             .core
@@ -391,6 +403,17 @@ fn accepted_delivery(thread: &str, input: &str, accepted: &NativeInputAcceptance
         DeliveryState::Accepted { receipt }
     }
 }
+
+#[derive(Debug)]
+pub(crate) struct StartNotSent(pub(crate) String);
+
+impl std::fmt::Display for StartNotSent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StartNotSent {}
 
 #[cfg(test)]
 mod tests {

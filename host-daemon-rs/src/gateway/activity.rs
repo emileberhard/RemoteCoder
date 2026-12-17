@@ -322,7 +322,11 @@ impl Gateway {
                 .await
                 .and_then(|published| published.client_payload(out_tx.antigravity))
         }
-        .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()));
+        .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))
+        .map(|mut payload| {
+            self.project_active_turns(&mut payload["activeTurns"]);
+            payload
+        });
         phase.complete();
         self.respond(out_tx, req_id.unwrap_or(Value::Null), result, None)
             .await

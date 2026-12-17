@@ -571,6 +571,8 @@ impl Gateway {
             .get("threadId")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let chat = self.switched_chat(thread_id);
+        let thread_id = chat.as_deref().unwrap_or(thread_id);
         let turn_id = params
             .get("turnId")
             .and_then(Value::as_str)

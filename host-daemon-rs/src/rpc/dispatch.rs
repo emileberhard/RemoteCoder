@@ -140,6 +140,7 @@ pub(crate) enum OwnedRoute {
     Automations,
     TakeOver,
     ModelList,
+    Chats,
 }
 
 #[derive(Clone, Copy)]
@@ -704,6 +705,24 @@ const METHOD_SPECS: &[MethodSpec] = &[
     ),
     spec!("changes/turn", Changes, Some(RequestLifetime::Query), 0),
     spec!(
+        "conversation/resolve",
+        Chats,
+        Some(RequestLifetime::Query),
+        0
+    ),
+    spec!(
+        "conversation/input/submit",
+        Chats,
+        Some(RequestLifetime::Command),
+        NEW_WORK
+    ),
+    spec!(
+        "conversation/input/read",
+        Chats,
+        Some(RequestLifetime::Query),
+        0
+    ),
+    spec!(
         "conversation/settings/update",
         Settings,
         Some(RequestLifetime::Command),
@@ -1120,6 +1139,83 @@ const ANTIGRAVITY_METHODS: &[(&str, AntigravityMethod, RequestLifetime)] = &[
     ),
 ];
 
+const CHAT_METHODS: &[&str] = &[
+    "conversation/resolve",
+    "conversation/input/submit",
+    "conversation/input/read",
+];
+
+pub(crate) fn addresses_chat(method: &str, params: Option<&Map<String, Value>>) -> bool {
+    CHAT_METHODS.contains(&method)
+        || (method == "conversation/settings/update"
+            && params.is_some_and(|params| params.contains_key("requestId")))
+        || (method == "conversation/subscriptions/set"
+            && params.is_some_and(|params| params.contains_key("cursors")))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChatScope {
+    Chat(RequestLifetime),
+    Resolving,
+    Public,
+    Origin,
+    Unscoped,
+    Unsupported,
+}
+
+pub(crate) fn chat_scope(method: &str) -> ChatScope {
+    match method {
+        "thread/read" | "thread/turns/list" | "thread/items/list" | "turn/inspect"
+        | "thread/queue/list" => ChatScope::Chat(RequestLifetime::Query),
+        "thread/resume"
+        | "turn/steer"
+        | "thread/queue/add"
+        | "thread/queue/start"
+        | "thread/queue/delete" => ChatScope::Chat(RequestLifetime::Command),
+        "turn/interrupt" => ChatScope::Chat(RequestLifetime::Urgent),
+        "conversation/resolve"
+        | "conversation/input/submit"
+        | "conversation/input/read"
+        | "conversation/settings/update"
+        | "conversation/subscriptions/set"
+        | "daemon/replayNotifications" => ChatScope::Resolving,
+        "thread/name/set"
+        | "thread/archive"
+        | "thread/unarchive"
+        | "conversation/title/regenerate"
+        | "conversation/metadata/read"
+        | "conversation/metadata/update"
+        | "conversation/marks/read"
+        | "conversation/marks/update"
+        | "visual/state/read"
+        | "visual/state/write"
+        | "conversation/projects/resolve"
+        | "conversation/takeOver"
+        | "conversation/questions/read"
+        | "conversation/question/dismiss"
+        | "changes/read"
+        | "changes/summary"
+        | "changes/checkouts"
+        | "changes/turn"
+        | "voice/session/start"
+        | "calls/request" => ChatScope::Public,
+        "thread/fork" | "thread/compact/start" => ChatScope::Origin,
+        method
+            if method.starts_with("agent/")
+                || method.starts_with("cluster/")
+                || method.starts_with("automations/")
+                || method.starts_with("sessions/")
+                || method.starts_with("calls/")
+                || method.starts_with("conversation/agents/")
+                || method.starts_with("device/")
+                || method.starts_with("dictation/") =>
+        {
+            ChatScope::Unscoped
+        }
+        _ => ChatScope::Unsupported,
+    }
+}
+
 const ANTIGRAVITY_NEUTRAL_METHODS: &[&str] = &[
     "daemon/replayNotifications",
     "dictation/playback/read",
@@ -1137,6 +1233,9 @@ fn antigravity_route(
     object: &Map<String, Value>,
 ) -> Option<Result<OwnedRequest, RpcError>> {
     let params = object.get("params").and_then(Value::as_object);
+    if addresses_chat(method, params) {
+        return None;
+    }
     let field = |key: &str| {
         params
             .and_then(|params| params.get(key))
@@ -1363,6 +1462,28 @@ impl DispatchPlan {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn switched_chats_classify_every_routed_family() {
+        for (method, scope) in [
+            ("thread/read", ChatScope::Chat(RequestLifetime::Query)),
+            ("turn/steer", ChatScope::Chat(RequestLifetime::Command)),
+            ("turn/interrupt", ChatScope::Chat(RequestLifetime::Urgent)),
+            ("conversation/input/submit", ChatScope::Resolving),
+            ("thread/name/set", ChatScope::Public),
+            ("voice/session/start", ChatScope::Public),
+            ("calls/request", ChatScope::Public),
+            ("thread/fork", ChatScope::Origin),
+            ("thread/compact/start", ChatScope::Origin),
+            ("automations/list", ChatScope::Unscoped),
+            ("calls/status", ChatScope::Unscoped),
+            ("turn/start", ChatScope::Unsupported),
+            ("thread/settings/update", ChatScope::Unsupported),
+            ("claude/message", ChatScope::Unsupported),
+        ] {
+            assert_eq!(chat_scope(method), scope, "{method}");
+        }
+    }
 
     use super::*;
 

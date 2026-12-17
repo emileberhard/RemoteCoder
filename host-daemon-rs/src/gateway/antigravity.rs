@@ -187,7 +187,7 @@ impl Gateway {
         }
     }
 
-    pub(super) async fn ingest_antigravity_notification(&self, mut message: Value) {
+    pub(super) async fn ingest_antigravity_notification(self: &Arc<Self>, mut message: Value) {
         if message["method"] == "turn/completed"
             && let (Some(thread), Some(turn)) = (
                 message["params"]["threadId"].as_str(),
@@ -202,6 +202,15 @@ impl Gateway {
         }
         self.forward_voice_agent_notification(&message).await;
         self.project_notification(&mut message).await;
+        match Box::pin(self.chat_view(&message)).await {
+            super::chats::ChatView::Native => {}
+            super::chats::ChatView::Drop => return,
+            super::chats::ChatView::Chat(views) => {
+                Box::pin(self.record_chat_views(&message, views, NotificationOrigin::Provider))
+                    .await;
+                return;
+            }
+        }
         let frame = match ClientFrame::prepare(&mut message, self.tool_media.as_ref()).await {
             Ok(frame) => frame,
             Err(error) => {
@@ -406,7 +415,11 @@ async fn antigravity_rpc(
                 .voice_rpc(client.id, rpc_method, params.clone())
                 .await
         }
-        AntigravityMethod::ThreadList => provider.list_threads(params),
+        AntigravityMethod::ThreadList => {
+            let mut page = provider.list_threads(params)?;
+            Box::pin(gateway.project_chat_list(&mut page)).await;
+            Ok(page)
+        }
         AntigravityMethod::ThreadStart => {
             if !client.antigravity_routes && !params["model"].is_string() {
                 let mut params = if params.is_null() {

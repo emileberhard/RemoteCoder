@@ -55,8 +55,12 @@ impl ContentSubscriptions {
                 ));
             }
         }
-        *self.threads.lock().expect("content subscriptions poisoned") = Some(threads);
+        self.replace_threads(threads);
         Ok(json!({}))
+    }
+
+    pub(super) fn replace_threads(&self, threads: HashSet<String>) {
+        *self.threads.lock().expect("content subscriptions poisoned") = Some(threads);
     }
 
     fn deliver(&self, audience: &Audience<'_>, send: impl FnOnce()) -> bool {
@@ -91,6 +95,7 @@ fn audience(message: &Value) -> Audience<'_> {
             | "thread/compacted"
             | "conversation/questions/changed"
             | "conversation/marks/changed"
+            | "conversation/changed"
             | "directory/favorites/changed"
             | "preferences/changed"
             | "visual/state/changed"

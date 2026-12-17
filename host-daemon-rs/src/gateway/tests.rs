@@ -1329,7 +1329,8 @@ async fn forwarded_notifications_stamp_history_sequences_only_when_stored() {
     let first = gateway
         .prepare_forwarded_notification(&stored, &stored_value, PHONE)
         .await
-        .expect("stored notification");
+        .expect("stored notification")
+        .expect("forwarded to the client");
     let first = first.text().unwrap();
     assert_eq!(
         first,
@@ -1351,6 +1352,7 @@ async fn forwarded_notifications_stamp_history_sequences_only_when_stored() {
                 .prepare_forwarded_notification(&live, &value, PHONE)
                 .await
                 .expect("live notification")
+                .expect("forwarded to the client")
                 .text()
                 .unwrap(),
             live,
@@ -1361,7 +1363,8 @@ async fn forwarded_notifications_stamp_history_sequences_only_when_stored() {
     let repeat = gateway
         .prepare_forwarded_notification(&stored, &stored_value, CONTROL)
         .await
-        .expect("deduplicated notification");
+        .expect("deduplicated notification")
+        .expect("forwarded to the client");
     let repeat_value: Value =
         serde_json::from_str(repeat.text().unwrap()).expect("deduplicated JSON");
     assert_eq!(repeat_value["rcSequence"], 1);
@@ -1373,6 +1376,7 @@ async fn forwarded_notifications_stamp_history_sequences_only_when_stored() {
             .prepare_forwarded_notification(response, &response_value, PHONE)
             .await
             .expect("response frame")
+            .expect("forwarded to the client")
             .text()
             .unwrap(),
         response
@@ -1395,7 +1399,8 @@ async fn forwarded_notifications_stamp_history_sequences_only_when_stored() {
         let forwarded = gateway
             .prepare_forwarded_notification(&stored, &value, PHONE)
             .await
-            .expect("stored notification");
+            .expect("stored notification")
+            .expect("forwarded to the client");
         let forwarded: Value =
             serde_json::from_str(forwarded.text().unwrap()).expect("forwarded JSON");
         assert_eq!(forwarded["rcSequence"], expected_sequence, "{method}");
@@ -1422,7 +1427,8 @@ async fn tool_images_are_compact_in_forwarding_and_control_recorded_replay() {
     let forwarded = gateway
         .prepare_forwarded_notification(&raw, &original, PHONE)
         .await
-        .expect("forwarded image notification");
+        .expect("forwarded image notification")
+        .expect("forwarded to the client");
     let forwarded: Value = serde_json::from_str(forwarded.text().unwrap()).expect("forwarded JSON");
     assert_eq!(forwarded["rcSequence"], 1);
     let request = crate::notifications::history::ReplayRequest::from_params(None);
@@ -1463,7 +1469,8 @@ async fn codex_image_views_forward_their_saved_snapshot() {
     let forwarded = gateway
         .prepare_forwarded_notification(&original.to_string(), &original, PHONE)
         .await
-        .expect("forwarded image view");
+        .expect("forwarded image view")
+        .expect("forwarded to the client");
     let forwarded: Value = serde_json::from_str(forwarded.text().unwrap()).expect("forwarded JSON");
     assert_eq!(
         forwarded["params"]["item"],

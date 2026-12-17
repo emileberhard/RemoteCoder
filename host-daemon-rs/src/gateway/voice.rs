@@ -208,7 +208,9 @@ impl Gateway {
             initial_item_count = initial_items.len(),
             "realtime voice session start requested"
         );
-        if let Some(selection) = self
+        if let Some(selection) = self.voice_chat_selection(&conversation_thread_id).await {
+            (model, effort) = selection;
+        } else if let Some(selection) = self
             .executor_settings(executor, &conversation_thread_id)
             .await?
         {

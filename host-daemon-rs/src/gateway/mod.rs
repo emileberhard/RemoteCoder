@@ -9,6 +9,7 @@ mod agent_jobs_native;
 mod agent_messages;
 mod agent_routes;
 mod antigravity;
+mod chats;
 mod cluster;
 mod conversation_links;
 mod fork_note;
@@ -375,6 +376,7 @@ pub(crate) struct Gateway {
     job_routes: agent_routes::ParentHolders,
     tool_tasks: crate::tasks::owned_tasks::OwnedTasks,
     command_tasks: crate::tasks::owned_tasks::OwnedTasks,
+    chats: chats::Chats,
     voice_tasks: crate::tasks::owned_tasks::OwnedTasks,
     reset_tasks: crate::tasks::owned_tasks::OwnedTasks,
     reset_capacity: Arc<tokio::sync::Semaphore>,
@@ -476,6 +478,7 @@ impl Gateway {
             conversation_search_provider,
         } = configuration;
         claude_settings.external_providers = external_providers.clone();
+        let chats = chats::Chats::new(turn_state_path.as_deref().and_then(Path::parent));
         let metadata_path = turn_state_path
             .as_ref()
             .map(|path| path.with_file_name("session-metadata-v2.json"));
@@ -648,6 +651,7 @@ impl Gateway {
             job_routes: Default::default(),
             tool_tasks: crate::tasks::owned_tasks::OwnedTasks::default(),
             command_tasks: crate::tasks::owned_tasks::OwnedTasks::default(),
+            chats,
             voice_tasks: crate::tasks::owned_tasks::OwnedTasks::default(),
             reset_tasks: crate::tasks::owned_tasks::OwnedTasks::default(),
             reset_capacity: Arc::new(tokio::sync::Semaphore::new(16)),
@@ -767,6 +771,7 @@ impl Gateway {
 
         self.recover_antigravity().await?;
         self.spawn_claude_restart_recovery().await;
+        self.start_chats().await?;
         self.jobs.start_driver()?;
         crate::cluster::driver::start(self)?;
         Ok(())

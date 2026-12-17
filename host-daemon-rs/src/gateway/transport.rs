@@ -127,7 +127,7 @@ impl Gateway {
         let mut ready = serde_json::json!({
             "notificationEpoch": notification_epoch,
             "notificationSequence": opened_after,
-            "capabilities": {"cancelRequest": true, "claudeAccount": true, "dictationEveryone": true, "dictationAudioV1": true}
+            "capabilities": {"cancelRequest": true, "claudeAccount": true, "dictationEveryone": true, "dictationAudioV1": true, "conversationSwitching": true}
         });
         if out_tx.antigravity_routes || !out_tx.antigravity {
             ready["capabilities"]["conversationRoutes"] = serde_json::json!(true);
@@ -634,6 +634,14 @@ impl Gateway {
                     return Ok(());
                 }
             }
+        }
+        match self.chat_route(&request.method, &request.object) {
+            super::chats::ChatRoute::Unchanged => {}
+            super::chats::ChatRoute::Refuse(error) => {
+                self.send_error_to(out_tx, id.as_ref(), &error).await?;
+                return Ok(());
+            }
+            super::chats::ChatRoute::Owned(owned) => request.owned = Some(owned),
         }
         if matches!(request.method.as_str(), "thread/start" | "turn/start")
             && request
@@ -1391,6 +1399,9 @@ impl Gateway {
                             .as_mut()
                             .and_then(|message| message.get_mut("result"))
                     {
+                        if history_method == Some("thread/list") {
+                            reencode |= Box::pin(self.project_chat_list(result)).await;
+                        }
                         match self.apply_parent_tags(result).await {
                             Ok(changed) => reencode |= changed,
                             Err(error) => {
@@ -1508,7 +1519,8 @@ impl Gateway {
                                 .prepare_forwarded_notification(&raw, message, notification_origin)
                                 .await
                             {
-                                Ok(payload) => payload,
+                                Ok(Some(payload)) => payload,
+                                Ok(None) => continue,
                                 Err(error) => {
                                     warn!(client_id, %error, "failed to annotate notification");
                                     return;

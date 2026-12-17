@@ -465,13 +465,14 @@ impl Gateway {
             self.handle_external_account_update(message);
             if self.questions.passive_only(message).await {
                 let thread = notification_thread_id(message).unwrap_or_default();
-                let owns_execution = self
-                    .core
-                    .lock()
-                    .await
-                    .recovered_turn_keys
-                    .iter()
-                    .any(|key| key.thread_id() == thread);
+                let owns_execution = self.switched_chat(&thread).is_some()
+                    || self
+                        .core
+                        .lock()
+                        .await
+                        .recovered_turn_keys
+                        .iter()
+                        .any(|key| key.thread_id() == thread);
                 if !owns_execution
                     && matches!(message["method"].as_str(), Some(method) if method.starts_with("item/") || method.starts_with("turn/"))
                 {

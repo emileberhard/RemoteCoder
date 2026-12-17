@@ -6,6 +6,7 @@ mod automations;
 mod build_identity;
 mod call_worker;
 mod changes;
+mod chats;
 mod cluster;
 mod config;
 mod conversation_marks;

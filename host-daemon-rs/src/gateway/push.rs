@@ -20,6 +20,12 @@ impl Gateway {
     }
 
     pub(super) async fn enqueue_completion_alert(&self, mut alert: ApnsSend, during_voice: bool) {
+        if let Some(chat) = alert.payload["sessionID"]
+            .as_str()
+            .and_then(|thread| self.switched_chat(thread))
+        {
+            alert.payload["sessionID"] = serde_json::json!(chat);
+        }
         if during_voice {
             alert.kind = AlertKind::TurnCompletionInVoice;
         }
