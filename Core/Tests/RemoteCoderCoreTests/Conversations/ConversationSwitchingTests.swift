@@ -184,11 +184,56 @@ struct ConversationSwitchingTests {
         }
     }
 
-    private func receipt(_ disposition: String, turnID: String?, reason: String? = nil) throws -> ConversationInputReceipt {
-        let turn = turnID.map { #","turnId":"\#($0)""# } ?? ""
-        let because = reason.map { #","reason":"\#($0)""# } ?? ""
-        return try JSONDecoder().decode(ConversationInputReceipt.self, from: Data(
-            #"{"threadId":"chat-1","inputId":"input-1","disposition":"\#(disposition)"\#(turn)\#(because)}"#.utf8))
+    @Test(arguments: [
+        ("wait", "busy", ConversationInputReceipt.Outcome.notSent("The chat was busy, so this message wasn't sent.")),
+        ("conflict", "revisionChanged", .notSent("The chat's model changed, so this message wasn't sent.")),
+        ("blocked", "legacySelectionIncompatible: the conversation no longer runs the rule's original harness",
+         .notSent("The gateway didn't send this message.")),
+        ("notStarted", "{\"code\":-32603}", .notSent("The gateway didn't send this message.")),
+        ("missing", "noEvidence", .uncertain("The gateway has no record of this message yet.")),
+        ("exploded", "anything", .uncertain("The gateway couldn't confirm whether this message was sent.")),
+    ])
+    func anOlderGatewaysReasonCodeNeverReachesTheUser(disposition: String, reason: String,
+                                                       expected: ConversationInputReceipt.Outcome) throws {
+        #expect(try receipt(disposition, turnID: nil, reason: reason).outcome == expected)
+    }
+
+    @Test func theGatewaysOwnExplanationReplacesTheLocalOne() throws {
+        let message = "Another device changed this chat's model. Send again to use the new one."
+        #expect(try receipt("conflict", turnID: nil, reason: "revisionChanged", message: message).outcome == .notSent(message))
+        #expect(try receipt("missing", turnID: nil, message: "Still checking.").outcome == .uncertain("Still checking."))
+        #expect(try receipt("wait", turnID: nil, reason: "busy", message: " ").outcome
+            == .notSent("The chat was busy, so this message wasn't sent."))
+    }
+
+    @Test func unavailableEvidenceHoldsTheMessageUncertainAndRefusesLaterOnes() throws {
+        let held = "The gateway can't check whether your earlier message started."
+        #expect(try receipt("unknown", turnID: nil, reason: "evidenceUnavailable", message: held).outcome == .uncertain(held))
+        #expect(try receipt("unknown", turnID: nil, reason: "evidenceUnavailable").outcome
+            == .uncertain("The gateway can't confirm this message yet, so it's holding later messages."))
+        #expect(try receipt("wait", turnID: nil, reason: "evidenceUnavailable").outcome
+            == .notSent("An earlier message is still unconfirmed, so this one wasn't sent."))
+    }
+
+    @Test func aHeaderCarriesTheGatewaysHoldExplanationAndToleratesAMalformedOne() throws {
+        let hold = #","inputHold":{"inputId":"input-1","reason":"evidenceUnavailable","message":"Later messages wait."}}"#
+        let held = try decodeHeader(String(Self.header().dropLast()) + hold)
+        #expect(held.inputHold == ConversationSwitchHeader.InputHold(message: "Later messages wait."))
+        let reencoded = try JSONDecoder().decode(ConversationSwitchHeader.self, from: JSONEncoder().encode(held))
+        #expect(reencoded == held)
+        #expect(try decodeHeader(Self.header()).inputHold == nil)
+        let malformed = try decodeHeader(String(Self.header().dropLast()) + #","inputHold":{"inputId":"input-1"}}"#)
+        #expect(malformed.inputHold == nil)
+        #expect(malformed.selection.provider == .claude)
+    }
+
+    private func receipt(_ disposition: String, turnID: String?, reason: String? = nil,
+                         message: String? = nil) throws -> ConversationInputReceipt {
+        var fields: [String: String] = ["threadId": "chat-1", "inputId": "input-1", "disposition": disposition]
+        fields["turnId"] = turnID
+        fields["reason"] = reason
+        fields["message"] = message
+        return try JSONDecoder().decode(ConversationInputReceipt.self, from: JSONEncoder().encode(fields))
     }
 
     private static let chat = #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":false,"override":true}"#

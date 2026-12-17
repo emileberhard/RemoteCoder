@@ -209,6 +209,15 @@ struct ChatComposerView: View {
             }
             ConversationSettingsStatus(screen: screen, threadID: screen.activeSessionID)
                 .padding(.horizontal, 12)
+            if let hold = screen.inputHold {
+                Label(hold, systemImage: "pause.circle")
+                    .scaledFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .accessibilityIdentifier("input-hold")
+            }
             LinkedAutomationsStatus(screen: screen)
                 .padding(.horizontal, 12)
             if let notice = screen.providerNotice {
@@ -943,8 +952,7 @@ struct ChatComposerView: View {
     }
 
     private var inputPrompt: String {
-        if screen.canSteerCurrentConversation { return "Guide the next steps…" }
-        return screen.currentAgentProvider.messagePrompt
+        screen.canSteerCurrentConversation ? "Guide the next steps…" : "Message…"
     }
 
     private var inputActions: ComposerInputActions {

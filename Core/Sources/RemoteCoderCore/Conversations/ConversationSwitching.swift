@@ -61,6 +61,10 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
         let effort: String?
     }
 
+    struct InputHold: Codable, Equatable, Sendable {
+        let message: String
+    }
+
     let threadId: String
     let cwd: String?
     let revision: UInt64
@@ -70,13 +74,14 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
     let actions: Set<Action>
     let active: Execution?
     let switchDisabledReason: String?
+    let inputHold: InputHold?
 
     private enum CodingKeys: String, CodingKey {
-        case threadId, cwd, revision, selection, observationMode, switched, actions, active, switchDisabledReason
+        case threadId, cwd, revision, selection, observationMode, switched, actions, active, switchDisabledReason, inputHold
     }
 
     init(threadId: String, cwd: String?, revision: UInt64, selection: Selection, observationMode: ObservationMode,
-         switched: Bool, actions: Set<Action>, active: Execution?, switchDisabledReason: String?) {
+         switched: Bool, actions: Set<Action>, active: Execution?, switchDisabledReason: String?, inputHold: InputHold?) {
         self.threadId = threadId
         self.cwd = cwd
         self.revision = revision
@@ -86,6 +91,7 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
         self.actions = actions
         self.active = active
         self.switchDisabledReason = switchDisabledReason
+        self.inputHold = inputHold
     }
 
     init(from decoder: Decoder) throws {
@@ -102,6 +108,7 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
         actions = Set(try values.decodeIfPresent([String].self, forKey: .actions)?.compactMap(Action.init(rawValue:)) ?? [])
         active = try values.decodeIfPresent(Execution.self, forKey: .active)
         switchDisabledReason = try values.decodeIfPresent(String.self, forKey: .switchDisabledReason)
+        inputHold = try? values.decodeIfPresent(InputHold.self, forKey: .inputHold)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -115,6 +122,7 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
         try values.encode(actions.map(\.rawValue).sorted(), forKey: .actions)
         try values.encodeIfPresent(active, forKey: .active)
         try values.encodeIfPresent(switchDisabledReason, forKey: .switchDisabledReason)
+        try values.encodeIfPresent(inputHold, forKey: .inputHold)
     }
 
     var allowsSwitching: Bool { actions.contains(.switchModel) && switchDisabledReason == nil }
@@ -286,9 +294,10 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
     let provider: AgentProvider?
     let mode: Mode?
     let reason: String?
+    let message: String?
 
     private enum CodingKeys: String, CodingKey {
-        case threadId, inputId, disposition, attempt, revision, turnId, provider, mode, reason
+        case threadId, inputId, disposition, attempt, revision, turnId, provider, mode, reason, message
     }
 
     init(from decoder: Decoder) throws {
@@ -302,6 +311,8 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
         provider = try? values.decodeIfPresent(AgentProvider.self, forKey: .provider)
         mode = try? values.decodeIfPresent(Mode.self, forKey: .mode)
         reason = try values.decodeIfPresent(String.self, forKey: .reason)
+        let message = try? values.decodeIfPresent(String.self, forKey: .message)
+        self.message = message.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
     }
 
     enum Outcome: Equatable, Sendable {
@@ -315,23 +326,37 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
     var outcome: Outcome {
         switch disposition {
         case .accepted, .recovering:
-            guard let turnId, !turnId.isEmpty else { return .uncertain("The gateway accepted the message without naming its turn.") }
+            guard let turnId, !turnId.isEmpty else { return .uncertain(message ?? "The gateway accepted the message without naming its turn.") }
             return .startedTurn(turnId)
         case .delivered:
-            guard let turnId, !turnId.isEmpty else { return .uncertain("The gateway delivered the message without naming its turn.") }
+            guard let turnId, !turnId.isEmpty else { return .uncertain(message ?? "The gateway delivered the message without naming its turn.") }
             return .steered(turnId)
         case .unknown where reason == "inactiveUnknown":
-            return .uncertain("The chat stopped before confirming this message.")
+            return .uncertain(message ?? "The chat stopped before confirming this message.")
+        case .unknown where reason == "evidenceUnavailable":
+            return .uncertain(message ?? "The gateway can't confirm this message yet, so it's holding later messages.")
         case .claimed, .sending, .unknown:
             return .pending
+        case .wait where reason == "evidenceUnavailable":
+            return .notSent(message ?? "An earlier message is still unconfirmed, so this one wasn't sent.")
         case .wait:
-            return .notSent(reason ?? "The chat was busy, so this message wasn't sent.")
+            return .notSent(message ?? "The chat was busy, so this message wasn't sent.")
         case .skipped, .blocked, .conflict, .notStarted:
-            return .notSent(reason ?? "The gateway didn't send this message.")
+            return .notSent(message ?? refusal)
         case .missing:
-            return .uncertain(reason ?? "The gateway has no record of this message yet.")
-        case .unrecognized(let raw):
-            return .uncertain("The gateway reported an unknown delivery state (\(raw)).")
+            return .uncertain(message ?? "The gateway has no record of this message yet.")
+        case .unrecognized:
+            return .uncertain(message ?? "The gateway couldn't confirm whether this message was sent.")
+        }
+    }
+
+    private var refusal: String {
+        switch reason {
+        case "busy"?: "The chat was busy, so this message wasn't sent."
+        case "revisionChanged"?: "The chat's model changed, so this message wasn't sent."
+        case "turnChanged"?, "turnNotRunning"?: "The reply you were guiding ended, so this message wasn't sent."
+        case "gatewayRestartedBeforeSend"?: "The gateway restarted before sending this message."
+        default: "The gateway didn't send this message."
         }
     }
 }

@@ -90,6 +90,10 @@ through `ConversationSessions.rereadSwitchHeader`, where the latest read wins.
   Pending receipts, and a submit whose acknowledgement was lost, are read back
   by `conversation/input/read` within a bounded window; `missing`,
   `inactiveUnknown` and unknown outcomes stay uncertain and are never resent.
+  `unknown` with reason `evidenceUnavailable` is uncertain at once; `wait`
+  with that reason is not sent. Rows show the receipt's optional `message`,
+  else a local explanation, never a reason code. The header's
+  `inputHold.message` shows as a composer notice with no retry control.
   Explicit Queue keeps `thread/queue/*`.
 - Capable hosts take `conversation/subscriptions/set` for every
   gateway-observed chat, not only Claude ids. `HostContext.notificationCursor`
