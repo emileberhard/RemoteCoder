@@ -661,7 +661,7 @@ impl ClaudeSupervisor {
             .lock()
             .await
             .get(thread_id)
-            .is_some_and(|runtime| !runtime.is_idle())
+            .is_some_and(|runtime| !runtime.is_idle() || !runtime.input.unconsumed().is_empty())
         {
             return true;
         }

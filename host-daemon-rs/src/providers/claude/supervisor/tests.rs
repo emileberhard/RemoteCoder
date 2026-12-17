@@ -738,6 +738,31 @@ async fn placeholder_runtime(
 }
 
 #[tokio::test]
+async fn an_unconsumed_steer_keeps_the_chat_busy_between_results() {
+    let (tx, _rx) = mpsc::channel(16);
+    let (_home, agent) = isolated_agent(tx);
+    let (runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
+    let input = runtime.input.clone();
+    agent
+        .runtimes
+        .lock()
+        .await
+        .insert("claude_a".into(), runtime);
+    input
+        .send_input(&ClaudeUserInput {
+            client_id: Some("steer".into()),
+            ..ClaudeUserInput::text("added while running")
+        })
+        .await
+        .unwrap();
+    assert!(agent.active_turn_id("claude_a").await.is_none());
+    assert!(agent.has_pending_or_active_work("claude_a").await);
+    assert_eq!(input.unconsumed().take(&["steer"]), ["steer"]);
+    assert!(!agent.has_pending_or_active_work("claude_a").await);
+    child.kill().await.unwrap();
+}
+
+#[tokio::test]
 async fn account_changes_require_a_new_claude_process() {
     let home = ClaudeSettings::isolated_for_test();
     let cwd = home.root_path().join("work");

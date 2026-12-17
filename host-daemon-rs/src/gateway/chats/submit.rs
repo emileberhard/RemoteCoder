@@ -1401,6 +1401,22 @@ impl Gateway {
         input_bytes: usize,
     ) -> Result<Option<handoff::Note>, String> {
         let unavailable = |error: anyhow::Error| format!("handoffUnavailable: {error:#}");
+        if member.harness != Harness::Claude
+            && let Some(agent) = self.claude_agent()
+            && self
+                .chats
+                .store
+                .members(&chat.id)
+                .await
+                .map_err(unavailable)?
+                .iter()
+                .any(|other| other.harness == Harness::Claude)
+        {
+            agent
+                .wait_for_notification_ingress()
+                .await
+                .map_err(unavailable)?;
+        }
         let rows = self
             .chats
             .store
