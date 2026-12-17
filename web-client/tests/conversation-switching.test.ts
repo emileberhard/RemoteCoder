@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import {
   allowsAction,
   distinctActiveExecution,
@@ -14,7 +14,9 @@ import {
   replaysFromGatewayHistory,
   subscribesToGatewayContent,
 } from "../src/workspace/conversation-header";
-import { header } from "./fixtures/workspace";
+import { cleanupWorkspaces, header, setup } from "./fixtures/workspace";
+
+afterEach(cleanupWorkspaces);
 
 const wire = {
   threadId: "codex-thread",
@@ -117,4 +119,78 @@ test("an automation's chat link reads follow and override flags", () => {
     }),
   ).toEqual({ gatewayHost: "builder", threadId: "codex-thread", followsChat: false, overridesChat: true });
   expect(automationChat(undefined)).toBeUndefined();
+});
+
+const codexSelection = {
+  provider: "codex",
+  model: "test-model",
+  effort: "high",
+  route: null,
+  serviceTier: null,
+  summary: null,
+};
+const switchedChat = {
+  ...wire,
+  threadId: "claude_switched",
+  selection: codexSelection,
+  actions: ["switch", "start", "steer", "queue"],
+  active: null,
+};
+
+async function openSwitchedChat(saves: Record<string, unknown>[] = []) {
+  const { workspace, harness } = await setup();
+  harness.handler = (method, params) => {
+    if (method === "thread/list")
+      return { data: [{ ...header("claude_switched"), rcConversation: switchedChat }], nextCursor: null };
+    if (method === "conversation/resolve") return switchedChat;
+    if (method === "conversation/settings/update") {
+      saves.push(params);
+      return {
+        status: "saved",
+        conversation: { ...switchedChat, revision: 5, selection: params.selection },
+      };
+    }
+    if (method === "conversation/input/submit")
+      return {
+        threadId: params.threadId,
+        inputId: params.inputId,
+        disposition: "accepted",
+        turnId: "turn-9",
+      };
+  };
+  harness.emit("daemon/ready", { capabilities: { conversationSwitching: true } });
+  await workspace.refreshHost("mini");
+  await workspace.selectConversation({ hostId: "mini", threadId: "claude_switched" });
+  return { workspace, harness };
+}
+
+test("a switched chat sends through input/submit under its header's provider, not its id prefix", async () => {
+  const { workspace, harness } = await openSwitchedChat();
+  expect(workspace.selectedConversation?.header.provider).toBe("codex");
+  workspace.updateDraft({ text: "Hello" });
+  await workspace.send();
+  const submit = harness.calls.find((call) => call.method === "conversation/input/submit")?.params;
+  expect(submit).toMatchObject({ threadId: "claude_switched", ifActive: "queue", expectedRevision: 4 });
+  expect(typeof submit?.inputId).toBe("string");
+  expect(harness.calls.some((call) => ["turn/start", "thread/resume"].includes(call.method))).toBe(false);
+  expect(workspace.selectedConversation?.activeTurnId).toBe("turn-9");
+  expect(workspace.draft.text).toBe("");
+});
+
+test("picking another harness on a switched chat saves the revisioned selection without sending", async () => {
+  const saves: Record<string, unknown>[] = [];
+  const { workspace, harness } = await openSwitchedChat(saves);
+  await workspace.chooseModel(
+    workspace.choices().find((choice) => choice.provider === "claude" && choice.id === "sonnet"),
+  );
+  expect(saves).toHaveLength(1);
+  expect(saves[0]).toMatchObject({
+    threadId: "claude_switched",
+    expectedRevision: 4,
+    selection: { provider: "claude", model: "sonnet", route: null, serviceTier: null, summary: null },
+  });
+  expect(typeof saves[0]?.requestId).toBe("string");
+  expect(harness.calls.some((call) => call.method === "conversation/input/submit")).toBe(false);
+  expect(workspace.selectedConversation?.header.switching?.revision).toBe(5);
+  expect(workspace.selectedConversation?.header).toMatchObject({ provider: "claude", model: "sonnet" });
 });

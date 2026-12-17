@@ -1,5 +1,6 @@
 import { providerForThread } from "../protocol/agent-provider";
-import { array, identifier, object } from "../protocol/boundary";
+import { array, identifier, object, type Provider } from "../protocol/boundary";
+import type { SwitchHeader } from "../protocol/conversation-switching";
 import type { ConversationHeader } from "./conversation-header";
 export type ConversationActivityState = "working" | "waiting" | "idle" | "unknown";
 
@@ -100,6 +101,7 @@ export function dispatchBlock(
   value: unknown,
   threadId: string,
   hasManagedTurn: boolean,
+  switching?: SwitchHeader,
 ): DispatchBlock | undefined {
   if (hasManagedTurn) return undefined;
   if (value === undefined) return "unknown";
@@ -108,13 +110,16 @@ export function dispatchBlock(
   if (array(snapshot.activeTurns, 1000).some((entry) => object(entry).threadId === threadId))
     return undefined;
   const external = snapshot.externalActivity == null ? undefined : object(snapshot.externalActivity);
-  const provider = providerForThread(threadId);
-  const covered =
+  const covers = (provider: Provider) =>
     provider === "claude"
       ? external?.claudeAvailable === true
       : provider === "antigravity"
         ? coverage.antigravity === true
         : external?.codexAvailable === true && coverage.codex === true;
+  const covered =
+    covers(providerForThread(threadId)) &&
+    (!switching?.switched ||
+      (covers(switching.selection.provider) && (!switching.active || covers(switching.active.provider))));
   if (!external || !covered) return "unknown";
   const sessions = array(external.sessions, 4000)
     .map(object)

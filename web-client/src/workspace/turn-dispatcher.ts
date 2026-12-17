@@ -93,7 +93,7 @@ async function submitToSwitchedChat(
   rpc: Rpc,
   params: Record<string, unknown> & { threadId: string; inputId: string },
   options: { beforeSend?: () => void; signal: AbortSignal },
-): Promise<{ turnId: string; conflict: boolean }> {
+): Promise<{ turnId: string }> {
   let receipt = inputReceipt(await rpc.call("conversation/input/submit", params, options));
   let delay = 500;
   const deadline = Date.now() + receiptReadWindowMs;
@@ -113,7 +113,7 @@ async function submitToSwitchedChat(
   switch (outcome.kind) {
     case "started":
     case "steered":
-      return { turnId: outcome.turnId, conflict: false };
+      return { turnId: outcome.turnId };
     case "notSent":
       throw new SubmissionRefused(outcome.reason, receipt.disposition === "conflict");
     case "pending":
@@ -957,7 +957,7 @@ export class TurnDispatcher {
     if (
       this.compactions.get(key)?.requestId !== current.requestId ||
       latest?.activeTurnId !== null ||
-      dispatchBlock(activity, conversation.address.threadId, false)
+      dispatchBlock(activity, conversation.address.threadId, false, conversation.header.switching)
     )
       return;
     this.compactions.idleConfirmed(key, current.requestId);
@@ -971,8 +971,9 @@ export class TurnDispatcher {
   }
   private async verifyDispatchAllowed(host: HostState, address: Address) {
     const activity = await this.readActivity(host);
-    const managed = typeof this.sessions.get(address)?.snapshot.activeTurnId === "string";
-    const block = dispatchBlock(activity, address.threadId, managed);
+    const snapshot = this.sessions.get(address)?.snapshot;
+    const managed = typeof snapshot?.activeTurnId === "string";
+    const block = dispatchBlock(activity, address.threadId, managed, snapshot?.header.switching);
     if (block) throw new Error(dispatchBlockMessage[block]);
   }
   takeOverState(address: Address | undefined) {

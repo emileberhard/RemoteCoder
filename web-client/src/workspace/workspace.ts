@@ -1128,6 +1128,7 @@ export class Workspace {
       this.sidebar.activityValue(host),
       conversation.address.threadId,
       typeof conversation.activeTurnId === "string",
+      conversation.header.switching,
     );
   }
   get selectedExternalActivity() {

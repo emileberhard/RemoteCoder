@@ -142,7 +142,7 @@ export class ConversationSessions {
       this.hosts.resolveSwitchHeader(host, address.threadId).then(
         (header) => header && this.acceptSwitchHeader(host, header),
         (error: unknown) => {
-          if (!cached) throw error;
+          if (!cached && this.hosts.present(host)) this.hosts.setError(host, error);
         },
       ),
     ]);

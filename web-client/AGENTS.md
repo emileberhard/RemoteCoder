@@ -64,7 +64,9 @@ authority for its thread. `conversationHeader()` folds `thread.rcConversation`
 into `ConversationHeader.switching` and derives provider, model, effort and
 route from its selection; read a thread's provider through the header
 (`threadProvider`, `replaysFromGatewayHistory`, `forksAtTurnBoundaries`,
-`subscribesToGatewayContent`), never from its id prefix. Headers apply only
+`subscribesToGatewayContent`) rather than its id prefix. Sending, steering
+and confirming inactivity also require activity coverage of the selected and
+running harness. Headers apply only
 when their revision is newer, through `HostServices.applySwitchHeader` and
 `ConversationSessions.acceptSwitchHeader`, which reload a session whose
 observation mode changed.
