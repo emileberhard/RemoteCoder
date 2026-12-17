@@ -600,6 +600,13 @@ pub(super) async fn set_thread_route(
             "Choose a valid conversation and provider",
         );
     }
+    if state.gateway.is_switched_conversation(&request.thread_id) {
+        return error(
+            StatusCode::CONFLICT,
+            "upgrade_required",
+            "This conversation's route follows its saved model selection",
+        );
+    }
     match conversation_routes::set(
         &state.gateway,
         &request.thread_id,

@@ -1,0 +1,803 @@
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex as StdMutex};
+
+use anyhow::Result;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::transport::ClientFrame;
+use super::{ClientTx, Gateway};
+use crate::chats::store::{ChatStore, SaveOutcome, SaveRequest};
+use crate::chats::{Chat, Harness, Member, Selection};
+use crate::rpc::error::RpcCode;
+use crate::rpc::{RpcError, RpcResult};
+
+mod history;
+mod observe;
+mod queue;
+mod routing;
+mod submit;
+
+pub(super) use observe::ChatView;
+pub(super) use routing::ChatRoute;
+pub(super) use submit::SubmitRequest;
+
+const MAX_IDLE_LOCKS: usize = 256;
+const MAX_CATALOG_PAGES: usize = 8;
+
+pub(super) struct Chats {
+    pub(super) store: ChatStore,
+    locks: StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    routes: StdMutex<HashMap<String, Option<String>>>,
+    markers: StdMutex<HashMap<String, Value>>,
+    observed: StdMutex<HashMap<String, usize>>,
+    queue: queue::ChatQueue,
+}
+
+impl Chats {
+    pub(super) fn new(state: Option<&Path>) -> Self {
+        Self {
+            store: ChatStore::new(state),
+            locks: StdMutex::default(),
+            routes: StdMutex::default(),
+            markers: StdMutex::default(),
+            observed: StdMutex::default(),
+            queue: queue::ChatQueue::new(state),
+        }
+    }
+
+    async fn lock(&self, chat: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.locks.lock().expect("chat locks poisoned");
+            if locks.len() > MAX_IDLE_LOCKS {
+                locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+            }
+            Arc::clone(locks.entry(chat.to_owned()).or_default())
+        };
+        lock.lock_owned().await
+    }
+}
+
+pub(super) enum Activity {
+    Idle,
+    Running(String),
+    Pending,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveParams {
+    thread_id: String,
+    request_id: String,
+    expected_revision: u64,
+    selection: Selection,
+}
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(RpcCode::InvalidParams, message)
+}
+
+fn thread_param(params: &Value) -> Result<&str, RpcError> {
+    params
+        .get("threadId")
+        .and_then(Value::as_str)
+        .filter(|thread| crate::chats::valid_id(thread))
+        .ok_or_else(|| invalid("threadId is required"))
+}
+
+fn compatibility(harness: Harness, provider: &str) -> String {
+    format!("{}:{provider}", harness.as_str())
+}
+
+impl Gateway {
+    pub(super) async fn start_chats(self: &Arc<Self>) -> Result<()> {
+        self.chats.store.load().await?;
+        self.reconcile_chat_inputs().await;
+        self.start_chat_queue();
+        Ok(())
+    }
+
+    pub(super) async fn chats_rpc(
+        self: &Arc<Self>,
+        client: &ClientTx,
+        method: &str,
+        params: Value,
+    ) -> RpcResult {
+        match method {
+            "conversation/resolve" => {
+                let chat = self.resolve_chat(thread_param(&params)?).await?;
+                self.chat_header(&chat).await
+            }
+            "conversation/input/submit" => self.submit_chat_input(client, params).await,
+            "conversation/input/read" => self.read_chat_input(client, params).await,
+            _ => {
+                let requested = thread_param(&params)?.to_owned();
+                let chat = self
+                    .switched_chat(&requested)
+                    .ok_or_else(|| RpcError::conversation_unresolved(&requested))?;
+                self.switched_chat_rpc(&chat, &requested, method, params)
+                    .await
+            }
+        }
+    }
+
+    pub(super) fn switched_chat(&self, thread: &str) -> Option<String> {
+        self.chats.store.switched_chat(thread)
+    }
+
+    pub(crate) fn is_switched_conversation(&self, thread: &str) -> bool {
+        self.switched_chat(thread).is_some()
+    }
+
+    pub(super) async fn resolve_chat(&self, thread: &str) -> Result<String, RpcError> {
+        if let Some(chat) = self.chats.store.switched_chat(thread) {
+            return Ok(chat);
+        }
+        if self
+            .chats
+            .store
+            .chat(thread)
+            .await
+            .map_err(RpcError::from)?
+            .is_some()
+        {
+            return Ok(thread.to_owned());
+        }
+        self.review_header(thread)
+            .await
+            .map_err(|_| RpcError::conversation_unresolved(thread))?;
+        Ok(thread.to_owned())
+    }
+
+    pub(super) async fn chat_members(&self, chat: &str) -> Result<Vec<Member>> {
+        let members = self.chats.store.members(chat).await?;
+        if !members.is_empty() {
+            return Ok(members);
+        }
+        Ok(vec![Member {
+            native: chat.to_owned(),
+            chat: chat.to_owned(),
+            harness: Harness::for_thread(chat),
+            model_provider: None,
+            state: crate::chats::MemberState::Resumable,
+            coverage: 0,
+        }])
+    }
+
+    pub(super) async fn member_activity(&self, member: &Member) -> Activity {
+        match member.harness {
+            Harness::Codex => match self.current_codex_turn(&member.native).await {
+                Ok(Some(turn)) => Activity::Running(turn),
+                Ok(None) if self.has_pending_codex_start(&member.native).await => Activity::Pending,
+                Ok(None) => Activity::Idle,
+                Err(_) => Activity::Pending,
+            },
+            Harness::Claude => {
+                let Some(agent) = self.claude_agent() else {
+                    return Activity::Pending;
+                };
+                if let Some(turn) = agent.active_turn_id(&member.native).await {
+                    return Activity::Running(turn);
+                }
+                if agent.has_pending_or_active_work(&member.native).await {
+                    Activity::Pending
+                } else {
+                    Activity::Idle
+                }
+            }
+            Harness::Antigravity => {
+                let Some(provider) = self.antigravity() else {
+                    return Activity::Pending;
+                };
+                match provider.interruptible_turn_id(&member.native) {
+                    Some(turn) => Activity::Running(turn),
+                    None if matches!(
+                        provider.recovery_pending(&member.native).await,
+                        Ok(false)
+                    ) =>
+                    {
+                        Activity::Idle
+                    }
+                    None => Activity::Pending,
+                }
+            }
+        }
+    }
+
+    async fn has_pending_codex_start(&self, thread: &str) -> bool {
+        self.core
+            .lock()
+            .await
+            .turns
+            .pending()
+            .any(|(_, pending)| pending.thread_id == thread)
+    }
+
+    pub(super) async fn chat_header(&self, chat: &str) -> RpcResult {
+        let stored = self.chats.store.chat(chat).await.map_err(RpcError::from)?;
+        let members = self.chat_members(chat).await.map_err(RpcError::from)?;
+        let origin = Harness::for_thread(chat);
+        let cwd = match &stored {
+            Some(stored) => stored.cwd.clone(),
+            None => self
+                .review_header(chat)
+                .await
+                .map(|header| header_cwd(&header).unwrap_or_default())
+                .map_err(|_| RpcError::conversation_unresolved(chat))?,
+        };
+        let selection = self
+            .effective_selection(chat, origin, stored.as_ref())
+            .await?;
+        let switched = stored.as_ref().is_some_and(|chat| chat.switched);
+        let mut active = None;
+        for member in &members {
+            if let Activity::Running(turn) = self.member_activity(member).await {
+                let model = self
+                    .native_selection(member.harness, &member.native)
+                    .await
+                    .map(|selection| selection.model);
+                active = Some(json!({"turnId":turn,"provider":member.harness,"model":model}));
+                break;
+            }
+        }
+        let actions = chat_actions(!switched || self.chats.store.bound_to_origin(chat));
+        let mut header = json!({
+            "threadId": chat,
+            "cwd": cwd,
+            "revision": stored.as_ref().map_or(0, |chat| chat.revision),
+            "selection": selection,
+            "observationMode": observation_mode(switched, origin),
+            "switched": switched,
+            "actions": actions,
+        });
+        if let Some(active) = active {
+            header["active"] = active;
+        }
+        if !switched && let Some(reason) = self.switch_disabled_reason(chat).await {
+            header["actions"] = json!(
+                actions
+                    .into_iter()
+                    .filter(|action| *action != "switch")
+                    .collect::<Vec<_>>()
+            );
+            header["switchDisabledReason"] = json!(reason);
+        }
+        Ok(header)
+    }
+
+    async fn effective_selection(
+        &self,
+        chat: &str,
+        origin: Harness,
+        stored: Option<&Chat>,
+    ) -> Result<Selection, RpcError> {
+        if let Some(selection) = stored.and_then(|chat| chat.selection.clone()) {
+            return Ok(selection);
+        }
+        if let Some(selection) = self.native_selection(origin, chat).await {
+            return Ok(selection);
+        }
+        let header = self
+            .review_header(chat)
+            .await
+            .map_err(|_| RpcError::conversation_unresolved(chat))?;
+        let text = |pointer: &str| {
+            header
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        let model = text("/thread/model")
+            .or_else(|| text("/model"))
+            .ok_or_else(|| {
+                let mut error = RpcError::conversation_unresolved(chat);
+                error.message = "the conversation's current model is unknown".into();
+                error
+            })?;
+        Ok(Selection {
+            provider: origin,
+            model,
+            effort: text("/thread/reasoningEffort").or_else(|| text("/reasoningEffort")),
+            route: None,
+            service_tier: None,
+            summary: None,
+        })
+    }
+
+    pub(super) async fn chat_running_turn(&self, chat: &str) -> Option<String> {
+        let members = self.chat_members(chat).await.ok()?;
+        let mut running = None;
+        for member in &members {
+            match self.member_activity(member).await {
+                Activity::Running(turn) if running.is_none() => running = Some(turn),
+                Activity::Idle => {}
+                _ => return None,
+            }
+        }
+        running
+    }
+
+    pub(super) async fn voice_chat_selection(
+        &self,
+        thread: &str,
+    ) -> Option<(String, Option<String>)> {
+        let chat = self.switched_chat(thread)?;
+        let selection = self.chats.store.chat(&chat).await.ok()??.selection?;
+        Some((selection.model, selection.effort))
+    }
+
+    async fn native_selection(&self, harness: Harness, thread: &str) -> Option<Selection> {
+        let executor = match harness {
+            Harness::Codex => crate::voice::session::VoiceExecutor::Native,
+            Harness::Claude => crate::voice::session::VoiceExecutor::Claude,
+            Harness::Antigravity => crate::voice::session::VoiceExecutor::Antigravity,
+        };
+        let (model, effort) = self.executor_settings(executor, thread).await.ok()??;
+        Some(Selection {
+            provider: harness,
+            model,
+            effort,
+            route: None,
+            service_tier: None,
+            summary: None,
+        })
+    }
+
+    async fn switch_disabled_reason(&self, chat: &str) -> Option<&'static str> {
+        let settled = |queue: crate::providers::queued_messages::Queue| {
+            queue.entries.is_empty() && queue.hold.is_none()
+        };
+        let empty = match Harness::for_thread(chat) {
+            Harness::Codex => self
+                .call_control("thread/queue/list", json!({"threadId": chat, "limit": 1}))
+                .await
+                .map(|page| {
+                    page["data"].as_array().is_some_and(Vec::is_empty)
+                        && page.get("hold").is_none_or(Value::is_null)
+                }),
+            Harness::Claude => match self.claude_agent() {
+                Some(agent) => agent.queued_messages(chat).await.map(settled),
+                None => Ok(true),
+            },
+            Harness::Antigravity => match self.antigravity() {
+                Some(provider) => provider.queued_messages(chat).await.map(settled),
+                None => Ok(true),
+            },
+        };
+        match empty {
+            Ok(true) => None,
+            Ok(false) => Some("queuedMessages"),
+            Err(_) => Some("queueUnknown"),
+        }
+    }
+
+    pub(super) async fn save_chat_selection(&self, client: &ClientTx, params: Value) -> RpcResult {
+        let request: SaveParams =
+            serde_json::from_value(params).map_err(|error| invalid(error.to_string()))?;
+        if !crate::chats::valid_id(&request.request_id) {
+            return Err(invalid("requestId must contain 1–512 bytes"));
+        }
+        request
+            .selection
+            .validate()
+            .map_err(|error| invalid(error.to_string()))?;
+        let chat = self.resolve_chat(&request.thread_id).await?;
+        let fingerprint = crate::chats::fingerprint(&json!({
+            "expectedRevision": request.expected_revision,
+            "selection": request.selection,
+        }));
+        if let Some(replayed) = self
+            .chats
+            .store
+            .replayed_save(&chat, &request.request_id, &fingerprint)
+            .await
+            .map_err(RpcError::from)?
+        {
+            return self.save_reply(&chat, replayed).await;
+        }
+        let row = self.catalog_row(client, &request.selection).await?;
+        let target = self.target_provider(&request.selection, &row)?;
+        if request.selection.route.is_some()
+            && !matches!(target.as_str(), "openai" | "claude" | "antigravity")
+        {
+            return Err(invalid(
+                "a route can only be chosen for a model served by its harness's default provider",
+            ));
+        }
+        let origin = Harness::for_thread(&chat);
+        let _guard = self.chats.lock(&chat).await;
+        let stored = self.chats.store.chat(&chat).await.map_err(RpcError::from)?;
+        let (cwd, origin_provider) = match &stored {
+            Some(stored) => {
+                let members = self.chats.store.members(&chat).await?;
+                let origin_provider = members
+                    .iter()
+                    .find(|member| member.native == chat)
+                    .and_then(|member| member.model_provider.clone());
+                (stored.cwd.clone(), origin_provider)
+            }
+            None => {
+                let header = self
+                    .review_header(&chat)
+                    .await
+                    .map_err(|_| RpcError::conversation_unresolved(&chat))?;
+                (
+                    header_cwd(&header).unwrap_or_default(),
+                    self.native_provider(origin, &chat, &header).await,
+                )
+            }
+        };
+        let origin_provider = origin_provider
+            .ok_or_else(|| invalid("the conversation's current provider is unknown"))?;
+        let current = self
+            .effective_selection(&chat, origin, stored.as_ref())
+            .await
+            .ok();
+        let switched = stored.as_ref().is_some_and(|chat| chat.switched)
+            || compatibility(request.selection.provider, &target)
+                != compatibility(origin, &origin_provider)
+            || current.as_ref() != Some(&request.selection);
+        if switched
+            && !stored.as_ref().is_some_and(|chat| chat.switched)
+            && let Some(reason) = self.switch_disabled_reason(&chat).await
+        {
+            return Err(RpcError::new(
+                RpcCode::Conflict,
+                format!(
+                    "switching is unavailable until the conversation's queue settles ({reason})"
+                ),
+            ));
+        }
+        let outcome = self
+            .chats
+            .store
+            .save_selection(SaveRequest {
+                chat: chat.clone(),
+                cwd,
+                origin,
+                origin_model_provider: Some(compatibility(origin, &origin_provider)),
+                request_id: request.request_id.clone(),
+                fingerprint,
+                expected_revision: request.expected_revision,
+                target: Some(compatibility(request.selection.provider, &target)),
+                selection: request.selection,
+                switched,
+            })
+            .await
+            .map_err(store_error)?;
+        drop(_guard);
+        self.save_reply(&chat, outcome).await
+    }
+
+    async fn save_reply(&self, chat: &str, outcome: SaveOutcome) -> RpcResult {
+        match outcome {
+            SaveOutcome::Saved(saved) => {
+                let header = self.chat_header(&saved.id).await?;
+                self.publish_chat_changed(&header);
+                Ok(json!({"status":"saved","conversation":header}))
+            }
+            SaveOutcome::Replayed(_) => {
+                Ok(json!({"status":"saved","conversation":self.chat_header(chat).await?}))
+            }
+            SaveOutcome::Superseded(_) | SaveOutcome::Conflict(_) => {
+                Ok(json!({"status":"conflict","conversation":self.chat_header(chat).await?}))
+            }
+            SaveOutcome::RequestReused => Err(RpcError::new(
+                RpcCode::Conflict,
+                "requestId was already used for a different selection",
+            )),
+        }
+    }
+
+    pub(super) async fn record_legacy_selection(&self, settings: &Value) {
+        let Some(chat) = settings["threadId"].as_str() else {
+            return;
+        };
+        let Ok(Some(stored)) = self.chats.store.chat(chat).await else {
+            return;
+        };
+        if stored.switched {
+            return;
+        }
+        let _guard = self.chats.lock(chat).await;
+        let Some(previous) = stored.selection.clone() else {
+            return;
+        };
+        let text = |key: &str| {
+            settings
+                .get(key)
+                .map(|value| value.as_str().map(str::to_owned))
+        };
+        let selection = Selection {
+            provider: previous.provider,
+            model: settings["model"]
+                .as_str()
+                .filter(|model| !model.is_empty())
+                .map_or(previous.model.clone(), str::to_owned),
+            effort: text("effort").unwrap_or(previous.effort.clone()),
+            route: text("route").unwrap_or(previous.route.clone()),
+            service_tier: text("serviceTier").unwrap_or(previous.service_tier.clone()),
+            summary: text("summary").unwrap_or(previous.summary.clone()),
+        };
+        if selection == previous {
+            return;
+        }
+        let saved = self
+            .chats
+            .store
+            .save_selection(SaveRequest {
+                chat: chat.to_owned(),
+                cwd: stored.cwd.clone(),
+                origin: Harness::for_thread(chat),
+                origin_model_provider: None,
+                request_id: format!("legacy:{}", crate::ids::new_session_uuid()),
+                fingerprint: crate::chats::fingerprint(&json!({"selection": selection})),
+                expected_revision: stored.revision,
+                selection,
+                target: None,
+                switched: false,
+            })
+            .await;
+        drop(_guard);
+        if let Ok(SaveOutcome::Saved(_)) = saved
+            && let Ok(header) = self.chat_header(chat).await
+        {
+            self.publish_chat_changed(&header);
+        }
+    }
+
+    pub(super) fn publish_chat_changed(&self, header: &Value) {
+        let message = json!({"method":"conversation/changed","params":header});
+        match ClientFrame::encode(&message) {
+            Ok(frame) => self.broadcast_claude_content(&frame, &message),
+            Err(error) => tracing::warn!(%error, "failed to encode conversation change"),
+        }
+    }
+
+    async fn catalog_row(
+        &self,
+        client: &ClientTx,
+        selection: &Selection,
+    ) -> Result<Value, RpcError> {
+        let mut rows = Vec::new();
+        let mut cursor = Value::Null;
+        for _ in 0..MAX_CATALOG_PAGES {
+            let page = self
+                .model_list(json!({"cursor": cursor, "includeHidden": true}))
+                .await?;
+            rows.extend(page["data"].as_array().cloned().unwrap_or_default());
+            cursor = page["nextCursor"].clone();
+            if cursor.is_null() {
+                break;
+            }
+        }
+        rows.extend(self.antigravity_model_rows(client).await);
+        let row = rows
+            .into_iter()
+            .find(|row| {
+                (row["model"] == selection.model.as_str() || row["id"] == selection.model.as_str())
+                    && row["agentProvider"].as_str().unwrap_or("codex")
+                        == selection.provider.as_str()
+            })
+            .ok_or_else(|| {
+                invalid("the selected model is not in this host's catalog for that harness")
+            })?;
+        if let Some(effort) = &selection.effort {
+            let efforts = row["supportedReasoningEfforts"].as_array();
+            if efforts.is_some_and(|efforts| {
+                !efforts.is_empty()
+                    && !efforts
+                        .iter()
+                        .any(|entry| entry["reasoningEffort"] == effort.as_str())
+            }) {
+                return Err(invalid(
+                    "the selected effort is not supported by that model",
+                ));
+            }
+        }
+        if let Some(tier) = &selection.service_tier {
+            let listed = ["serviceTiers", "additionalSpeedTiers"].iter().any(|key| {
+                row[key].as_array().is_some_and(|tiers| {
+                    tiers.iter().any(|entry| {
+                        entry == tier.as_str()
+                            || entry["id"] == tier.as_str()
+                            || entry["name"] == tier.as_str()
+                    })
+                })
+            });
+            let claude_fast = selection.provider == Harness::Claude && tier == "fast";
+            if !listed && !claude_fast {
+                return Err(invalid(
+                    "the selected service tier is not offered for that model",
+                ));
+            }
+        }
+        match selection.provider {
+            Harness::Claude if self.claude_agent().is_none() => {
+                Err(invalid("Claude is not enabled on this host"))
+            }
+            Harness::Antigravity if self.antigravity().is_none() => {
+                Err(invalid("Antigravity is not enabled on this host"))
+            }
+            _ => Ok(row),
+        }
+    }
+
+    fn target_provider(&self, selection: &Selection, row: &Value) -> Result<String, RpcError> {
+        Ok(match selection.provider {
+            Harness::Codex => row["modelProvider"].as_str().unwrap_or("openai").to_owned(),
+            Harness::Claude => self
+                .claude_model_provider(&selection.model)
+                .unwrap_or("claude")
+                .to_owned(),
+            Harness::Antigravity => "antigravity".to_owned(),
+        })
+    }
+
+    async fn native_provider(
+        &self,
+        harness: Harness,
+        thread: &str,
+        header: &Value,
+    ) -> Option<String> {
+        match harness {
+            Harness::Codex => header
+                .pointer("/thread/modelProvider")
+                .or_else(|| header.get("modelProvider"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            Harness::Claude => {
+                let model = self
+                    .native_selection(harness, thread)
+                    .await
+                    .map(|selection| selection.model)
+                    .or_else(|| {
+                        header
+                            .pointer("/thread/model")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    });
+                Some(
+                    model
+                        .as_deref()
+                        .and_then(|model| self.claude_model_provider(model))
+                        .unwrap_or("claude")
+                        .to_owned(),
+                )
+            }
+            Harness::Antigravity => Some("antigravity".to_owned()),
+        }
+    }
+
+    pub(super) async fn project_chat_list(&self, result: &mut Value) -> bool {
+        let Some(rows) = result.get_mut("data").and_then(Value::as_array_mut) else {
+            return false;
+        };
+        let before = rows.len();
+        rows.retain(|row| {
+            row["id"]
+                .as_str()
+                .is_none_or(|id| !self.chats.store.is_secondary_member(id))
+        });
+        let mut changed = rows.len() != before;
+        for row in rows.iter_mut() {
+            let Some(id) = row["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            if self.chats.store.switched_chat(&id).as_deref() == Some(id.as_str())
+                && let Ok(Some(chat)) = self.chats.store.chat(&id).await
+            {
+                row["rcConversation"] = stored_header(
+                    &chat,
+                    Harness::for_thread(&id),
+                    self.chats.store.bound_to_origin(&id),
+                );
+                if let Some(selection) = &chat.selection {
+                    row["model"] = json!(selection.model);
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(super) fn project_active_turns(&self, turns: &mut Value) {
+        let Some(rows) = turns.as_array_mut() else {
+            return;
+        };
+        for row in rows.iter_mut() {
+            if let Some(chat) = row["threadId"]
+                .as_str()
+                .and_then(|thread| self.chats.store.switched_chat(thread))
+            {
+                row["threadId"] = json!(chat);
+            }
+        }
+        let mut seen = HashSet::new();
+        rows.retain(|row| {
+            row["threadId"].as_str().is_none_or(|thread| {
+                self.chats.store.switched_chat(thread).is_none()
+                    || seen.insert((thread.to_owned(), row["turnId"].clone().to_string()))
+            })
+        });
+    }
+}
+
+fn chat_actions(native_operations: bool) -> Vec<&'static str> {
+    let mut actions = vec![
+        "switch",
+        "start",
+        "steer",
+        "interrupt",
+        "queue",
+        "voice",
+        "rename",
+        "changes",
+    ];
+    if native_operations {
+        actions.extend(["fork", "compact"]);
+    }
+    actions
+}
+
+fn observation_mode(switched: bool, origin: Harness) -> &'static str {
+    if switched || origin != Harness::Codex {
+        "gateway"
+    } else {
+        "native"
+    }
+}
+
+fn stored_header(chat: &Chat, origin: Harness, native_operations: bool) -> Value {
+    json!({
+        "threadId": chat.id,
+        "cwd": chat.cwd,
+        "revision": chat.revision,
+        "selection": chat.selection,
+        "observationMode": observation_mode(chat.switched, origin),
+        "switched": chat.switched,
+        "actions": chat_actions(!chat.switched || native_operations),
+    })
+}
+
+fn header_cwd(header: &Value) -> Option<String> {
+    header
+        .pointer("/thread/cwd")
+        .or_else(|| header.get("cwd"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+pub(super) fn store_error(error: anyhow::Error) -> RpcError {
+    if let Some(capacity) = error.downcast_ref::<crate::chats::store::StoreCapacity>() {
+        return RpcError::new(
+            RpcCode::Capacity,
+            format!("too many {capacity}; retry after earlier work settles"),
+        )
+        .with_data(crate::rpc::error::RpcData::ResourceCapacity {
+            resource: capacity.0,
+        });
+    }
+    RpcError::from(error)
+}
+
+pub(super) fn missing_turn(chat: &str, turn: &str) -> RpcError {
+    RpcError::turn_not_running(
+        "This turn is not part of the conversation",
+        chat,
+        Some(turn),
+    )
+}
+
+pub(super) fn single<T>(mut values: Vec<T>, chat: &str, turn: &str) -> Result<Option<T>, RpcError> {
+    match values.len() {
+        0 => Ok(None),
+        1 => Ok(values.pop()),
+        _ => Err(RpcError::new(
+            RpcCode::Conflict,
+            format!("turn {turn} is ambiguous in conversation {chat}; address the exact execution"),
+        )),
+    }
+}

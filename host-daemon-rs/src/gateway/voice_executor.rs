@@ -6,7 +6,7 @@ use crate::rpc::RpcError;
 use crate::rpc::error::RpcCode;
 use crate::voice::session::{VoiceExecutor, VoiceSession};
 use anyhow::Context;
-use serde_json::json;
+use serde_json::{Map, json};
 use std::sync::Arc;
 
 pub(super) struct VoiceInput {
@@ -58,6 +58,9 @@ impl Gateway {
     }
 
     pub(super) async fn executor_exists(&self, executor: VoiceExecutor, thread: &str) -> bool {
+        if self.switched_chat(thread).is_some() {
+            return true;
+        }
         match executor {
             VoiceExecutor::Claude => match self.claude_agent() {
                 Some(agent) => agent.has_runtime(thread).await,
@@ -75,6 +78,9 @@ impl Gateway {
         executor: VoiceExecutor,
         thread: &str,
     ) -> Option<String> {
+        if let Some(chat) = self.switched_chat(thread) {
+            return self.chat_running_turn(&chat).await;
+        }
         match executor {
             VoiceExecutor::Claude => self.claude_agent()?.active_turn_id(thread).await,
             VoiceExecutor::Antigravity => self.antigravity()?.active_turn_id(thread),
@@ -89,6 +95,12 @@ impl Gateway {
         input: &VoiceInput,
         inherited_turn: Option<String>,
     ) -> Result<(String, bool), RpcError> {
+        if let Some(chat) = self.switched_chat(&session.conversation_thread_id) {
+            let submitted = self.chat_voice_submit(&chat, input).await?;
+            self.device_tools
+                .record_turn_driver(session.owner_client_id, &chat, &submitted.0);
+            return Ok(submitted);
+        }
         match executor {
             VoiceExecutor::Claude => {
                 self.claude_voice_submit(session, input, inherited_turn)
@@ -187,6 +199,48 @@ impl Gateway {
                     .record_turn_driver(session.owner_client_id, thread, &turn);
                 Ok((turn, steered))
             }
+        }
+    }
+
+    async fn chat_voice_submit(
+        self: &Arc<Self>,
+        chat: &str,
+        input: &VoiceInput,
+    ) -> Result<(String, bool), RpcError> {
+        if input.is_tail {
+            return Err(RpcError::new(
+                RpcCode::InvalidRequest,
+                "a switched conversation takes voice transcripts only as ordinary input",
+            ));
+        }
+        let mut request = super::chats::SubmitRequest::new(
+            chat,
+            &input.client_id,
+            json!([{"type":"text","text":input.text}]),
+            crate::chats::IfActive::Steer,
+        );
+        request.additional_context = Some(Map::from_iter([(
+            "remote_coder_voice".to_owned(),
+            json!({"kind":"application","value":include_str!("../../prompts/voice-call-agent.md")}),
+        )]));
+        let reply = self
+            .submit_input(chat, "voice", request)
+            .await?
+            .settled()
+            .await;
+        match (reply["disposition"].as_str(), reply["turnId"].as_str()) {
+            (Some("accepted" | "recovering"), Some(turn)) => Ok((turn.to_owned(), false)),
+            (Some("delivered"), Some(turn)) => Ok((turn.to_owned(), true)),
+            (disposition, _) => Err(RpcError::new(
+                RpcCode::Unavailable,
+                format!(
+                    "the conversation did not take the voice request ({})",
+                    reply["reason"]
+                        .as_str()
+                        .or(disposition)
+                        .unwrap_or("unknown")
+                ),
+            )),
         }
     }
 

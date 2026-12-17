@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -26,7 +28,7 @@ impl Gateway {
     }
 
     pub(crate) async fn write_visual_state(
-        &self,
+        self: &Arc<Self>,
         thread_id: &str,
         title: &str,
         json: &str,
@@ -55,7 +57,11 @@ impl Gateway {
         Ok(state)
     }
 
-    pub(super) async fn visual_state_rpc(&self, method: &str, params: Value) -> RpcResult {
+    pub(super) async fn visual_state_rpc(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+    ) -> RpcResult {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Read {

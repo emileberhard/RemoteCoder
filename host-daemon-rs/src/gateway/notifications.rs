@@ -31,6 +31,16 @@ impl Gateway {
         message: &Value,
         origin: NotificationOrigin,
     ) -> Option<u64> {
+        match Box::pin(self.chat_view(message)).await {
+            super::chats::ChatView::Native => {}
+            super::chats::ChatView::Drop => {
+                self.jobs.notify_provider_event(message);
+                return None;
+            }
+            super::chats::ChatView::Chat(views) => {
+                return Box::pin(self.record_chat_views(message, views, origin)).await;
+            }
+        }
         let during_voice = self.received_completion_during_voice(message);
         let compacted =
             match compact_notification(self, raw, message, self.tool_media.as_ref()).await {
@@ -43,14 +53,21 @@ impl Gateway {
         let history_raw = compacted
             .as_ref()
             .map_or(Some(raw), |(frame, _)| frame.text());
-        self.record_agent_notification_for_clients(history_raw, message, origin, during_voice)
-            .await
+        self.record_agent_notification_for_clients(
+            history_raw,
+            message,
+            message,
+            origin,
+            during_voice,
+        )
+        .await
     }
 
-    async fn record_agent_notification_for_clients(
+    pub(super) async fn record_agent_notification_for_clients(
         self: &Arc<Self>,
         raw: Option<&str>,
         message: &Value,
+        view: &Value,
         origin: NotificationOrigin,
         during_voice: bool,
     ) -> Option<u64> {
@@ -68,7 +85,7 @@ impl Gateway {
         let thread_id = notification_thread_id(message);
         let recorded = match raw {
             Some(raw) => {
-                self.record_notification_history(raw, thread_id.clone(), origin)
+                self.record_notification_history(raw, notification_thread_id(view), origin)
                     .await
             }
             None => self
@@ -96,7 +113,7 @@ impl Gateway {
             self.shell_edits
                 .observe_header(&message["params"]["thread"]);
         }
-        self.review.ingest(message, recorded.is_new);
+        self.review.ingest(view, recorded.is_new);
         if recorded.is_new && method == "thread/name/updated" {
             self.invalidate_live_activity_title(thread_id.as_deref());
             self.refresh_live_activity().await;
@@ -127,7 +144,23 @@ impl Gateway {
         raw: &str,
         message: &Value,
         origin: NotificationOrigin,
-    ) -> Result<ClientFrame> {
+    ) -> Result<Option<ClientFrame>> {
+        if !matches!(
+            Box::pin(self.chat_view(message)).await,
+            super::chats::ChatView::Native
+        ) {
+            if let Some(thread) = notification_thread_id(message)
+                && self.control_observes(&thread)
+            {
+                return Ok(None);
+            }
+            if let Some(chat) =
+                notification_thread_id(message).and_then(|thread| self.switched_chat(&thread))
+            {
+                let gateway = Arc::clone(self);
+                tokio::spawn(async move { gateway.observe_chat_members(&chat).await });
+            }
+        }
         let during_voice = self.received_completion_during_voice(message);
         let compacted = compact_notification(self, raw, message, self.tool_media.as_ref()).await?;
         let (frame, client_message) = match compacted {
@@ -135,9 +168,17 @@ impl Gateway {
             None => (ClientFrame::from_raw(raw), None),
         };
         let sequence = self
-            .record_agent_notification_for_clients(frame.text(), message, origin, during_voice)
+            .record_agent_notification_for_clients(
+                frame.text(),
+                message,
+                message,
+                origin,
+                during_voice,
+            )
             .await;
-        frame.stamp(client_message.as_ref().unwrap_or(message), sequence)
+        frame
+            .stamp(client_message.as_ref().unwrap_or(message), sequence)
+            .map(Some)
     }
 
     /// Feeds a provider-generated notification into the same funnel as Codex
@@ -146,6 +187,18 @@ impl Gateway {
         let during_voice = self.received_completion_during_voice(&message);
         self.forward_voice_agent_notification(&message).await;
         self.project_notification(&mut message).await;
+        match Box::pin(self.chat_view(&message)).await {
+            super::chats::ChatView::Native => {}
+            super::chats::ChatView::Drop => {
+                self.jobs.notify_provider_event(&message);
+                return;
+            }
+            super::chats::ChatView::Chat(views) => {
+                Box::pin(self.record_chat_views(&message, views, NotificationOrigin::Provider))
+                    .await;
+                return;
+            }
+        }
         let frame = match ClientFrame::prepare(&mut message, self.tool_media.as_ref()).await {
             Ok(frame) => frame,
             Err(error) => {
@@ -156,6 +209,7 @@ impl Gateway {
         let sequence = self
             .record_agent_notification_for_clients(
                 frame.text(),
+                &message,
                 &message,
                 NotificationOrigin::Provider,
                 during_voice,

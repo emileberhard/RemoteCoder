@@ -94,6 +94,12 @@ pub(crate) enum ErrorKind {
         reason: String,
         retryable: bool,
     },
+    UpgradeRequired {
+        thread_id: String,
+    },
+    ConversationUnresolved {
+        thread_id: String,
+    },
 }
 
 impl ErrorKind {
@@ -113,6 +119,8 @@ impl ErrorKind {
             Self::RequestTimedOut { .. } => "requestTimedOut",
             Self::RequestCancelled => "requestCancelled",
             Self::ProviderUnavailable { .. } => "providerUnavailable",
+            Self::UpgradeRequired { .. } => "upgradeRequired",
+            Self::ConversationUnresolved { .. } => "conversationUnresolved",
         }
     }
 
@@ -126,7 +134,9 @@ impl ErrorKind {
                 data
             }
             Self::CompactionDeliveryUncertain { thread_id }
-            | Self::QueueChangeUncertain { thread_id } => json!({"threadId": thread_id}),
+            | Self::QueueChangeUncertain { thread_id }
+            | Self::UpgradeRequired { thread_id }
+            | Self::ConversationUnresolved { thread_id } => json!({"threadId": thread_id}),
             Self::AutomationUnavailable { authority } => json!({"authority":authority}),
             Self::AutomationAcknowledgementUnknown {
                 authority,
@@ -277,6 +287,26 @@ impl RpcError {
             "This queue operation is not supported",
         )
         .with_data(RpcData::Kind(ErrorKind::QueueUnsupported))
+    }
+
+    pub(crate) fn upgrade_required(thread_id: &str, method: &str) -> Self {
+        Self::new(
+            RpcCode::InvalidRequest,
+            format!("{method} needs a client that supports switched conversations"),
+        )
+        .with_data(RpcData::Kind(ErrorKind::UpgradeRequired {
+            thread_id: thread_id.to_owned(),
+        }))
+    }
+
+    pub(crate) fn conversation_unresolved(thread_id: &str) -> Self {
+        Self::new(
+            RpcCode::InvalidParams,
+            "the conversation cannot be resolved on this host",
+        )
+        .with_data(RpcData::Kind(ErrorKind::ConversationUnresolved {
+            thread_id: thread_id.to_owned(),
+        }))
     }
 
     pub(crate) fn queue_change_uncertain(thread_id: &str, cause: &anyhow::Error) -> Self {

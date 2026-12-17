@@ -1,0 +1,2057 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use tokio::sync::oneshot;
+
+use super::{Activity, invalid, store_error, thread_param};
+use crate::auth::installation_credentials::Grant;
+use crate::chats::store::{ClaimOutcome, INACTIVE_UNKNOWN};
+use crate::chats::{
+    Chat, Coverage, Disposition, Harness, IfActive, InputMode, InputRecord, Member, MemberState,
+    Selection, handoff,
+};
+use crate::gateway::{ClientTx, Gateway};
+use crate::rpc::error::RpcCode;
+use crate::rpc::{RpcError, RpcResult};
+
+const FULL_ACCESS: &str = "full-access";
+const READ_ONLY: &str = "read-only";
+const HANDOFF_PAGE: u32 = 100;
+const HANDOFF_PAGES: usize = 40;
+const HANDOFF_TURNS: usize = 512;
+const EVIDENCE_PAGES: usize = 8;
+const RECONCILE_DELAY: Duration = Duration::from_secs(5);
+const RECONCILE_MAX_DELAY: Duration = Duration::from_secs(60);
+const STEER_CONTEXT: &str = "remote_coder_steer_context";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::gateway) struct LegacySelection {
+    provider: Harness,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::gateway) struct Constraints {
+    access: String,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    legacy_selection: Option<LegacySelection>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::gateway) struct Automation {
+    id: String,
+    run_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::gateway) struct SubmitRequest {
+    pub(in crate::gateway) thread_id: String,
+    pub(in crate::gateway) input_id: String,
+    pub(in crate::gateway) input: Value,
+    pub(in crate::gateway) if_active: IfActive,
+    #[serde(default)]
+    pub(in crate::gateway) expected_revision: Option<u64>,
+    #[serde(default)]
+    pub(in crate::gateway) expected_turn_id: Option<String>,
+    #[serde(default)]
+    pub(in crate::gateway) constraints: Option<Constraints>,
+    #[serde(default)]
+    pub(in crate::gateway) automation: Option<Automation>,
+    #[serde(default)]
+    pub(in crate::gateway) retry_attempt: Option<u32>,
+    #[serde(default)]
+    pub(in crate::gateway) additional_context: Option<Map<String, Value>>,
+    #[serde(default)]
+    pub(in crate::gateway) cyber_access_program: Option<Value>,
+    #[serde(default)]
+    pub(in crate::gateway) collaboration_mode: Option<Value>,
+}
+
+impl SubmitRequest {
+    pub(in crate::gateway) fn new(
+        thread_id: &str,
+        input_id: &str,
+        input: Value,
+        if_active: IfActive,
+    ) -> Self {
+        Self {
+            thread_id: thread_id.to_owned(),
+            input_id: input_id.to_owned(),
+            input,
+            if_active,
+            expected_revision: None,
+            expected_turn_id: None,
+            constraints: None,
+            automation: None,
+            retry_attempt: None,
+            additional_context: None,
+            cyber_access_program: None,
+            collaboration_mode: None,
+        }
+    }
+
+    fn fingerprint(&self) -> String {
+        crate::chats::fingerprint(&json!({
+            "inputId": self.input_id,
+            "input": self.input,
+            "ifActive": self.if_active,
+            "expectedTurnId": self.expected_turn_id,
+            "constraints": self.constraints,
+            "automation": self.automation,
+            "additionalContext": self.additional_context,
+            "cyberAccessProgram": self.cyber_access_program,
+            "collaborationMode": self.collaboration_mode,
+        }))
+    }
+
+    fn validate(&self) -> Result<(), RpcError> {
+        if !crate::chats::valid_id(&self.input_id) {
+            return Err(invalid(
+                "inputId must contain 1–512 bytes without control characters",
+            ));
+        }
+        if !self.input.as_array().is_some_and(|input| !input.is_empty()) {
+            return Err(invalid(
+                "input must be a nonempty array of turn input items",
+            ));
+        }
+        if self
+            .expected_turn_id
+            .as_deref()
+            .is_some_and(|turn| !crate::chats::valid_id(turn))
+        {
+            return Err(invalid("expectedTurnId is invalid"));
+        }
+        if self.expected_turn_id.is_some() && self.if_active != IfActive::Steer {
+            return Err(invalid("expectedTurnId requires ifActive steer"));
+        }
+        if self.retry_attempt == Some(0) {
+            return Err(invalid(
+                "retryAttempt names the previous attempt, starting at 1",
+            ));
+        }
+        if let Some(constraints) = &self.constraints {
+            if !matches!(constraints.access.as_str(), FULL_ACCESS | READ_ONLY) {
+                return Err(invalid(
+                    "constraints.access must be full-access or read-only",
+                ));
+            }
+            if constraints
+                .account
+                .as_deref()
+                .is_some_and(|account| !crate::providers::claude::valid_id(account))
+            {
+                return Err(invalid("constraints.account is invalid"));
+            }
+        }
+        if let Some(automation) = &self.automation
+            && (!crate::chats::valid_id(&automation.id)
+                || !crate::chats::valid_id(&automation.run_id))
+        {
+            return Err(invalid("automation id and runId are required"));
+        }
+        Ok(())
+    }
+
+    fn stored(&self) -> Value {
+        json!({
+            "input": self.input,
+            "constraints": self.constraints,
+            "automation": self.automation,
+        })
+    }
+
+    fn read_only(&self) -> bool {
+        self.constraints
+            .as_ref()
+            .is_some_and(|constraints| constraints.access == READ_ONLY)
+    }
+
+    fn account(&self) -> Option<&str> {
+        self.constraints
+            .as_ref()
+            .and_then(|constraints| constraints.account.as_deref())
+    }
+
+    fn legacy(&self) -> Option<&LegacySelection> {
+        self.constraints
+            .as_ref()
+            .and_then(|constraints| constraints.legacy_selection.as_ref())
+    }
+
+    fn context_note(&self, extra: Option<String>) -> Option<String> {
+        let mut notes: Vec<String> = self
+            .additional_context
+            .iter()
+            .flat_map(|context| context.values())
+            .filter_map(|entry| entry["value"].as_str().map(str::to_owned))
+            .collect();
+        notes.extend(extra);
+        (!notes.is_empty()).then(|| notes.join("\n\n"))
+    }
+}
+
+pub(in crate::gateway) fn producer(grant: &Grant) -> String {
+    match grant {
+        Grant::Operator => "operator".to_owned(),
+        Grant::Installation { id, .. } => format!("installation:{id}"),
+        Grant::Peer { host, .. } => format!("peer:{host}"),
+    }
+}
+
+fn reply(record: &InputRecord) -> Value {
+    let mut reply = json!({
+        "threadId": record.chat,
+        "inputId": record.input_id,
+        "disposition": record.disposition,
+        "attempt": record.attempt,
+    });
+    for (key, value) in [
+        ("revision", record.revision.map(Value::from)),
+        ("turnId", record.turn_id.clone().map(Value::from)),
+        ("provider", record.provider.map(|provider| json!(provider))),
+        ("mode", record.mode.map(|mode| json!(mode))),
+        ("reason", record.reason.clone().map(Value::from)),
+    ] {
+        if let Some(value) = value {
+            reply[key] = value;
+        }
+    }
+    if record.disposition == Disposition::NotStarted && record.retryable {
+        reply["retryable"] = json!(true);
+    }
+    reply
+}
+
+pub(in crate::gateway) struct Submission {
+    pub(in crate::gateway) reply: Value,
+    outcome: Option<oneshot::Receiver<Value>>,
+}
+
+impl Submission {
+    fn done(reply: Value) -> Self {
+        Self {
+            reply,
+            outcome: None,
+        }
+    }
+
+    pub(in crate::gateway) async fn settled(self) -> Value {
+        match self.outcome {
+            Some(outcome) => outcome.await.unwrap_or(self.reply),
+            None => self.reply,
+        }
+    }
+}
+
+struct Refusal(&'static str, String);
+
+impl Refusal {
+    fn reason(&self) -> String {
+        if self.1.is_empty() {
+            self.0.to_owned()
+        } else {
+            format!("{}: {}", self.0, self.1)
+        }
+    }
+}
+
+struct Target {
+    harness: Harness,
+    origin: Harness,
+    compat: Option<String>,
+    selection: Option<Selection>,
+    legacy: bool,
+    member: Option<Member>,
+    applies_route: bool,
+}
+
+enum Work {
+    Steer { member: Member, turn: String },
+    Start(Box<StartWork>),
+}
+
+struct StartWork {
+    stored: Option<Chat>,
+    cwd: String,
+    target: Target,
+}
+
+enum Sent {
+    Accepted(String),
+    NotStarted { reason: String, retryable: bool },
+    Unknown(String),
+}
+
+impl Sent {
+    fn not_started(reason: impl Into<String>, retryable: bool) -> Self {
+        Self::NotStarted {
+            reason: reason.into(),
+            retryable,
+        }
+    }
+}
+
+impl Gateway {
+    pub(in crate::gateway) async fn submit_chat_input(
+        self: &Arc<Self>,
+        client: &ClientTx,
+        params: Value,
+    ) -> RpcResult {
+        let request: SubmitRequest =
+            serde_json::from_value(params).map_err(|error| invalid(error.to_string()))?;
+        request.validate()?;
+        if request.automation.is_some() && !matches!(client.grant, Grant::Operator) {
+            return Err(invalid(
+                "automation attribution requires the operator credential",
+            ));
+        }
+        let chat = self.resolve_chat(&request.thread_id).await?;
+        Ok(self
+            .submit_input(&chat, &producer(&client.grant), request)
+            .await?
+            .reply)
+    }
+
+    pub(in crate::gateway) async fn read_chat_input(
+        &self,
+        client: &ClientTx,
+        params: Value,
+    ) -> RpcResult {
+        let thread = thread_param(&params)?;
+        let input = params["inputId"]
+            .as_str()
+            .filter(|input| crate::chats::valid_id(input))
+            .ok_or_else(|| invalid("inputId is required"))?;
+        let chat = self.resolve_chat(thread).await?;
+        let producer = producer(&client.grant);
+        Ok(
+            match self
+                .chats
+                .store
+                .input(&chat, &producer, input)
+                .await
+                .map_err(RpcError::from)?
+            {
+                Some(record) => reply(&record),
+                None => json!({"threadId":chat,"inputId":input,"disposition":Disposition::Missing}),
+            },
+        )
+    }
+
+    pub(in crate::gateway) async fn submit_input(
+        self: &Arc<Self>,
+        chat: &str,
+        producer: &str,
+        request: SubmitRequest,
+    ) -> Result<Submission, RpcError> {
+        let fingerprint = request.fingerprint();
+        let guard = self.chats.lock(chat).await;
+        let mut attempt = 1;
+        if let Some(existing) = self
+            .chats
+            .store
+            .input(chat, producer, &request.input_id)
+            .await
+            .map_err(RpcError::from)?
+        {
+            if existing.fingerprint != fingerprint {
+                return Ok(Submission::done(transient(
+                    chat,
+                    &request,
+                    Disposition::Conflict,
+                    "inputChanged",
+                )));
+            }
+            match request.retry_attempt {
+                Some(previous)
+                    if existing.disposition == Disposition::NotStarted
+                        && previous == existing.attempt =>
+                {
+                    attempt = previous + 1;
+                }
+                _ => return Ok(Submission::done(reply(&existing))),
+            }
+        }
+        let stored = self.chats.store.chat(chat).await.map_err(RpcError::from)?;
+        let revision = stored.as_ref().map_or(0, |chat| chat.revision);
+        if request
+            .expected_revision
+            .is_some_and(|expected| expected != revision)
+        {
+            let mut conflict = transient(chat, &request, Disposition::Conflict, "revisionChanged");
+            conflict["revision"] = json!(revision);
+            return Ok(Submission::done(conflict));
+        }
+        let members = self.chat_members(chat).await.map_err(RpcError::from)?;
+        let origin = members
+            .iter()
+            .find(|member| member.native == chat)
+            .cloned()
+            .ok_or_else(|| RpcError::conversation_unresolved(chat))?;
+        let switched = stored.as_ref().is_some_and(|chat| chat.switched);
+        let mut record = InputRecord {
+            chat: chat.to_owned(),
+            producer: producer.to_owned(),
+            input_id: request.input_id.clone(),
+            fingerprint,
+            disposition: Disposition::Claimed,
+            attempt,
+            revision: Some(revision),
+            member: None,
+            provider: None,
+            mode: Some(InputMode::Start),
+            turn_id: None,
+            reason: None,
+            request: Some(request.stored()),
+            retryable: false,
+            access: request
+                .constraints
+                .as_ref()
+                .map(|constraints| constraints.access.clone()),
+            account: request.account().map(str::to_owned),
+        };
+        if let Some(legacy) = request.legacy()
+            && (switched || legacy.provider != origin.harness)
+        {
+            let refusal = Refusal(
+                "legacySelectionIncompatible",
+                "the conversation no longer runs the rule's original harness".into(),
+            );
+            return self
+                .finish(record, Disposition::Blocked, refusal.reason())
+                .await;
+        }
+        let cwd = match &stored {
+            Some(stored) => stored.cwd.clone(),
+            None => self
+                .review_header(chat)
+                .await
+                .ok()
+                .and_then(|header| super::header_cwd(&header))
+                .unwrap_or_default(),
+        };
+        let mut running = Vec::new();
+        let mut pending = false;
+        for member in &members {
+            match self.member_activity(member).await {
+                Activity::Running(turn) => running.push((member.clone(), turn)),
+                Activity::Pending => pending = true,
+                Activity::Idle => {}
+            }
+        }
+        let holds = self
+            .chats
+            .store
+            .holds_order(chat, Some((producer, &request.input_id)))
+            .await
+            .map_err(RpcError::from)?;
+        if !running.is_empty() || pending || holds {
+            return match request.if_active {
+                IfActive::Queue => Ok(Submission::done(transient(
+                    chat,
+                    &request,
+                    Disposition::Wait,
+                    "busy",
+                ))),
+                IfActive::Skip => {
+                    self.finish(record, Disposition::Skipped, "busy".into())
+                        .await
+                }
+                IfActive::Steer if pending || holds => Ok(Submission::done(transient(
+                    chat,
+                    &request,
+                    Disposition::Wait,
+                    "busy",
+                ))),
+                IfActive::Steer if running.len() > 1 => Ok(Submission::done(transient(
+                    chat,
+                    &request,
+                    Disposition::Conflict,
+                    "activityAmbiguous",
+                ))),
+                IfActive::Steer => {
+                    let (member, turn) = running.remove(0);
+                    if request
+                        .expected_turn_id
+                        .as_deref()
+                        .is_some_and(|expected| expected != turn)
+                    {
+                        return Ok(Submission::done(transient(
+                            chat,
+                            &request,
+                            Disposition::Conflict,
+                            "turnChanged",
+                        )));
+                    }
+                    if let Err(refusal) =
+                        self.check_steer(chat, &request, &member, &turn, &cwd).await
+                    {
+                        return self
+                            .finish(record, Disposition::Blocked, refusal.reason())
+                            .await;
+                    }
+                    record.mode = Some(InputMode::Steer);
+                    record.provider = Some(member.harness);
+                    record.member = Some(member.native.clone());
+                    record.turn_id = Some(turn.clone());
+                    let record = match self.chats.store.claim(record).await.map_err(store_error)? {
+                        ClaimOutcome::Claimed(record) => record,
+                        ClaimOutcome::Existing(existing) => {
+                            return Ok(Submission::done(reply(&existing)));
+                        }
+                    };
+                    drop(guard);
+                    Ok(self
+                        .continue_claim(record, Work::Steer { member, turn }, request)
+                        .await)
+                }
+            };
+        }
+        if request.expected_turn_id.is_some() {
+            return self
+                .finish(record, Disposition::Skipped, "turnNotRunning".into())
+                .await;
+        }
+        let target = match self
+            .plan_target(chat, stored.as_ref(), &members, &origin, &request)
+            .await
+        {
+            Ok(target) => target,
+            Err(refusal) => {
+                return self
+                    .finish(record, Disposition::Blocked, refusal.reason())
+                    .await;
+            }
+        };
+        record.provider = Some(target.harness);
+        if let Err(refusal) = check_start(&request, target.harness, &cwd) {
+            return self
+                .finish(record, Disposition::Blocked, refusal.reason())
+                .await;
+        }
+        record.member = target.member.as_ref().map(|member| member.native.clone());
+        let record = match self.chats.store.claim(record).await.map_err(store_error)? {
+            ClaimOutcome::Claimed(record) => record,
+            ClaimOutcome::Existing(existing) => return Ok(Submission::done(reply(&existing))),
+        };
+        drop(guard);
+        Ok(self
+            .continue_claim(
+                record,
+                Work::Start(Box::new(StartWork {
+                    stored,
+                    cwd,
+                    target,
+                })),
+                request,
+            )
+            .await)
+    }
+
+    async fn continue_claim(
+        self: &Arc<Self>,
+        record: InputRecord,
+        work: Work,
+        request: SubmitRequest,
+    ) -> Submission {
+        let claimed = reply(&record);
+        let fallback = record.clone();
+        let (sender, outcome) = oneshot::channel();
+        let gateway = Arc::clone(self);
+        let spawned = self.command_tasks.spawn("chat input", async move {
+            let chat = record.chat.clone();
+            let settled = match work {
+                Work::Steer { member, turn } => {
+                    gateway.steer_claim(record, &member, &turn, &request).await
+                }
+                Work::Start(work) => {
+                    let StartWork {
+                        stored,
+                        cwd,
+                        target,
+                    } = *work;
+                    gateway
+                        .start_claim(record, stored, cwd, target, &request)
+                        .await
+                }
+            };
+            gateway.request_chat_drain(&chat);
+            let _ = sender.send(settled);
+            Ok(())
+        });
+        if spawned {
+            return Submission {
+                reply: claimed,
+                outcome: Some(outcome),
+            };
+        }
+        Submission::done(
+            self.settle(
+                fallback,
+                Disposition::NotStarted,
+                Some("gatewayDraining".into()),
+                None,
+                true,
+            )
+            .await,
+        )
+    }
+
+    async fn finish(
+        &self,
+        mut record: InputRecord,
+        disposition: Disposition,
+        reason: String,
+    ) -> Result<Submission, RpcError> {
+        record.disposition = disposition;
+        record.reason = Some(reason);
+        match self
+            .chats
+            .store
+            .claim(record.clone())
+            .await
+            .map_err(store_error)?
+        {
+            ClaimOutcome::Claimed(_) => {}
+            ClaimOutcome::Existing(existing) => return Ok(Submission::done(reply(&existing))),
+        }
+        self.chats
+            .store
+            .update_input(&record)
+            .await
+            .map_err(RpcError::from)?;
+        Ok(Submission::done(reply(&record)))
+    }
+
+    async fn check_steer(
+        &self,
+        chat: &str,
+        request: &SubmitRequest,
+        member: &Member,
+        turn: &str,
+        cwd: &str,
+    ) -> Result<(), Refusal> {
+        check_common(request, member.harness, cwd)?;
+        if request.cyber_access_program.is_some() || request.collaboration_mode.is_some() {
+            return Err(Refusal(
+                "unsupportedForSteer",
+                "cyberAccessProgram and collaborationMode apply only when a turn starts".into(),
+            ));
+        }
+        if !request.read_only() && request.account().is_none() {
+            return Ok(());
+        }
+        let started = self
+            .chats
+            .store
+            .turn_input(chat, turn)
+            .await
+            .map_err(|error| Refusal("accessIncompatible", format!("{error:#}")))?;
+        if request.read_only()
+            && (member.harness != Harness::Codex
+                || started
+                    .as_ref()
+                    .is_none_or(|record| record.access.as_deref() != Some(READ_ONLY)))
+        {
+            return Err(Refusal(
+                "accessIncompatible",
+                "the running turn is not proven to run read-only".into(),
+            ));
+        }
+        if let Some(account) = request.account()
+            && (member.harness != Harness::Claude
+                || started
+                    .as_ref()
+                    .is_none_or(|record| record.account.as_deref() != Some(account)))
+        {
+            return Err(Refusal(
+                "accountIncompatible",
+                "the running turn is not proven to use that Claude account".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn plan_target(
+        &self,
+        chat: &str,
+        stored: Option<&Chat>,
+        members: &[Member],
+        origin: &Member,
+        request: &SubmitRequest,
+    ) -> Result<Target, Refusal> {
+        let switched = stored.is_some_and(|chat| chat.switched);
+        if let Some(legacy) = request.legacy().cloned() {
+            if let Some(model) = &legacy.model
+                && !self.catalog_knows(legacy.provider, model).await
+            {
+                return Err(Refusal(
+                    "legacySelectionIncompatible",
+                    format!("{model} is not in this host's catalog"),
+                ));
+            }
+            let base = match stored.and_then(|chat| chat.selection.clone()) {
+                Some(selection) => Some(selection),
+                None => self.native_selection(origin.harness, chat).await,
+            };
+            let selection = match (legacy.model, base) {
+                (Some(model), base) => Some(Selection {
+                    provider: legacy.provider,
+                    model,
+                    effort: legacy.effort.or(base.and_then(|base| base.effort)),
+                    route: None,
+                    service_tier: None,
+                    summary: None,
+                }),
+                (None, Some(base)) => Some(Selection {
+                    effort: legacy.effort.or(base.effort.clone()),
+                    ..base
+                }),
+                (None, None) => None,
+            };
+            return Ok(Target {
+                harness: origin.harness,
+                compat: origin.model_provider.clone(),
+                selection,
+                legacy: true,
+                origin: origin.harness,
+                member: Some(origin.clone()),
+                applies_route: false,
+            });
+        }
+        let Some(selection) = stored.and_then(|chat| chat.selection.clone()) else {
+            return Ok(Target {
+                harness: origin.harness,
+                compat: origin.model_provider.clone(),
+                selection: None,
+                legacy: false,
+                origin: origin.harness,
+                member: Some(origin.clone()),
+                applies_route: false,
+            });
+        };
+        let compat = stored.and_then(|chat| chat.target.clone());
+        let member = match &compat {
+            Some(compat) => members
+                .iter()
+                .find(|member| member.model_provider.as_deref() == Some(compat.as_str()))
+                .cloned(),
+            None => Some(origin.clone()),
+        };
+        if member.is_none() && !switched {
+            return Err(Refusal(
+                "conversationUnresolved",
+                "the selected harness has no execution in this conversation".into(),
+            ));
+        }
+        Ok(Target {
+            harness: selection.provider,
+            applies_route: compat.as_deref().is_some_and(|compat| {
+                compat.ends_with(":openai")
+                    || compat.ends_with(":claude")
+                    || compat.ends_with(":antigravity")
+            }),
+            compat,
+            selection: Some(selection),
+            legacy: false,
+            origin: origin.harness,
+            member,
+        })
+    }
+
+    async fn steer_claim(
+        self: &Arc<Self>,
+        mut record: InputRecord,
+        member: &Member,
+        turn: &str,
+        request: &SubmitRequest,
+    ) -> Value {
+        if self.is_draining() {
+            return self
+                .settle(
+                    record,
+                    Disposition::NotStarted,
+                    Some("gatewayDraining".into()),
+                    None,
+                    true,
+                )
+                .await;
+        }
+        record.disposition = Disposition::Sending;
+        if let Err(error) = self.chats.store.update_input(&record).await {
+            tracing::warn!(%error, chat = %record.chat, "chat steer could not record its send attempt");
+            record.disposition = Disposition::Claimed;
+            return reply(&record);
+        }
+        let mut params = json!({
+            "threadId": member.native,
+            "expectedTurnId": turn,
+            "input": request.input,
+            "clientUserMessageId": record.native_client_id(),
+        });
+        let sent = match member.harness {
+            Harness::Codex => {
+                if let Some(context) = &request.additional_context {
+                    params["additionalContext"] = Value::Object(context.clone());
+                }
+                match self.call_control("turn/steer", params).await {
+                    Ok(response) if response["turnId"] == turn => Sent::Accepted(turn.to_owned()),
+                    Ok(_) => Sent::Unknown("Codex returned a receipt for another turn".into()),
+                    Err(error) => codex_failure(&error),
+                }
+            }
+            Harness::Claude => {
+                if let Some(note) = request.context_note(None) {
+                    params["additionalContext"] =
+                        json!({(STEER_CONTEXT): {"kind":"application","value":note}});
+                }
+                match self.claude_turn_steer(&params).await {
+                    Ok(_) => Sent::Accepted(turn.to_owned()),
+                    Err(error) => provider_failure(&error),
+                }
+            }
+            Harness::Antigravity => {
+                if let Some(context) = &request.additional_context {
+                    params["additionalContext"] = Value::Object(context.clone());
+                }
+                match self.antigravity() {
+                    Some(provider) => {
+                        match crate::providers::antigravity::TurnRequest::from_params(&params) {
+                            Ok(input) => match provider.steer(turn, input).await {
+                                Ok(_) => Sent::Accepted(turn.to_owned()),
+                                Err(error) => provider_failure(&error),
+                            },
+                            Err(error) => {
+                                Sent::not_started(format!("invalidInput: {}", error.message), false)
+                            }
+                        }
+                    }
+                    None => Sent::not_started("providerUnavailable", false),
+                }
+            }
+        };
+        self.settle_sent(record, sent).await
+    }
+
+    async fn start_claim(
+        self: &Arc<Self>,
+        mut record: InputRecord,
+        stored: Option<Chat>,
+        cwd: String,
+        target: Target,
+        request: &SubmitRequest,
+    ) -> Value {
+        let chat = record.chat.clone();
+        let switched = stored.as_ref().is_some_and(|chat| chat.switched);
+        let (member, policy) = match &target.member {
+            Some(member) => (member.clone(), None),
+            None => match self.create_member(&chat, &cwd, &target, request).await {
+                Ok(created) => created,
+                Err(reason) => {
+                    return self
+                        .settle(record, Disposition::NotStarted, Some(reason), None, true)
+                        .await;
+                }
+            },
+        };
+        record.member = Some(member.native.clone());
+        if target.applies_route
+            && let Some(selection) = &target.selection
+            && let Err(reason) = self
+                .apply_chat_route(&member, selection.route.clone())
+                .await
+        {
+            return self
+                .settle(record, Disposition::NotStarted, Some(reason), None, true)
+                .await;
+        }
+        if member.harness == Harness::Codex
+            && let Err(error) = self
+                .call_control(
+                    "thread/resume",
+                    json!({"threadId": member.native, "excludeTurns": true}),
+                )
+                .await
+        {
+            return self
+                .settle(
+                    record,
+                    Disposition::NotStarted,
+                    Some(format!("memberUnavailable: {error:#}")),
+                    None,
+                    true,
+                )
+                .await;
+        }
+        let input_bytes = request.input.to_string().len()
+            + request.additional_context.as_ref().map_or(0, |context| {
+                Value::Object(context.clone()).to_string().len()
+            });
+        let note = if switched && let Some(stored) = &stored {
+            match self.handoff_note(stored, &member, input_bytes).await {
+                Ok(note) => note,
+                Err(reason) => {
+                    return self
+                        .settle(record, Disposition::Blocked, Some(reason), None, false)
+                        .await;
+                }
+            }
+        } else {
+            None
+        };
+        if self.is_draining() {
+            return self
+                .settle(
+                    record,
+                    Disposition::NotStarted,
+                    Some("gatewayDraining".into()),
+                    None,
+                    true,
+                )
+                .await;
+        }
+        let coverage = note.as_ref().map_or(Coverage::Native, |note| note.coverage);
+        record.disposition = Disposition::Sending;
+        if let Err(error) = self.chats.store.update_input(&record).await {
+            tracing::warn!(%error, %chat, "chat input could not record its send attempt");
+            record.disposition = Disposition::Claimed;
+            return reply(&record);
+        }
+        if switched && let Some(selection) = &target.selection {
+            self.chats.markers.lock().expect("chat markers poisoned").insert(
+                member.native.clone(),
+                json!({"provider":selection.provider,"model":selection.model,"revision":record.revision,"coverage":coverage}),
+            );
+        }
+        let sent = self
+            .dispatch_start(
+                &record,
+                &member,
+                &cwd,
+                &target,
+                request,
+                note.map(|note| note.text),
+                policy,
+            )
+            .await;
+        if let Sent::Accepted(turn) = &sent
+            && switched
+        {
+            self.bind_switched_turn(&chat, &member, turn, record.revision)
+                .await;
+        }
+        if !matches!(sent, Sent::Unknown(_)) {
+            self.chats
+                .markers
+                .lock()
+                .expect("chat markers poisoned")
+                .remove(&member.native);
+        }
+        self.settle_sent(record, sent).await
+    }
+
+    async fn settle_sent(self: &Arc<Self>, record: InputRecord, sent: Sent) -> Value {
+        let accepted = if record.mode == Some(InputMode::Steer) {
+            Disposition::Delivered
+        } else {
+            Disposition::Accepted
+        };
+        match sent {
+            Sent::Accepted(turn) => self.settle(record, accepted, None, Some(turn), false).await,
+            Sent::NotStarted { reason, retryable } => {
+                self.settle(
+                    record,
+                    Disposition::NotStarted,
+                    Some(reason),
+                    None,
+                    retryable,
+                )
+                .await
+            }
+            Sent::Unknown(reason) => {
+                let mut record = record;
+                record.disposition = Disposition::Unknown;
+                record.reason = Some(reason.clone());
+                let settled = self
+                    .settle(
+                        record.clone(),
+                        Disposition::Unknown,
+                        Some(reason),
+                        None,
+                        false,
+                    )
+                    .await;
+                self.spawn_chat_reconcile(record);
+                settled
+            }
+        }
+    }
+
+    async fn settle(
+        &self,
+        mut record: InputRecord,
+        disposition: Disposition,
+        reason: Option<String>,
+        turn: Option<String>,
+        retryable: bool,
+    ) -> Value {
+        record.disposition = disposition;
+        record.reason = reason;
+        record.retryable = retryable;
+        if turn.is_some() {
+            record.turn_id = turn;
+        }
+        if let Err(error) = self.chats.store.update_input(&record).await {
+            tracing::warn!(%error, chat = %record.chat, input = %record.input_id, "chat input outcome was not recorded");
+        }
+        reply(&record)
+    }
+
+    pub(in crate::gateway) async fn bind_switched_turn(
+        &self,
+        chat: &str,
+        member: &Member,
+        turn: &str,
+        revision: Option<u64>,
+    ) {
+        let indexed = self
+            .chats
+            .store
+            .index_turn(
+                chat,
+                &member.native,
+                turn,
+                Some("inProgress"),
+                Some(crate::time::unix_seconds() as i64),
+            )
+            .await;
+        let Ok(indexed) = indexed else {
+            return;
+        };
+        let marker = self
+            .chats
+            .markers
+            .lock()
+            .expect("chat markers poisoned")
+            .get(&member.native)
+            .cloned();
+        if let (Some(marker), Some(revision)) = (marker, revision) {
+            let _ = self
+                .chats
+                .store
+                .mark_switch(chat, &member.native, turn, revision, marker)
+                .await;
+        }
+        let _ = self
+            .chats
+            .store
+            .advance_coverage(&member.native, indexed)
+            .await;
+        if member.state == MemberState::Minted {
+            let _ = self
+                .chats
+                .store
+                .update_member(&member.native, MemberState::Resumable, None)
+                .await;
+        }
+    }
+
+    async fn create_member(
+        &self,
+        chat: &str,
+        cwd: &str,
+        target: &Target,
+        request: &SubmitRequest,
+    ) -> Result<(Member, Option<Value>), String> {
+        let selection = target
+            .selection
+            .as_ref()
+            .ok_or("memberUnavailable: a new execution needs a saved selection")?;
+        let compat = target
+            .compat
+            .clone()
+            .ok_or("memberUnavailable: the saved target is unknown")?;
+        let provider = compat
+            .split_once(':')
+            .map_or("openai", |(_, provider)| provider);
+        let (native, state, policy) = match selection.provider {
+            Harness::Codex => {
+                let policy = self.codex_member_policy(chat, target.origin).await?;
+                let mut params = json!({
+                    "cwd": cwd,
+                    "model": selection.model,
+                    "approvalPolicy": policy["approvalPolicy"],
+                    "sandbox": sandbox_mode(&policy["sandboxPolicy"])?,
+                });
+                if request.read_only() {
+                    params["approvalPolicy"] = json!("never");
+                    params["sandbox"] = json!("read-only");
+                }
+                if provider != "openai" {
+                    params["modelProvider"] = json!(provider);
+                }
+                let started = self
+                    .call_control("thread/start", params)
+                    .await
+                    .map_err(|error| format!("memberUnavailable: {error:#}"))?;
+                let thread = started
+                    .pointer("/thread/id")
+                    .and_then(Value::as_str)
+                    .ok_or("memberUnavailable: Codex returned no thread")?;
+                (thread.to_owned(), MemberState::Resumable, Some(policy))
+            }
+            Harness::Claude => {
+                let agent = self
+                    .claude_agent()
+                    .ok_or("memberUnavailable: Claude is not running")?;
+                let session = agent
+                    .mint_session()
+                    .await
+                    .map_err(|error| format!("memberUnavailable: {error:#}"))?;
+                let thread = crate::providers::claude::claude_thread_id(&session);
+                agent
+                    .record_initial_selection(
+                        &thread,
+                        cwd,
+                        &crate::providers::claude::ClaudeSelection {
+                            model: selection.model.clone(),
+                            effort: selection
+                                .effort
+                                .as_deref()
+                                .map(super::super::claude_effort_wire_value),
+                            fast: selection.service_tier.as_deref() == Some("fast"),
+                        },
+                        request.account(),
+                    )
+                    .await
+                    .map_err(|error| format!("memberUnavailable: {error:#}"))?;
+                (thread, MemberState::Minted, None)
+            }
+            Harness::Antigravity => {
+                let provider = self
+                    .antigravity()
+                    .ok_or("memberUnavailable: Antigravity is unavailable")?;
+                let mut params = json!({"model": selection.native_model(), "cwd": cwd});
+                if let Some(effort) = &selection.effort {
+                    params["config"] = json!({"model_reasoning_effort": effort});
+                }
+                let started = provider
+                    .start_thread(&params)
+                    .await
+                    .map_err(|error| format!("memberUnavailable: {}", error.message))?;
+                let thread = started
+                    .pointer("/thread/id")
+                    .and_then(Value::as_str)
+                    .ok_or("memberUnavailable: Antigravity returned no conversation")?;
+                (thread.to_owned(), MemberState::Resumable, None)
+            }
+        };
+        let member = Member {
+            native,
+            chat: chat.to_owned(),
+            harness: selection.provider,
+            model_provider: Some(compat),
+            state,
+            coverage: 0,
+        };
+        self.chats
+            .store
+            .add_member(member.clone())
+            .await
+            .map_err(|error| format!("memberUnavailable: {error:#}"))?;
+        Ok((member, policy))
+    }
+
+    async fn codex_member_policy(&self, chat: &str, origin: Harness) -> Result<Value, String> {
+        if origin != Harness::Codex {
+            return Ok(
+                json!({"approvalPolicy":"never","sandboxPolicy":{"type":"dangerFullAccess"}}),
+            );
+        }
+        let resumed = self
+            .call_control(
+                "thread/resume",
+                json!({"threadId": chat, "excludeTurns": true}),
+            )
+            .await
+            .map_err(|error| format!("memberUnavailable: {error:#}"))?;
+        match (resumed.get("approvalPolicy"), resumed.get("sandbox")) {
+            (Some(approval), Some(sandbox)) if !approval.is_null() && sandbox.is_object() => {
+                Ok(json!({"approvalPolicy": approval, "sandboxPolicy": sandbox}))
+            }
+            _ => Err(
+                "memberUnavailable: the original Codex execution did not report its access policy"
+                    .into(),
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_start(
+        self: &Arc<Self>,
+        record: &InputRecord,
+        member: &Member,
+        cwd: &str,
+        target: &Target,
+        request: &SubmitRequest,
+        note: Option<String>,
+        policy: Option<Value>,
+    ) -> Sent {
+        let mut params = json!({
+            "threadId": member.native,
+            "input": request.input,
+            "clientUserMessageId": record.native_client_id(),
+            "cwd": cwd,
+        });
+        if let Some(selection) = &target.selection {
+            params["model"] = json!(selection.native_model());
+            if let Some(effort) = &selection.effort {
+                params["effort"] = json!(effort);
+            }
+        }
+        let full = target.selection.as_ref().filter(|_| !target.legacy);
+        let mut context = request.additional_context.clone().unwrap_or_default();
+        match member.harness {
+            Harness::Codex => {
+                if let Some(note) = note {
+                    context.insert(
+                        crate::chats::SWITCH_CONTEXT.into(),
+                        json!({"kind":"application","value":note}),
+                    );
+                }
+                if !context.is_empty() {
+                    params["additionalContext"] = Value::Object(context);
+                }
+                if let Some(selection) = full {
+                    params["serviceTier"] = json!(selection.service_tier);
+                    if let Some(summary) = &selection.summary {
+                        params["summary"] = json!(summary);
+                    }
+                }
+                if let Some(policy) = policy {
+                    params["approvalPolicy"] = policy["approvalPolicy"].clone();
+                    params["sandboxPolicy"] = policy["sandboxPolicy"].clone();
+                }
+                if request.read_only() {
+                    params["approvalPolicy"] = json!("never");
+                    params["sandboxPolicy"] = json!({"type":"readOnly"});
+                }
+                for (key, value) in [
+                    ("cyberAccessProgram", &request.cyber_access_program),
+                    ("collaborationMode", &request.collaboration_mode),
+                ] {
+                    if let Some(value) = value {
+                        params[key] = value.clone();
+                    }
+                }
+                match self.job_start_codex_input(params).await {
+                    Ok(response) => accepted_turn(&response, "Codex"),
+                    Err(error) => codex_failure(&error),
+                }
+            }
+            Harness::Claude => {
+                if let Some(note) = request.context_note(note) {
+                    params["additionalContext"] = json!({
+                        (crate::chats::SWITCH_CONTEXT): {"kind":"application","value":note}
+                    });
+                }
+                if let Some(account) = request.account() {
+                    params["claudeAccount"] = json!(account);
+                }
+                if let Some(tier) = full.and_then(|selection| selection.service_tier.clone()) {
+                    params["serviceTier"] = json!(tier);
+                }
+                let object = admission_request(record, &params);
+                let _admission = match self.admit_request(Some("turn/start"), &object) {
+                    Ok(admission) => admission,
+                    Err(error) => return Sent::not_started(format!("admission: {error:#}"), true),
+                };
+                match self.claude_turn_start(&params).await {
+                    Ok(response) => accepted_turn(&response, "Claude"),
+                    Err(error) => provider_failure(&error),
+                }
+            }
+            Harness::Antigravity => {
+                if let Some(note) = note {
+                    context.insert(
+                        crate::chats::SWITCH_CONTEXT.into(),
+                        json!({"kind":"application","value":note}),
+                    );
+                }
+                if !context.is_empty() {
+                    params["additionalContext"] = Value::Object(context);
+                }
+                let Some(provider) = self.antigravity().cloned() else {
+                    return Sent::not_started("providerUnavailable", false);
+                };
+                let object = admission_request(record, &params);
+                let _admission = match self.admit_request(Some("turn/start"), &object) {
+                    Ok(admission) => admission,
+                    Err(error) => return Sent::not_started(format!("admission: {error:#}"), true),
+                };
+                let mut turn_request =
+                    match crate::providers::antigravity::TurnRequest::from_params(&params) {
+                        Ok(turn_request) => turn_request,
+                        Err(error) => {
+                            return Sent::not_started(
+                                format!("invalidInput: {}", error.message),
+                                false,
+                            );
+                        }
+                    };
+                turn_request.session_context = self.antigravity_turn_context(&member.native).await;
+                match provider.start_turn(turn_request, |_, _| {}).await {
+                    Ok(response) => accepted_turn(&response, "Antigravity"),
+                    Err(error) => provider_failure(&error),
+                }
+            }
+        }
+    }
+
+    async fn apply_chat_route(&self, member: &Member, route: Option<String>) -> Result<(), String> {
+        let applied = self
+            .chats
+            .routes
+            .lock()
+            .expect("chat routes poisoned")
+            .get(&member.native)
+            .cloned();
+        if applied.as_ref() == Some(&route) {
+            return Ok(());
+        }
+        if route.is_none() && applied.is_none() && self.inference_router.get().is_none() {
+            return Ok(());
+        }
+        super::super::conversation_routes::set(self, &member.native, route.clone())
+            .await
+            .map_err(|error| format!("routeUnavailable: {}", error.message))?;
+        self.chats
+            .routes
+            .lock()
+            .expect("chat routes poisoned")
+            .insert(member.native.clone(), route);
+        Ok(())
+    }
+
+    async fn catalog_knows(&self, harness: Harness, model: &str) -> bool {
+        match harness {
+            Harness::Claude => {
+                crate::wire::gateway::validate_model_name(model).is_ok()
+                    && self.claude_model_provider(model).is_some()
+            }
+            Harness::Antigravity => self.antigravity().is_some_and(|_| {
+                crate::providers::antigravity::valid_model_id(
+                    model.strip_prefix("antigravity/").unwrap_or(model),
+                )
+            }),
+            Harness::Codex => self
+                .model_list(json!({"includeHidden": true}))
+                .await
+                .ok()
+                .and_then(|page| page["data"].as_array().cloned())
+                .is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row["agentProvider"].as_str().unwrap_or("codex") == "codex"
+                            && (row["model"] == model || row["id"] == model)
+                    })
+                }),
+        }
+    }
+
+    async fn handoff_note(
+        &self,
+        chat: &Chat,
+        member: &Member,
+        input_bytes: usize,
+    ) -> Result<Option<handoff::Note>, String> {
+        let rows = self
+            .chats
+            .store
+            .timeline(&chat.id, None, Some(member.coverage), HANDOFF_TURNS, true)
+            .await
+            .map_err(|error| format!("handoffUnavailable: {error:#}"))?;
+        let missed: Vec<_> = rows
+            .into_iter()
+            .filter(|row| row.member != member.native)
+            .collect();
+        let needs_origin = member.native != chat.id && member.coverage == 0;
+        let budget = handoff::budget(input_bytes);
+        let mut source = handoff::Source {
+            chat: chat.id.clone(),
+            reaches_start: true,
+            ..handoff::Source::default()
+        };
+        let members = self.chats.store.members(&chat.id).await.unwrap_or_default();
+        let harness_of = |native: &str| {
+            members
+                .iter()
+                .find(|candidate| candidate.native == native)
+                .map_or_else(|| Harness::for_thread(native), |member| member.harness)
+        };
+        let mut gathered = 0usize;
+        for row in &missed {
+            if gathered > budget * 2 {
+                source.reaches_start = false;
+                break;
+            }
+            let model = row
+                .switch
+                .as_ref()
+                .and_then(|marker| marker["model"].as_str())
+                .map(str::to_owned);
+            match self
+                .chat_items(&row.member, Some(&row.turn), "desc", None, HANDOFF_PAGE)
+                .await
+            {
+                Ok(page) => {
+                    for entry in page["data"].as_array().into_iter().flatten() {
+                        gathered += entry.to_string().len();
+                        source.newest_first.push(handoff::Entry {
+                            member: row.member.clone(),
+                            harness: harness_of(&row.member),
+                            model: model.clone(),
+                            turn: row.turn.clone(),
+                            item: entry["item"].clone(),
+                        });
+                    }
+                }
+                Err(_) => {
+                    if !source.unavailable.contains(&row.member) {
+                        source.unavailable.push(row.member.clone());
+                    }
+                }
+            }
+        }
+        if needs_origin && source.reaches_start {
+            let indexed = self
+                .chats
+                .store
+                .indexed_turns(&chat.id, &chat.id)
+                .await
+                .unwrap_or_default();
+            let mut cursor = None;
+            let mut finished = false;
+            for _ in 0..HANDOFF_PAGES {
+                if gathered > budget * 2 {
+                    break;
+                }
+                let page = match self
+                    .chat_items(&chat.id, None, "desc", cursor.clone(), HANDOFF_PAGE)
+                    .await
+                {
+                    Ok(page) => page,
+                    Err(_) => {
+                        source.unavailable.push(chat.id.clone());
+                        finished = true;
+                        break;
+                    }
+                };
+                for entry in page["data"].as_array().into_iter().flatten() {
+                    let turn = entry["turnId"].as_str().unwrap_or_default();
+                    if indexed.contains(turn) {
+                        continue;
+                    }
+                    gathered += entry.to_string().len();
+                    source.newest_first.push(handoff::Entry {
+                        member: chat.id.clone(),
+                        harness: Harness::for_thread(&chat.id),
+                        model: None,
+                        turn: turn.to_owned(),
+                        item: entry["item"].clone(),
+                    });
+                }
+                cursor = page["nextCursor"].as_str().map(str::to_owned);
+                if cursor.is_none() {
+                    finished = true;
+                    break;
+                }
+            }
+            source.reaches_start = finished && source.unavailable.is_empty();
+            if (!finished || !source.reaches_start)
+                && let Ok(page) = self.chat_items(&chat.id, None, "asc", None, 20).await
+            {
+                source.first_request = page["data"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|entry| entry["item"]["type"] == "userMessage")
+                    .map(|entry| handoff::Entry {
+                        member: chat.id.clone(),
+                        harness: Harness::for_thread(&chat.id),
+                        model: None,
+                        turn: entry["turnId"].as_str().unwrap_or_default().to_owned(),
+                        item: entry["item"].clone(),
+                    });
+            }
+        }
+        if source.first_request.is_none() {
+            source.first_request = source
+                .newest_first
+                .iter()
+                .rev()
+                .find(|entry| entry.item["type"] == "userMessage")
+                .cloned();
+        }
+        handoff::pack(&source, budget).map_err(|error| format!("handoffTooLarge: {error:#}"))
+    }
+
+    pub(in crate::gateway) async fn chat_items(
+        &self,
+        member: &str,
+        turn: Option<&str>,
+        direction: &str,
+        cursor: Option<String>,
+        limit: u32,
+    ) -> anyhow::Result<Value> {
+        let mut params = json!({"threadId": member, "sortDirection": direction, "limit": limit, "cursor": cursor});
+        if let Some(turn) = turn {
+            params["turnId"] = json!(turn);
+        }
+        let mut page = self
+            .cluster_history_page("thread/items/list", params)
+            .await?;
+        self.project_inputs(member, &mut page).await;
+        Ok(page)
+    }
+
+    fn spawn_chat_reconcile(self: &Arc<Self>, record: InputRecord) {
+        let gateway = Arc::clone(self);
+        self.command_tasks
+            .spawn("chat input reconcile", async move {
+                let mut delay = RECONCILE_DELAY;
+                loop {
+                    tokio::time::sleep(delay).await;
+                    if gateway.reconcile_chat_input(record.clone()).await {
+                        return Ok(());
+                    }
+                    delay = (delay * 2).min(RECONCILE_MAX_DELAY);
+                }
+            });
+    }
+
+    pub(in crate::gateway) async fn reconcile_chat_inputs(self: &Arc<Self>) {
+        let Ok(unresolved) = self.chats.store.unresolved_inputs().await else {
+            tracing::warn!("chat input claims are unreadable; switched chats hold new sends");
+            return;
+        };
+        for mut record in unresolved {
+            match record.disposition {
+                Disposition::Claimed => {
+                    record.disposition = Disposition::NotStarted;
+                    record.reason = Some("gatewayRestartedBeforeSend".into());
+                    record.retryable = true;
+                    if let Err(error) = self.chats.store.update_input(&record).await {
+                        tracing::warn!(%error, chat = %record.chat, "an unsent chat input stays claimed");
+                    }
+                }
+                Disposition::Unknown if record.reason.as_deref() == Some(INACTIVE_UNKNOWN) => {}
+                _ => self.spawn_chat_reconcile(record),
+            }
+        }
+    }
+
+    async fn reconcile_chat_input(self: &Arc<Self>, mut record: InputRecord) -> bool {
+        let (Some(native), Some(harness)) = (record.member.clone(), record.provider) else {
+            return true;
+        };
+        let client_id = record.native_client_id();
+        let found = match harness {
+            Harness::Codex => self
+                .job_read_codex_acceptance(&native, &client_id)
+                .await
+                .map(|accepted| accepted.map(|accepted| accepted.turn_id))
+                .map_err(|_| ()),
+            Harness::Claude | Harness::Antigravity => self
+                .find_input_turn(&native, &client_id)
+                .await
+                .map_err(|_| ()),
+        };
+        let steer = record.mode == Some(InputMode::Steer);
+        match found {
+            Ok(Some(turn)) => {
+                if !steer
+                    && let Ok(Some(chat)) = self.chats.store.chat(&record.chat).await
+                    && chat.switched
+                    && let Ok(members) = self.chats.store.members(&record.chat).await
+                    && let Some(member) = members.into_iter().find(|member| member.native == native)
+                {
+                    self.bind_switched_turn(&record.chat, &member, &turn, record.revision)
+                        .await;
+                    self.chats
+                        .markers
+                        .lock()
+                        .expect("chat markers poisoned")
+                        .remove(&native);
+                }
+                record.disposition = if steer {
+                    Disposition::Delivered
+                } else if self.is_draining() {
+                    Disposition::Recovering
+                } else {
+                    Disposition::Accepted
+                };
+                record.turn_id = Some(turn);
+                record.reason = None;
+            }
+            Ok(None) => {
+                let member = Member {
+                    native: native.clone(),
+                    chat: record.chat.clone(),
+                    harness,
+                    model_provider: None,
+                    state: MemberState::Resumable,
+                    coverage: 0,
+                };
+                if !matches!(self.member_activity(&member).await, Activity::Idle) {
+                    return false;
+                }
+                record.disposition = Disposition::Unknown;
+                record.reason = Some(INACTIVE_UNKNOWN.into());
+                self.chats
+                    .markers
+                    .lock()
+                    .expect("chat markers poisoned")
+                    .remove(&native);
+            }
+            Err(()) => return false,
+        }
+        if let Err(error) = self.chats.store.update_input(&record).await {
+            tracing::warn!(%error, chat = %record.chat, "chat input evidence was not recorded");
+            return false;
+        }
+        self.request_chat_drain(&record.chat);
+        true
+    }
+
+    async fn find_input_turn(
+        &self,
+        native: &str,
+        client_id: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let mut cursor = None;
+        for _ in 0..EVIDENCE_PAGES {
+            let page = self
+                .chat_items(native, None, "desc", cursor.clone(), HANDOFF_PAGE)
+                .await?;
+            for entry in page["data"].as_array().into_iter().flatten() {
+                let item = &entry["item"];
+                if item["type"] == "userMessage"
+                    && (item["clientId"] == client_id || item["clientUserMessageId"] == client_id)
+                {
+                    return Ok(entry["turnId"].as_str().map(str::to_owned));
+                }
+            }
+            cursor = page["nextCursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn transient(chat: &str, request: &SubmitRequest, disposition: Disposition, reason: &str) -> Value {
+    json!({"threadId":chat,"inputId":request.input_id,"disposition":disposition,"reason":reason})
+}
+
+fn admission_request(record: &InputRecord, params: &Value) -> Map<String, Value> {
+    Map::from_iter([
+        (
+            "id".to_owned(),
+            json!(format!(
+                "chat-input:{}:{}",
+                record.chat,
+                record.native_client_id()
+            )),
+        ),
+        ("method".to_owned(), json!("turn/start")),
+        ("params".to_owned(), params.clone()),
+    ])
+}
+
+fn accepted_turn(response: &Value, provider: &str) -> Sent {
+    match response.pointer("/turn/id").and_then(Value::as_str) {
+        Some(turn) if !turn.is_empty() => Sent::Accepted(turn.to_owned()),
+        _ => Sent::Unknown(format!("{provider} accepted without a turn identity")),
+    }
+}
+
+fn check_common(request: &SubmitRequest, harness: Harness, cwd: &str) -> Result<(), Refusal> {
+    if request
+        .constraints
+        .as_ref()
+        .and_then(|constraints| constraints.cwd.as_deref())
+        .is_some_and(|required| required != cwd)
+    {
+        return Err(Refusal(
+            "cwdMismatch",
+            "the conversation runs in another directory".into(),
+        ));
+    }
+    if harness != Harness::Codex
+        && (request.cyber_access_program.is_some() || request.collaboration_mode.is_some())
+    {
+        return Err(Refusal(
+            "unsupportedForHarness",
+            "cyberAccessProgram and collaborationMode need a Codex execution".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_start(request: &SubmitRequest, harness: Harness, cwd: &str) -> Result<(), Refusal> {
+    check_common(request, harness, cwd)?;
+    if request.read_only() && harness != Harness::Codex {
+        return Err(Refusal(
+            "accessIncompatible",
+            "only a Codex execution can enforce a read-only sandbox".into(),
+        ));
+    }
+    if request.account().is_some() && harness != Harness::Claude {
+        return Err(Refusal(
+            "accountIncompatible",
+            "a Claude account constraint cannot apply to this harness".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn sandbox_mode(policy: &Value) -> Result<&'static str, String> {
+    match policy["type"].as_str() {
+        Some("dangerFullAccess") => Ok("danger-full-access"),
+        Some("workspaceWrite") => Ok("workspace-write"),
+        Some("readOnly") => Ok("read-only"),
+        _ => Err(
+            "memberUnavailable: the original sandbox cannot be reproduced for a new execution"
+                .into(),
+        ),
+    }
+}
+
+fn transient_code(code: RpcCode) -> bool {
+    matches!(code, RpcCode::ServerBusy | RpcCode::Capacity)
+}
+
+fn codex_failure(error: &anyhow::Error) -> Sent {
+    match serde_json::from_str::<Value>(&error.to_string()) {
+        Ok(wire) if wire.get("code").is_some_and(Value::is_i64) => {
+            let rejection = RpcError::from_wire(&wire);
+            Sent::not_started(
+                format!("nativeRejected: {}", rejection.message),
+                transient_code(rejection.code),
+            )
+        }
+        _ => Sent::Unknown(format!("{error:#}")),
+    }
+}
+
+fn provider_failure(error: &RpcError) -> Sent {
+    match error.kind() {
+        Some("inputDeliveryUncertain" | "providerUnresponsive") => {
+            Sent::Unknown(error.message.clone())
+        }
+        _ if error.code == RpcCode::Internal => Sent::Unknown(error.message.clone()),
+        _ => Sent::not_started(
+            format!("providerRejected: {}", error.message),
+            transient_code(error.code),
+        ),
+    }
+}
+
+#[cfg(test)]
+pub(in crate::gateway) fn test_request(thread: &str, input: &str) -> SubmitRequest {
+    SubmitRequest::new(
+        thread,
+        input,
+        json!([{"type":"text","text":"hello"}]),
+        IfActive::Queue,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn constrained(access: &str, cwd: Option<&str>, account: Option<&str>) -> SubmitRequest {
+        let mut request = test_request("t", "run-1");
+        request.constraints = Some(Constraints {
+            access: access.into(),
+            cwd: cwd.map(str::to_owned),
+            account: account.map(str::to_owned),
+            legacy_selection: None,
+        });
+        request
+    }
+
+    #[test]
+    fn start_constraints_refuse_targets_that_cannot_honor_them() {
+        let read_only = constrained(READ_ONLY, Some("/work"), None);
+        assert!(check_start(&read_only, Harness::Codex, "/work").is_ok());
+        for harness in [Harness::Claude, Harness::Antigravity] {
+            assert_eq!(
+                check_start(&read_only, harness, "/work").unwrap_err().0,
+                "accessIncompatible"
+            );
+        }
+        assert_eq!(
+            check_start(&read_only, Harness::Codex, "/other")
+                .unwrap_err()
+                .0,
+            "cwdMismatch"
+        );
+        let account = constrained(FULL_ACCESS, None, Some("work"));
+        assert!(check_start(&account, Harness::Claude, "/work").is_ok());
+        assert_eq!(
+            check_start(&account, Harness::Codex, "/work")
+                .unwrap_err()
+                .0,
+            "accountIncompatible"
+        );
+        let mut cyber = test_request("t", "run-2");
+        cyber.cyber_access_program = Some(json!({"id":"p"}));
+        assert!(check_start(&cyber, Harness::Codex, "/work").is_ok());
+        assert_eq!(
+            check_start(&cyber, Harness::Claude, "/work").unwrap_err().0,
+            "unsupportedForHarness"
+        );
+    }
+
+    #[test]
+    fn fingerprints_ignore_revision_and_retry_fields_but_see_content() {
+        let first = test_request("t", "run-1");
+        let mut retried = first.clone();
+        retried.expected_revision = Some(9);
+        retried.retry_attempt = Some(1);
+        assert_eq!(first.fingerprint(), retried.fingerprint());
+        let mut changed = first.clone();
+        changed.input = json!([{"type":"text","text":"other"}]);
+        assert_ne!(first.fingerprint(), changed.fingerprint());
+        let mut steer = first.clone();
+        steer.expected_turn_id = Some("turn".into());
+        assert!(steer.validate().is_err());
+        steer.if_active = IfActive::Steer;
+        assert!(steer.validate().is_ok());
+    }
+
+    #[test]
+    fn only_typed_rejections_prove_that_nothing_started() {
+        let busy = anyhow::Error::msg(json!({"code":-32001,"message":"overloaded"}).to_string());
+        assert!(matches!(
+            codex_failure(&busy),
+            Sent::NotStarted { retryable, .. } if retryable == transient_code(RpcCode::from(-32001))
+        ));
+        let rejected = anyhow::Error::msg(json!({"code":-32600,"message":"bad"}).to_string());
+        assert!(matches!(
+            codex_failure(&rejected),
+            Sent::NotStarted {
+                retryable: false,
+                ..
+            }
+        ));
+        let timeout = anyhow::Error::msg("late").context("codex internal JSON-RPC timed out");
+        assert!(matches!(codex_failure(&timeout), Sent::Unknown(_)));
+        let uncertain = RpcError::new(RpcCode::Unavailable, "unread").with_data(
+            crate::rpc::error::RpcData::Kind(crate::rpc::error::ErrorKind::InputDeliveryUncertain),
+        );
+        assert!(matches!(provider_failure(&uncertain), Sent::Unknown(_)));
+        assert!(matches!(
+            provider_failure(&RpcError::new(RpcCode::Internal, "panic")),
+            Sent::Unknown(_)
+        ));
+        assert!(matches!(
+            provider_failure(&RpcError::new(RpcCode::Capacity, "full")),
+            Sent::NotStarted {
+                retryable: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            provider_failure(&RpcError::new(RpcCode::InvalidParams, "bad")),
+            Sent::NotStarted {
+                retryable: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn replies_mark_only_retryable_non_starts() {
+        let mut record = InputRecord {
+            chat: "c".into(),
+            producer: "operator".into(),
+            input_id: "i".into(),
+            fingerprint: "f".into(),
+            disposition: Disposition::NotStarted,
+            attempt: 1,
+            revision: Some(2),
+            member: None,
+            provider: Some(Harness::Codex),
+            mode: Some(InputMode::Start),
+            turn_id: None,
+            reason: Some("gatewayDraining".into()),
+            request: None,
+            retryable: true,
+            access: None,
+            account: None,
+        };
+        assert_eq!(reply(&record)["retryable"], true);
+        record.disposition = Disposition::Unknown;
+        assert!(reply(&record).get("retryable").is_none());
+        record.disposition = Disposition::NotStarted;
+        record.retryable = false;
+        assert!(reply(&record).get("retryable").is_none());
+    }
+
+    #[test]
+    fn context_notes_keep_every_entry_and_the_handoff() {
+        let mut request = test_request("t", "i");
+        request.additional_context = Some(Map::from_iter([(
+            "mode".to_owned(),
+            json!({"kind":"application","value":"Plan first"}),
+        )]));
+        assert_eq!(
+            request
+                .context_note(Some("Earlier turns".into()))
+                .as_deref(),
+            Some("Plan first\n\nEarlier turns")
+        );
+        assert_eq!(test_request("t", "i").context_note(None), None);
+    }
+
+    #[tokio::test]
+    async fn duplicates_resolve_before_selection_and_refusals_stay_durable() {
+        let gateway = crate::test_support::TestGateway::new();
+        gateway
+            .chats
+            .store
+            .save_selection(crate::chats::store::SaveRequest {
+                chat: "chat-1".into(),
+                cwd: "/work".into(),
+                origin: Harness::Codex,
+                origin_model_provider: Some("codex:openai".into()),
+                request_id: "save-1".into(),
+                fingerprint: "save".into(),
+                expected_revision: 0,
+                selection: Selection {
+                    provider: Harness::Claude,
+                    model: "sonnet".into(),
+                    effort: None,
+                    route: None,
+                    service_tier: None,
+                    summary: None,
+                },
+                target: Some("claude:claude".into()),
+                switched: true,
+            })
+            .await
+            .unwrap();
+        let request = test_request("chat-1", "input-1");
+        gateway
+            .chats
+            .store
+            .claim(InputRecord {
+                chat: "chat-1".into(),
+                producer: "operator".into(),
+                input_id: "input-1".into(),
+                fingerprint: request.fingerprint(),
+                disposition: Disposition::Accepted,
+                attempt: 1,
+                revision: Some(1),
+                member: Some("chat-1".into()),
+                provider: Some(Harness::Codex),
+                mode: Some(InputMode::Start),
+                turn_id: Some("turn-1".into()),
+                reason: None,
+                request: Some(request.stored()),
+                retryable: false,
+                access: None,
+                account: None,
+            })
+            .await
+            .unwrap();
+        let submit = |request: SubmitRequest| {
+            let gateway = gateway.clone();
+            async move {
+                gateway
+                    .submit_input("chat-1", "operator", request)
+                    .await
+                    .unwrap()
+                    .reply
+            }
+        };
+        let replay = submit(request.clone()).await;
+        assert_eq!(
+            (replay["disposition"].as_str(), replay["turnId"].as_str()),
+            (Some("accepted"), Some("turn-1"))
+        );
+        let mut changed = request.clone();
+        changed.input = json!([{"type":"text","text":"other"}]);
+        assert_eq!(submit(changed).await["reason"], "inputChanged");
+        let mut stale = test_request("chat-1", "input-2");
+        stale.expected_revision = Some(0);
+        let conflict = submit(stale).await;
+        assert_eq!(
+            (
+                conflict["disposition"].as_str(),
+                conflict["revision"].as_u64()
+            ),
+            (Some("conflict"), Some(1))
+        );
+        assert!(
+            gateway
+                .chats
+                .store
+                .input("chat-1", "operator", "input-2")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let mut legacy = test_request("chat-1", "input-3");
+        legacy.constraints = Some(Constraints {
+            access: FULL_ACCESS.into(),
+            cwd: None,
+            account: None,
+            legacy_selection: Some(LegacySelection {
+                provider: Harness::Codex,
+                model: None,
+                effort: None,
+            }),
+        });
+        let blocked = submit(legacy.clone()).await;
+        assert_eq!(blocked["disposition"], "blocked");
+        assert!(
+            blocked["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("legacySelectionIncompatible")
+        );
+        assert_eq!(submit(legacy).await, blocked);
+    }
+
+    #[test]
+    fn new_codex_members_reproduce_the_original_sandbox_or_refuse() {
+        assert_eq!(
+            sandbox_mode(&json!({"type":"workspaceWrite","networkAccess":false})),
+            Ok("workspace-write")
+        );
+        assert_eq!(
+            sandbox_mode(&json!({"type":"dangerFullAccess"})),
+            Ok("danger-full-access")
+        );
+        assert!(sandbox_mode(&json!({"type":"externalSandbox"})).is_err());
+    }
+}

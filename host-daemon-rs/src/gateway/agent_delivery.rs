@@ -21,6 +21,11 @@ impl Gateway {
                 "delivery provider home differs from the canonical owner",
             ));
         }
+        if expected_turn.is_none()
+            && let Some(chat) = self.switched_chat(&conversation.thread_id)
+        {
+            return Box::pin(self.deliver_chat_input(&chat, delivery_id, text)).await;
+        }
         match conversation.provider {
             Provider::Codex => {
                 return self

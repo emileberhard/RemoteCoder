@@ -86,6 +86,15 @@ impl NotificationHistory {
         self.latest_sequence
     }
 
+    pub(crate) fn cursor_needs_resync(&self, epoch: &str, after_sequence: u64) -> bool {
+        epoch != self.epoch
+            || after_sequence > self.latest_sequence
+            || match self.entries.front() {
+                Some(oldest) => after_sequence.saturating_add(1) < oldest.sequence,
+                None => after_sequence < self.latest_sequence,
+            }
+    }
+
     pub(crate) fn turn_started_sequence(&self, thread_id: &str, turn_id: &str) -> Option<u64> {
         self.entries
             .iter()

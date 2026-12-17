@@ -129,7 +129,11 @@ impl Gateway {
             }
             OwnedRoute::Rename => self.rename_thread(&params).await,
             OwnedRoute::RegenerateTitle => self.regenerate_title_rpc(&params).await,
+            OwnedRoute::Subscriptions if params.get("cursors").is_some() => {
+                Box::pin(self.set_chat_subscriptions(out, params)).await
+            }
             OwnedRoute::Subscriptions => out.content_subscriptions.replace(params),
+            OwnedRoute::Chats => Box::pin(self.chats_rpc(out, method, params)).await,
             OwnedRoute::ClaudeLiveCheckpoint => self.claude_live_checkpoint_rpc(params).await,
             OwnedRoute::Automations => crate::automations::rpc(method, params).await,
             OwnedRoute::TakeOver => self.take_over_conversation(params).await,
@@ -171,7 +175,22 @@ impl Gateway {
             OwnedRoute::Preferences => self.preferences_rpc(method, params).await,
             OwnedRoute::Projects => self.projects_rpc(params).await,
             OwnedRoute::Changes => self.changes_rpc(method, params).await,
-            OwnedRoute::Settings => self.update_conversation_settings(params).await,
+            OwnedRoute::Settings if params.get("requestId").is_some() => {
+                Box::pin(self.save_chat_selection(out, params)).await
+            }
+            OwnedRoute::Settings => match params["threadId"]
+                .as_str()
+                .and_then(|thread| self.switched_chat(thread))
+            {
+                Some(chat) => Err(RpcError::upgrade_required(&chat, method)),
+                None => {
+                    let result = self.update_conversation_settings(params.clone()).await;
+                    if result.is_ok() {
+                        Box::pin(self.record_legacy_selection(&params)).await;
+                    }
+                    result
+                }
+            },
             OwnedRoute::Interrupt => self.interrupt_codex_turn(params).await,
             OwnedRoute::Native => return Err(anyhow!("unclassified gateway request")),
         };
@@ -641,7 +660,7 @@ impl Gateway {
         }
     }
 
-    fn claude_model_provider(&self, model: &str) -> Option<&str> {
+    pub(super) fn claude_model_provider(&self, model: &str) -> Option<&str> {
         self.external_providers
             .as_ref()
             .and_then(|external| external.owner(model))
@@ -1483,7 +1502,9 @@ impl Gateway {
                 result
             });
         phase.complete();
-        result
+        let mut result = result?;
+        Box::pin(self.project_chat_list(&mut result)).await;
+        Ok(result)
     }
 
     async fn claude_message(&self, params: Value) -> RpcResult {
@@ -1510,7 +1531,7 @@ impl Gateway {
         }
     }
 
-    async fn claude_turn_start(&self, params: &Value) -> RpcResult {
+    pub(super) async fn claude_turn_start(&self, params: &Value) -> RpcResult {
         let account = Self::claude_rpc_account(params)?;
         let keeps_recorded_selection = params.get("model").and_then(Value::as_str).is_none();
         if keeps_recorded_selection
@@ -1549,6 +1570,13 @@ impl Gateway {
             .get("clientUserMessageId")
             .and_then(Value::as_str)
             .map(str::to_string);
+        if let Some(note) = params
+            .get("additionalContext")
+            .and_then(|context| context.get(crate::chats::SWITCH_CONTEXT))
+            .and_then(|entry| entry["value"].as_str())
+        {
+            input.append_note(note);
+        }
         // An image-only turn is valid: the attachment is the message.
         if input.is_empty() {
             return Err(RpcError::new(
@@ -1934,7 +1962,7 @@ impl Gateway {
         }
     }
 
-    async fn claude_turn_steer(&self, params: &Value) -> RpcResult {
+    pub(super) async fn claude_turn_steer(&self, params: &Value) -> RpcResult {
         let thread_id = params
             .get("threadId")
             .and_then(Value::as_str)
