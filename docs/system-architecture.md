@@ -634,9 +634,17 @@ network.
 
 ## Agent providers
 
+A public conversation keeps its original host and thread ID. A provider owns
+a native thread. The gateway resolves every linked native ID to its public
+conversation for new input. The [switching protocol](model-switching.md)
+separates the saved selection from the exact execution of each accepted
+turn. An automation follows the public address. Switching never starts a
+turn or changes a schedule. The identities below describe native execution.
+
 | Provider | Runtime | Thread identity | Shared client contract |
 | --- | --- | --- | --- |
 | Codex | Managed `codex app-server` | Native app-server thread id | App-server v2 requests and notifications |
+| Gemini | Antigravity CLI | Native Antigravity thread ID | Gateway translates native activity into the shared timeline |
 | Claude | Warm `claude` stream process per active session, with native login or configured router auth | `claude_`-prefixed id | Gateway translates stream events into the same timeline/turn DTOs |
 
 Codex is the native persistence substrate. Claude is a
@@ -659,8 +667,10 @@ scheduled wake. Once idle, it stays warm for up to ten minutes, and only the
 two most recently idle processes stay warm at once. A retired process resumes
 its exact session on the next message. `host-daemon-rs/AGENTS.md` owns the
 details.
-Provider routing is explicit from the thread id or a new thread's provider
-field; gateway-only RPCs remain Codex-independent.
+A new thread specifies its provider. For existing chats, resolve membership
+before interpreting any provider-specific ID. A switched chat's header
+governs observation and allowed actions, including after switching back.
+The exact turn governs inspection, steering, interruption and recovery.
 
 ### Gemini inference routes
 
@@ -1281,7 +1291,7 @@ lifetime fence the admission; scene phase changes preserve a live delivery.
 unselected lifecycle events retain the existing-owner path. Streamed deltas continue
 direct actor ingestion without additional main-actor work.
 
-That same registry publishes its retained Claude bindings, including externally
+That same registry publishes its retained gateway-observed bindings, including externally
 held weak owners, to `GatewayClient` as revisioned subscription intent. The
 connection keeps one set of at most 64 IDs and one serialized update task.
 Initialization, reconnect and reads settle the current subscription attempt.

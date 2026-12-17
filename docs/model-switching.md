@@ -47,4 +47,22 @@ A bound scheduler submits a run ID as inputId. It includes the event and prompt 
 
 ## Automation editor
 
-Automation list entries include an optional `chat` projection with `{gateway_host,thread_id,follow_chat,override}`. An override is a legacy pin. Bound agent definitions use `agent.session_id`, `agent.gateway_host` and `agent.follow_chat: true`. Omit provider, model and effort. Resolve the header at the execution host for display and editing. Preserve constraints and the existing fresh/persistent distinction. Explicit adoption through automations/set carries `data.follow_chat` with `{thread_id,gateway_host,revision,rules}`. Rules maps affected definition IDs to their expected revisions. Submit after the user has chosen to replace conflicting overrides and saved the chat choice. Ordinary edits preserve references. Legacy rules keep their immutable run snapshots.
+Automation list entries include an optional `chat` projection with `{gateway_host,thread_id,follow_chat,override}`. An override is a legacy pin. Bound agent definitions use `agent.session_id`, `agent.gateway_host` and `agent.follow_chat: true`. Omit provider, model and effort. Resolve the header at the execution host for display and editing. Preserve constraints and the existing fresh/persistent distinction. Explicit adoption uses `automations/set`. The top-level `id` and `expectedRevision` identify the primary rule. The `revision` inside `follow_chat` identifies the saved chat selection. Include every rule the user agreed to adopt and its current definition revision in `rules`. Use a stable request ID on retries.
+
+```json
+{
+  "id": "morning",
+  "expectedRevision": 4,
+  "requestId": "adopt-42",
+  "data": {
+    "follow_chat": {
+      "gateway_host": "workstation",
+      "thread_id": "public-id",
+      "revision": 7,
+      "rules": {"morning": 4, "evening": 9}
+    }
+  }
+}
+```
+
+Submit after the user has chosen to replace conflicting overrides and saved the chat choice. Ordinary edits preserve references. Legacy rules keep their immutable run snapshots.

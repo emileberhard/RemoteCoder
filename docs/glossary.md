@@ -15,7 +15,7 @@ One line per term, with the type that owns it and the document that holds its co
 | Host availability | Whether a host is connected, connecting, restarting, offline, unreachable, unreachable from this device only, or rejecting this device's credentials, derived once from this device's connection, a fresh peer view and the host's battery role; `HostPresentation` turns it into every surface's words | `HostAvailabilityTracker`, `HostAvailability`, `HostPresentation` | [System architecture](system-architecture.md#host-availability) |
 | Relay route | The Tailscale-independent fallback from the app through a VPS and a reverse SSH tunnel to a gateway's LAN listener | `GatewayRoutes`, `relay/`, `scripts/relay.py` | [Relay route](relay-route.md) |
 | Execution target | A physical host, with one chat target model and native connection | `ExecutionTargetRegistry` | [System architecture](system-architecture.md#ios-host-ownership) |
-| Provider | The agent backend of a conversation, Codex, Claude or Gemini | `AgentProvider` | [System architecture](system-architecture.md#agent-providers) |
+| Provider | The agent backend of an execution, Codex, Claude or Gemini | `AgentProvider` | [System architecture](system-architecture.md#agent-providers) |
 | Gemini feature list | The features a host advertises for Gemini in Antigravity status | `AntigravityStatus`, `ChatTargetModel.supports`, `Antigravity::health` | [Gateway](../host-daemon-rs/AGENTS.md#antigravity-provider) |
 | Account | A provider identity owned by llm-router; the app shows its usage and resets while chats use host-default contexts | `AccountDirectory`, `RouterAccountDirectory`, `host-daemon-rs/src/accounts` | [Provider accounts](provider-accounts.md) |
 | Shared Codex | The one managed Codex package a host shares between ChatGPT Desktop, the gateway and external Codex agents | `host-daemon-rs/src/runtime` | [Gateway](../host-daemon-rs/AGENTS.md#codex-runtime-and-desktop) |
@@ -30,8 +30,12 @@ One line per term, with the type that owns it and the document that holds its co
 
 | Term | Meaning | Owner | Contract |
 |---|---|---|---|
-| Conversation address | Host plus thread id; thread ids are unique only within one gateway | `ConversationAddress` | [System architecture](system-architecture.md#history-and-live-state) |
-| Thread | The provider's durable conversation, identified by a thread id | `ConversationSession` | [System architecture](system-architecture.md#history-and-live-state) |
+| Conversation address | Host plus original public thread ID, stable across harness changes | `ConversationAddress` | [System architecture](system-architecture.md#history-and-live-state) |
+| Thread | A provider’s durable execution history, addressed by its native ID | Provider adapter | [History and live state](system-architecture.md#history-and-live-state) |
+| Native member | One provider thread that belongs to a public chat and retains its own history | Gateway `ChatStore` | [Model switching](model-switching.md#resolve-and-save) |
+| Conversation switch header | The public address, saved selection, revision, current execution, observation mode and supported actions | Gateway, mirrored by `ConversationSwitchDirectory` and web `ConversationHeader` | [Model switching](model-switching.md#resolve-and-save) |
+| Input claim | Durable custody of a specific submission under a selection revision, independent of provider acceptance | Gateway `ChatStore` | [Model switching](model-switching.md#submit-and-reconcile) |
+| Switch divider | The first accepted turn under a changed selection, with context coverage | `turn.rcSwitch`, `HarnessSwitchDivider` | [Model switching](model-switching.md#resolve-and-save) |
 | Turn | One prompt and the agent's work until it ends, is interrupted or dies | `TurnRegistry`, `ActiveJob` | [Gateway](../host-daemon-rs/AGENTS.md) |
 | Finished turn record | Content-free JSONL record of a terminal turn's identity, outcome, and observed activity and usage | `observability::journal` | [Host observability](host-observability.md#finished-turn-records) |
 | Native Antigravity checkpoint | A persisted Gemini context compaction, shown as a compaction item in the conversation timeline | `providers::antigravity` | [Tracing a Gemini turn](host-observability.md#tracing-a-gemini-turn) |

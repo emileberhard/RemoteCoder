@@ -56,6 +56,7 @@ one launch on the phone has logged that each condition below holds.
 
 | Path | Owner | Reason | Removal condition |
 |---|---|---|---|
+| Legacy `conversation/subscriptions/set` with only `threadIds` | `ContentSubscriptions` and gateway chat observation | Older clients subscribe to Claude threads without cursors. Capable clients send the cursor form for gateway-observed chats. | All supported clients and rollback builds send cursors on switching-capable hosts. See [model switching](model-switching.md#observe). |
 | `searchTerm` on `claude/thread/list` | Claude thread listing and its filtered cursor | Released apps send this filter when searching conversation headers | Every supported app and rollback uses `sessions/conversations/search` on capable hosts and has retired the header filter |
 | Legacy `name` on `pin` | `conversation_marks.rs`, pending rename drain | Older clients and persisted changes submit a name; schema 5 pins immediately and durably queues its carry-over instead of blocking later marks | No supported client or persisted replica sends named pins and no queued carry-over remains |
 | Discovery-only `changes/checkouts` | `Gateway::changes_rpc` and shared checkout discovery | Apps before multi-checkout summaries still make the two-call discovery/read sequence | Every supported app and rollback uses `changes/summary` |

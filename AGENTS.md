@@ -487,6 +487,12 @@ These hold across the app and the gateway. Each is detailed in the area files.
   `imageView` or the tool item's `rcMedia` (`wire/tool_media.rs`, each
   provider's translator).
 - **Agent inputs.** Only the gateway attributes canonical inputs through `rcAgentInput`. Keep provider text intact and agent rows separate from human prompts on every client. See [Transcript attribution](docs/delegated-jobs.md#transcript-attribution).
+- **A switched chat has one public address.** Follow the
+  [model switching protocol](docs/model-switching.md). Resolve new work and
+  self-wakes at the gateway before routing. Save the choice once for the next
+  claim. Keep accepted work and its controls on the original execution. Recover
+  ambiguous submissions by input ID. Never derive a switched chat's provider
+  or observation mode from its ID.
 - **Identity is exact.** Thread ids are unique only within one gateway, so the
   app addresses conversations by host and thread (`ConversationAddress`). A
   Claude launch never falls through to a fresh session, a history read never
