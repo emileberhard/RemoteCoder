@@ -50,6 +50,7 @@ enum ServerNotification: Sendable {
         let conversationRoutes: Bool
         let dictationEveryone: Bool
         var dictationAudioV1 = false
+        var conversationSwitching = false
         let providerHealth: ProviderHealth?
         let antigravityStatus: AntigravityStatus?
     }
@@ -65,7 +66,7 @@ enum ServerNotification: Sendable {
         let limitBytes: Int?
     }
 
-    case turnStarted(TurnAddress)
+    case turnStarted(TurnAddress, harnessSwitch: TurnSwitch?)
     case turnCompleted(TurnCompletion)
     case itemStarted(ItemEvent)
     case itemCompleted(ItemEvent)
@@ -86,6 +87,7 @@ enum ServerNotification: Sendable {
     case threadArchived(threadID: String, archived: Bool)
     case threadClosed(threadID: String)
     case threadQueueChanged(threadID: String)
+    case conversationChanged(ConversationSwitchHeader)
     case conversationMarksChanged(ConversationMarks)
     case visualStateChanged(VisualStateChange)
     case directoryFavoritesChanged(DirectoryFavorites)
@@ -106,7 +108,7 @@ enum ServerNotification: Sendable {
 extension ServerNotification {
     var turnAddress: TurnAddress? {
         switch self {
-        case .turnStarted(let address), .turnScoped(_, let address), .malformed(_, let address?, _): address
+        case .turnStarted(let address, _), .turnScoped(_, let address), .malformed(_, let address?, _): address
         case .turnCompleted(let completion): completion.address
         case .itemStarted(let event), .itemCompleted(let event): event.address
         case .agentMessageDelta(let delta), .reasoningSummaryDelta(let delta),
@@ -115,7 +117,7 @@ extension ServerNotification {
         case .turnPlanUpdated(let text), .turnDiffUpdated(let text): text.address
         case .threadTokenUsageUpdated(let usage): TurnAddress(threadID: usage.threadId, turnID: usage.turnId)
         case .threadStarted, .threadStatusChanged, .threadSettingsUpdated, .threadNameUpdated, .threadHistoryInvalidated, .threadArchived, .threadClosed,
-             .threadQueueChanged, .conversationMarksChanged, .directoryFavoritesChanged, .visualStateChanged, .preferencesChanged, .questionsChanged, .daemonReady, .callChanged, .gatewayWarning, .providerHealthChanged, .antigravityStatusChanged, .activeTurnsChanged, .fleetLiveActivityChanged, .transportError, .unknown,
+             .threadQueueChanged, .conversationChanged, .conversationMarksChanged, .directoryFavoritesChanged, .visualStateChanged, .preferencesChanged, .questionsChanged, .daemonReady, .callChanged, .gatewayWarning, .providerHealthChanged, .antigravityStatusChanged, .activeTurnsChanged, .fleetLiveActivityChanged, .transportError, .unknown,
              .malformed: nil
         }
     }
@@ -146,6 +148,11 @@ extension ServerNotification {
             let completedAt: Int64?
             let error: Failure?
         }
+        let turn: Turn?
+    }
+
+    private struct TurnStartPayload: Decodable {
+        struct Turn: Decodable { let rcSwitch: TurnSwitch? }
         let turn: Turn?
     }
 
@@ -208,6 +215,7 @@ extension ServerNotification {
             let antigravity: Bool?
             let dictationEveryone: Bool?
             let dictationAudioV1: Bool?
+            let conversationSwitching: Bool?
         }
     }
 
@@ -291,6 +299,8 @@ extension ServerNotification {
             let threadID = try params(ThreadPayload.self, in: frame).threadId
             guard !threadID.isEmpty else { throw Failure(reason: "empty thread id") }
             return .threadQueueChanged(threadID: threadID)
+        case "conversation/changed":
+            return .conversationChanged(try params(ConversationSwitchHeader.self, in: frame))
         case "conversation/questions/changed":
             let payload = try params(QuestionsPayload.self, in: frame)
             return .questionsChanged(QuestionsChanged(threadID: payload.threadId, epoch: payload.epoch,
@@ -302,7 +312,8 @@ extension ServerNotification {
                 antigravity: payload.capabilities?.antigravity == true,
                 conversationRoutes: payload.capabilities?.conversationRoutes == true,
                 dictationEveryone: payload.capabilities?.dictationEveryone == true,
-                dictationAudioV1: payload.capabilities?.dictationAudioV1 == true, providerHealth: payload.providers,
+                dictationAudioV1: payload.capabilities?.dictationAudioV1 == true,
+                conversationSwitching: payload.capabilities?.conversationSwitching == true, providerHealth: payload.providers,
                 antigravityStatus: payload.antigravity))
         case "calls/changed":
             return .callChanged(try params(CallChanged.self, in: frame))
@@ -331,7 +342,14 @@ extension ServerNotification {
         do {
             switch method {
             case "turn/started":
-                return .turnStarted(address)
+                let harnessSwitch: TurnSwitch?
+                do {
+                    harnessSwitch = try params(TurnStartPayload.self, in: frame).turn?.rcSwitch
+                } catch {
+                    report(error, method: method)
+                    harnessSwitch = nil
+                }
+                return .turnStarted(address, harnessSwitch: harnessSwitch)
             case "turn/completed":
                 let turn: TurnPayload.Turn?
                 do {

@@ -59,6 +59,7 @@ struct ReasoningEffortIndicator: View {
 struct ConversationModelMenu: View {
     let models: [ModelOption]
     @Binding var selection: ModelOption
+    @Environment(\.modelSwitching) private var switching
 
     var body: some View {
         AppMenu {
@@ -68,13 +69,16 @@ struct ConversationModelMenu: View {
                     if !options.isEmpty {
                         Section(provider.settingsTitle) {
                             ForEach(options) { option in
-                                ModelPickerRow(option: option).tag(option)
+                                ModelPickerRow(option: option, handsOff: switching?.handsOff(to: option) == true).tag(option)
                             }
                         }
                     }
                 }
             }
             .pickerStyle(.inline)
+            if let reason = switching?.disabledReason {
+                Section { Text(reason) }
+            }
         } label: {
             ConversationSettingLabel(title: selection.displayName, daybreakBlue: selection.supportsDaybreakBlue)
                 .scaledFont(.subheadline.weight(.semibold))
@@ -91,16 +95,31 @@ struct ConversationModelMenu: View {
 
 extension EnvironmentValues {
     @Entry var providerHealth: ProviderHealth?
+    @Entry var modelSwitching: ModelSwitchingPresentation?
+}
+
+struct ModelSwitchingPresentation: Equatable {
+    let provider: AgentProvider
+    let route: String?
+    let disabledReason: String?
+    let runningModel: String?
+
+    func handsOff(to option: ModelOption) -> Bool {
+        option.provider != provider || option.modelProvider?.id != route
+    }
 }
 
 private struct ModelPickerRow: View {
     let option: ModelOption
+    var handsOff = false
     @Environment(\.providerHealth) private var providerHealth
 
     var body: some View {
         let title = option.supportsDaybreakBlue ? "\(option.pickerTitle) · Daybreak Blue" : option.pickerTitle
         if providerHealth?.isImpaired(option) == true {
             Label(title, systemImage: "exclamationmark.triangle")
+        } else if handsOff {
+            Label(title, systemImage: "arrow.triangle.swap")
         } else if option.supportsDaybreakBlue {
             Label(title, systemImage: "shield")
         } else {
@@ -192,6 +211,8 @@ struct ConversationSettingsStatus: View {
             Text(warning).scaledFont(.caption).foregroundStyle(.secondary)
         } else if let notice = screen.settingsNotice(for: threadID) {
             Text(notice).scaledFont(.caption).foregroundStyle(.secondary)
+        } else if threadID == screen.activeSessionID, let running = screen.modelSwitching?.runningModel {
+            Text("Running on \(running)").scaledFont(.caption).foregroundStyle(.secondary)
         }
     }
 }

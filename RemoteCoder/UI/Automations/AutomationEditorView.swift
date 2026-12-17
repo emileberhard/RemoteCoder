@@ -168,19 +168,24 @@ struct AutomationEditorView: View {
                 Text("Agent").tag("agent"); Text("Command").tag("command")
             }
             if isAgent {
-                Picker("Provider", selection: Binding(get: { session.draft.text(at: agentPath + ["provider"]) }, set: { session.draft.chooseProvider($0) })) {
-                    Text("Codex").tag("codex"); Text("Claude").tag("claude")
-                    let agent = session.draft.definition.agent ?? [:]
-                    let host = agent["gateway_host"]?.stringValue ?? ""
-                    if !workspace.automationModels(host: host, provider: "antigravity").isEmpty {
-                        Text("Gemini").tag("antigravity")
-                    } else if agent["provider"]?.stringValue == "antigravity" {
-                        Text("Gemini (saved, unavailable)").tag("antigravity")
+                if session.draft.definition.followsChat {
+                    executionHostPicker
+                    LabeledContent("Model", value: "Follows the chat")
+                } else {
+                    Picker("Provider", selection: Binding(get: { session.draft.text(at: agentPath + ["provider"]) }, set: { session.draft.chooseProvider($0) })) {
+                        Text("Codex").tag("codex"); Text("Claude").tag("claude")
+                        let agent = session.draft.definition.agent ?? [:]
+                        let host = agent["gateway_host"]?.stringValue ?? ""
+                        if !workspace.automationModels(host: host, provider: "antigravity").isEmpty {
+                            Text("Gemini").tag("antigravity")
+                        } else if agent["provider"]?.stringValue == "antigravity" {
+                            Text("Gemini (saved, unavailable)").tag("antigravity")
+                        }
                     }
+                    executionHostPicker
+                    modelPicker
+                    effortPicker
                 }
-                executionHostPicker
-                modelPicker
-                effortPicker
                 TextEditor(text: text(agentPath + ["prompt"])).frame(minHeight: 180).accessibilityLabel("Prompt")
                 Picker("Session", selection: text(agentPath + ["session"])) {
                     Text("Fresh").tag("fresh"); Text("Persistent").tag("persistent")

@@ -31,6 +31,7 @@ extension CodexAppServerV2 {
         var canAcceptDirectInput: Bool? = nil
         var agentRelation: ConversationAgentRelation? = nil
         var parentTag = ParentTag.absent
+        var rcConversation: ConversationSwitchHeader? = nil
     }
 
     enum ParentTag: Sendable, Equatable {
@@ -85,6 +86,7 @@ extension CodexAppServerV2 {
         let completedAt: Int64?
         let status: TurnStatus
         let error: TurnError?
+        var rcSwitch: TurnSwitch? = nil
     }
 
     struct TurnError: Codable, Equatable, Sendable {
@@ -225,7 +227,7 @@ extension CodexAppServerV2.Thread: Codable {
         case source
         case name
         case status
-        case parentThreadId, forkedFromId, canAcceptDirectInput, agentRelation, parent
+        case parentThreadId, forkedFromId, canAcceptDirectInput, agentRelation, parent, rcConversation
     }
 
     init(from decoder: Decoder) throws {
@@ -252,6 +254,7 @@ extension CodexAppServerV2.Thread: Codable {
         if !container.contains(.parent) { parentTag = .absent }
         else if try container.decodeNil(forKey: .parent) { parentTag = .root }
         else { parentTag = .child(try container.decode(ClusterParent.self, forKey: .parent)) }
+        rcConversation = try container.decodeIfPresent(ConversationSwitchHeader.self, forKey: .rcConversation)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -280,6 +283,7 @@ extension CodexAppServerV2.Thread: Codable {
         case .root: try container.encodeNil(forKey: .parent)
         case .child(let parent): try container.encode(parent, forKey: .parent)
         }
+        try container.encodeIfPresent(rcConversation, forKey: .rcConversation)
     }
 }
 
@@ -330,11 +334,13 @@ extension CodexAppServerV2.Turn: Codable {
         case completedAt
         case status
         case error
+        case rcSwitch
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try container.decode(String.self, forKey: .id)
+        self.rcSwitch = try? container.decodeIfPresent(TurnSwitch.self, forKey: .rcSwitch)
         self.items = try container.decodeIfPresent([CodexAppServerV2.ThreadItem].self, forKey: .items) ?? []
         self.startedAt = try container.decodeIfPresent(Int64.self, forKey: .startedAt)
         self.completedAt = try container.decodeIfPresent(Int64.self, forKey: .completedAt)
@@ -350,6 +356,7 @@ extension CodexAppServerV2.Turn: Codable {
         try container.encodeIfPresent(completedAt, forKey: .completedAt)
         try container.encode(status, forKey: .status)
         try container.encodeIfPresent(error, forKey: .error)
+        try container.encodeIfPresent(rcSwitch, forKey: .rcSwitch)
     }
 }
 

@@ -130,7 +130,7 @@ enum ConversationSearchMerge {
                         address: ConversationAddress(hostID: host.id, threadID: header.id), originGatewayID: nil, agentThreadID: nil,
                         section: .titles, itemKey: nil, findTerm: nil, sessionKey: nil,
                         generation: generation, headline: .title(title), excerpt: nil,
-                        dateLabel: dateLabel(recency, now: now), provider: AgentProvider.provider(forThreadID: header.id),
+                        dateLabel: dateLabel(recency, now: now), provider: header.agentProvider,
                         folder: folder(of: header.cwd), hostName: showsHostLabels ? host.name : nil, additionalHitCount: 0),
                     recency: header.latestActivityAt))
             }

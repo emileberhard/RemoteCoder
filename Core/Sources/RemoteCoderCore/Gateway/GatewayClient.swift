@@ -161,6 +161,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         return supportsDictationAudio
     }
     var supportsConversationRoutes: Bool { daemonReady?.conversationRoutes == true }
+    var supportsConversationSwitching: Bool { daemonReady?.conversationSwitching == true }
 
     static let providerOptIn = "antigravity, antigravity-routes"
 
@@ -1028,7 +1029,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
             contentSubscriptionFailure = .subscriptionCapacity(actual: threadIDs.count,
                 limit: ConversationContentSubscriptionLimits.maximumThreads)
         } else if threadIDs.contains(where: {
-            !$0.hasPrefix("claude_") || $0 == "claude_" || $0.utf8.count > ConversationContentSubscriptionLimits.maximumThreadIDBytes
+            $0.isEmpty || $0 == "claude_" || $0.utf8.count > ConversationContentSubscriptionLimits.maximumThreadIDBytes
         }) {
             contentSubscriptionFailure = .invalidSubscriptionThreadID
         } else {
@@ -1083,7 +1084,7 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
                 let revision = contentSubscriptionRevision
                 do {
                     _ = try await callConnected(method: "conversation/subscriptions/set",
-                        params: .object(["threadIds": .array(threads.sorted().map(JSONValue.string))]), timeout: timeouts.request)
+                        params: contentSubscriptionParams(threads), timeout: timeouts.request)
                     guard generation == connectionGeneration else { throw ClientError.connectionClosed }
                     if contentSubscriptionFailure == nil, threads == contentSubscriptionThreads {
                         contentSubscriptionState = .subscribed(threads)
@@ -1116,6 +1117,13 @@ actor GatewayClient: CodexHistoryGateway, ConversationContentSubscriptions {
         }
         contentSubscriptionSync = (id, task)
         return task
+    }
+
+    private func contentSubscriptionParams(_ threads: Set<String>) -> JSONValue {
+        guard supportsConversationSwitching else {
+            return .object(["threadIds": .array(threads.filter { $0.hasPrefix("claude_") }.sorted().map(JSONValue.string))])
+        }
+        return .object(["threadIds": .array(threads.sorted().map(JSONValue.string)), "cursors": .array([])])
     }
 
     private static var clientTitle: String {

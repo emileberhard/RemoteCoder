@@ -261,6 +261,7 @@ struct ChatComposerView: View {
         .animation(reduceMotion ? nil : .smooth, value: screen.pendingQuestion?.itemID)
         .animation(reduceMotion ? nil : .smooth, value: attachmentStripState)
         .environment(\.providerHealth, screen.target.providerHealth)
+        .environment(\.modelSwitching, screen.modelSwitching)
         .padding(.horizontal, LayoutMetrics.surfaceInset)
         .padding(.top, 4)
         .padding(.bottom, 8)

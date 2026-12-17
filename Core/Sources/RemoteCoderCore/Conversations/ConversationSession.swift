@@ -708,6 +708,7 @@ actor ConversationSessions {
     private let sessionIndex: ConversationIndex
     private let contentSubscriptions: any ConversationContentSubscriptions
     private var contentSubscriptionRevision: UInt64 = 0
+    private var gatewayObservedThreads: Set<String> = []
     private var publishedContentSubscriptions: Set<String> = []
     private let projectionSignposter: OSSignposter
     private var notificationEpoch: String?
@@ -841,9 +842,17 @@ actor ConversationSessions {
         await publishContentSubscriptions()
     }
 
+    func setGatewayObservedThreads(_ threadIDs: Set<String>) async {
+        guard threadIDs != gatewayObservedThreads else { return }
+        gatewayObservedThreads = threadIDs
+        await publishContentSubscriptions()
+    }
+
     private func publishContentSubscriptions() async {
         await pruneUnretainedReferences()
-        let threads = Set(byThread.keys.filter { $0.hasPrefix("claude_") && existingSession(threadID: $0) != nil })
+        let threads = Set(byThread.keys.filter {
+            ($0.hasPrefix("claude_") || gatewayObservedThreads.contains($0)) && existingSession(threadID: $0) != nil
+        })
         guard threads != publishedContentSubscriptions else { return }
         publishedContentSubscriptions = threads
         contentSubscriptionRevision += 1

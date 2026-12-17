@@ -319,6 +319,49 @@ extension GatewayClient {
         return response.queuedSubmission
     }
 
+    func resolveConversation(threadID: String) async throws -> ConversationSwitchHeader {
+        struct Request: Encodable { let threadId: String }
+        guard !threadID.isEmpty else { throw ClientError.invalidMessage }
+        return try await callDecodable(method: "conversation/resolve",
+            params: encodeToJSONValue(Request(threadId: threadID)), timeout: timeouts.request)
+    }
+
+    func saveConversationSelection(_ save: ConversationSelectionSave) async throws -> ConversationSelectionSaveResult {
+        let result: ConversationSelectionSaveResult = try await callDecodable(method: "conversation/settings/update",
+            params: encodeToJSONValue(save), timeout: .seconds(90))
+        guard result.conversation.threadId == save.threadId else { throw ClientError.invalidMessage }
+        return result
+    }
+
+    func submitConversationInput(
+        threadID: String,
+        inputID: String,
+        input: ConversationInput,
+        ifActive: ConversationInputSubmission.WhenActive,
+        expectedRevision: UInt64?,
+        expectedTurnID: String?,
+        additionalContext: [String: CodexAppServerV2.AdditionalContextEntry]?,
+        cyberAccessProgram: CodexAppServerV2.CyberAccessProgram?
+    ) async throws -> ConversationInputReceipt {
+        let submission = ConversationInputSubmission(threadId: threadID, inputId: inputID,
+            input: try await buildUserInput(input, messageID: inputID), ifActive: ifActive,
+            expectedRevision: expectedRevision, expectedTurnId: expectedTurnID,
+            additionalContext: additionalContext?.isEmpty == false ? additionalContext : nil,
+            cyberAccessProgram: cyberAccessProgram)
+        let receipt: ConversationInputReceipt = try await callDecodable(method: "conversation/input/submit",
+            params: encodeToJSONValue(submission), timeout: timeouts.request)
+        guard receipt.threadId == threadID, receipt.inputId == inputID else { throw ClientError.invalidMessage }
+        return receipt
+    }
+
+    func readConversationInput(threadID: String, inputID: String) async throws -> ConversationInputReceipt {
+        struct Request: Encodable { let threadId: String; let inputId: String }
+        let receipt: ConversationInputReceipt = try await callDecodable(method: "conversation/input/read",
+            params: encodeToJSONValue(Request(threadId: threadID, inputId: inputID)), timeout: timeouts.request)
+        guard receipt.threadId == threadID, receipt.inputId == inputID else { throw ClientError.invalidMessage }
+        return receipt
+    }
+
     func queuedMessages(threadID: String) async throws -> CodexAppServerV2.QueueListing {
         var submissions: [CodexAppServerV2.QueuedSubmission] = []
         var hold: CodexAppServerV2.QueueHold?

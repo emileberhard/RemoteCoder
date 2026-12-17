@@ -52,6 +52,13 @@ extension ChatWorkspaceModel {
         return address
     }
 
+    func resolveAutomationChat(_ link: AutomationChatLink) async throws -> ConversationSwitchHeader {
+        guard let host = automationExecutionHost(link.gatewayHost), let target = model(for: host.id),
+              let header = try await target.resolveSwitchHeader(threadID: link.threadID)
+        else { throw AutomationNavigationError.unavailable }
+        return header
+    }
+
     func automationConversation(_ run: AutomationRunDetail) -> ConversationAddress? {
         guard let route = AutomationExecutionRoute(receipt: run.receipt),
               let host = automationExecutionHost(route.host) else { return nil }

@@ -33,6 +33,9 @@ struct ConversationSidebarRow: Identifiable, Equatable, Sendable {
     var notifications: Notifications = .unavailable
     var inferenceProvider: String? = nil
     var canChooseInferenceProvider = false
+    var switchedProvider: AgentProvider? = nil
+
+    var provider: AgentProvider { switchedProvider ?? AgentProvider.provider(forThreadID: address.threadID) }
 
     enum Settlement: Equatable, Sendable {
         case unavailable
@@ -305,7 +308,7 @@ enum ConversationSidebarProjection {
                 if host.marks.purpose(of: thread.id) == .probe, !live.isLive, !isSelected { continue }
                 let pinnedName = host.marks.pinName(for: thread.id)
                 let isPinned = host.marks.isPinned(thread.id)
-                let gemini = AgentProvider.provider(forThreadID: thread.id) == .antigravity
+                let gemini = thread.agentProvider == .antigravity
                 let nameActions = host.marks.nameActions(for: thread.id,
                     regenerates: !gemini || host.antigravityFeatures.contains(.titleRegeneration))
                 let isAutomation = host.marks.purpose(of: thread.id) == .automation
@@ -340,7 +343,8 @@ enum ConversationSidebarProjection {
                     needsInput: live.tier == .needsYou,
                     notifications: !host.marks.offersMute ? .unavailable : host.marks.isMuted(thread.id) ? .muted : .enabled,
                     inferenceProvider: host.providers?.routeName(for: thread.id),
-                    canChooseInferenceProvider: host.providers?.offersChoice(for: thread) == true
+                    canChooseInferenceProvider: host.providers?.offersChoice(for: thread) == true,
+                    switchedProvider: thread.switching?.switched == true ? thread.agentProvider : nil
                 )
                 slots.append(Slot(
                     row: row,

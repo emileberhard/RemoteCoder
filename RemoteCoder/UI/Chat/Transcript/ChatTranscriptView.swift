@@ -952,6 +952,8 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             let refresh = onRefreshCompaction
             #endif
             CompactionDivider(marker: marker, visibility: visibility, refresh: refresh)
+        case .harnessSwitch(let marker):
+            HarnessSwitchDivider(marker: marker)
         }
     }
 

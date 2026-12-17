@@ -54,7 +54,7 @@ final class TranscriptSurfaceRetention {
         case .timeline(let timeline): !timeline.isLive
         case .compaction(let marker): !marker.compaction.isActive
         case .historyEdge: historyEdgeStatus != .loading
-        case .agentInput, .replyEdits, .turnOutcome, .viewedImages, .viewedDocument, .visual, .activity: true
+        case .agentInput, .replyEdits, .turnOutcome, .viewedImages, .viewedDocument, .visual, .activity, .harnessSwitch: true
         }
     }
 

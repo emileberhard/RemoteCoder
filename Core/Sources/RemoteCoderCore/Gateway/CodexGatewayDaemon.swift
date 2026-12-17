@@ -37,6 +37,12 @@ extension CodexGatewayDaemon {
         func canConfirmInactivity(for threadID: String) -> Bool {
             coverage.covers(AgentProvider.provider(forThreadID: threadID))
         }
+
+        func canConfirmInactivity(for threadID: String, switched: ConversationSwitchHeader?) -> Bool {
+            guard let switched else { return canConfirmInactivity(for: threadID) }
+            return canConfirmInactivity(for: threadID) && coverage.covers(switched.selection.provider)
+                && (switched.active.map { coverage.covers($0.provider) } ?? true)
+        }
     }
 
     struct ExternalActivity: Decodable, Sendable {

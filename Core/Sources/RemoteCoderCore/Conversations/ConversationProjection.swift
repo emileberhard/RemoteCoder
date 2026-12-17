@@ -304,6 +304,9 @@ enum ConversationProjection {
         let jobID = GatewayNotificationRouting.jobID(threadID: threadID, turnID: turnID)
         let showsTurn = state.showsTurn(turn)
         let showsLiveTail = turn.isActive && state.window?.newer == nil
+        if showsTurn, let change = turn.harnessSwitch {
+            rows.append(Memo.Row(item: .harnessSwitch(HarnessSwitchMarker(turnID: turnID, change: change))))
+        }
         if showsTurn, turn.hasDiscardedLiveItems {
             rows.append(Memo.Row(item: .historyEdge(HistoryEdge(kind: .reload(turnID: turnID), cursor: nil))))
         }
