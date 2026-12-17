@@ -147,11 +147,17 @@ test("an inactive chat's unresolved input is uncertain, never pending", () => {
 });
 
 const receiptWith = (disposition: string, reason?: string, message?: string) =>
-  receiptOutcome(inputReceipt({ threadId: "codex-thread", inputId: "input-1", disposition, reason, message }));
+  receiptOutcome(
+    inputReceipt({ threadId: "codex-thread", inputId: "input-1", disposition, reason, message }),
+  );
 
 for (const [disposition, reason, expected] of [
   ["wait", "busy", { kind: "notSent", reason: "The chat was busy, so this message wasn't sent." }],
-  ["conflict", "revisionChanged", { kind: "notSent", reason: "The chat's model changed, so this message wasn't sent." }],
+  [
+    "conflict",
+    "revisionChanged",
+    { kind: "notSent", reason: "The chat's model changed, so this message wasn't sent." },
+  ],
   [
     "blocked",
     "legacySelectionIncompatible: the conversation no longer runs the rule's original harness",
@@ -159,7 +165,11 @@ for (const [disposition, reason, expected] of [
   ],
   ["notStarted", '{"code":-32603}', { kind: "notSent", reason: "The gateway didn't send this message." }],
   ["missing", "noEvidence", { kind: "uncertain", reason: "The gateway has no record of this message yet." }],
-  ["exploded", "anything", { kind: "uncertain", reason: "The gateway couldn't confirm whether this message was sent." }],
+  [
+    "exploded",
+    "anything",
+    { kind: "uncertain", reason: "The gateway couldn't confirm whether this message was sent." },
+  ],
 ] as const) {
   test(`an older gateway's ${disposition} reason never reaches the user`, () => {
     expect(receiptWith(disposition, reason)).toEqual(expected);
@@ -169,7 +179,10 @@ for (const [disposition, reason, expected] of [
 test("the gateway's own explanation replaces the local one", () => {
   const message = "Another device changed this chat's model. Send again to use the new one.";
   expect(receiptWith("conflict", "revisionChanged", message)).toEqual({ kind: "notSent", reason: message });
-  expect(receiptWith("missing", undefined, "Still checking.")).toEqual({ kind: "uncertain", reason: "Still checking." });
+  expect(receiptWith("missing", undefined, "Still checking.")).toEqual({
+    kind: "uncertain",
+    reason: "Still checking.",
+  });
   expect(receiptWith("wait", "busy", " ")).toEqual({
     kind: "notSent",
     reason: "The chat was busy, so this message wasn't sent.",
@@ -628,11 +641,15 @@ test("a send without delivery evidence stays unconfirmed, is never resent and sh
     return previous?.(method, params);
   };
   workspace.updateDraft({ text: "Hello" });
-  await workspace.send();
+  await expect(workspace.send()).rejects.toThrow(held);
   expect(harness.calls.filter((call) => call.method === "conversation/input/submit")).toHaveLength(1);
   expect(harness.calls.some((call) => call.method === "conversation/input/read")).toBe(false);
   expect(workspace.selectedConversation?.rows.at(-1)).toMatchObject({ delivery: "uncertain", error: held });
-  harness.emit("conversation/changed", { ...switchedChat, revision: 5, inputHold: { inputId: "x", message: held } });
+  harness.emit("conversation/changed", {
+    ...switchedChat,
+    revision: 5,
+    inputHold: { inputId: "x", message: held },
+  });
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(workspace.selectedConversation?.header.switching?.inputHold).toEqual({ message: held });
 });

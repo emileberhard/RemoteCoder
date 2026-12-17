@@ -65,7 +65,8 @@ function userMessage(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
 }
 function inputHold(value: unknown): InputHold | null {
-  const message = value && typeof value === "object" ? userMessage((value as Record<string, unknown>).message) : null;
+  const message =
+    value && typeof value === "object" ? userMessage((value as Record<string, unknown>).message) : null;
   return message ? { message } : null;
 }
 function revision(value: unknown): number {
@@ -221,8 +222,14 @@ const refusals: ReadonlyMap<string | null, string> = new Map([
 ]);
 
 export function receiptOutcome(receipt: InputReceipt): ReceiptOutcome {
-  const notSent = (fallback: string): ReceiptOutcome => ({ kind: "notSent", reason: receipt.message ?? fallback });
-  const uncertain = (fallback: string): ReceiptOutcome => ({ kind: "uncertain", reason: receipt.message ?? fallback });
+  const notSent = (fallback: string): ReceiptOutcome => ({
+    kind: "notSent",
+    reason: receipt.message ?? fallback,
+  });
+  const uncertain = (fallback: string): ReceiptOutcome => ({
+    kind: "uncertain",
+    reason: receipt.message ?? fallback,
+  });
   switch (receipt.disposition) {
     case "accepted":
     case "recovering":
@@ -234,7 +241,8 @@ export function receiptOutcome(receipt: InputReceipt): ReceiptOutcome {
         ? { kind: "steered", turnId: receipt.turnId }
         : uncertain("The gateway delivered the message without naming its turn.");
     case "unknown":
-      if (receipt.reason === "inactiveUnknown") return uncertain("The chat stopped before confirming this message.");
+      if (receipt.reason === "inactiveUnknown")
+        return uncertain("The chat stopped before confirming this message.");
       if (receipt.reason === "evidenceUnavailable")
         return uncertain("The gateway can't confirm this message yet, so it's holding later messages.");
       return { kind: "pending" };

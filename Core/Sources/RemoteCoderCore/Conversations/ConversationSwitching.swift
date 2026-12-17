@@ -352,10 +352,10 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
 
     private var refusal: String {
         switch reason {
-        case "busy": "The chat was busy, so this message wasn't sent."
-        case "revisionChanged": "The chat's model changed, so this message wasn't sent."
-        case "turnChanged", "turnNotRunning": "The reply you were guiding ended, so this message wasn't sent."
-        case "gatewayRestartedBeforeSend": "The gateway restarted before sending this message."
+        case "busy"?: "The chat was busy, so this message wasn't sent."
+        case "revisionChanged"?: "The chat's model changed, so this message wasn't sent."
+        case "turnChanged"?, "turnNotRunning"?: "The reply you were guiding ended, so this message wasn't sent."
+        case "gatewayRestartedBeforeSend"?: "The gateway restarted before sending this message."
         default: "The gateway didn't send this message."
         }
     }

@@ -218,7 +218,7 @@ struct ConversationSwitchingTests {
     @Test func aHeaderCarriesTheGatewaysHoldExplanationAndToleratesAMalformedOne() throws {
         let hold = #","inputHold":{"inputId":"input-1","reason":"evidenceUnavailable","message":"Later messages wait."}}"#
         let held = try decodeHeader(String(Self.header().dropLast()) + hold)
-        #expect(held.inputHold == .init(message: "Later messages wait."))
+        #expect(held.inputHold == ConversationSwitchHeader.InputHold(message: "Later messages wait."))
         let reencoded = try JSONDecoder().decode(ConversationSwitchHeader.self, from: JSONEncoder().encode(held))
         #expect(reencoded == held)
         #expect(try decodeHeader(Self.header()).inputHold == nil)
