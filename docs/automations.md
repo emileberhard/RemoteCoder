@@ -25,6 +25,23 @@ automation's saved execution configuration determines which exact gateway
 host is used for its runs. An unavailable authority remains unavailable;
 neither another host nor an empty local list replaces that authority.
 
+## Following a chat
+
+Use the [model switching protocol](model-switching.md) for existing chats.
+Resolve the public address before saving a self-wake. Fresh work retains its
+creation settings. On a persistent rule, the first accepted turn binds the
+winning chat. The rule keeps its access, account preference, directory, prompt
+and timing. Subsequent picker changes commit only at the execution gateway.
+The editor resolves the effective model from that host. A linked rule can stay
+paused while its chat changes.
+
+Adopt legacy targets with one revision-checked group save after resolving any
+overrides. Keep existing execution receipts under their original identities.
+New runs use the run ID for submission and receipt lookup. The scheduler holds
+a waiting occurrence until claimed, with the original prompt and event. A
+steering receipt establishes delivery to an exact turn. A lost acknowledgment
+requires reading the same submission before any retry.
+
 ## Definition history
 
 Each meaningful save appends a complete normalized definition snapshot and

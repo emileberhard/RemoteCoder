@@ -17,6 +17,15 @@ dev-tools` and warm a wrapper with `--help` before unattended use.
 `just tools-test` and `just gateway-check` run every `tests/test_*.py` through
 `just dev-tools-test-local`, so a new test file needs no wiring.
 
+## Model switching probe
+
+`bun dev-tools/probes/model-switching.mjs <candidate> <matched-runtime-package> <claude-executable>`
+uses absolute paths and isolated homes. Both harnesses receive loopback synthetic
+model replies. Two clients observe the same public chat, revisit an input ID,
+resolve a native alias and reconnect after a restart. The probe checks the public
+history, exact inspection and replay. It retains a failed fixture for diagnosis.
+No installed gateway, scheduler or account is used.
+
 ## Credential sync probe
 
 `bun dev-tools/probes/credential-sync.mjs <candidate>` enrolls a source and two

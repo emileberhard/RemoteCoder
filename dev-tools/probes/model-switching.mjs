@@ -1,0 +1,211 @@
+import assert from "node:assert/strict";
+import { mkdir, realpath } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import { IsolatedGateway, startStubRouter } from "./isolated-gateway.mjs";
+import { installPackage, startModel, writeProviderConfig } from "./delegated-model.mjs";
+
+const [binary, runtime, claude] = process.argv.slice(2);
+assert([binary, runtime, claude].every(path => path && isAbsolute(path)), "Pass the gateway candidate, matched Codex package and Claude executable as absolute paths");
+const lab = await IsolatedGateway.create(binary);
+const work = lab.path("work");
+const model = startModel();
+const messages = [];
+const routes = new Map();
+const router = Bun.serve({
+    hostname: "127.0.0.1", port: 0, idleTimeout: 0,
+    async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/accounts/thread-routes") {
+            if (request.method === "PUT") {
+                const { thread_id, route } = await request.json();
+                if (route) routes.set(thread_id, route);
+                else routes.delete(thread_id);
+            }
+            return Response.json({ routes: Object.fromEntries(routes), claude: ["subscription"], codex: ["subscription"] });
+        }
+        if (path === "/v1/models") return Response.json({
+            data: [{ id: "claude-sonnet-5", line: "sonnet", lifecycle: "active", created_at: "2026-01-01T00:00:00Z",
+                capabilities: { effort: { supported: true, medium: { supported: true } } } }], has_more: false,
+        });
+        if (path.endsWith("/count_tokens")) return Response.json({ input_tokens: 32 });
+        if (!path.endsWith("/messages")) return new Response("", { status: 404 });
+        const body = await request.json();
+        messages.push(JSON.stringify(body.messages));
+        const usage = { input_tokens: 32, output_tokens: 2, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+        const message = { type: "message", id: "msg_" + crypto.randomUUID(), role: "assistant", content: [], model: body.model,
+            stop_reason: null, stop_sequence: null, usage };
+        const text = "synthetic-claude-reply";
+        if (!body.stream) return Response.json({ ...message, content: [{ type: "text", text }], stop_reason: "end_turn" });
+        const events = [
+            { type: "message_start", message },
+            { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+            { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+            { type: "content_block_stop", index: 0 },
+            { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage },
+            { type: "message_stop" },
+        ];
+        return new Response(events.map(event => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n").join(""),
+            { headers: { "content-type": "text/event-stream" } });
+    },
+});
+
+async function observer() {
+    const client = await lab.connect();
+    const events = [];
+    client.ws.addEventListener("message", event => {
+        const message = JSON.parse(String(event.data));
+        if (message.method) events.push(message);
+    });
+    async function call(method, params = {}) {
+        const response = await client.rpc(method, params);
+        assert(!response.error, method + " failed: " + JSON.stringify(response.error));
+        return response.result;
+    }
+    return { events, call, close: () => client.ws.close() };
+}
+
+const input = text => [{ type: "text", text, text_elements: [] }];
+async function seed(client) {
+    const { thread } = await client.call("thread/start", { provider: "claude", model: "sonnet", cwd: work });
+    const threadId = thread.id;
+    await client.call("conversation/subscriptions/set", { threadIds: [threadId] });
+    const { turn } = await client.call("turn/start", { threadId, input: input("synthetic-opening"), model: "sonnet",
+        effort: "medium", cwd: work, clientUserMessageId: crypto.randomUUID() });
+    const done = await lab.waitFor(() => client.events.find(e => e.method === "turn/completed" && e.params.turn.id === turn.id), 35);
+    assert.equal(done.params.turn.status, "completed", JSON.stringify(done.params.turn.error));
+    assert(messages.some(body => body.includes("synthetic-opening")));
+    return threadId;
+}
+
+async function subscribe(client, threadId, cursors = []) {
+    const { subscriptions } = await client.call("conversation/subscriptions/set", { threadIds: [threadId], cursors });
+    assert.equal(subscriptions.length, 1);
+    const [cursor] = subscriptions;
+    assert.equal(cursor.threadId, threadId);
+    assert(Number.isSafeInteger(cursor.watermark) && cursor.epoch);
+    return { threadId, epoch: cursor.epoch, afterSequence: cursor.watermark };
+}
+
+async function change(client, header, provider, name) {
+    const outstanding = model.requests.length;
+    const params = {
+        threadId: header.threadId, requestId: crypto.randomUUID(), expectedRevision: header.revision,
+        selection: { provider, model: name, effort: "medium", route: null, serviceTier: null, summary: null },
+    };
+    const saved = await client.call("conversation/settings/update", params);
+    assert.equal(saved.status, "saved");
+    assert.equal(saved.conversation.revision, header.revision + 1);
+    assert.equal(saved.conversation.selection.provider, provider);
+    assert.equal(saved.conversation.observationMode, "gateway");
+    assert(saved.conversation.switched);
+    const retry = await client.call("conversation/settings/update", params);
+    assert.equal(retry.conversation.revision, saved.conversation.revision);
+    const stale = await client.call("conversation/settings/update", { ...params, requestId: crypto.randomUUID() });
+    assert.equal(stale.status, "conflict");
+    assert.equal(model.requests.length, outstanding);
+    return saved.conversation;
+}
+
+function lifecycle(events, threadId, turnId) {
+    return events.filter(e => ["turn/started", "turn/completed"].includes(e.method)
+        && e.params?.threadId === threadId && e.params.turn.id === turnId).map(e => e.method);
+}
+
+async function complete(client, params) {
+    const { inputId } = params;
+    const { threadId } = await client.call("conversation/resolve", { threadId: params.threadId });
+    const first = await client.call("conversation/input/submit", params);
+    assert.equal(first.inputId, inputId);
+    assert.equal(first.threadId, threadId);
+    assert(["claimed", "accepted", "sending"].includes(first.disposition), JSON.stringify(first));
+    const accepted = await lab.waitFor(async () => {
+        const receipt = await client.call("conversation/input/read", { threadId, inputId });
+        return receipt.turnId && receipt;
+    }, 40);
+    const turnId = accepted.turnId;
+    const done = await lab.waitFor(() => client.events.find(e => e.method === "turn/completed"
+        && e.params?.threadId === threadId && e.params.turn.id === turnId), 45);
+    assert.equal(done.params.turn.status, "completed", JSON.stringify(done.params.turn.error));
+    const counts = [model.requests.length, messages.length];
+    const retry = await client.call("conversation/input/submit", params);
+    assert.equal(retry.turnId, turnId);
+    assert.deepEqual([model.requests.length, messages.length], counts);
+    const exact = await client.call("turn/inspect", { threadId, turnId });
+    assert.equal(exact.turnId, turnId);
+    assert.equal(exact.threadId, threadId);
+    return turnId;
+}
+
+async function run() {
+    const first = await observer();
+    const second = await observer();
+    const threadId = await seed(first);
+    const header = await first.call("conversation/resolve", { threadId });
+    assert.equal(header.threadId, threadId);
+    const codex = await change(first, header, "codex", "rcjob-mock");
+    assert.equal((await second.call("conversation/resolve", { threadId })).revision, codex.revision);
+    await Promise.all([subscribe(first, threadId), subscribe(second, threadId)]);
+    const native = await complete(first, {
+        inputId: crypto.randomUUID(), threadId, input: input("RCJOB_ECHO:crossing"), ifActive: "queue",
+        expectedRevision: codex.revision,
+    });
+    assert.equal(model.requests.length, 1);
+    for (const client of [first, second]) {
+        assert.deepEqual(lifecycle(client.events, threadId, native), ["turn/started", "turn/completed"]);
+    }
+    const rollouts = Array.from(new Bun.Glob("**/rollout-*.jsonl").scanSync({ cwd: lab.root, absolute: true, dot: true }));
+    assert.equal(rollouts.length, 1);
+    const alias = JSON.parse((await Bun.file(rollouts[0]).text()).split("\n")[0]).payload.id;
+    assert(alias && alias !== threadId);
+    assert.equal((await first.call("conversation/resolve", { threadId: alias })).threadId, threadId);
+    const back = await change(second, codex, "claude", "sonnet");
+    await lab.stop();
+    await lab.start();
+    const live = await observer();
+    const disconnected = await observer();
+    const recovered = await live.call("conversation/resolve", { threadId: alias });
+    assert.equal(recovered.revision, back.revision);
+    assert.equal(recovered.threadId, threadId);
+    await subscribe(live, threadId);
+    const cursor = await subscribe(disconnected, threadId);
+    disconnected.close();
+    const inputId = crypto.randomUUID();
+    const wake = await complete(live, { threadId: alias, inputId, input: input("synthetic-self-wake"),
+        automation: { id: "synthetic-wake", runId: inputId }, constraints: { access: "full-access", cwd: work }, ifActive: "queue" });
+    assert.equal(model.requests.length, 1);
+    assert(messages.some(body => body.includes("synthetic-self-wake") && body.includes("crossing")));
+    assert.deepEqual(lifecycle(live.events, threadId, wake), ["turn/started", "turn/completed"]);
+    const returning = await observer();
+    await subscribe(returning, threadId, [cursor]);
+    const replay = await returning.call("daemon/replayNotifications", cursor);
+    assert(!replay.evictedBefore);
+    const missed = replay.notifications.map(entry => entry.message);
+    assert.deepEqual(lifecycle(missed, threadId, wake), ["turn/started", "turn/completed"]);
+    assert(!missed.some(event => event.method.endsWith("/delta")));
+    const rows = await returning.call("thread/list", { limit: 50 });
+    assert(!rows.data.some(row => row.id === alias));
+    const turns = await returning.call("thread/turns/list", { threadId, limit: 20, sortDirection: "asc" });
+    for (const turn of [native, wake]) assert.equal(turns.data.filter(row => row.id === turn).length, 1);
+    console.log(JSON.stringify({ threadId, revisions: [codex.revision, back.revision], codexRequests: model.requests.length,
+        observedClients: 2, native, wake, replay: lifecycle(missed, threadId, wake), turns: turns.data.length }));
+}
+
+try {
+    await Promise.all([mkdir(work), mkdir(lab.path(".claude")), installPackage(lab, await realpath(runtime))]);
+    await writeProviderConfig(lab, model);
+    lab.router = startStubRouter({ url: "http://127.0.0.1:" + router.port, key: "synthetic" });
+    await lab.writeGatewayEnv(["RC_CLAUDE_ENABLED=true", "RC_CLAUDE_HOME=" + lab.path(".claude"),
+        "RC_CLAUDE_PATH=" + claude, "RC_CODEX_GATEWAY_EXTERNAL_PROVIDERS_FILE=" + lab.path("external-providers.json")]);
+    await lab.start();
+    await run();
+} catch (error) {
+    console.error(String(error).replaceAll(lab.token, "[redacted]"), lab.root);
+    process.exitCode = 1;
+} finally {
+    await lab.stop();
+    if (await lab.hasNativeDaemon(lab.nativeDefault)) assert.equal(await lab.stopNativeDaemon(lab.nativeDefault), 0);
+    await lab.router?.stop(true);
+    await router.stop(true);
+    await model.server.stop(true);
+    if (!process.exitCode) await lab.removeRoot();
+}
