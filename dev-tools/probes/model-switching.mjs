@@ -411,7 +411,7 @@ async function run() {
         assert.equal(db.run(`UPDATE inputs SET disposition='sending',turn=NULL
             WHERE chat=? AND input=? AND turn=? AND disposition='accepted'`, threadId, crossing.inputId, native).changes, 1);
         assert.equal(db.run("UPDATE timeline SET switch=NULL WHERE chat=? AND turn=?", threadId, native).changes, 1);
-        db.run("UPDATE chats SET accepted_revision=0 WHERE id=?", threadId);
+        db.run("UPDATE chats SET accepted_revision=0,cwd='' WHERE id=?", threadId);
     });
     await lab.start();
     const live = await observer();
@@ -423,6 +423,7 @@ async function run() {
     const disconnected = await observer();
     const recovered = await live.call("conversation/resolve", { threadId: alias });
     assert.equal(recovered.revision, back.revision);
+    assert.equal(recovered.cwd, work);
     assert.equal(recovered.threadId, threadId);
     const afterRestart = await live.call("conversation/subscriptions/set", { threadIds: [threadId], cursors: [oldCursor] });
     assert.equal(afterRestart.subscriptions[0].resyncRequired, true);

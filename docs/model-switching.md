@@ -49,7 +49,7 @@ A bound scheduler submits a run ID as inputId. It includes the event and prompt 
 | accepted, recovering | Require turnId for a start, inspect exact turn through turn/inspect and existing output pages. |
 | delivered | Final steering receipt with turnId. No shared turn completion implied. |
 | skipped, blocked, conflict | Final decision with reason. Refresh on conflict. |
-| notStarted | Only after proven non-start. A new attempt requires explicit retry authorization with the previous attempt number in retryAttempt. The scheduler requires `retryable: true` on attempt 1 and allows one retry. |
+| notStarted | Only after proven non-start. A new attempt requires a retryable receipt and its previous attempt number in retryAttempt. A retry without a stored receipt returns missing and cannot launch. The scheduler requires `retryable: true` on attempt 1 and allows one retry. |
 | missing | Read found no evidence. Hold uncertain submissions for reconciliation. |
 
 The gateway supplies optional display text in `message`. Keep `reason` for program decisions. After four inconclusive checks the gateway publishes `inputHold: {inputId,reason:"evidenceUnavailable",message}` on the header, even with no queued inputs. A receipt read by the producer or another submit rechecks evidence. While held, later submissions return `wait` and remain unclaimed. A transport outage cannot prove non-delivery. For a first Codex start, either a confirmed missing thread or a negative acceptance lookup with an empty native history and no observed work releases ordering. An unloaded thread alone proves nothing. Never infer permission to retry from inactivity.

@@ -227,6 +227,9 @@ fn delivery_message(disposition: Disposition, reason: &str) -> &'static str {
         }
         EVIDENCE_UNAVAILABLE => HOLD_MESSAGE,
         INACTIVE_UNKNOWN => "The chat stopped before confirming this message.",
+        "retryUnconfirmed" => {
+            "The previous attempt couldn’t be verified. The gateway hasn’t retried it."
+        }
         "busy" => "The chat was busy, so this message wasn’t sent.",
         "revisionChanged" => {
             "The model changed on another device. Check the selection before sending again."
@@ -454,6 +457,13 @@ impl Gateway {
                 }
                 _ => return Ok(Submission::done(reply(&existing))),
             }
+        } else if request.retry_attempt.is_some() {
+            return Ok(Submission::done(transient(
+                chat,
+                &request,
+                Disposition::Missing,
+                "retryUnconfirmed",
+            )));
         }
         let stored = self.chats.store.chat(chat).await.map_err(RpcError::from)?;
         let revision = stored.as_ref().map_or(0, |chat| chat.revision);
@@ -2177,6 +2187,9 @@ mod tests {
         let mut changed = request.clone();
         changed.input = json!([{"type":"text","text":"other"}]);
         assert_eq!(submit(changed).await["reason"], "inputChanged");
+        let mut missing = test_request("chat-1", "input-2");
+        missing.retry_attempt = Some(1);
+        assert_eq!(submit(missing).await["disposition"], "missing");
         let mut stale = test_request("chat-1", "input-2");
         stale.expected_revision = Some(0);
         let conflict = submit(stale).await;
