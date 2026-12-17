@@ -119,6 +119,7 @@ export type ClaudeModelAutomaticChoice = Readonly<{
 export type ClaudeUsageDirectory = {
   accounts: ClaudeUsageSample[];
   codexAccounts: ClaudeUsageSample[];
+  codexInventoryError?: string;
   codexAutomatic?: string;
   automatic: string;
   preference: string | null;
@@ -126,6 +127,7 @@ export type ClaudeUsageDirectory = {
   routes: RouterRoutes;
 };
 type HostRead = {
+  managedCodex?: boolean;
   host: HostState;
   controller: AbortController;
   accounts: CodexUsageSample[];
@@ -153,7 +155,7 @@ function optionalText(value: unknown): string | undefined {
 function accountUsageDirectory(
   hostId: string,
   value: unknown,
-): { catalog: AccountCatalog; accounts: CodexUsageSample[] } {
+): { catalog: AccountCatalog; accounts: CodexUsageSample[]; managedCodex: boolean } {
   const catalog = accountCatalog(hostId, value);
   const records = array(object(value).accounts, 128).map(object);
   const accounts = catalog.choices.map((choice) => {
@@ -173,7 +175,7 @@ function accountUsageDirectory(
       resets: parseResets(account.resets),
     };
   });
-  return { catalog, accounts };
+  return { catalog, accounts, managedCodex: flag(object(value).managedCodex ?? false) };
 }
 export function parseCodexUsageDirectory(hostId: string, value: unknown): CodexUsageSample[] {
   return accountUsageDirectory(hostId, value).accounts;
@@ -226,6 +228,7 @@ export function parseClaudeUsageDirectory(value: unknown): ClaudeUsageDirectory 
   return {
     accounts,
     codexAccounts,
+    codexInventoryError: optionalText(directory.codexInventoryError),
     codexAutomatic,
     automatic,
     preference,
@@ -476,10 +479,13 @@ export class AccountUsageStore {
     const target = JSON.stringify(selectedTarget);
     if (this.presentationCache?.now === now && this.presentationCache.target === target)
       return this.presentationCache.value;
+    const managed = new Set<string>();
     const groups = new Map<string, { sample: CodexUsageSample; members: CodexUsageSample[] }>();
     for (const state of this.hosts.values())
       for (const sample of state.accounts) {
         const id = sample.choice.groupId ?? `codex:${JSON.stringify(sample.choice.target)}`;
+        if (state.managedCodex && sample.choice.isDefault && sample.choice.identity?.workspace)
+          managed.add(id);
         const group = groups.get(id);
         const effective: CodexUsageSample = state.error
           ? {
@@ -505,52 +511,6 @@ export class AccountUsageStore {
             group.sample = effective;
         }
       }
-    const codexAutomatic = this.claude?.codexAutomatic;
-    let codexAccount: UsageAccount | undefined;
-    let automaticCodexAccount: UsageAccount | undefined;
-    const codexAccounts = [...groups].map(([id, group]): UsageAccount => {
-      const sample = group.sample;
-      const stale = sample.stale || sample.choice.state !== "ready";
-      const account = {
-        id,
-        title: sample.choice.identity?.email ?? sample.choice.label,
-        plan: sample.plan,
-        targets: group.members.map((member) => member.choice.target),
-        rows: usageRows(sample, () => stale, now),
-        resets: sample.resets,
-        redeemable: sample.choice.isDefault,
-        notice: stale
-          ? lastKnown(
-              sample.usageError ??
-                (sample.choice.state !== "ready" ? stateTitles[sample.choice.state] : "Last known usage"),
-              sample.observedAt,
-            )
-          : undefined,
-      };
-      if (selectedTarget && account.targets.some((target) => sameBinding(target, selectedTarget)))
-        codexAccount = account;
-      if (codexAutomatic !== undefined && sample.choice.identity?.workspace === codexAutomatic)
-        automaticCodexAccount = account;
-      return account;
-    });
-    const codexHosts = [...this.hosts.values()];
-    const codexErrors = codexHosts
-      .filter(
-        (state) =>
-          state.error &&
-          !state.accounts.some(
-            ({ choice }) =>
-              choice.isDefault && choice.groupId && groups.get(choice.groupId)?.sample.stale === false,
-          ),
-      )
-      .map((state) => `${state.host.host.name}: ${state.error}`);
-    const codexStatus = codexHosts.some((state) => state.loading)
-      ? "loading"
-      : codexErrors.length
-        ? "failed"
-        : !codexHosts.length || codexHosts.some((state) => state.catalog === undefined)
-          ? "unread"
-          : "ready";
     const routerAccount = (sample: ClaudeUsageSample): UsageAccount => {
       const isStale = (observedAt: number | undefined) =>
         Boolean(this.claudeError || sample.usageError) ||
@@ -584,6 +544,74 @@ export class AccountUsageStore {
                   : undefined,
       };
     };
+    const codexAutomatic = this.claude?.codexAutomatic;
+    let codexAccount: UsageAccount | undefined;
+    let automaticCodexAccount: UsageAccount | undefined;
+    const codexAccounts = [...groups].map(([id, group]): UsageAccount => {
+      const sample = group.sample;
+      const routed = managed.has(id);
+      const subscription = routed
+        ? this.claude?.codexAccounts.find((a) => a.id === sample.choice.identity?.workspace)
+        : undefined;
+      const stale = sample.stale || sample.choice.state !== "ready" || routed;
+      const reason = routed
+        ? (this.claudeError ?? this.claude?.codexInventoryError ?? (this.claude && "Usage unavailable"))
+        : sample.usageError;
+      const account = {
+        ...(subscription
+          ? routerAccount(subscription)
+          : {
+              plan: sample.plan,
+              rows: usageRows(sample, () => stale, now),
+              resets: sample.resets,
+              notice: stale
+                ? lastKnown(
+                    reason ??
+                      (sample.choice.state !== "ready"
+                        ? stateTitles[sample.choice.state]
+                        : "Last known usage"),
+                    sample.observedAt,
+                  )
+                : undefined,
+            }),
+        id,
+        title: sample.choice.identity?.email ?? sample.choice.label,
+        targets: group.members.map((member) => member.choice.target),
+        redeemable:
+          sample.choice.isDefault &&
+          sample.choice.usable &&
+          (!routed ||
+            (subscription?.credential === "ready" && !subscription.usageError && !this.claudeError)),
+      };
+      if (selectedTarget && account.targets.some((target) => sameBinding(target, selectedTarget)))
+        codexAccount = account;
+      if (codexAutomatic !== undefined && sample.choice.identity?.workspace === codexAutomatic)
+        automaticCodexAccount = account;
+      return account;
+    });
+    const codexHosts = [...this.hosts.values()];
+    const codexErrors = codexHosts
+      .filter(
+        (state) =>
+          state.error &&
+          !state.accounts.some(
+            ({ choice }) =>
+              choice.isDefault && choice.groupId && groups.get(choice.groupId)?.sample.stale === false,
+          ),
+      )
+      .map((state) => `${state.host.host.name}: ${state.error}`);
+    if (this.claude?.codexInventoryError) codexErrors.push(this.claude.codexInventoryError);
+    const codexStatus =
+      codexHosts.some((state) => state.loading) ||
+      (this.claudeOperation &&
+        !this.claudeOperation.selecting &&
+        (managed.size || this.claude?.codexAccounts.length))
+        ? "loading"
+        : codexErrors.length
+          ? "failed"
+          : !codexHosts.length || codexHosts.some((state) => state.catalog === undefined)
+            ? "unread"
+            : "ready";
     const claudeAccounts = (this.claude?.accounts ?? []).map(routerAccount);
     const hosted = new Set([...groups.values()].map(({ sample }) => sample.choice.identity?.workspace));
     for (const sample of this.claude?.codexAccounts ?? []) {
@@ -654,63 +682,101 @@ export class AccountUsageStore {
     const state = [...this.hosts.values()].find((state) => state.host.host.id === hostId);
     if (state) await this.refreshCodex(state);
   }
-  refresh(provider: Provider, interactive = true): Promise<void> {
+  refresh(provider: Provider | "all", interactive = true): Promise<void> {
     return this.refreshProvider(provider, interactive);
   }
   private async refreshProvider(
-    provider: Provider,
+    provider: Provider | "all",
     interactive: boolean,
     foreground?: object,
   ): Promise<void> {
     if (this.disposed || (foreground && this.foreground !== foreground)) return;
     this.reconcile();
-    if (provider === "claude") {
-      const previous = this.claudeOperation;
-      if (previous) {
-        await previous.task;
-        if (this.disposed || (foreground && this.foreground !== foreground)) return;
-        if (this.claudeOperation) return this.claudeOperation.task;
-        if (!interactive && !previous.controller.signal.aborted) return;
-      }
-      return this.runClaude(
-        false,
-        async (controller) => {
-          const failures: string[] = [];
-          let succeeded = false;
-          const rank = (host: HostState) =>
-            Number(host.status === "connected") * 2 + Number(host === this.claudeHost);
-          const hosts = [...this.hosts.keys()].sort((a, b) => rank(b) - rank(a));
-          for (const host of hosts) {
-            if (controller.signal.aborted) return;
-            try {
-              const value = parseClaudeUsageDirectory(
-                await this.http(
-                  host,
-                  interactive ? "claude/accounts/refresh" : "claude/accounts",
-                  controller,
-                  interactive ? { method: "POST", body: "{}" } : undefined,
-                ),
-              );
-              if (controller.signal.aborted || !this.present(host)) return;
-              this.claude = value;
-              this.claudeHost = host;
-              succeeded = true;
-              break;
-            } catch (error) {
-              if (controller.signal.aborted) return;
-              if (this.present(host)) failures.push(`${host.host.name}: ${failure(error)}`);
-            }
-          }
-          this.claudeError = succeeded
-            ? undefined
-            : failures.join("\n") || "No gateway is available for Claude accounts.";
-          if (!succeeded) this.claudeHost = undefined;
-        },
-        foreground,
-      );
+    if (provider === "claude") return this.refreshRouter("claude", interactive, foreground);
+    const hosts = this.refreshHosts(interactive, foreground);
+    if (provider === "all") {
+      const scope =
+        this.hasManagedCodex() || [...this.hosts.values()].some((state) => !state.catalog) ? "all" : "claude";
+      await Promise.all([hosts, this.refreshRouter(scope, interactive, foreground)]);
+      return;
     }
+    if (!interactive || !this.hasManagedCodex()) await hosts;
+    if (interactive && this.hasManagedCodex() && !this.disposed)
+      await this.refreshRouter("codex", true, foreground);
+    await hosts;
+  }
+  private hasManagedCodex() {
+    return (
+      Boolean(this.claude?.codexAccounts.length) ||
+      [...this.hosts.values()].some((state) => state.managedCodex)
+    );
+  }
+  private acceptRouter(value: ClaudeUsageDirectory) {
+    const usageError = value.codexInventoryError;
+    if (usageError && this.claude) {
+      value.codexAccounts = this.claude.codexAccounts.map((row) => ({
+        ...row,
+        usageError,
+        resets: undefined,
+      }));
+      value.codexAutomatic = this.claude.codexAutomatic;
+    }
+    this.claude = value;
+  }
+  private async refreshRouter(
+    scope: "all" | "codex" | "claude",
+    interactive: boolean,
+    foreground?: object,
+  ): Promise<void> {
+    while (this.claudeOperation) {
+      const previous = this.claudeOperation;
+      await previous.task;
+      if (this.disposed || (foreground && this.foreground !== foreground)) return;
+      if (!interactive && !previous.controller.signal.aborted) return;
+    }
+    return this.runClaude(
+      false,
+      async (controller) => {
+        const failures: string[] = [];
+        let succeeded = false;
+        const rank = (host: HostState) =>
+          Number(host.status === "connected") * 2 + Number(host === this.claudeHost);
+        const hosts = [...this.hosts.keys()].sort((a, b) => rank(b) - rank(a));
+        for (const host of hosts) {
+          if (controller.signal.aborted) return;
+          try {
+            const value = parseClaudeUsageDirectory(
+              await this.http(
+                host,
+                interactive ? "claude/accounts/refresh" : "claude/accounts",
+                controller,
+                interactive
+                  ? { method: "POST", body: scope === "claude" ? "{}" : JSON.stringify({ scope }) }
+                  : undefined,
+              ),
+            );
+            if (controller.signal.aborted || !this.present(host)) return;
+            this.acceptRouter(value);
+            this.claudeHost = host;
+            succeeded = true;
+            break;
+          } catch (error) {
+            if (controller.signal.aborted) return;
+            if (this.present(host)) failures.push(`${host.host.name}: ${failure(error)}`);
+          }
+        }
+        this.claudeError = succeeded
+          ? undefined
+          : failures.join("\n") || "No gateway is available for Claude accounts.";
+        if (!succeeded) this.claudeHost = undefined;
+      },
+      foreground,
+    );
+  }
+  private async refreshHosts(interactive: boolean, foreground?: object) {
     const groups = new Map<string, HostRead[]>();
     for (const state of this.hosts.values()) {
+      if (interactive && state.managedCodex) continue;
       const id =
         (interactive && state.accounts.find((a) => a.choice.isDefault)?.choice.groupId) || state.host.host.id;
       const group = groups.get(id) ?? [];
@@ -756,6 +822,7 @@ export class AccountUsageStore {
           ),
         );
         if (!current()) return;
+        state.managedCodex = directory.managedCodex;
         state.accounts = directory.accounts;
         state.catalog = directory.catalog;
         state.error = undefined;
@@ -807,7 +874,7 @@ export class AccountUsageStore {
         try {
           const available = parseClaudeUsageDirectory(await this.http(host, "claude/accounts", controller));
           if (controller.signal.aborted || !this.present(host)) return;
-          this.claude = available;
+          this.acceptRouter(available);
           this.claudeHost = host;
           if (!offers(available, selection)) {
             failures.push(`${host.host.name}: ${this.selectionUnavailable(selection)}`);
@@ -837,7 +904,7 @@ export class AccountUsageStore {
           if (controller.signal.aborted || !this.present(host)) return;
           if (!confirms(response, selection))
             throw new Error("The gateway did not confirm the account selection.");
-          this.claude = response;
+          this.acceptRouter(response);
           this.claudeError = undefined;
         } catch (error) {
           if (controller.signal.aborted) return;
@@ -848,7 +915,7 @@ export class AccountUsageStore {
                 await this.http(candidate, "claude/accounts", controller),
               );
               if (controller.signal.aborted || !this.present(candidate)) return;
-              this.claude = confirmed;
+              this.acceptRouter(confirmed);
               this.claudeHost = candidate;
               this.claudeError = confirms(confirmed, selection) ? undefined : selectionError;
               return;
@@ -1004,10 +1071,7 @@ export class AccountUsageStore {
     const foreground: { timer?: ReturnType<typeof setTimeout> } = {};
     this.foreground = foreground;
     const refresh = async () => {
-      await Promise.all([
-        this.refreshProvider("codex", false, foreground),
-        this.refreshProvider("claude", false, foreground),
-      ]);
+      await this.refreshProvider("all", false, foreground);
       if (this.foreground === foreground)
         foreground.timer = setTimeout(() => {
           void refresh();

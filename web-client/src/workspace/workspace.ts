@@ -586,8 +586,7 @@ export class Workspace {
     await Promise.all([
       this.refreshHistories(),
       this.refreshVersions(),
-      this.refreshAccountUsage("codex", false),
-      this.refreshAccountUsage("claude", false),
+      this.refreshAccountUsage("all", false),
     ]);
   }
   async loadHosts() {
@@ -1819,7 +1818,7 @@ export class Workspace {
       this.accountUsageStore.startForeground();
     else this.accountUsageStore.stopForeground();
   }
-  refreshAccountUsage(provider: Provider, interactive = true) {
+  refreshAccountUsage(provider: Provider | "all", interactive = true) {
     return this.accountUsageStore.refresh(provider, interactive);
   }
   selectAccountRoute(selection: RouterSelection) {

@@ -1,5 +1,6 @@
 use crate::config::ConfigSources;
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -7,6 +8,15 @@ use std::time::Duration;
 pub(crate) const DECISIONS: &str = "/vendors/openrouter/alpha/decisions";
 pub(crate) const JEV: &str = "typesafe/jev-1.13";
 pub(crate) const ROUTER_BUDGET: Duration = Duration::from_secs(8);
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RefreshScope {
+    #[default]
+    Claude,
+    Codex,
+    All,
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct RouterConfig {
@@ -191,12 +201,12 @@ impl Router {
             .as_ref()
             .ok_or_else(|| RouterError::NotConfigured.into())
     }
-    pub(crate) async fn refresh_claude_accounts(&self) -> Result<Value> {
+    pub(crate) async fn refresh_accounts(&self, scope: RefreshScope) -> Result<Value> {
         self.response(
             self.client
                 .post(self.config()?.accounts_url.join("accounts/refresh")?)
                 .timeout(Duration::from_secs(42))
-                .json(&serde_json::json!({"scope":"claude"})),
+                .json(&serde_json::json!({"scope":scope})),
         )
         .await
     }

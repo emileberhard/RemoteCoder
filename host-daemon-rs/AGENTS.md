@@ -360,7 +360,9 @@ blocks startup or provider journal retirement.
 
 `GET /accounts?fresh=true` requests a new Codex read after older work settles.
 The router owns automatic quota reuse and observation time for routed accounts.
-Use the quota plan when present. Explicit Claude refresh uses the Claude scope.
+Expose `managedCodex` on host directories. Forward the requested inventory
+scope to the router. An empty object still means Claude and Copilot.
+Use the quota plan when present.
 Provider failures must leave any retained reading visibly stale.
 
 ## Account reset routes

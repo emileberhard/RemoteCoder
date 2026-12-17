@@ -6,6 +6,7 @@ final class AccountDirectory {
     struct HostAccounts: Identifiable {
         let host: GatewayHostConfiguration
         var accounts: [ProviderAccountSnapshot] = []
+        var managedCodex = false
         var error: String?
         var isRefreshing = false
         var id: UUID { host.id }
@@ -20,12 +21,32 @@ final class AccountDirectory {
         let provider: AgentProvider
         let title: String
         let hosts: [HostAccount]
-        let sample: ProviderAccountSnapshot
-
+        var sample: ProviderAccountSnapshot
     }
 
     private(set) var hosts: [HostAccounts] = []
-    private(set) var groups: [AccountGroup] = []
+    private var hostGroups: [AccountGroup] = []
+    var groups: [AccountGroup] {
+        let managed = Set(hosts.filter(\.managedCodex).map(\.id))
+        return hostGroups.map { group in
+            guard group.provider == .codex, let id = group.sample.identity?.workspace,
+                  group.hosts.contains(where: { managed.contains($0.host.id) }) else { return group }
+            var result = group
+            guard let account = router.state.list?.codexAccounts?.first(where: { $0.id == id }) else {
+                result.sample.stale = true
+                result.sample.error = router.error ?? router.state.list?.codexInventoryError
+                    ?? (router.state.list == nil ? nil : "Usage unavailable")
+                return result
+            }
+            result.sample.plan = account.plan
+            result.sample.windows = account.windows
+            result.sample.observedAt = account.observedAt
+            result.sample.stale = router.error != nil || account.isUsageStale(observedAt: account.observedAt, now: .now)
+            result.sample.error = router.error ?? account.usageError ?? (account.credential == .ready ? nil : account.notice)
+            result.sample.resets = group.sample.isUsable ? account.resets : nil
+            return result
+        }
+    }
     var hasUsageFailure: Bool {
         let covered = Set(groups.filter { $0.provider == .codex && !$0.sample.stale }.flatMap { $0.hosts.map(\.host.id) })
         return hosts.contains { $0.error != nil && !covered.contains($0.id) }
@@ -58,7 +79,7 @@ final class AccountDirectory {
 
     private func regroup() {
         let regrouped = Self.group(hosts, names: names)
-        if groups != regrouped { groups = regrouped }
+        if hostGroups != regrouped { hostGroups = regrouped }
         resetRedemptions.retainAccounts(Set(regrouped.map(\.id)))
     }
 
@@ -101,7 +122,7 @@ final class AccountDirectory {
         }
         hosts = configured.map { host in
             if let previous = hosts.first(where: { $0.id == host.id }), previous.host.hasSameConnection(as: host) {
-                return HostAccounts(host: host, accounts: previous.accounts, error: previous.error,
+                return HostAccounts(host: host, accounts: previous.accounts, managedCodex: previous.managedCodex, error: previous.error,
                                     isRefreshing: previous.isRefreshing)
             }
             tasks.removeValue(forKey: host.id)?.cancel()
@@ -119,6 +140,7 @@ final class AccountDirectory {
             let epoch = epochs[hostID]
             guard let cached = await store.load(hostID: hostID), epochs[hostID] == epoch,
                   let index = hosts.firstIndex(where: { $0.id == hostID }), hosts[index].accounts.isEmpty else { continue }
+            hosts[index].managedCodex = cached.managedCodex
             hosts[index].accounts = cached.accounts.filter(\.isDefault).map { account in
                 var stale = account
                 stale.stale = true
@@ -130,9 +152,10 @@ final class AccountDirectory {
 
     func redeemReset(groupID: String, offer: AccountResetOffer) async {
         guard let group = groups.first(where: { $0.id == groupID }), group.provider == .codex,
-              let row = group.hosts.first(where: { $0.account == group.sample }),
-              !row.account.stale, row.account.resets?.state == .known,
-              row.account.resets?.offers?.contains(offer) == true, offer.canUse(now: .now) else { return }
+              let original = hostGroups.first(where: { $0.id == groupID }),
+              let row = group.hosts.first(where: { $0.account == original.sample && $0.account.isUsable }),
+              !group.sample.stale, group.sample.resets?.state == .known,
+              group.sample.resets?.offers?.contains(offer) == true, offer.canUse(now: .now) else { return }
         await resetRedemptions.redeem(accountID: groupID, accountName: group.title, hostID: row.host.id,
             gatewayAccountID: row.account.id, offer: offer,
             operation: { [weak self] attempt in
@@ -190,15 +213,20 @@ final class AccountDirectory {
         await refreshCodex(interactive: true)
     }
 
+    private var hasManagedCodex: Bool {
+        hosts.contains(where: \.managedCodex) || router.state.list?.codexAccounts?.isEmpty == false
+    }
+
     func refresh(interactive: Bool = false) async {
         let codexFence = resetRedemptions.admission
         let claudeFence = router.resetRedemptions.admission
+        let scope: RouterAccountRead = hasManagedCodex || hosts.contains(where: { $0.accounts.isEmpty }) ? .all : .claude
         await resetRedemptions.restore()
         resumeResets(fence: codexFence)
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { await self.router.refresh(interactive: interactive, resumingResetsWithin: claudeFence) }
+            group.addTask { await self.router.refresh(interactive ? scope : .cached, resumingResetsWithin: claudeFence) }
             group.addTask {
-                await self.refreshCodex(interactive: interactive)
+                await self.refreshHosts(interactive: interactive)
                 await self.resumeResets(fence: codexFence)
             }
         }
@@ -206,7 +234,16 @@ final class AccountDirectory {
 
     func refreshCodex(interactive: Bool) async {
         await resetRedemptions.restore()
-        let candidates = Dictionary(grouping: hosts) { host in
+        async let reads: Void = refreshHosts(interactive: interactive)
+        if interactive {
+            if !hasManagedCodex { await reads }
+            if hasManagedCodex { await router.refresh(.codex) }
+        }
+        await reads
+    }
+
+    private func refreshHosts(interactive: Bool) async {
+        let candidates = Dictionary(grouping: hosts.filter { !interactive || !$0.managedCodex }) { host in
             let identity = host.accounts.first { $0.provider == .codex && $0.isDefault }?.identity
             return interactive ? identity?.key ?? host.id.uuidString : host.id.uuidString
         }.values.map { group in
@@ -279,7 +316,8 @@ final class AccountDirectory {
         var response = received
         response.accounts = response.accounts.filter(\.isDefault)
         var updated = hosts[index]
-        guard updated.accounts != response.accounts || updated.error != nil else { return }
+        guard updated.accounts != response.accounts || updated.managedCodex != response.managedCodex || updated.error != nil else { return }
+        updated.managedCodex = response.managedCodex
         updated.accounts = response.accounts
         updated.error = nil
         hosts[index] = updated

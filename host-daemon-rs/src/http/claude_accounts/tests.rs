@@ -149,11 +149,20 @@ async fn private_router_authenticates_and_preserves_actionable_refusals() {
     let address = listener.local_addr().unwrap();
     let app = axum::Router::new()
         .route("/accounts", axum::routing::get(backend))
+        .route(
+            "/accounts/refresh",
+            axum::routing::post(|Json(body): Json<Value>| async move {
+                assert_eq!(body, json!({"scope":"codex"}));
+                Json(payload())
+            }),
+        )
         .route("/accounts/preference", axum::routing::put(refused));
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
     let router = Router::new(Some(RouterConfig::local_for_test(address, key.clone()))).unwrap();
+    let refreshed = response(router.refresh_accounts(RefreshScope::Codex).await);
+    assert_eq!(refreshed.status(), StatusCode::OK);
     let result = response(router.get("accounts").await);
     assert_eq!(result.status(), StatusCode::OK);
     assert_eq!(result.headers()[header::CACHE_CONTROL], "no-store");
@@ -264,10 +273,30 @@ fn route_inventory_preserves_provider_options_and_active_routes() {
         "active_route": {"kind":"openrouter"},
         "route_options": ["subscription", "openrouter"]
     });
+    inventory["accounts"][1]["usage_error"] = json!("Usage refresh failed");
+    inventory["accounts"][3]["usage"]["codex_buckets"] =
+        json!({"review":{"primary":{"usedPercent":35,"windowDurationMins":90}}});
+    let mut unavailable = payload();
+    unavailable["codex"]["inventory"] = json!("unavailable");
+    assert!(
+        map_directory(unavailable)
+            .unwrap()
+            .codex_inventory_error
+            .is_some()
+    );
     let mut unknown = inventory.clone();
     unknown["codex"]["automatic"] = json!("missing-workspace");
     assert!(map_directory(unknown).is_err());
     let wire = serde_json::to_value(map_directory(inventory).unwrap()).unwrap();
+    assert_eq!(
+        wire["codexAccounts"][0]["usageError"],
+        "Usage refresh failed"
+    );
+    assert_eq!(wire["codexAccounts"][1]["windows"][1]["model"], "review");
+    assert_eq!(
+        wire["codexAccounts"][1]["windows"][1]["durationMinutes"],
+        90
+    );
     assert_eq!(wire["codexAutomatic"], "plus-workspace");
     assert_eq!(wire["codexAccounts"][1]["windows"][0]["usedPercent"], 25.0);
     assert_eq!(wire["claudeRouteId"], "anthropic");
@@ -314,6 +343,14 @@ fn routes_and_copilot_stay_unknown_until_the_router_reports_them() {
         json!({"label":"emil-eberhard-stretch","plan":"business","availability":"exhausted",
             "availableAt":1796083200.0,"error":null,"budget":{"limitUsd":150.0,"spentUsd":150.25,
             "remainingUsd":0.0,"resetsAt":1796083200.0}})
+    );
+    let mut unavailable = payload();
+    unavailable["codex"]["inventory"] = json!("unavailable");
+    assert!(
+        map_directory(unavailable)
+            .unwrap()
+            .codex_inventory_error
+            .is_some()
     );
     let mut unknown = inventory.clone();
     unknown["accounts"][3]["availability"] = json!("unavailable");

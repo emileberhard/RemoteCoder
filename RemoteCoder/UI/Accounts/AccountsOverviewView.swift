@@ -75,6 +75,9 @@ struct AccountsOverviewView: View {
             if let error = router.error {
                 Section { Text(error).scaledFont(.footnote).foregroundStyle(.secondary) }
             }
+            if let error = router.state.list?.codexInventoryError, codexGroups.isEmpty && otherCodexAccounts.isEmpty {
+                Section { Text(error).scaledFont(.footnote).foregroundStyle(.secondary) }
+            }
             if !codexGroups.isEmpty || !otherCodexAccounts.isEmpty {
                 Section {
                     if router.state.codexRoutes.count > 1 {

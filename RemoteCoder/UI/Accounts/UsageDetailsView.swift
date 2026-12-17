@@ -93,9 +93,8 @@ struct UsageRingButton: View {
             accessibilityIdentifier: "usage-codex",
             refreshTrigger: .showingUsage,
             refresh: {
-                async let directory: Void = router.refresh(interactive: copilot != nil)
-                if copilot == nil { await workspace.accountDirectory.refreshCodex(interactive: true) }
-                await directory
+                if copilot != nil { await router.refresh(.claude) }
+                else { await workspace.accountDirectory.refreshCodex(interactive: true) }
             }
         ) { onShowAllAccounts in
             UsageDetailsView(workspace: workspace, onShowAllAccounts: onShowAllAccounts)
@@ -385,7 +384,7 @@ struct UsageDetailsView: View {
                 UsageDetailsContent(
                     rows: account?.sample.usageRows ?? [],
                     notice: account?.sample.usageNotice,
-                    isLoading: workspace.accountDirectory.hosts.contains(where: \.isRefreshing)
+                    isLoading: router.isRefreshing || workspace.accountDirectory.hosts.contains(where: \.isRefreshing)
                 )
             }
         }

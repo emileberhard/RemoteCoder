@@ -125,8 +125,7 @@ export function AccountsOverview() {
   const { claude, codex } = accountUsage;
   const refresh = useCallback(
     (interactive: boolean) => {
-      run(() => workspace.refreshAccountUsage("claude", interactive));
-      run(() => workspace.refreshAccountUsage("codex", interactive));
+      run(() => workspace.refreshAccountUsage("all", interactive));
       if (interactive) run(() => workspace.refreshGeminiQuota());
       run(() => workspace.refreshConversationProviders());
     },

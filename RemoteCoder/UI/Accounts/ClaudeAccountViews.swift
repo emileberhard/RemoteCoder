@@ -20,7 +20,7 @@ struct ClaudeUsageRingButton: View {
             accessibilityLabel: "Claude usage, \(usageName)",
             accessibilityIdentifier: "usage-claude",
             refreshTrigger: .presentingDetails,
-            refresh: { await directory.refresh(interactive: true) }
+            refresh: { await directory.refresh(.claude) }
         ) { onShowAllAccounts in
             ClaudeUsageDetailsView(directory: directory, providerReason: status?.reason, onShowAllAccounts: onShowAllAccounts)
         }
@@ -414,8 +414,8 @@ struct ClaudeAccountDetailView: View {
         }
         .navigationTitle("Account details")
         .inlineNavigationTitle()
-        .accountRefresh { await directory.refresh(interactive: true) }
-        .task { await directory.refresh(interactive: false) }
+        .accountRefresh { await directory.refresh(.claude) }
+        .task { await directory.refresh(.cached) }
     }
 }
 

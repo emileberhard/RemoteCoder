@@ -236,7 +236,8 @@ on the server; when the bound passes or no refresh is running, it returns the
 current snapshot, whose `refreshing` says whether a round is still open.
 
 The preference takes `{account: <router account ID> | "copilot" | null}` and
-refresh takes `{}`; `null` returns to the router's automatic choice and
+refresh accepts `{}` (Claude and Copilot), `{"scope":"codex"}` or `{"scope":"all"}`.
+A `null` preference returns to the router's automatic choice and
 `"copilot"` routes every Claude request of the `remotecoder` principal to
 GitHub Copilot. `PUT /claude/accounts/preference` also accepts
 `{route: "anthropic"}` or an available router-advertised override.
@@ -336,10 +337,11 @@ across quota refreshes. `AccountDirectory` stores Codex groups and rebuilds them
 only when host configuration, accounts or names change. Its
 `RouterAccountDirectory` owns router reads, the Claude choice and the Codex route, fences
 results when hosts change and cancels its work on teardown. Periodic reads use
-GET. The Claude ring and explicit refreshes in Accounts request scoped probes;
-Codex notification, automation and account-detail work refresh Codex separately.
-The Codex ring refreshes the host's Codex usage and reads the router directory
-with GET, since a scoped probe reads no Codex usage.
+GET. When a host reports `managedCodex`, the shared inventory supplies usage
+by verified workspace ID. Hosts still own identity, naming and reset targets.
+The Codex ring and details request the Codex scope, including logins with no
+host. Accounts requests all providers in one inventory. Standalone gateways
+retain their host quota path. The Claude ring checks Claude and Copilot.
 A partial host failure keeps the successful router response and shows no error.
 When every host fails, one error per failing host identifies the unavailable
 routes. Initial and background reconciliation only updates configuration. The
@@ -354,7 +356,7 @@ Gemini quota is per host and never passes through `AccountDirectory`: each
 `ChatTargetModel` holds its host's Antigravity status, and only Accounts and
 the Gemini ring request a read (`docs/usage-status.md`).
 Unknown windows remain unknown. Failed Codex hosts retain clearly stale data.
-When a verified account's quota read fails, the account stays ready, the router
+When a native account's quota read fails, the account stays ready, the router
 or app-server error is logged, and the last observation of that same identity
 and generation is kept, marked stale, for up to 30 minutes. Any failed refresh
 drops older observations entirely. Codex window duration and provider/model scope determine the

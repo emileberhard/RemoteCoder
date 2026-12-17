@@ -48,10 +48,10 @@ struct ProviderAccountSnapshot: Codable, Hashable, Sendable, Identifiable {
     let generation: UInt64
     let isDefault: Bool
     let identity: ProviderAccountIdentity?
-    let plan: String?
+    var plan: String?
     var state: State
-    let windows: [AccountUsageWindow]
-    let observedAt: Double?
+    var windows: [AccountUsageWindow]
+    var observedAt: Double?
     var stale: Bool
     var error: String?
     let activeTurns: Int
@@ -69,6 +69,7 @@ struct AccountDirectoryResponse: Codable, Sendable {
     let schemaVersion: Int
     var accounts: [ProviderAccountSnapshot]
     let refreshing: Bool
+    var managedCodex = false
     var retiredClaudeAccountIds: [UUID] = []
 
     init(schemaVersion: Int, accounts: [ProviderAccountSnapshot], refreshing: Bool,
@@ -84,6 +85,7 @@ struct AccountDirectoryResponse: Codable, Sendable {
         schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
         guard schemaVersion == 2 else { throw AccountServiceError.invalidResponse }
         accounts = try values.decode([ProviderAccountSnapshot].self, forKey: .accounts)
+        managedCodex = try values.decodeIfPresent(Bool.self, forKey: .managedCodex) ?? false
         refreshing = try values.decode(Bool.self, forKey: .refreshing)
         retiredClaudeAccountIds = try values.decode([UUID].self, forKey: .retiredClaudeAccountIds)
     }
