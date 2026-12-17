@@ -90,6 +90,9 @@ html[data-theme="night"] {
 * {
   box-sizing: border-box;
 }
+[popover] {
+  pointer-events: auto;
+}
 body {
   margin: 0;
   color: var(--foreground);
