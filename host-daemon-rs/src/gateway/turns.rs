@@ -1,24 +1,37 @@
+use super::agent_jobs_codex::NativeInputFact;
+use super::control::{active_turn_in, is_unmaterialized_turns_error};
+use super::execution::TurnLookup;
 use super::{ActiveTasksLiveActivitySnapshot, ApnsSend, ENDED_TURN_LOOKUP_PAGE_SIZE, Gateway};
 use crate::gateway::turn_state::{
     active_tasks_live_activity_snapshot, complete_tracked_turn, ended_turn_status,
-    is_other_turn_terminal_on_thread, is_terminal_turn_for_pending, resumed_turn_terminal_status,
-    turn_carries_user_message, user_message_client_ids,
+    is_other_turn_terminal_on_thread, is_terminal_turn_for_pending, terminal_turn_status,
 };
 use crate::notifications::history::NotificationOrigin;
 use crate::providers::codex::daemon::CodexWebSocket;
+use crate::runtime::rpc::ThreadNotFound;
 use crate::time::unix_seconds;
 use crate::turns::{ActiveTurn, PendingTurnStart, TurnKey, is_durable_codex_thread};
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::task::{JoinError, JoinSet};
 use tokio::time::Instant;
-use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
+use tokio_tungstenite::tungstenite::{Error as UpstreamError, Message as UpstreamMessage};
 use tracing::{info, warn};
 
 const QUEUED_SUCCESSOR_WAIT: Duration = Duration::from_secs(30);
+const OBSERVER_IDLE_RECHECK: Duration = Duration::from_secs(5);
+const OBSERVER_TOOL_REPLIES: usize = 64;
+const OBSERVER_DEFERRED_FRAMES: usize = 4096;
+const OBSERVER_DEFERRED_BYTES: usize = 32 * 1024 * 1024;
+const ATTRIBUTION_ITEMS: usize = 2;
+const FINAL_MESSAGE_ITEMS: usize = 10;
 
 enum Observed {
     Turn(ActiveTurn),
@@ -45,6 +58,174 @@ impl ThreadObservation {
                 deadline: Instant::now() + QUEUED_SUCCESSOR_WAIT,
             },
         }
+    }
+}
+
+struct ResumeVerdict {
+    finish: Option<String>,
+    adopt: Option<(String, Vec<String>)>,
+    lookup: &'static str,
+}
+
+#[derive(Default)]
+struct TurnPage {
+    newest_first: Vec<Value>,
+    next_cursor: Option<String>,
+}
+
+impl TurnPage {
+    fn parse(page: &Value) -> Result<Self> {
+        let newest_first = page
+            .get("data")
+            .and_then(Value::as_array)
+            .context("turn page has no data array")?;
+        ensure!(
+            newest_first.len() <= ENDED_TURN_LOOKUP_PAGE_SIZE as usize + 1,
+            "turn page exceeds its requested bound"
+        );
+        Ok(Self {
+            newest_first: newest_first.clone(),
+            next_cursor: page
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        })
+    }
+
+    fn find(&self, turn_id: &str) -> Option<&Value> {
+        self.newest_first
+            .iter()
+            .find(|turn| turn["id"].as_str() == Some(turn_id))
+    }
+
+    fn running(&self, thread_id: &str) -> Result<Option<String>> {
+        Ok(active_turn_in(thread_id, &self.newest_first)?.map(|turn| turn.turn_id))
+    }
+}
+
+fn newest_turns_page() -> Value {
+    json!({
+        "limit": ENDED_TURN_LOOKUP_PAGE_SIZE,
+        "sortDirection": "desc",
+        "itemsView": "notLoaded",
+    })
+}
+
+struct Frame {
+    raw: String,
+    message: Option<Value>,
+}
+
+struct ObserverConnection {
+    sink: SplitSink<CodexWebSocket, UpstreamMessage>,
+    stream: SplitStream<CodexWebSocket>,
+    tool_replies: JoinSet<Result<String>>,
+    deferred: VecDeque<String>,
+    deferred_bytes: usize,
+}
+
+impl ObserverConnection {
+    fn new(
+        sink: SplitSink<CodexWebSocket, UpstreamMessage>,
+        stream: SplitStream<CodexWebSocket>,
+    ) -> Self {
+        Self {
+            sink,
+            stream,
+            tool_replies: JoinSet::new(),
+            deferred: VecDeque::new(),
+            deferred_bytes: 0,
+        }
+    }
+
+    async fn next_frame(&mut self, gateway: &Arc<Gateway>) -> Result<Option<Frame>> {
+        if let Some(raw) = self.deferred.pop_front() {
+            self.deferred_bytes -= raw.len();
+            let message = serde_json::from_str(&raw).ok();
+            return Ok(Some(Frame { raw, message }));
+        }
+        tokio::select! {
+            reply = self.tool_replies.join_next(), if !self.tool_replies.is_empty() => {
+                self.send_tool_reply(reply).await?;
+                Ok(None)
+            }
+            frame = tokio::time::timeout(OBSERVER_IDLE_RECHECK, self.stream.next()) => match frame {
+                Err(_) => Ok(None),
+                Ok(frame) => self.receive(gateway, frame),
+            },
+        }
+    }
+
+    async fn during<T>(
+        &mut self,
+        gateway: &Arc<Gateway>,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let mut work = std::pin::pin!(work);
+        loop {
+            tokio::select! {
+                result = &mut work => return result,
+                reply = self.tool_replies.join_next(), if !self.tool_replies.is_empty() => {
+                    self.send_tool_reply(reply).await?;
+                }
+                frame = self.stream.next() => {
+                    if let Some(frame) = self.receive(gateway, frame)? {
+                        ensure!(
+                            self.deferred.len() < OBSERVER_DEFERRED_FRAMES
+                                && self.deferred_bytes + frame.raw.len() <= OBSERVER_DEFERRED_BYTES,
+                            "observer frames received during evidence reads exceed their bound"
+                        );
+                        self.deferred_bytes += frame.raw.len();
+                        self.deferred.push_back(frame.raw);
+                    }
+                }
+            }
+        }
+    }
+
+    fn receive(
+        &mut self,
+        gateway: &Arc<Gateway>,
+        frame: Option<Result<UpstreamMessage, UpstreamError>>,
+    ) -> Result<Option<Frame>> {
+        let frame = frame
+            .context("observer Codex stream ended")?
+            .context("observer Codex receive failed")?;
+        let UpstreamMessage::Text(raw) = frame else {
+            ensure!(
+                !matches!(frame, UpstreamMessage::Close(_)),
+                "observer Codex connection closed"
+            );
+            return Ok(None);
+        };
+        let message = serde_json::from_str::<Value>(&raw).ok();
+        if let Some(call) = message
+            .as_ref()
+            .and_then(crate::agents::tools::codex_tool_call)
+        {
+            ensure!(
+                self.tool_replies.len() < OBSERVER_TOOL_REPLIES,
+                "observer tool response capacity exceeded"
+            );
+            let gateway = Arc::clone(gateway);
+            self.tool_replies
+                .spawn(async move { gateway.codex_tool_response(call).await });
+            return Ok(None);
+        }
+        Ok(Some(Frame { raw, message }))
+    }
+
+    async fn send_tool_reply(
+        &mut self,
+        reply: Option<Result<Result<String>, JoinError>>,
+    ) -> Result<()> {
+        let response = reply
+            .context("observer tool reply missing")?
+            .context("observer tool task failed")??;
+        self.sink
+            .send(UpstreamMessage::Text(response))
+            .await
+            .context("observer tool response send failed")
     }
 }
 
@@ -228,8 +409,8 @@ impl Gateway {
             None => None,
         };
         if let Some(accepted) = &acceptance
-            && !accepted.has(super::agent_jobs_codex::NativeInputFact::Recorded)
-            && !accepted.has(super::agent_jobs_codex::NativeInputFact::Terminal)
+            && !accepted.has(NativeInputFact::Recorded)
+            && !accepted.has(NativeInputFact::Terminal)
         {
             let changed = self.core.lock().await.turns.bind_pending_acceptance(
                 key,
@@ -243,130 +424,93 @@ impl Gateway {
                 "the native owner retains accepted input before its user item; reconciliation remains pending"
             ));
         }
-        let websocket = self.codex.connect_ws().await?;
-        let (mut sink, mut stream) = websocket.split();
-        self.initialize_codex_connection(&mut sink, &mut stream)
-            .await?;
-        let resume_id = format!("pending:resume:{key}");
-        let mut params = serde_json::json!({ "threadId": pending.thread_id });
-        self.admit_native("thread/resume", &mut params)
+        let status = match self
+            .call_control(
+                "thread/read",
+                json!({ "threadId": pending.thread_id, "includeTurns": false }),
+            )
             .await
-            .map_err(|error| super::external_providers::admission_failure(&error))?;
-        let request = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": resume_id,
-            "method": "thread/resume",
-            "params": params,
-        });
-        sink.send(UpstreamMessage::Text(serde_json::to_string(&request)?))
-            .await
-            .context("pending thread/resume send failed")?;
-
-        let thread = loop {
-            let frame = tokio::time::timeout(Duration::from_secs(10), stream.next())
-                .await
-                .context("pending thread/resume timed out")?
-                .context("pending Codex stream ended")?
-                .context("pending Codex receive failed")?;
-            let UpstreamMessage::Text(raw) = frame else {
-                continue;
-            };
-            let message: Value =
-                serde_json::from_str(&raw).context("pending Codex response was invalid JSON")?;
-            if message.get("id").and_then(Value::as_str) != Some(&resume_id) {
-                continue;
-            }
-            if message.get("error").is_some() {
+        {
+            Ok(read) => read
+                .pointer("/thread/status/type")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .context("pending thread/read omitted thread status")?,
+            Err(error) if error.is::<ThreadNotFound>() => {
                 ensure!(
                     pending.client_user_message_id.is_none(),
-                    "identified pending input has no proven native rejection: {}",
-                    message["error"]
+                    "identified pending input has no proven native rejection: {error}"
                 );
                 self.remove_pending_turn_if_matches(key, pending).await?;
-                self.unsubscribe_observer(&mut sink, &pending.thread_id)
-                    .await?;
                 return Ok(None);
             }
-            break message
-                .pointer("/result/thread")
-                .and_then(Value::as_object)
-                .cloned()
-                .context("pending thread/resume returned no thread")?;
+            Err(error) => return Err(error),
         };
-
-        let status = thread
-            .get("status")
-            .and_then(Value::as_object)
-            .and_then(|status| status.get("type"))
-            .and_then(Value::as_str)
-            .context("pending thread/resume omitted thread status")?;
-        let turns = thread
-            .get("turns")
-            .and_then(Value::as_array)
-            .context("pending thread/resume omitted turns")?;
         ensure!(
-            matches!(status, "active" | "idle"),
-            "pending thread/resume returned unresolved thread status {status}"
+            matches!(status.as_str(), "active" | "idle" | "notLoaded"),
+            "pending thread/read returned unresolved thread status {status}"
         );
-        let active_turn_id = turns.iter().rev().find_map(|turn| {
-            if turn.get("status").and_then(Value::as_str) == Some("inProgress") {
-                turn.get("id").and_then(Value::as_str)
-            } else {
-                None
-            }
-        });
-        if status == "idle" {
-            if let Some(turn) = turns.iter().rev().find(|turn| {
-                is_terminal_turn_for_pending(turn, pending)
-                    || acceptance.as_ref().is_some_and(|accepted| {
-                        accepted.has(super::agent_jobs_codex::NativeInputFact::Terminal)
-                            && turn["id"].as_str() == Some(accepted.turn_id.as_str())
-                            && matches!(
-                                turn["status"].as_str(),
-                                Some("completed" | "failed" | "interrupted")
-                            )
+        let page = self.newest_turns(&pending.thread_id).await?;
+        let running = page.running(&pending.thread_id)?;
+        ensure!(
+            running.is_some() == (status == "active"),
+            "pending thread status {status} disagrees with its newest turn page"
+        );
+        let Some(turn_id) = running else {
+            let accepted_terminal = match &acceptance {
+                Some(accepted) if accepted.has(NativeInputFact::Terminal) => self
+                    .exact_turn(&pending.thread_id, &accepted.turn_id, &page)
+                    .await?
+                    .0
+                    .filter(|turn| terminal_turn_status(turn).is_some()),
+                _ => None,
+            };
+            let terminal = accepted_terminal.or_else(|| {
+                page.newest_first
+                    .iter()
+                    .take_while(|turn| {
+                        pending.previous_turn_id.is_none()
+                            || turn["id"].as_str() != pending.previous_turn_id.as_deref()
                     })
-            }) {
-                self.record_recovered_terminal_turn(key, pending, turn)
-                    .await?;
-            } else {
-                ensure!(
-                    pending.client_user_message_id.is_none(),
-                    "identified pending input has no positive terminal evidence"
-                );
-                self.remove_pending_turn_if_matches(key, pending).await?;
+                    .find(|turn| is_terminal_turn_for_pending(turn, pending))
+                    .cloned()
+            });
+            match terminal {
+                Some(turn) => {
+                    self.record_recovered_terminal_turn(key, pending, &turn)
+                        .await?
+                }
+                None => {
+                    ensure!(
+                        pending.client_user_message_id.is_none(),
+                        "identified pending input has no positive terminal evidence"
+                    );
+                    self.remove_pending_turn_if_matches(key, pending).await?;
+                }
             }
-            self.unsubscribe_observer(&mut sink, &pending.thread_id)
-                .await?;
             return Ok(None);
-        }
-        let turn_id = active_turn_id
-            .context("active thread exposed no in-progress turn")?
-            .to_string();
-        if let Some(client_user_message_id) = &pending.client_user_message_id
-            && let Some(running) = turns
-                .iter()
-                .rev()
-                .find(|turn| turn.get("id").and_then(Value::as_str) == Some(turn_id.as_str()))
-            && !turn_carries_user_message(running, client_user_message_id)
+        };
+        if pending.client_user_message_id.is_some()
+            && !acceptance
+                .as_ref()
+                .is_some_and(|accepted| accepted.turn_id == turn_id)
         {
-            let turn = self.adopt_running_turn(&pending.thread_id, running).await?;
-            self.unsubscribe_observer(&mut sink, &pending.thread_id)
+            let user_messages = self
+                .running_turn_user_messages(&pending.thread_id, &turn_id)
                 .await?;
-            return Ok(turn);
+            return self
+                .adopt_running_turn(&pending.thread_id, &turn_id, &user_messages)
+                .await;
         }
         if pending.previous_turn_id.as_deref() == Some(turn_id.as_str()) {
             self.remove_pending_turn_if_matches(key, pending).await?;
-            let existing = self
+            return Ok(self
                 .core
                 .lock()
                 .await
                 .turns
                 .active_turn(&TurnKey::new(&pending.thread_id, &turn_id))
-                .cloned();
-            self.unsubscribe_observer(&mut sink, &pending.thread_id)
-                .await?;
-            return Ok(existing);
+                .cloned());
         }
         let now = unix_seconds();
         let turn = {
@@ -380,8 +524,6 @@ impl Gateway {
             core.turns.active_turn(&turn_key).cloned()
         };
         self.commit_turn_state().await?;
-        self.unsubscribe_observer(&mut sink, &pending.thread_id)
-            .await?;
         Ok(turn)
     }
 
@@ -396,6 +538,14 @@ impl Gateway {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .context("recovered terminal turn has no id")?;
+        let final_message = self
+            .turn_items(&pending.thread_id, &turn_id, FINAL_MESSAGE_ITEMS, "desc")
+            .await?
+            .into_iter()
+            .find(|item| {
+                item["type"] == "agentMessage"
+                    && (item["phase"].is_null() || item["phase"] == "final_answer")
+            });
         let thread_id = {
             let mut core = self.core.lock().await;
             let Some(recovered) = core.turns.take_pending_matching(key, pending) else {
@@ -412,24 +562,22 @@ impl Gateway {
         };
         self.commit_turn_state().await?;
 
-        if let Some(items) = turn.get("items").and_then(Value::as_array) {
-            for item in items {
-                self.record_agent_notification(
-                    &serde_json::to_string(&serde_json::json!({
-                        "method": "item/completed",
-                        "params": {
-                            "threadId": thread_id,
-                            "turnId": turn_id,
-                            "item": item,
-                        }
-                    }))?,
-                    NotificationOrigin::Gateway,
-                )
-                .await;
-            }
+        if let Some(item) = final_message {
+            self.record_agent_notification(
+                &serde_json::to_string(&json!({
+                    "method": "item/completed",
+                    "params": {
+                        "threadId": thread_id,
+                        "turnId": turn_id,
+                        "item": item,
+                    }
+                }))?,
+                NotificationOrigin::Gateway,
+            )
+            .await;
         }
         self.record_agent_notification(
-            &serde_json::to_string(&serde_json::json!({
+            &serde_json::to_string(&json!({
                 "method": "turn/completed",
                 "params": {
                     "threadId": thread_id,
@@ -440,6 +588,104 @@ impl Gateway {
         )
         .await;
         Ok(())
+    }
+
+    async fn newest_turns(&self, thread_id: &str) -> Result<TurnPage> {
+        let mut params = newest_turns_page();
+        params["threadId"] = json!(thread_id);
+        match self.call_control("thread/turns/list", params).await {
+            Ok(page) => TurnPage::parse(&page),
+            Err(error) if is_unmaterialized_turns_error(thread_id, &error) => {
+                Ok(TurnPage::default())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn exact_turn(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        page: &TurnPage,
+    ) -> Result<(Option<Value>, &'static str)> {
+        if let Some(turn) = page.find(turn_id) {
+            return Ok((Some(turn.clone()), "page"));
+        }
+        let Some(cursor) = page.next_cursor.clone() else {
+            return Ok((None, "absent"));
+        };
+        Ok(
+            match self
+                .lookup_codex_turn(thread_id, turn_id, Some(cursor))
+                .await?
+            {
+                TurnLookup::Found(turn) => (Some(turn), "found"),
+                TurnLookup::Absent => (None, "absent"),
+                TurnLookup::CursorRepeated => (None, "cursorRepeated"),
+                TurnLookup::LimitReached => (None, "limit"),
+            },
+        )
+    }
+
+    async fn turn_items(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        limit: usize,
+        sort_direction: &str,
+    ) -> Result<Vec<Value>> {
+        let page = self
+            .call_control(
+                "thread/items/list",
+                json!({
+                    "threadId": thread_id,
+                    "turnId": turn_id,
+                    "limit": limit,
+                    "sortDirection": sort_direction,
+                }),
+            )
+            .await?;
+        let entries = page
+            .get("data")
+            .and_then(Value::as_array)
+            .context("thread/items/list returned no item page")?;
+        ensure!(
+            entries.len() <= limit,
+            "thread/items/list exceeded its requested bound"
+        );
+        entries
+            .iter()
+            .map(|entry| {
+                ensure!(
+                    entry["turnId"].as_str() == Some(turn_id),
+                    "thread/items/list returned another turn's item"
+                );
+                Ok(entry["item"].clone())
+            })
+            .collect()
+    }
+
+    async fn running_turn_user_messages(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<Vec<String>> {
+        if !self
+            .core
+            .lock()
+            .await
+            .turns
+            .needs_user_message_evidence(&TurnKey::new(thread_id, turn_id))
+        {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .turn_items(thread_id, turn_id, ATTRIBUTION_ITEMS, "asc")
+            .await?
+            .iter()
+            .filter(|item| item["type"] == "userMessage")
+            .filter_map(|item| item["clientId"].as_str().map(str::to_owned))
+            .collect())
     }
 
     pub(super) async fn remove_pending_turn_if_matches(
@@ -517,19 +763,16 @@ impl Gateway {
     async fn adopt_running_turn(
         &self,
         thread_id: &str,
-        turn: &Value,
+        turn_id: &str,
+        user_messages: &[String],
     ) -> Result<Option<ActiveTurn>> {
-        let turn_id = turn
-            .get("id")
-            .and_then(Value::as_str)
-            .context("running turn has no id")?;
         let key = TurnKey::new(thread_id, turn_id);
         let (adopted, live_activity) = {
             let mut core = self.core.lock().await;
             if !core.turns.is_active(&key) {
                 core.turns.note_started(&key, unix_seconds());
             }
-            for client_user_message_id in user_message_client_ids(turn) {
+            for client_user_message_id in user_messages {
                 core.turns.note_user_message(&key, client_user_message_id);
             }
             (
@@ -539,6 +782,88 @@ impl Gateway {
         };
         self.publish_turn_completion(None, live_activity).await;
         Ok(adopted)
+    }
+
+    async fn ensure_no_retained_custody(&self, turn: &ActiveTurn) -> Result<()> {
+        let pending_inputs = self
+            .core
+            .lock()
+            .await
+            .turns
+            .pending()
+            .filter(|(_, pending)| pending.thread_id == turn.thread_id)
+            .filter_map(|(_, pending)| pending.client_user_message_id.clone())
+            .take(65)
+            .collect::<Vec<_>>();
+        ensure!(
+            pending_inputs.len() <= 64,
+            "pending native input evidence exceeds the reconciliation bound"
+        );
+        for input in pending_inputs {
+            if let Some(accepted) = self
+                .job_read_codex_acceptance(&turn.thread_id, &input)
+                .await?
+                && accepted.turn_id == turn.turn_id
+                && (!accepted.has(NativeInputFact::Terminal)
+                    || accepted.has(NativeInputFact::Suspended))
+            {
+                bail!(
+                    "accepted native input retains custody while canonical execution is inactive"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn resume_verdict(
+        &self,
+        thread_id: &str,
+        observed: Option<&ActiveTurn>,
+        status: &str,
+        page: &TurnPage,
+    ) -> Result<ResumeVerdict> {
+        let running = if status == "active" {
+            page.running(thread_id)?
+        } else {
+            None
+        };
+        let mut verdict = ResumeVerdict {
+            finish: None,
+            adopt: None,
+            lookup: "notNeeded",
+        };
+        if let Some(turn) = observed {
+            if running.as_deref() == Some(turn.turn_id.as_str()) {
+                return Ok(verdict);
+            }
+            let listed = page.find(&turn.turn_id);
+            let listed_terminal = listed.and_then(terminal_turn_status);
+            if listed_terminal.is_some() || running.is_some() || status != "active" {
+                self.ensure_no_retained_custody(turn).await?;
+                let terminal = match (listed, listed_terminal) {
+                    (_, Some(terminal)) => Some(terminal.to_owned()),
+                    (Some(_), None) => None,
+                    (None, None) => {
+                        let (found, lookup) =
+                            self.exact_turn(thread_id, &turn.turn_id, page).await?;
+                        verdict.lookup = lookup;
+                        found
+                            .as_ref()
+                            .and_then(terminal_turn_status)
+                            .map(str::to_owned)
+                    }
+                };
+                if terminal.is_none() && self.turn_was_recovered_after_restart(turn).await {
+                    bail!("recovered turn is temporarily inactive during restart handoff");
+                }
+                verdict.finish = Some(terminal.unwrap_or_else(|| "unknown".to_owned()));
+            }
+        }
+        if let Some(running) = running {
+            let user_messages = self.running_turn_user_messages(thread_id, &running).await?;
+            verdict.adopt = Some((running, user_messages));
+        }
+        Ok(verdict)
     }
 
     async fn observe_thread_once(
@@ -555,11 +880,15 @@ impl Gateway {
             opened_after: self.notification_floor().await,
         };
         let resume_id = format!("observer:resume:{thread_id}");
-        let mut params = serde_json::json!({ "threadId": thread_id });
+        let mut params = json!({
+            "threadId": thread_id,
+            "excludeTurns": true,
+            "initialTurnsPage": newest_turns_page(),
+        });
         self.admit_native("thread/resume", &mut params)
             .await
             .map_err(|error| super::external_providers::admission_failure(&error))?;
-        let resume = serde_json::json!({
+        let resume = json!({
             "jsonrpc": "2.0",
             "id": resume_id,
             "method": "thread/resume",
@@ -569,118 +898,72 @@ impl Gateway {
             .await
             .context("observer thread/resume send failed")?;
 
-        let mut tool_replies = tokio::task::JoinSet::new();
+        let mut connection = ObserverConnection::new(sink, stream);
         loop {
             if !self.continues_observing(observation).await {
-                self.unsubscribe_observer(&mut sink, &thread_id).await?;
+                self.unsubscribe_observer(&mut connection.sink, &thread_id)
+                    .await?;
                 return Ok(());
             }
-            let frame = tokio::select! {
-                reply = tool_replies.join_next(), if !tool_replies.is_empty() => {
-                    let response = reply.expect("observer tool reply").context("observer tool task failed")??;
-                    sink.send(UpstreamMessage::Text(response))
-                        .await.context("observer tool response send failed")?;
-                    continue;
-                },
-                frame = tokio::time::timeout(Duration::from_secs(5), stream.next()) => match frame {
-                    Err(_) => continue,
-                    Ok(Some(frame)) => frame,
-                    Ok(None) => return Err(anyhow!("observer Codex stream ended")),
-                },
-            };
-            let frame = frame.context("observer Codex receive failed")?;
-            let UpstreamMessage::Text(raw) = frame else {
-                if matches!(frame, UpstreamMessage::Close(_)) {
-                    return Err(anyhow!("observer Codex connection closed"));
-                }
+            let Some(frame) = connection.next_frame(self).await? else {
                 continue;
             };
-            let Ok(message) = serde_json::from_str::<Value>(&raw) else {
+            let Some(message) = frame.message else {
                 continue;
             };
 
             if message.get("id").and_then(Value::as_str) == Some(&resume_id) {
                 if let Some(error) = message.get("error") {
-                    return Err(anyhow!("observer thread/resume failed: {error}"));
+                    bail!("observer thread/resume failed: {error}");
                 }
                 let status = message
                     .pointer("/result/thread/status/type")
-                    .and_then(Value::as_str);
-                let mut running = message
-                    .pointer("/result/thread/turns")
-                    .and_then(Value::as_array)
-                    .filter(|_| status == Some("active"))
-                    .and_then(|turns| {
-                        turns
-                            .iter()
-                            .rev()
-                            .find(|turn| turn["status"] == "inProgress")
-                    });
-                if let Observed::Turn(turn) = &observation.observed {
-                    let terminal = resumed_turn_terminal_status(&message, &turn.turn_id);
-                    if running.is_some_and(|running| {
-                        running["id"].as_str() == Some(turn.turn_id.as_str())
-                    }) {
-                        running = None;
-                    } else if terminal.is_some() || running.is_some() || status != Some("active") {
-                        let pending_inputs = self
-                            .core
-                            .lock()
-                            .await
-                            .turns
-                            .pending()
-                            .filter(|(_, pending)| pending.thread_id == turn.thread_id)
-                            .filter_map(|(_, pending)| pending.client_user_message_id.clone())
-                            .take(65)
-                            .collect::<Vec<_>>();
-                        ensure!(
-                            pending_inputs.len() <= 64,
-                            "pending native input evidence exceeds the reconciliation bound"
-                        );
-                        for input in pending_inputs {
-                            if let Some(accepted) = self
-                                .job_read_codex_acceptance(&turn.thread_id, &input)
-                                .await?
-                                && accepted.turn_id == turn.turn_id
-                                && (!accepted
-                                    .has(super::agent_jobs_codex::NativeInputFact::Terminal)
-                                    || accepted
-                                        .has(super::agent_jobs_codex::NativeInputFact::Suspended))
-                            {
-                                return Err(anyhow!(
-                                    "accepted native input retains custody while canonical execution is inactive"
-                                ));
-                            }
-                        }
-                        if terminal.is_none() && self.turn_was_recovered_after_restart(turn).await {
-                            return Err(anyhow!(
-                                "recovered turn is temporarily inactive during restart handoff"
-                            ));
-                        }
-                        self.finish_observed_turn(turn, terminal.unwrap_or("unknown"))
-                            .await;
-                    }
+                    .and_then(Value::as_str)
+                    .context("observer thread/resume omitted thread status")?;
+                let page = TurnPage::parse(
+                    message
+                        .pointer("/result/initialTurnsPage")
+                        .context("observer thread/resume omitted its initial turn page")?,
+                )?;
+                let observed = match &observation.observed {
+                    Observed::Turn(turn) => Some(turn.clone()),
+                    Observed::QueuedSuccessor { .. } => None,
+                };
+                let verdict = connection
+                    .during(
+                        self,
+                        self.resume_verdict(&thread_id, observed.as_ref(), status, &page),
+                    )
+                    .await?;
+                self.journal.runtime(
+                    "observer_resume",
+                    json!({
+                        "threadId": thread_id,
+                        "turnId": observed.as_ref().map(|turn| turn.turn_id.as_str()),
+                        "threadStatus": status,
+                        "turnRows": page.newest_first.len(),
+                        "responseBytes": frame.raw.len(),
+                        "lookup": verdict.lookup,
+                        "finished": verdict.finish,
+                        "adoptedTurnId": verdict.adopt.as_ref().map(|(turn, _)| turn),
+                        "userMessages": verdict.adopt.as_ref().map(|(_, messages)| messages.len()),
+                    }),
+                );
+                if let (Some(turn), Some(status)) = (&observed, &verdict.finish) {
+                    self.finish_observed_turn(turn, status).await;
                 }
-                if let Some(running) = running
-                    && let Some(turn) = self.adopt_running_turn(&thread_id, running).await?
+                if let Some((turn_id, user_messages)) = verdict.adopt
+                    && let Some(turn) = self
+                        .adopt_running_turn(&thread_id, &turn_id, &user_messages)
+                        .await?
                 {
                     observation.observed = Observed::Turn(turn);
                 }
                 continue;
             }
 
-            if let Some(call) = crate::agents::tools::codex_tool_call(&message) {
-                ensure!(
-                    tool_replies.len() < 64,
-                    "observer tool response capacity exceeded"
-                );
-                let gateway = Arc::clone(self);
-                tool_replies.spawn(async move { gateway.codex_tool_response(call).await });
-                continue;
-            }
-
             if message.get("method").is_some() {
-                self.record_agent_notification(&raw, notification_origin)
+                self.record_agent_notification(&frame.raw, notification_origin)
                     .await;
             }
             if let Some(started) = started_turn_on_thread(&message, &thread_id) {
@@ -700,9 +983,7 @@ impl Gateway {
                 && is_other_turn_terminal_on_thread(&message, turn)
             {
                 if self.turn_was_recovered_after_restart(turn).await {
-                    return Err(anyhow!(
-                        "observed another terminal turn while restart recovery remains active"
-                    ));
+                    bail!("observed another terminal turn while restart recovery remains active");
                 }
                 self.finish_observed_turn(turn, "unknown").await;
             }
@@ -730,7 +1011,7 @@ impl Gateway {
         let response = self
             .call_control(
                 "thread/turns/list",
-                serde_json::json!({
+                json!({
                     "threadId": thread_id,
                     "limit": ENDED_TURN_LOOKUP_PAGE_SIZE,
                     "sortDirection": "desc",
@@ -796,10 +1077,10 @@ impl Gateway {
 
     async fn unsubscribe_observer(
         &self,
-        sink: &mut futures_util::stream::SplitSink<CodexWebSocket, UpstreamMessage>,
+        sink: &mut SplitSink<CodexWebSocket, UpstreamMessage>,
         thread_id: &str,
     ) -> Result<()> {
-        let request = serde_json::json!({
+        let request = json!({
             "jsonrpc": "2.0",
             "id": format!("observer:unsubscribe:{thread_id}"),
             "method": "thread/unsubscribe",
@@ -825,7 +1106,6 @@ mod tests {
     use super::*;
     use crate::test_support::{FakeControl, TestGateway};
     use crate::turns::{PromptContext, QueuedSubmission};
-    use serde_json::json;
 
     #[tokio::test]
     async fn accepted_input_keeps_durable_custody_before_its_user_item() {
@@ -909,7 +1189,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queued_resume_snapshot_attributes_an_already_active_restored_turn() {
+    async fn adoption_attributes_an_already_active_restored_queued_turn() {
         let directory = tempfile::tempdir().unwrap();
         let gateway = TestGateway::with_native_runtime(directory.path());
         let thread = "e1741c43-3d9a-4448-9f4a-3c7e5906e852";
@@ -917,20 +1197,7 @@ mod tests {
         {
             let mut core = gateway.core.lock().await;
             core.turns
-                .enqueue(
-                    thread,
-                    QueuedSubmission {
-                        client_user_message_id: "q1".to_owned(),
-                        queued_submission_id: Some("native-q1".to_owned()),
-                        context: PromptContext {
-                            compaction: false,
-                            preview: "Queued work".to_owned(),
-                            cwd: Some("/repo".to_owned()),
-                            owner_client_id: 12,
-                        },
-                        created_at_unix_seconds: 1.0,
-                    },
-                )
+                .enqueue(thread, queued_submission("q1", "Queued work", 12))
                 .unwrap();
             core.turns.note_started(&key, 2.0);
         }
@@ -938,14 +1205,7 @@ mod tests {
         let restored = TestGateway::with_native_runtime(directory.path());
         restored.load_turn_state().await.unwrap();
         let turn = restored
-            .adopt_running_turn(
-                thread,
-                &json!({
-                    "id": "queued", "status": "inProgress", "items": [{
-                        "type": "userMessage", "clientId": "q1"
-                    }]
-                }),
-            )
+            .adopt_running_turn(thread, "queued", &["q1".to_owned()])
             .await
             .unwrap()
             .unwrap();
@@ -956,5 +1216,403 @@ mod tests {
         assert_eq!(context.cwd.as_deref(), Some("/repo"));
         assert!(!context.awaiting_attribution);
         assert!(core.turns.durable().queued_submissions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_active_thread_without_the_tracked_turn_stays_unresolved() {
+        let gateway = TestGateway::new();
+        let mut control = FakeControl::attach(&gateway, 4).await.requests;
+        let tracked = track(&gateway, "thread", "tracked").await;
+        let page = TurnPage::parse(&json!({
+            "data": [{"id": "older", "status": "completed"}],
+            "nextCursor": "more",
+        }))
+        .unwrap();
+        let verdict = gateway
+            .resume_verdict("thread", Some(&tracked), "active", &page)
+            .await
+            .unwrap();
+        assert!(verdict.finish.is_none());
+        assert!(verdict.adopt.is_none());
+        assert!(control.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_turn_outside_the_first_page_finishes_with_its_exact_lookup_evidence() {
+        for (lookup, finished, outcome) in [
+            (
+                json!({"data": [{"id": "tracked", "status": "failed"}], "nextCursor": null}),
+                "failed",
+                "found",
+            ),
+            (
+                json!({"data": [{"id": "oldest", "status": "completed"}], "nextCursor": null}),
+                "unknown",
+                "absent",
+            ),
+        ] {
+            let gateway = TestGateway::new();
+            let mut control = FakeControl::attach(&gateway, 4).await.requests;
+            let tracked = track(&gateway, "thread", "tracked").await;
+            let page = TurnPage::parse(&json!({
+                "data": [{"id": "newer", "status": "completed"}],
+                "nextCursor": "older",
+            }))
+            .unwrap();
+            let owner = gateway.clone();
+            let responder = tokio::spawn(async move {
+                let request = next_request(&mut control).await;
+                assert_eq!(request["method"], "thread/turns/list");
+                assert_eq!(
+                    request["params"],
+                    json!({
+                        "threadId": "thread", "limit": 50, "sortDirection": "desc",
+                        "itemsView": "notLoaded", "cursor": "older",
+                    })
+                );
+                answer(&owner, &request, lookup).await;
+            });
+            let verdict = gateway
+                .resume_verdict("thread", Some(&tracked), "idle", &page)
+                .await
+                .unwrap();
+            responder.await.unwrap();
+            assert_eq!(verdict.finish.as_deref(), Some(finished));
+            assert_eq!(verdict.lookup, outcome);
+            assert!(verdict.adopt.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn another_running_turn_finishes_the_tracked_turn_and_adopts_its_queued_message() {
+        let gateway = TestGateway::new();
+        let mut control = FakeControl::attach(&gateway, 4).await.requests;
+        let tracked = track(&gateway, "thread", "first").await;
+        gateway
+            .core
+            .lock()
+            .await
+            .turns
+            .enqueue("thread", queued_submission("q1", "Queued work", 12))
+            .unwrap();
+        let page = TurnPage::parse(&json!({
+            "data": [
+                {"id": "queued", "status": "inProgress"},
+                {"id": "first", "status": "completed"},
+            ],
+            "nextCursor": "older",
+        }))
+        .unwrap();
+        let owner = gateway.clone();
+        let responder = tokio::spawn(async move {
+            let request = next_request(&mut control).await;
+            assert_eq!(request["method"], "thread/items/list");
+            assert_eq!(
+                request["params"],
+                json!({"threadId": "thread", "turnId": "queued", "limit": 2, "sortDirection": "asc"})
+            );
+            answer(
+                &owner,
+                &request,
+                json!({"data": [{"turnId": "queued", "item": {
+                    "type": "userMessage", "id": "user", "clientId": "q1", "content": []
+                }}]}),
+            )
+            .await;
+        });
+        let verdict = gateway
+            .resume_verdict("thread", Some(&tracked), "active", &page)
+            .await
+            .unwrap();
+        responder.await.unwrap();
+        assert_eq!(verdict.finish.as_deref(), Some("completed"));
+        assert_eq!(verdict.lookup, "notNeeded");
+        assert_eq!(
+            verdict.adopt,
+            Some(("queued".to_owned(), vec!["q1".to_owned()]))
+        );
+    }
+
+    #[tokio::test]
+    async fn identified_pending_ownership_comes_from_native_acceptance() {
+        for owns in [true, false] {
+            let gateway = TestGateway::new();
+            let mut control = FakeControl::attach(&gateway, 8).await.requests;
+            let pending = pending_start(Some("input"), None);
+            insert_pending(&gateway, &pending).await;
+            let owner = gateway.clone();
+            let responder = tokio::spawn(async move {
+                let accepted = if owns { "running" } else { "earlier" };
+                let request = next_request(&mut control).await;
+                assert_eq!(request["method"], "thread/input/acceptance/read");
+                answer(&owner, &request, acceptance(accepted, &["recorded"])).await;
+                let request = next_request(&mut control).await;
+                assert_eq!(request["method"], "thread/read");
+                assert_eq!(request["params"]["includeTurns"], false);
+                answer(&owner, &request, thread_status("active")).await;
+                let request = next_request(&mut control).await;
+                assert_eq!(request["method"], "thread/turns/list");
+                answer(
+                    &owner,
+                    &request,
+                    json!({"data": [{"id": "running", "status": "inProgress"}], "nextCursor": null}),
+                )
+                .await;
+                if !owns {
+                    let request = next_request(&mut control).await;
+                    assert_eq!(request["method"], "thread/items/list");
+                    answer(
+                        &owner,
+                        &request,
+                        json!({"data": [{"turnId": "running", "item": {
+                            "type": "userMessage", "id": "user", "clientId": "another", "content": []
+                        }}]}),
+                    )
+                    .await;
+                }
+                control
+            });
+            let turn = gateway
+                .reconcile_pending_turn("pending", &pending)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut control = responder.await.unwrap();
+            assert!(control.try_recv().is_err());
+            assert_eq!(turn.turn_id, "running");
+            assert_eq!(turn.owner_client_id == 42, owns);
+            assert_eq!(
+                gateway
+                    .core
+                    .lock()
+                    .await
+                    .turns
+                    .pending_start("pending")
+                    .is_some(),
+                !owns
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_recovery_keeps_the_exact_start_when_evidence_is_incomplete() {
+        for (name, read, page) in [
+            ("missing status", json!({"thread": {"id": "thread"}}), None),
+            ("unresolved status", thread_status("systemError"), None),
+            (
+                "active without a running turn",
+                thread_status("active"),
+                Some(json!({"data": [{"id": "done", "status": "completed"}], "nextCursor": null})),
+            ),
+            (
+                "idle with a running turn",
+                thread_status("idle"),
+                Some(
+                    json!({"data": [{"id": "running", "status": "inProgress"}], "nextCursor": null}),
+                ),
+            ),
+        ] {
+            let gateway = TestGateway::new();
+            let mut control = FakeControl::attach(&gateway, 4).await.requests;
+            let pending = pending_start(None, None);
+            insert_pending(&gateway, &pending).await;
+            let owner = gateway.clone();
+            let responder = tokio::spawn(async move {
+                let request = next_request(&mut control).await;
+                assert_eq!(request["method"], "thread/read");
+                answer(&owner, &request, read).await;
+                if let Some(page) = page {
+                    let request = next_request(&mut control).await;
+                    assert_eq!(request["method"], "thread/turns/list");
+                    answer(&owner, &request, page).await;
+                }
+            });
+            assert!(
+                gateway
+                    .reconcile_pending_turn("pending", &pending)
+                    .await
+                    .is_err(),
+                "{name} must leave exact recovery pending"
+            );
+            responder.await.unwrap();
+            assert_eq!(
+                gateway.core.lock().await.turns.pending_start("pending"),
+                Some(&pending),
+                "{name} must preserve the accepted start"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unidentified_pending_never_claims_a_turn_older_than_its_previous_turn() {
+        let gateway = TestGateway::new();
+        let mut control = FakeControl::attach(&gateway, 4).await.requests;
+        let pending = pending_start(None, Some("previous"));
+        insert_pending(&gateway, &pending).await;
+        let owner = gateway.clone();
+        let responder = tokio::spawn(async move {
+            let request = next_request(&mut control).await;
+            answer(&owner, &request, thread_status("idle")).await;
+            let request = next_request(&mut control).await;
+            answer(
+                &owner,
+                &request,
+                json!({"data": [
+                    {"id": "previous", "status": "completed"},
+                    {"id": "older", "status": "completed"},
+                ], "nextCursor": null}),
+            )
+            .await;
+            control
+        });
+        assert!(
+            gateway
+                .reconcile_pending_turn("pending", &pending)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(responder.await.unwrap().try_recv().is_err());
+        let core = gateway.core.lock().await;
+        assert!(core.turns.pending_start("pending").is_none());
+        assert!(
+            !core
+                .turns
+                .completion_recorded(&TurnKey::new("thread", "older"))
+        );
+        assert_eq!(core.notification_history.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn identified_pending_records_its_accepted_terminal_turn_outside_the_first_page() {
+        let gateway = TestGateway::new();
+        let mut control = FakeControl::attach(&gateway, 8).await.requests;
+        let pending = pending_start(Some("input"), None);
+        insert_pending(&gateway, &pending).await;
+        let owner = gateway.clone();
+        let responder = tokio::spawn(async move {
+            let request = next_request(&mut control).await;
+            answer(
+                &owner,
+                &request,
+                acceptance("accepted", &["recorded", "terminal"]),
+            )
+            .await;
+            let request = next_request(&mut control).await;
+            answer(&owner, &request, thread_status("notLoaded")).await;
+            let request = next_request(&mut control).await;
+            assert_eq!(request["method"], "thread/turns/list");
+            answer(
+                &owner,
+                &request,
+                json!({"data": [{"id": "newer", "status": "completed"}], "nextCursor": "older"}),
+            )
+            .await;
+            let request = next_request(&mut control).await;
+            assert_eq!(request["params"]["cursor"], "older");
+            answer(
+                &owner,
+                &request,
+                json!({"data": [{"id": "accepted", "status": "failed", "itemsView": "notLoaded", "items": []}], "nextCursor": null}),
+            )
+            .await;
+            let request = next_request(&mut control).await;
+            assert_eq!(
+                request["params"],
+                json!({"threadId": "thread", "turnId": "accepted", "limit": 10, "sortDirection": "desc"})
+            );
+            answer(
+                &owner,
+                &request,
+                json!({"data": [
+                    {"turnId": "accepted", "item": {"type": "agentMessage", "id": "final", "phase": "final_answer", "text": "Done"}},
+                    {"turnId": "accepted", "item": {"type": "agentMessage", "id": "note", "phase": "commentary", "text": "Working"}},
+                ]}),
+            )
+            .await;
+        });
+        assert!(
+            gateway
+                .reconcile_pending_turn("pending", &pending)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        responder.await.unwrap();
+        let core = gateway.core.lock().await;
+        assert!(core.turns.pending_start("pending").is_none());
+        assert!(
+            core.turns
+                .completion_recorded(&TurnKey::new("thread", "accepted"))
+        );
+        assert_eq!(core.notification_history.len(), 2);
+    }
+
+    async fn track(gateway: &TestGateway, thread: &str, turn: &str) -> ActiveTurn {
+        let key = TurnKey::new(thread, turn);
+        let mut core = gateway.core.lock().await;
+        core.turns.mark_active(&key, 1.0, Some(1.0), Some(42));
+        core.turns.active_turn(&key).cloned().unwrap()
+    }
+
+    fn queued_submission(id: &str, preview: &str, owner: u64) -> QueuedSubmission {
+        QueuedSubmission {
+            client_user_message_id: id.to_owned(),
+            queued_submission_id: Some(format!("native-{id}")),
+            context: PromptContext {
+                compaction: false,
+                preview: preview.to_owned(),
+                cwd: Some("/repo".to_owned()),
+                owner_client_id: owner,
+            },
+            created_at_unix_seconds: 1.0,
+        }
+    }
+
+    fn pending_start(input: Option<&str>, previous: Option<&str>) -> PendingTurnStart {
+        PendingTurnStart {
+            thread_id: "thread".to_owned(),
+            client_user_message_id: input.map(str::to_owned),
+            previous_turn_id: previous.map(str::to_owned),
+            context: PromptContext {
+                compaction: false,
+                preview: "Pending work".to_owned(),
+                cwd: Some("/repo".to_owned()),
+                owner_client_id: 42,
+            },
+            created_at_unix_seconds: 1.0,
+        }
+    }
+
+    async fn insert_pending(gateway: &TestGateway, pending: &PendingTurnStart) {
+        gateway
+            .core
+            .lock()
+            .await
+            .turns
+            .insert_pending("pending".into(), pending.clone());
+    }
+
+    fn acceptance(turn: &str, facts: &[&str]) -> Value {
+        json!({"acceptance": {
+            "turnId": turn, "rootTurnId": turn, "fingerprint": "a".repeat(64), "facts": facts,
+        }})
+    }
+
+    fn thread_status(status: &str) -> Value {
+        json!({"thread": {"id": "thread", "status": {"type": status}}})
+    }
+
+    async fn next_request(control: &mut tokio::sync::mpsc::Receiver<String>) -> Value {
+        serde_json::from_str(&control.recv().await.unwrap()).unwrap()
+    }
+
+    async fn answer(gateway: &TestGateway, request: &Value, result: Value) {
+        gateway
+            .handle_control_text(
+                json!({"id": request["id"], "result": result}).to_string(),
+                NotificationOrigin::Control { opened_after: 0 },
+            )
+            .await;
     }
 }

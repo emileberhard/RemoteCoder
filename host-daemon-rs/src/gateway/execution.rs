@@ -304,14 +304,37 @@ impl Gateway {
             }
             return Ok(());
         }
-        let mut cursor = None;
+        inspection.outcome = match self
+            .lookup_codex_turn(&inspection.thread_id, &inspection.turn_id, None)
+            .await?
+        {
+            TurnLookup::Found(turn) => codex_outcome(&turn),
+            TurnLookup::Absent => unknown("turnNotFound"),
+            TurnLookup::CursorRepeated => unknown("lookupCursorInvalid"),
+            TurnLookup::LimitReached => unknown("lookupLimit"),
+        };
+        inspection.activity = self
+            .codex_activity(&inspection.thread_id, &inspection.turn_id)
+            .await?;
+        if inspection.activity != Activity::Inactive {
+            inspection.outcome = unknown("activityChanged");
+        }
+        Ok(())
+    }
+
+    pub(super) async fn lookup_codex_turn(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        mut cursor: Option<String>,
+    ) -> Result<TurnLookup> {
         let mut visited = HashSet::new();
         for _ in 0..LOOKUP_PAGES {
             let page = self
                 .call_control(
                     "thread/turns/list",
                     json!({
-                        "threadId": inspection.thread_id, "limit": PAGE_SIZE,
+                        "threadId": thread_id, "limit": PAGE_SIZE,
                         "sortDirection": "desc", "itemsView": "notLoaded", "cursor": cursor,
                     }),
                 )
@@ -323,34 +346,30 @@ impl Gateway {
             if turns.len() > PAGE_SIZE {
                 anyhow::bail!("Exact turn page exceeds requested bound");
             }
-            if let Some(turn) = turns.iter().find(|turn| turn["id"] == inspection.turn_id) {
-                inspection.outcome = codex_outcome(turn);
-                break;
+            if let Some(turn) = turns.iter().find(|turn| turn["id"] == turn_id) {
+                return Ok(TurnLookup::Found(turn.clone()));
             }
             cursor = page
                 .get("nextCursor")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             match cursor.as_ref() {
-                None => {
-                    inspection.outcome = unknown("turnNotFound");
-                    break;
-                }
+                None => return Ok(TurnLookup::Absent),
                 Some(cursor) if !visited.insert(cursor.clone()) => {
-                    inspection.outcome = unknown("lookupCursorInvalid");
-                    break;
+                    return Ok(TurnLookup::CursorRepeated);
                 }
-                Some(_) => inspection.outcome = unknown("lookupLimit"),
+                Some(_) => {}
             }
         }
-        inspection.activity = self
-            .codex_activity(&inspection.thread_id, &inspection.turn_id)
-            .await?;
-        if inspection.activity != Activity::Inactive {
-            inspection.outcome = unknown("activityChanged");
-        }
-        Ok(())
+        Ok(TurnLookup::LimitReached)
     }
+}
+
+pub(super) enum TurnLookup {
+    Found(Value),
+    Absent,
+    CursorRepeated,
+    LimitReached,
 }
 
 fn codex_outcome(turn: &Value) -> Outcome {

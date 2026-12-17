@@ -210,10 +210,19 @@ blocks startup or provider journal retirement.
   A phone disconnect during an active turn creates one temporary observer
   connection that records completion and push state and then calls
   `thread/unsubscribe`; idle clients and permanent observers keep no thread
-  loaded.
+  loaded. The observer resumes with `excludeTurns: true` and a 20-turn
+  newest-first `notLoaded` `initialTurnsPage`, so its subscription keeps
+  execution membership without transferring history. It keeps answering
+  registry tool calls while it reads further evidence, deferring other frames
+  in order within a bound (`src/gateway/turns.rs`).
 - Codex pending and accepted turn ownership is persisted before the client
   acknowledgement. A gateway restart therefore reconciles an already completed
-  turn or resumes the same bounded observer path without replaying work. A
+  turn or resumes the same bounded observer path without replaying work.
+  Pending reconciliation never subscribes: it reads native acceptance,
+  `thread/read` without turns and the same metadata page through the control
+  connection. An identified start's turn comes only from its acceptance, and a
+  status that contradicts the page leaves the start pending. A recovered
+  terminal turn replays only its final agent message. A
   tracked turn whose completion no client observed finishes when the control
   connection reports its thread inactive and `thread/turns/list` confirms that
   exact turn ended. Claude turns stay in their provider-owned runtime and never
@@ -513,8 +522,9 @@ Provider failures must leave any retained reading visibly stale.
     pending start by position, and such a pending start binds only to a turn
     carrying its client id, so a queued turn never takes another client's
     `turn/start` context. A turn awaiting attribution records that in its
-    persisted turn context and is matched from its user-message item or the
-    observer's resume snapshot; a matched lease's owner replaces the provisional
+    persisted turn context and is matched from its user-message item, which an
+    observer reads from the first items of a running turn it adopts; a matched
+    lease's owner replaces the provisional
     owner a `thread/queue/start` from another client set. Writers on other
     connections, such as launcher parent callbacks, are not leased.
   - A disconnect observer whose turn ends with an unheld lease stays subscribed
@@ -523,12 +533,15 @@ Provider failures must leave any retained reading visibly stale.
     lists the native queue: listed messages hold the lease, none clears it.
     Settlement keeps every lease of a thread while an add on it is in flight,
     including before its native-mutation marker exists. A reconnecting observer
-    finishes its turn when the resume snapshot shows it ended or shows another
-    turn running, and adopts that running turn. An interrupt other than a
+    finishes its turn when its resume page shows it ended, another turn running
+    or the thread inactive, and adopts that running turn. It reads an exact turn
+    outside the page through the bounded `thread/turns/list` lookup that
+    `turn/inspect` uses; on an active thread a turn missing from the page stays
+    unresolved. An interrupt other than a
     planned restart holds the queue, a duplicate completion never
     holds it again, and a `turn/started` or `thread/queue/start` releases it.
     After a restart the persisted scan starts the same observer for every
-    unheld lease, which adopts the running turn from `thread/resume`.
+    unheld lease, which adopts the running turn from its `thread/resume` page.
   - `thread/queue/changed` (`{threadId}`) reaches every subscribed connection
     and is stored with `rcSequence`; clients reread `thread/queue/list` after
     it, on reconnect and after relaunch.

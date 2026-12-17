@@ -91,7 +91,10 @@ impl ControlConnection {
     }
 }
 
-fn active_turn_in(thread_id: &str, turns: &[Value]) -> Result<Option<AppServerActiveTurn>> {
+pub(super) fn active_turn_in(
+    thread_id: &str,
+    turns: &[Value],
+) -> Result<Option<AppServerActiveTurn>> {
     for turn in turns {
         let status = turn
             .get("status")
@@ -112,6 +115,23 @@ fn active_turn_in(thread_id: &str, turns: &[Value]) -> Result<Option<AppServerAc
         }));
     }
     Ok(None)
+}
+
+fn invalid_request_message(error: &anyhow::Error) -> Option<String> {
+    let native = serde_json::from_str::<Value>(&error.to_string()).ok()?;
+    if native["code"] != -32600 {
+        return None;
+    }
+    native["message"].as_str().map(str::to_owned)
+}
+
+pub(super) fn is_unmaterialized_turns_error(thread_id: &str, error: &anyhow::Error) -> bool {
+    invalid_request_message(error).is_some_and(|message| {
+        message
+            == format!(
+                "thread {thread_id} is not materialized yet; thread/turns/list is unavailable before first user message"
+            )
+    })
 }
 
 pub(super) async fn send_control_frame(tx: &mpsc::Sender<String>, text: String) -> Result<()> {
@@ -919,17 +939,9 @@ impl Gateway {
                 // message, appear in loaded/list but have no paginated history.
                 // Only explicit live idle state proves that they contribute no
                 // active turn; active/unknown stays unresolved.
-                let native = serde_json::from_str::<Value>(&error.to_string()).ok();
-                let message = native
-                    .as_ref()
-                    .filter(|error| error["code"] == -32600)
-                    .and_then(|error| error["message"].as_str());
-                let ephemeral =
-                    message == Some("ephemeral threads do not support thread/turns/list");
-                let unmaterialized = message
-                    == Some(&*format!(
-                        "thread {thread_id} is not materialized yet; thread/turns/list is unavailable before first user message"
-                    ));
+                let ephemeral = invalid_request_message(&error).as_deref()
+                    == Some("ephemeral threads do not support thread/turns/list");
+                let unmaterialized = is_unmaterialized_turns_error(&thread_id, &error);
                 if !ephemeral && !unmaterialized {
                     return Err(error);
                 }

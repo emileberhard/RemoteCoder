@@ -11,7 +11,6 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, accept_async, connect_a
 use super::*;
 use crate::gateway::turn_state::{
     is_terminal_turn_for_pending, note_item_completed, note_turn_started,
-    resumed_turn_terminal_status,
 };
 use crate::notifications::history::NotificationOrigin;
 use crate::observability::journal::Source;
@@ -292,28 +291,6 @@ async fn host_info_reports_the_gateway_home_directory() {
         reply["result"]["automationsAuthority"],
         json!(crate::config::host_profile::AutomationAuthority::authority().unwrap())
     );
-}
-
-#[test]
-fn resumed_history_proves_only_an_exact_terminal_turn() {
-    let response = json!({
-        "result": {
-            "thread": {
-                "turns": [
-                    {"id": "older", "status": "completed"},
-                    {"id": "target", "status": "interrupted"},
-                    {"id": "newer", "status": "inProgress"}
-                ]
-            }
-        }
-    });
-
-    assert_eq!(
-        resumed_turn_terminal_status(&response, "target"),
-        Some("interrupted")
-    );
-    assert_eq!(resumed_turn_terminal_status(&response, "newer"), None);
-    assert_eq!(resumed_turn_terminal_status(&response, "missing"), None);
 }
 
 #[tokio::test]
@@ -1010,13 +987,31 @@ async fn recovered_terminal_turn_is_recorded_without_removing_a_replacement() {
         "id": "new-turn",
         "status": "completed",
         "startedAt": pending.created_at_unix_seconds,
-        "items": [{"type": "agentMessage", "id": "message", "text": "finished"}],
+        "itemsView": "notLoaded",
+        "items": [],
     });
 
+    let mut control = crate::test_support::FakeControl::attach(&gateway, 1)
+        .await
+        .requests;
+    let owner = gateway.clone();
+    let responder = tokio::spawn(async move {
+        let request: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
+        assert_eq!(request["method"], "thread/items/list");
+        owner
+            .handle_control_text(
+                json!({"id": request["id"], "result": {"data": [{"turnId": "new-turn", "item":
+                    {"type": "agentMessage", "id": "message", "text": "finished"}}]}})
+                .to_string(),
+                CONTROL,
+            )
+            .await;
+    });
     gateway
         .record_recovered_terminal_turn("7:1", &pending, &terminal)
         .await
         .expect("record terminal turn");
+    responder.await.expect("items responder");
     let replacement = PendingTurnStart {
         created_at_unix_seconds: pending.created_at_unix_seconds + 1.0,
         ..pending.clone()
@@ -1045,118 +1040,6 @@ async fn recovered_terminal_turn_is_recorded_without_removing_a_replacement() {
     assert_eq!(core.notification_history.len(), 2);
 }
 
-#[tokio::test]
-async fn pending_turn_recovery_keeps_the_exact_start_when_resume_is_incomplete() {
-    let claude_test =
-        Arc::new(crate::providers::claude::settings::ClaudeSettings::isolated_for_test());
-    for (name, thread) in [
-        (
-            "missing turns",
-            json!({"id": "thread-pending", "status": {"type": "idle"}}),
-        ),
-        (
-            "missing status",
-            json!({"id": "thread-pending", "turns": []}),
-        ),
-        (
-            "unresolved status",
-            json!({"id": "thread-pending", "status": {"type": "systemError"}, "turns": []}),
-        ),
-    ] {
-        let codex_home = tempfile::tempdir().expect("Codex home");
-        let socket_dir = codex_home.path().join("app-server-control");
-        tokio::fs::create_dir_all(&socket_dir)
-            .await
-            .expect("socket directory");
-        let listener =
-            UnixListener::bind(socket_dir.join("app-server-control.sock")).expect("Codex listener");
-        let fake_codex = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.expect("pending accept");
-            let mut websocket = accept_async(stream).await.expect("pending WebSocket");
-            let initialize: Value = loop {
-                let frame = websocket
-                    .next()
-                    .await
-                    .expect("initialize frame")
-                    .expect("initialize");
-                let UpstreamMessage::Text(raw) = frame else {
-                    continue;
-                };
-                let message: Value = serde_json::from_str(&raw).expect("initialize JSON");
-                if message.get("id").is_some() {
-                    break message;
-                }
-            };
-            websocket
-                .send(UpstreamMessage::Text(
-                    json!({"jsonrpc": "2.0", "id": initialize["id"], "result": {}}).to_string(),
-                ))
-                .await
-                .expect("initialize response");
-            let resume: Value = loop {
-                let frame = websocket
-                    .next()
-                    .await
-                    .expect("resume frame")
-                    .expect("resume");
-                let UpstreamMessage::Text(raw) = frame else {
-                    continue;
-                };
-                let message: Value = serde_json::from_str(&raw).expect("resume JSON");
-                if message["method"] == "thread/resume" {
-                    break message;
-                }
-            };
-            websocket
-                .send(UpstreamMessage::Text(
-                    json!({"jsonrpc": "2.0", "id": resume["id"], "result": {"thread": thread}})
-                        .to_string(),
-                ))
-                .await
-                .expect("resume response");
-        });
-        let codex = Arc::new(CodexAppServer::new_for_test_socket(
-            codex_home.path().to_path_buf(),
-        ));
-        let gateway = crate::test_support::TestGateway::with_settings(
-            codex,
-            claude_test.settings.clone(),
-            Arc::clone(&claude_test),
-        );
-        let pending = PendingTurnStart {
-            thread_id: "thread-pending".to_string(),
-            context: PromptContext {
-                compaction: false,
-                preview: "unconfirmed work".to_string(),
-                cwd: None,
-                owner_client_id: 7,
-            },
-            previous_turn_id: None,
-            client_user_message_id: None,
-            created_at_unix_seconds: unix_seconds(),
-        };
-        gateway
-            .core
-            .lock()
-            .await
-            .turns
-            .insert_pending("7:1".to_string(), pending.clone());
-        assert!(
-            gateway
-                .reconcile_pending_turn("7:1", &pending)
-                .await
-                .is_err(),
-            "{name} must leave exact recovery pending"
-        );
-        assert_eq!(
-            gateway.core.lock().await.turns.pending_start("7:1"),
-            Some(&pending),
-            "{name} must preserve the accepted start"
-        );
-        fake_codex.await.expect("fake Codex");
-    }
-}
-
 #[test]
 fn terminal_pending_recovery_requires_new_turn_evidence() {
     let pending = PendingTurnStart {
@@ -1178,6 +1061,13 @@ fn terminal_pending_recovery_requires_new_turn_evidence() {
     assert!(is_terminal_turn_for_pending(
         &json!({"id": "new", "status": "completed", "startedAt": 100}),
         &pending
+    ));
+    assert!(!is_terminal_turn_for_pending(
+        &json!({"id": "new", "status": "completed", "startedAt": 100}),
+        &PendingTurnStart {
+            client_user_message_id: Some("identified".to_string()),
+            ..pending
+        }
     ));
 }
 
@@ -2267,7 +2157,7 @@ async fn client_connections_preserve_protocol_identity_and_isolation() {
 }
 
 #[tokio::test]
-async fn disconnected_turn_observer_reconciles_idle_resume() {
+async fn disconnected_turn_observer_answers_tools_while_finding_an_older_terminal_turn() {
     let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
     let codex_home = tempfile::tempdir().expect("Codex home");
     let socket_dir = codex_home.path().join("app-server-control");
@@ -2276,78 +2166,80 @@ async fn disconnected_turn_observer_reconciles_idle_resume() {
         .expect("socket directory");
     let listener =
         UnixListener::bind(socket_dir.join("app-server-control.sock")).expect("Codex listener");
+    let (lookup_seen_tx, lookup_seen_rx) = oneshot::channel::<()>();
+    let (tool_answered_tx, tool_answered_rx) = oneshot::channel();
     let (unsubscribe_tx, unsubscribe_rx) = oneshot::channel();
     let fake_codex = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("observer accept");
         let mut websocket = accept_async(stream).await.expect("observer WebSocket");
-
-        let initialize: Value = loop {
-            let frame = websocket
-                .next()
-                .await
-                .expect("initialize frame")
-                .expect("initialize");
-            let UpstreamMessage::Text(raw) = frame else {
-                continue;
-            };
-            let message: Value = serde_json::from_str(&raw).expect("initialize JSON");
-            if message.get("id").is_some() {
-                break message;
+        async fn next_message(websocket: &mut WebSocketStream<tokio::net::UnixStream>) -> Value {
+            loop {
+                let frame = websocket
+                    .next()
+                    .await
+                    .expect("observer frame")
+                    .expect("observer receive");
+                if let UpstreamMessage::Text(raw) = frame {
+                    return serde_json::from_str(&raw).expect("observer JSON");
+                }
             }
-        };
+        }
+        let initialize = next_message(&mut websocket).await;
         websocket
             .send(UpstreamMessage::Text(
-                serde_json::to_string(&json!({
-                    "jsonrpc": "2.0",
-                    "id": initialize["id"],
-                    "result": {}
-                }))
-                .expect("initialize response"),
+                json!({"id": initialize["id"], "result": {}}).to_string(),
             ))
             .await
             .expect("initialize response send");
-
-        let resume: Value = loop {
-            let frame = websocket
-                .next()
-                .await
-                .expect("resume frame")
-                .expect("resume");
-            let UpstreamMessage::Text(raw) = frame else {
-                continue;
-            };
-            let message: Value = serde_json::from_str(&raw).expect("resume JSON");
-            if message.get("method").and_then(Value::as_str) == Some("thread/resume") {
+        let resume = loop {
+            let message = next_message(&mut websocket).await;
+            if message["method"] == "thread/resume" {
                 break message;
             }
         };
+        assert_eq!(
+            resume["params"],
+            json!({
+                "threadId": "thread-observed",
+                "excludeTurns": true,
+                "initialTurnsPage": {"limit": 20, "sortDirection": "desc", "itemsView": "notLoaded"},
+            })
+        );
         websocket
             .send(UpstreamMessage::Text(
-                serde_json::to_string(&json!({
-                    "jsonrpc": "2.0",
-                    "id": resume["id"],
-                    "result": {
-                        "thread": {
-                            "id": "thread-observed",
-                            "status": { "type": "idle" }
-                        }
-                    }
-                }))
-                .expect("resume response"),
+                json!({"id": resume["id"], "result": {
+                    "thread": {"id": "thread-observed", "status": {"type": "idle"}, "turns": []},
+                    "initialTurnsPage": {
+                        "data": [{"id": "newer", "status": "completed", "items": []}],
+                        "nextCursor": "older",
+                    },
+                }})
+                .to_string(),
             ))
             .await
             .expect("resume response send");
+        lookup_seen_rx.await.expect("lookup started");
+        websocket
+            .send(UpstreamMessage::Text(
+                json!({"id": "tool-during-lookup", "method": "item/tool/call", "params": {
+                    "threadId": "thread-observed", "turnId": "observed",
+                    "namespace": "remotecoder", "tool": "take_photo", "arguments": {}
+                }})
+                .to_string(),
+            ))
+            .await
+            .expect("tool call send");
+        let reply = loop {
+            let message = next_message(&mut websocket).await;
+            if message["id"] == "tool-during-lookup" {
+                break message;
+            }
+        };
+        assert_eq!(reply["result"]["success"], false);
+        tool_answered_tx.send(()).expect("tool answered signal");
         loop {
-            let frame = websocket
-                .next()
-                .await
-                .expect("unsubscribe frame")
-                .expect("unsubscribe");
-            let UpstreamMessage::Text(raw) = frame else {
-                continue;
-            };
-            let message: Value = serde_json::from_str(&raw).expect("unsubscribe JSON");
-            if message.get("method").and_then(Value::as_str) == Some("thread/unsubscribe") {
+            let message = next_message(&mut websocket).await;
+            if message["method"] == "thread/unsubscribe" {
                 assert_eq!(message["params"]["threadId"], "thread-observed");
                 let _ = unsubscribe_tx.send(());
                 break;
@@ -2363,24 +2255,54 @@ async fn disconnected_turn_observer_reconciles_idle_resume() {
         claude_test.settings.clone(),
         Arc::new(claude_test),
     );
-    {
-        let mut core = gateway.core.lock().await;
-        core.turns.mark_active(
-            &TurnKey::new("thread-observed", "observed"),
-            unix_seconds(),
-            Some(unix_seconds()),
-            Some(42),
-        );
-    }
+    let mut control = crate::test_support::FakeControl::attach(&gateway, 2)
+        .await
+        .requests;
+    let (completion_tx, mut completion_rx) = mpsc::channel(1);
+    *gateway.apns_completion_tx.lock().await = Some(completion_tx);
+    gateway.core.lock().await.turns.mark_active(
+        &TurnKey::new("thread-observed", "observed"),
+        unix_seconds(),
+        Some(unix_seconds()),
+        Some(42),
+    );
     gateway.spawn_observers_for_client(42).await;
     gateway.spawn_observers_for_client(42).await;
     assert_eq!(gateway.observer_tasks.lock().await.len(), 1);
+
+    let lookup: Value = serde_json::from_str(
+        &tokio::time::timeout(Duration::from_secs(2), control.recv())
+            .await
+            .expect("older turn lookup")
+            .expect("control request"),
+    )
+    .expect("lookup JSON");
+    assert_eq!(lookup["method"], "thread/turns/list");
+    assert_eq!(lookup["params"]["cursor"], "older");
+    lookup_seen_tx.send(()).expect("lookup signal");
+    tokio::time::timeout(Duration::from_secs(2), tool_answered_rx)
+        .await
+        .expect("tool was not answered during the lookup")
+        .expect("tool answered");
+    gateway
+        .handle_control_text(
+            json!({"id": lookup["id"], "result": {
+                "data": [{"id": "observed", "status": "failed", "items": []}],
+                "nextCursor": null,
+            }})
+            .to_string(),
+            CONTROL,
+        )
+        .await;
 
     tokio::time::timeout(Duration::from_secs(2), unsubscribe_rx)
         .await
         .expect("observer did not unsubscribe")
         .expect("unsubscribe signal");
     fake_codex.await.expect("fake Codex");
+    let completion = completion_rx.recv().await.expect("completion");
+    assert_eq!(completion.payload["eventID"], "thread-observed:observed");
+    assert_eq!(completion.body, "Turn ended: failed");
     for _ in 0..20 {
         if gateway.observer_tasks.lock().await.is_empty() {
             break;
@@ -2435,11 +2357,13 @@ async fn a_disconnect_observer_follows_the_queued_successor_turn() {
                 .expect("initialize response send");
             let resume_id = next_request(&mut websocket, "thread/resume").await["id"].clone();
             let mut frames = vec![
-                json!({"id": resume_id, "result": {"thread": {
-                    "id": thread,
-                    "status": {"type": "active"},
-                    "turns": [{"id": "first", "status": "inProgress", "items": []}],
-                }}}),
+                json!({"id": resume_id, "result": {
+                    "thread": {"id": thread, "status": {"type": "active"}, "turns": []},
+                    "initialTurnsPage": {
+                        "data": [{"id": "first", "status": "inProgress", "items": []}],
+                        "nextCursor": null,
+                    },
+                }}),
                 message(
                     "turn/completed",
                     json!({"threadId": thread, "turn": {"id": "first", "status": "completed"}}),
@@ -2466,11 +2390,9 @@ async fn a_disconnect_observer_follows_the_queued_successor_turn() {
                 ),
             ];
             if started_during_disconnect {
-                frames[0]["result"]["thread"]["turns"] = json!([
+                frames[0]["result"]["initialTurnsPage"]["data"] = json!([
+                    {"id": "queued", "status": "inProgress", "items": []},
                     {"id": "first", "status": "completed", "items": []},
-                    {"id": "queued", "status": "inProgress", "items": [{
-                        "type": "userMessage", "id": "user-1", "clientId": "queued-message", "content": []
-                    }]}
                 ]);
                 frames.drain(1..4);
             }
@@ -2506,6 +2428,27 @@ async fn a_disconnect_observer_follows_the_queued_successor_turn() {
             claude_test.settings.clone(),
             Arc::new(claude_test),
         );
+        let mut control = crate::test_support::FakeControl::attach(&gateway, 1)
+            .await
+            .requests;
+        let owner = gateway.clone();
+        let attribution = tokio::spawn(async move {
+            let request: Value = serde_json::from_str(&control.recv().await?).ok()?;
+            assert_eq!(
+                request["params"],
+                json!({"threadId": thread, "turnId": "queued", "limit": 2, "sortDirection": "asc"})
+            );
+            owner
+                .handle_control_text(
+                    json!({"id": request["id"], "result": {"data": [{"turnId": "queued", "item": {
+                        "type": "userMessage", "id": "user-1", "clientId": "queued-message", "content": []
+                    }}]}})
+                    .to_string(),
+                    CONTROL,
+                )
+                .await;
+            Some(())
+        });
         let (completion_tx, mut completion_rx) = mpsc::channel(4);
         *gateway.apns_completion_tx.lock().await = Some(completion_tx);
         {
@@ -2548,6 +2491,11 @@ async fn a_disconnect_observer_follows_the_queued_successor_turn() {
         assert_eq!(queued.subtitle.as_deref(), Some("Queued work"));
         assert_eq!(queued.body, "Queued reply");
         assert_eq!(queued.payload["workingDirectory"], "/repo");
+        if started_during_disconnect {
+            assert!(attribution.await.expect("attribution responder").is_some());
+        } else {
+            attribution.abort();
+        }
         let core = gateway.core.lock().await;
         assert_eq!(core.turns.active_count(), 0);
         assert!(!core.turns.awaits_queued_successor(thread));
@@ -6278,7 +6226,16 @@ async fn codex_compaction_checks_fresh_native_activity_before_requesting_the_ope
         match status {
             "active" => assert_eq!(response["error"]["code"], -32009),
             "notLoaded" => assert_eq!(response["error"]["code"], -32003),
-            _ => assert_eq!(response["result"], json!({})),
+            _ => {
+                assert_eq!(response["result"], json!({}));
+                let reconcile: Value =
+                    serde_json::from_str(&control.recv().await.unwrap()).unwrap();
+                assert_eq!(reconcile["method"], "thread/read");
+                assert_eq!(
+                    reconcile["params"],
+                    json!({"threadId":"compact-thread","includeTurns":false})
+                );
+            }
         }
         assert!(control.try_recv().is_err());
     }

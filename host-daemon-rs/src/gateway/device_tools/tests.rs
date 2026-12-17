@@ -747,7 +747,7 @@ async fn a_disconnect_observer_processes_turn_end_while_joining_a_pending_photo_
                 break request;
             }
         };
-        socket.send(Message::Text(json!({"id":resume["id"],"result":{"thread":{"id":"thread","status":{"type":"active"},"turns":[{"id":"turn","status":"inProgress"}]}}}).to_string())).await.unwrap();
+        socket.send(Message::Text(json!({"id":resume["id"],"result":{"thread":{"id":"thread","status":{"type":"active"},"turns":[]},"initialTurnsPage":{"data":[{"id":"turn","status":"inProgress"}],"nextCursor":null}}}).to_string())).await.unwrap();
         socket.send(Message::Text(json!({"id":"tool-request","method":"item/tool/call","params":{"threadId":"thread","turnId":"turn","callId":"photo","namespace":"remotecoder","tool":"take_photo","arguments":{}}}).to_string())).await.unwrap();
         completed.await.unwrap();
         socket.send(Message::Text(json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"interrupted"}}}).to_string())).await.unwrap();

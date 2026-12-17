@@ -605,8 +605,11 @@ pub(super) fn ended_turn_status<'a>(newest_first: &'a [Value], turn_id: &str) ->
     else {
         return Some("unknown");
     };
-    listed
-        .get("status")
+    terminal_turn_status(listed)
+}
+
+pub(super) fn terminal_turn_status(turn: &Value) -> Option<&str> {
+    turn.get("status")
         .and_then(Value::as_str)
         .filter(|status| matches!(*status, "completed" | "interrupted" | "failed"))
 }
@@ -640,51 +643,17 @@ pub(super) fn is_terminal_turn_for_pending(turn: &Value, pending: &PendingTurnSt
     let Some(turn_id) = turn.get("id").and_then(Value::as_str) else {
         return false;
     };
-    if pending.previous_turn_id.as_deref() == Some(turn_id) {
+    if pending.client_user_message_id.is_some()
+        || pending.previous_turn_id.as_deref() == Some(turn_id)
+        || terminal_turn_status(turn).is_none()
+    {
         return false;
-    }
-    if !matches!(
-        turn.get("status").and_then(Value::as_str),
-        Some("completed" | "interrupted" | "failed")
-    ) {
-        return false;
-    }
-    if let Some(client_user_message_id) = &pending.client_user_message_id {
-        return turn_carries_user_message(turn, client_user_message_id);
     }
     pending.previous_turn_id.is_some()
         || turn
             .get("startedAt")
             .and_then(Value::as_f64)
             .is_some_and(|started_at| started_at + 1.0 >= pending.created_at_unix_seconds)
-}
-
-pub(super) fn user_message_client_ids(turn: &Value) -> impl Iterator<Item = &str> {
-    turn.get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|item| item["type"] == "userMessage")
-        .filter_map(|item| item["clientId"].as_str())
-}
-
-pub(super) fn turn_carries_user_message(turn: &Value, client_user_message_id: &str) -> bool {
-    user_message_client_ids(turn).any(|id| id == client_user_message_id)
-}
-
-pub(super) fn resumed_turn_terminal_status<'a>(
-    message: &'a Value,
-    turn_id: &str,
-) -> Option<&'a str> {
-    message
-        .pointer("/result/thread/turns")
-        .and_then(Value::as_array)?
-        .iter()
-        .rev()
-        .find(|turn| turn.get("id").and_then(Value::as_str) == Some(turn_id))?
-        .get("status")
-        .and_then(Value::as_str)
-        .filter(|status| matches!(*status, "completed" | "interrupted" | "failed"))
 }
 
 pub(super) fn is_other_turn_terminal_on_thread(message: &Value, expected: &ActiveTurn) -> bool {

@@ -2572,6 +2572,16 @@ state until gateway and Desktop checks commit, and records terminal recovery
 status in `~/.remote-coder/codex-restart-recovery.json`. Shell and launchd code
 submit the transaction; they do not reconstruct thread state themselves.
 
+A phone disconnect during a Codex turn hands completion to a temporary gateway
+observer. It resumes the thread with `excludeTurns` and a newest-first page of
+turn metadata, so observation costs the same for any history size. It finishes
+its turn only on positive evidence: the turn's terminal row, another running
+turn or an inactive thread. A turn outside that page is read through bounded
+exact-turn pages, and on an active thread a turn missing from the page stays
+unresolved. Pending starts after a restart reconcile through control-connection
+reads without subscribing. Threads in legacy history mode still rebuild their
+turn list from the rollout inside the app-server; only the wire is bounded.
+
 Retiring legacy Codex profiles uses this same transaction to capture each exact
 active task tree, suspend leaves before parents and stop the verified source
 daemon through official commands. Adoption transfers captured work into the

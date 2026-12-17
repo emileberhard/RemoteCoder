@@ -508,6 +508,14 @@ impl TurnLedger {
         true
     }
 
+    pub(crate) fn needs_user_message_evidence(&self, key: &TurnKey) -> bool {
+        !self.binds_by_position(key.thread_id())
+            || self
+                .contexts
+                .get(key)
+                .is_some_and(|context| context.awaiting_attribution)
+    }
+
     fn binds_by_position(&self, thread_id: &str) -> bool {
         !self.queues.contains_key(thread_id)
             && !self.pending.values().any(|pending| {
