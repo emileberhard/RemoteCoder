@@ -1268,8 +1268,12 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
 
     private func rereadSwitchHeader(threadID: String) {
         guard switchDirectory.switchedHeader(for: threadID) != nil else { return }
+        readSwitchHeader(threadID: threadID)
+    }
+
+    private func readSwitchHeader(threadID: String) {
         ownedTasks.start(.switchHeaderRead(threadID)) { [weak self] in
-            guard let self else { return }
+            guard let self, await gateway.supportsConversationSwitching else { return }
             do {
                 let header = try await gateway.resolveConversation(threadID: threadID)
                 guard !Task.isCancelled, acceptsWork, header.threadId == threadID else { return }
@@ -2056,6 +2060,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
             }
         }
         await conversationList.record(ConversationHeader.prepare(thread))
+        if switchDirectory.header(for: thread.id) == nil { readSwitchHeader(threadID: thread.id) }
     }
 
     /// Retires exactly one gateway job: used by the stale-steer fallback and poll

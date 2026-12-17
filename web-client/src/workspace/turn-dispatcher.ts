@@ -445,6 +445,7 @@ export class TurnDispatcher {
     const session = this.sessions.admitStarted(host, address, header);
     const conversation = session.snapshot;
     this.hosts.recordThread(host, header);
+    void this.sessions.rereadSwitchHeader(host, header.id);
     this.actions.selectStarted(address, fence);
     const sourceDraft = this.drafts.get(draftKey);
     const latest = sourceDraft ?? draft;
