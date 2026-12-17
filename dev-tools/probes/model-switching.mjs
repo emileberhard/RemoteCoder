@@ -219,6 +219,27 @@ async function busySwitch(live, peer, header, alias) {
     return { drained, steered: turnId, waiting: queuedTurn, stalePayload: "conflict", readOnlySteer: "blocked" };
 }
 
+async function checkScopedAccess(client, threadId, rollout) {
+    const policies = [];
+    for (const access of ["read-only", "full-access"]) {
+        const inputId = crypto.randomUUID();
+        const turnId = await complete(client, {
+            threadId, inputId, input: input("RCJOB_ECHO:access-" + access), ifActive: "queue",
+            automation: { id: "synthetic-policy", runId: inputId }, constraints: { access, cwd: work },
+        });
+        const context = await lab.waitFor(async () => {
+            const lines = (await Bun.file(rollout).text()).split("\n");
+            lines.pop();
+            return lines.map(line => JSON.parse(line)).findLast(row =>
+                row.type === "turn_context" && row.payload.turn_id === turnId)?.payload;
+        }, 12);
+        policies.push(context.sandbox_policy.type);
+        assert.equal(context.approval_policy, "never");
+    }
+    assert.deepEqual(policies, ["read-only", "danger-full-access"]);
+    return policies;
+}
+
 async function codexOrigin() {
     const first = await observer();
     const second = await observer();
@@ -330,7 +351,8 @@ async function run() {
         assert.equal(marker.coverage, "complete");
     }
     const busy = await busySwitch(live, returning, recovered, alias);
-    console.log(JSON.stringify({ threadId, busy, revisions: [codex.revision, back.revision], codexRequests: model.requests.length,
+    const policies = await checkScopedAccess(live, threadId, rollouts[0]);
+    console.log(JSON.stringify({ threadId, busy, policies, revisions: [codex.revision, back.revision], codexRequests: model.requests.length,
         observedClients: 2, handoff: "opening + return delta", native, wake, replay: lifecycle(missed, threadId, wake), turns: turns.data.length }));
 }
 
