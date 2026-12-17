@@ -188,6 +188,9 @@ async function busySwitch(live, peer, header, alias) {
         assert.equal(active.revision, next.revision);
         assert.equal(active.active?.turnId, turnId);
         assert.equal(active.active?.provider, "claude");
+        assert.equal(active.active.model, header.selection.model);
+        assert.equal(active.active.effort, header.selection.effort);
+        assert.equal(active.selection.provider, "codex");
         const incompatible = { ...run("synthetic-denied"), ifActive: "steer", expectedTurnId: turnId,
             constraints: { access: "read-only", cwd: work } };
         assert.equal((await peer.call("conversation/input/submit", incompatible)).disposition, "blocked");

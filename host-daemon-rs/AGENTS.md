@@ -2538,7 +2538,10 @@ gateway side keeps these invariants:
   `saved` while its revision is current and `conflict` once superseded. Any
   saved change from the effective selection sets `switched`, which is never
   cleared, because legacy `turn/start` cannot carry the revision or the route
-  write. A save never sends, launches or writes a route.
+  write. A save never sends, launches or writes a route. After admission, check
+  the router's current mapping and verify its response to a change. Newly minted
+  members use their recorded ownership before a first native transcript exists.
+  The first Codex turn runs on the control connection that created the member.
 - **Routing.** `chat_scope` classifies every method for switched chats; an
   unclassified method addressed to one returns `upgradeRequired`. Public-scope
   methods (metadata, voice and call starts) pass through only on the public ID.
@@ -2570,14 +2573,19 @@ gateway side keeps these invariants:
   one note because its adapter reads only the gateway's context slots.
 - **Observation.** Control-observed native notifications are projected once by
   `chat_view` onto the public ID, with `rcSwitch` on turns and secondary
-  lifecycle events dropped; voice listens on the public ID too. Replay never
-  contains text deltas.
+  lifecycle events dropped. Only the current control connection owns live
+  Codex frames for the members it observes. Replay never contains text deltas.
+  Voice listens on the public ID too.
 - **Voice.** A voice session on a switched chat uses the saved selection and
   submits each request through admission as producer `voice`; a closing
   transcript tail is not injected into a switched chat.
 - **Queue.** The chat queue reuses `QueuedMessages` and `QueueDrains` under
   `<state>/chats/queue`, removes an entry only on a final outcome that may have
   run, holds after a refusal or three transient failures, and Stop holds it.
+  Native queue mutations and conversion use the same chat lock. Select and
+  claim a queued entry under this lock so removal cannot race dispatch.
+  Unconsumed Claude input holds admission between results. Index the previous
+  stream through the notification barrier before packing a cross-harness note.
 
 ## Agent tools (`src/agents/tools/`)
 
