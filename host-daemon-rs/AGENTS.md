@@ -2521,6 +2521,59 @@ commands use the existing operator credential locally and the authenticated
 operator forwarding path across members. The restricted child socket exposes
 no additional operation.
 
+## Switched chats (`src/chats/`, `src/gateway/chats/`)
+
+[`docs/model-switching.md`](../docs/model-switching.md) owns the wire. The
+gateway side keeps these invariants:
+
+- **One store.** `ChatStore` (`<state>/chats/chats.sqlite3`) owns each chat's
+  revision, saved selection and target, its native members, input claims and
+  the ordered turn index. Its in-memory index answers alias and switched
+  lookups synchronously; only its transactions change it. The public ID is the
+  origin native ID. A native identity belongs to at most one chat. Deleting
+  the origin conversation removes the chat's records with it.
+- **Saves.** A revisioned `conversation/settings/update` fingerprints the
+  selection with `expectedRevision` and records the revision it produced.
+  Replays are answered before catalog validation: the same request returns
+  `saved` while its revision is current and `conflict` once superseded. Any
+  saved change from the effective selection sets `switched`, which is never
+  cleared, because legacy `turn/start` cannot carry the revision or the route
+  write. A save never sends, launches or writes a route.
+- **Routing.** `chat_scope` classifies every method for switched chats; an
+  unclassified method addressed to one returns `upgradeRequired`. Public-scope
+  methods (metadata, voice and call starts) pass through only on the public ID.
+  `thread/fork` and `thread/compact/start` pass through only while the chat is
+  bound to its origin: no secondary member and a target equal to the origin.
+- **Admission.** `submit_input` is the single owner for new work: interactive
+  sends, automations, agent deliveries, the chat queue and voice. It
+  serializes per chat, resolves duplicates by producer and input ID before
+  today's selection, fences unknown or multiple activity, persists the claim
+  and returns `claimed` before any slow preparation. The gateway-owned
+  continuation creates the member, applies the route, builds the handoff,
+  persists `sending` and dispatches. Callers that need the outcome await
+  `Submission::settled`; RPC callers poll `conversation/input/read`.
+- **Proof of non-start.** `notStarted` requires evidence: a failure before
+  `sending`, a JSON-RPC error object from Codex, or a typed provider rejection.
+  `retryable` marks transient ones (draining, restart before send, member or
+  route preparation, busy or capacity codes). Every other dispatch failure is
+  `unknown`; reconciliation looks for the exact native input and, when the
+  member is idle without it, records `outcomeUnknownExecutionInactive`, which
+  releases ordering and never resends.
+- **Access.** Constraints never widen access. A read-only occurrence starts only
+  in Codex with a read-only sandbox and `never` approval, and steers only a turn
+  whose own claim was read-only. An account constraint applies only to Claude
+  and steers only a turn claimed with that account. A new Codex member copies
+  the origin's approval and sandbox policy exactly; Claude and Antigravity
+  origins run full access. Claude receives every additional-context entry as
+  one note because its adapter reads only the gateway's context slots.
+- **Observation.** Control-observed native notifications are projected once by
+  `chat_view` onto the public ID, with `rcSwitch` on turns and secondary
+  lifecycle events dropped; voice listens on the public ID too. Replay never
+  contains text deltas.
+- **Queue.** The chat queue reuses `QueuedMessages` and `QueueDrains` under
+  `<state>/chats/queue`, removes an entry only on a final outcome that may have
+  run, holds after a refusal or three transient failures, and Stop holds it.
+
 ## Agent tools (`src/agents/tools/`)
 
 - Agent-initiated calls use `request_call`, `call_status`, `steer_call` and
