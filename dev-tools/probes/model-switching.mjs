@@ -27,7 +27,7 @@ const router = Bun.serve({
         }
         if (path === "/v1/models") return Response.json({
             data: [{ id: "claude-sonnet-5", line: "sonnet", lifecycle: "active", created_at: "2026-01-01T00:00:00Z",
-                capabilities: { effort: { supported: true, medium: { supported: true } } } }], has_more: false,
+                capabilities: { effort: { supported: true, medium: { supported: true }, high: { supported: true } } } }], has_more: false,
         });
         if (path.endsWith("/count_tokens")) return Response.json({ input_tokens: 32 });
         if (!path.endsWith("/messages")) return new Response("", { status: 404 });
@@ -89,11 +89,11 @@ async function subscribe(client, threadId, cursors = []) {
     return { threadId, epoch: cursor.epoch, afterSequence: cursor.watermark };
 }
 
-async function change(client, header, provider, name) {
+async function change(client, header, provider, name, effort = "medium") {
     const outstanding = model.requests.length;
     const params = {
         threadId: header.threadId, requestId: crypto.randomUUID(), expectedRevision: header.revision,
-        selection: { provider, model: name, effort: "medium", route: null, serviceTier: null, summary: null },
+        selection: { provider, model: name, effort, route: null, serviceTier: null, summary: null },
     };
     const saved = await client.call("conversation/settings/update", params);
     assert.equal(saved.status, "saved");
@@ -114,6 +114,18 @@ function lifecycle(events, threadId, turnId) {
         && e.params?.threadId === threadId && e.params.turn.id === turnId).map(e => e.method);
 }
 
+async function confirmed(client, threadId, inputId, expected) {
+    const receipt = await lab.waitFor(async () => {
+        const status = await client.call("conversation/input/read", { threadId, inputId });
+        return !["claimed", "sending"].includes(status.disposition) && status;
+    }, 40);
+    assert.equal(receipt.threadId, threadId);
+    assert.equal(receipt.inputId, inputId);
+    assert.equal(receipt.disposition, expected, JSON.stringify(receipt));
+    assert(receipt.turnId);
+    return receipt;
+}
+
 async function complete(client, params) {
     const { inputId } = params;
     const { threadId } = await client.call("conversation/resolve", { threadId: params.threadId });
@@ -121,10 +133,7 @@ async function complete(client, params) {
     assert.equal(first.inputId, inputId);
     assert.equal(first.threadId, threadId);
     assert(["claimed", "accepted", "sending"].includes(first.disposition), JSON.stringify(first));
-    const accepted = await lab.waitFor(async () => {
-        const receipt = await client.call("conversation/input/read", { threadId, inputId });
-        return receipt.turnId && receipt;
-    }, 40);
+    const accepted = await confirmed(client, threadId, inputId, "accepted");
     const turnId = accepted.turnId;
     const done = await lab.waitFor(() => client.events.find(e => e.method === "turn/completed"
         && e.params?.threadId === threadId && e.params.turn.id === turnId), 45);
@@ -155,10 +164,7 @@ async function busySwitch(live, peer, header, alias) {
         const started = await live.call("conversation/input/submit", held);
         assert(["claimed", "accepted", "sending"].includes(started.disposition), JSON.stringify(started));
         await lab.waitFor(() => messages.some(body => body.includes("synthetic-hold")), 35);
-        const receipt = await lab.waitFor(async () => {
-            const value = await live.call("conversation/input/read", { threadId, inputId: held.inputId });
-            return value.turnId && value;
-        }, 10);
+        const receipt = await confirmed(live, threadId, held.inputId, "accepted");
         turnId = receipt.turnId;
         assert.equal(receipt.revision, revision);
         const pending = await peer.call("conversation/input/submit", waiting);
@@ -179,8 +185,9 @@ async function busySwitch(live, peer, header, alias) {
             constraints: { access: "read-only", cwd: work } };
         assert.equal((await peer.call("conversation/input/submit", incompatible)).disposition, "blocked");
         const steer = { ...run("synthetic-steer"), ifActive: "steer", expectedTurnId: turnId };
-        const steered = await peer.call("conversation/input/submit", steer);
-        assert.equal(steered.disposition, "delivered", JSON.stringify(steered));
+        const steering = await peer.call("conversation/input/submit", steer);
+        assert(["claimed", "sending", "delivered"].includes(steering.disposition), JSON.stringify(steering));
+        const steered = await confirmed(peer, threadId, steer.inputId, "delivered");
         assert.equal(steered.turnId, turnId);
         assert.equal((await peer.call("conversation/input/submit", steer)).turnId, turnId);
         assert.equal((await peer.call("conversation/input/submit", { ...steer, input: input("different") })).disposition, "conflict");
@@ -203,7 +210,12 @@ async function run() {
     const threadId = await seed(first);
     const header = await first.call("conversation/resolve", { threadId });
     assert.equal(header.threadId, threadId);
-    const codex = await change(first, header, "codex", "rcjob-mock");
+    const effort = header.selection.effort === "high" ? "medium" : "high";
+    const same = await change(first, header, "claude", "sonnet", effort);
+    assert.equal(same.selection.effort, effort);
+    if (header.actions.includes("voice")) assert(same.actions.includes("voice"), "An effort edit disabled voice");
+    const codex = await change(first, same, "codex", "rcjob-mock");
+    assert.equal(messages.filter(body => body.includes("synthetic-opening")).length, 1);
     assert.equal((await second.call("conversation/resolve", { threadId })).revision, codex.revision);
     await Promise.all([subscribe(first, threadId), subscribe(second, threadId)]);
     const native = await complete(first, {

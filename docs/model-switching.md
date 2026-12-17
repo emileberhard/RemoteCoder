@@ -21,7 +21,7 @@ The gateway advertises `capabilities.conversationSwitching: true` in `daemon/rea
 
 Provider is the harness (`codex`, `claude`, `antigravity`). Use the host model catalog including external model IDs. The last four selection fields are nullable. Active is optional. Mode is `gateway` or `native`. The client recognizes switch, start, steer, interrupt, queue, fork, compact, voice, rename and changes. The switch action authorizes showing the picker, subject to target validation. Optional `switchDisabledReason` explains unavailable switching. Preserve the active execution independently. The first accepted turn after a change carries `turn.rcSwitch` with `{provider,model,revision,coverage}` in live and historical data. Coverage is `native`, `complete`, `partial` or `unavailable`.
 
-`conversation/settings/update` takes `{threadId,requestId,expectedRevision,selection}` and returns `{status:"saved"|"conflict",conversation:Header}`. Reuse the same request ID for transport retries. Validate the complete choice before commit. A handoff sets switched immediately, before the next input. Saving starts no turn and changes neither an active route nor a rule. Do not silently downgrade an incompatible choice.
+`conversation/settings/update` takes `{threadId,requestId,expectedRevision,selection}` and returns `{status:"saved"|"conflict",conversation:Header}`. Reuse the same request ID for transport retries. Validate the complete choice before commit. The first change to the effective selection sets `switched` immediately, including a change within one harness. It remains set when returning to the original model. It selects the gateway admission and observation paths. Only incompatible changes require a new native member. A replay after a later save returns conflict with the current header. Saving starts no turn and changes neither an active route nor a rule. Do not silently downgrade an incompatible choice.
 
 ## Submit and reconcile
 
@@ -29,16 +29,17 @@ Provider is the harness (`codex`, `claude`, `antigravity`). Use the host model c
 
 A bound scheduler submits a run ID as inputId. It includes the event and prompt in its existing ordered text input, plus `automation:{id,runId}` and `constraints:{access,cwd?,account?}`. Access is full-access or read-only. Account constrains Claude execution. A legacy pin uses constraints.legacySelection with provider and optional model and effort. It is valid only on its original unswitched destination and never changes the saved choice. Server authentication owns attribution. These fields cannot confer permissions. Incompatible targets are blocked. A worker cannot grant itself an automation identity.
 
-`conversation/input/read` takes `{threadId,inputId}`. Both calls return `{threadId,inputId,disposition,attempt?,revision?,turnId?,provider?,mode?,reason?}`. Attempt is an integer. Mode is start or steer. Use public threadId and native turnId. Match duplicate inputs before checking revisions. Changed payload under the same ID conflicts.
+`conversation/input/read` takes `{threadId,inputId}`. Both calls return `{threadId,inputId,disposition,attempt?,revision?,turnId?,provider?,mode?,reason?,retryable?}`. Attempt is an integer. Mode is start or steer. Use public threadId and native turnId. Match duplicate inputs before checking revisions. Changed payload under the same ID conflicts.
 
 | Disposition | Caller behavior |
 | --- | --- |
 | wait | Unclaimed, retain with sender. Retry identical request when eligible. |
-| claimed, sending, unknown | Poll read by ID, never start another send. Preserve custody across restart. |
+| claimed, sending | The gateway owns the work across disconnects. Poll by input ID. A turn ID on a steer claim identifies the intended recipient. Wait for delivered. |
+| unknown | Reconcile by input ID. Hold ordering unless the gateway explicitly reports `reason: "inactiveUnknown"`. That releases ordering while the outcome stays uncertain. Never re-send this action on that evidence. |
 | accepted, recovering | Require turnId for a start, inspect exact turn through turn/inspect and existing output pages. |
 | delivered | Final steering receipt with turnId. No shared turn completion implied. |
 | skipped, blocked, conflict | Final decision with reason. Refresh on conflict. |
-| notStarted | Only after proven non-start. A new attempt requires explicit retry authorization with the previous attempt number in retryAttempt. The scheduler retries only an explicitly retryable first attempt. |
+| notStarted | Only after proven non-start. A new attempt requires explicit retry authorization with the previous attempt number in retryAttempt. The scheduler requires `retryable: true` on attempt 1 and allows one retry. |
 | missing | Read found no evidence. Hold uncertain submissions for reconciliation. |
 
 ## Observe
