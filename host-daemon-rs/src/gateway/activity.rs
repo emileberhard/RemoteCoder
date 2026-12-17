@@ -320,17 +320,19 @@ impl Gateway {
             phase.advance("turnState");
             self.publish_activity(&mut published)
                 .await
-                .and_then(|published| published.client_payload(out_tx.antigravity))
+                .and_then(|published| self.active_turns_payload(published, out_tx.antigravity))
         }
-        .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()))
-        .map(|mut payload| {
-            self.project_active_turns(&mut payload["activeTurns"]);
-            payload
-        });
+        .map_err(|error| RpcError::new(RpcCode::Internal, error.to_string()));
         phase.complete();
         self.respond(out_tx, req_id.unwrap_or(Value::Null), result, None)
             .await
             .map(|_| ())
+    }
+
+    fn active_turns_payload(&self, published: &Published, antigravity: bool) -> Result<Value> {
+        let mut payload = published.client_payload(antigravity)?;
+        self.project_active_turns(&mut payload["activeTurns"]);
+        Ok(payload)
     }
 
     async fn refresh_activity(&self) -> Result<()> {
@@ -358,7 +360,7 @@ impl Gateway {
         for antigravity in [false, true] {
             let frame = super::transport::ClientFrame::encode(&json!({
                 "method": "daemon/activeTurns/changed",
-                "params": current.client_payload(antigravity)?,
+                "params": self.active_turns_payload(current, antigravity)?,
             }))?;
             let clients: Vec<ClientTx> = self
                 .snapshot_clients()
@@ -1022,6 +1024,61 @@ mod tests {
             .expect("read after change");
         assert!(pushes.try_recv().is_err());
         assert_eq!(next_text(&mut reads)["result"], changed);
+    }
+
+    #[tokio::test]
+    async fn a_switched_member_turn_is_published_under_its_public_chat() {
+        use crate::chats::store::SaveRequest;
+        use crate::chats::{Harness, Member, MemberState, Selection};
+        let gateway = gateway();
+        let store = &gateway.chats.store;
+        store
+            .save_selection(SaveRequest {
+                chat: "chat-1".into(),
+                cwd: "/work".into(),
+                origin: Harness::Codex,
+                origin_model_provider: Some("codex:openai".into()),
+                request_id: "save-1".into(),
+                fingerprint: "save-1".into(),
+                expected_revision: 0,
+                selection: Selection {
+                    provider: Harness::Claude,
+                    model: "opus".into(),
+                    effort: Some("high".into()),
+                    route: None,
+                    service_tier: None,
+                    summary: None,
+                },
+                target: Some("claude:claude".into()),
+                switched: true,
+            })
+            .await
+            .unwrap();
+        store
+            .add_member(Member {
+                native: "claude_member".into(),
+                chat: "chat-1".into(),
+                harness: Harness::Claude,
+                model_provider: Some("claude:claude".into()),
+                state: MemberState::Resumable,
+                coverage: 0,
+            })
+            .await
+            .unwrap();
+        let (tx, mut pushes) = mpsc::channel(8);
+        gateway.clients.insert(1, test_client(1, tx));
+        gateway.core.lock().await.turns.mark_active(
+            &TurnKey::new("claude_member", "turn-1"),
+            10.0,
+            None,
+            Some(1),
+        );
+
+        gateway.refresh_activity().await.expect("publish");
+
+        let pushed = next_text(&mut pushes)["params"].clone();
+        assert_eq!(pushed["activeTurns"][0]["threadId"], "chat-1");
+        assert_eq!(pushed["activeTurns"][0]["turnId"], "turn-1");
     }
 
     #[tokio::test]
