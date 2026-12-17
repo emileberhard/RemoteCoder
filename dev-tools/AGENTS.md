@@ -124,11 +124,15 @@ loopback Responses model. For a legacy and a paginated thread it builds more tha
 a full `thread/read` is refused. Each synthetic message is 256 KiB, so the
 50-item pages the conversation review reads over the shared control connection
 stay under the 32 MiB frame limit. It then holds a turn's model response,
-disconnects the owning client, waits for the observer's `observer_resume` journal
-record and releases a `publish_visual` call. It requires exactly one journal
-dispatch, one tool result in the model's final request, an exact `completed`
-turn, no remaining active turn and every observer resume response under
-256 KiB. The paginated thread must hold one canonical tool item; legacy history
+checks that the newest-turn `summary` the gateway reads for attribution names
+the held turn with its user message `clientId`, disconnects the owning client,
+waits for the observer's `observer_resume` journal record and releases a
+`publish_visual` call. It requires exactly one journal dispatch, one tool result
+in the model's final request, an exact `completed` turn whose summary carries
+the final agent message and no tool item, no remaining active turn and every
+observer resume response under 256 KiB. The tool call reaches the observer live;
+a call parked while no connection is subscribed is not exercised. The paginated
+thread must hold one canonical tool item; legacy history
 persists no dynamic tool items, so there the dispatch and model evidence carry
 the proof. The receipt holds identities, sizes and statuses only.
 Success removes the lab root; failure retains it as evidence.

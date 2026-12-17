@@ -153,6 +153,17 @@ async function fullRead(lab, threadId) {
     }
 }
 
+async function newestSummary(client, threadId, turnId) {
+    const page = ok(await client.rpc("thread/turns/list",
+        { threadId, limit: 1, sortDirection: "desc", itemsView: "summary" }), "newest turn summary").data;
+    assert.equal(page.length, 1, "The newest turn summary is not exactly one turn");
+    assert.equal(page[0].id, turnId, "The newest turn summary names another turn");
+    const items = page[0].items;
+    assert(items.every(item => item.type === "userMessage" || item.type === "agentMessage"),
+        `The newest turn summary carried ${items.map(item => item.type).join(", ")}`);
+    return items;
+}
+
 async function runningEvidence(client, threadId, turnId, clientId) {
     const thread = ok(await client.rpc("thread/read", { threadId, includeTurns: false }), "thread/read").thread;
     assert.equal(thread.status.type, "active", "The held turn's thread/read status is not active");
@@ -160,11 +171,11 @@ async function runningEvidence(client, threadId, turnId, clientId) {
         { threadId, limit: 20, sortDirection: "desc", itemsView: "notLoaded" }), "newest turns").data;
     const running = page.filter(turn => turn.status === "inProgress").map(turn => turn.id);
     assert.deepEqual(running, [turnId], "The newest turn page does not show exactly the held turn running");
-    const items = ok(await client.rpc("thread/items/list",
-        { threadId, turnId, limit: 2, sortDirection: "asc" }), "running turn items").data;
-    assert(items.some(entry => entry.turnId === turnId && entry.item.type === "userMessage"
-        && entry.item.clientId === clientId), "The running turn's first items lack its user message clientId");
-    return { threadStatus: thread.status.type, turnRows: page.length, running: running.length };
+    const summary = await newestSummary(client, threadId, turnId);
+    assert(summary.some(item => item.type === "userMessage" && item.clientId === clientId),
+        "The running turn's summary lacks its user message clientId");
+    return { threadStatus: thread.status.type, turnRows: page.length, running: running.length,
+        summaryItems: summary.length };
 }
 
 async function journey(lab, model, historyMode) {
@@ -222,11 +233,15 @@ async function journey(lab, model, historyMode) {
         } else {
             assert(toolItems.length <= 1, `Expected at most one canonical tool item, saw ${toolItems.length}`);
         }
+        const finalSummary = await newestSummary(reader, threadId, turnId);
+        const finalMessage = finalSummary.findLast(item => item.type === "agentMessage");
+        assert.equal(finalMessage?.text, `RCBIG_DONE:${historyMode}`, "The completed turn's summary lacks its final message");
         const call = model.tool(historyMode);
         assert.equal(call.emitted, 1, "The model emitted the tool call more than once");
         assert.equal(call.followUps.at(-1), 1, "The final model request did not carry exactly one tool result");
         return { historyMode, threadId, turnId, historyBytes: bytes, fullRead: full, pendingEvidence, status: ended.status,
             dispatches: dispatches.length, toolItems: toolItems.length, modelFollowUps: call.followUps,
+            finalSummary: finalSummary.map(item => item.type),
             observerResumes: resumes.map(({ threadStatus, turnRows, responseBytes, lookup, finished, adoptedTurnId }) =>
                 ({ threadStatus, turnRows, responseBytes, lookup, finished, adoptedTurnId })) };
     } finally {
