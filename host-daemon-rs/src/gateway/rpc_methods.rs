@@ -17,6 +17,8 @@ use crate::turns::TurnKey;
 use crate::wire::gateway::{ConversationSettingsUpdate, HostInfoResponse};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Instant;
 use tracing::{info, warn};
@@ -130,10 +132,12 @@ impl Gateway {
             OwnedRoute::Rename => self.rename_thread(&params).await,
             OwnedRoute::RegenerateTitle => self.regenerate_title_rpc(&params).await,
             OwnedRoute::Subscriptions if params.get("cursors").is_some() => {
-                Box::pin(self.set_chat_subscriptions(out, params)).await
+                self.chat_owned_rpc(out, method, route, params).await
             }
             OwnedRoute::Subscriptions => out.content_subscriptions.replace(params),
-            OwnedRoute::Chats => Box::pin(self.chats_rpc(out, method, params)).await,
+            OwnedRoute::Chats | OwnedRoute::Settings => {
+                self.chat_owned_rpc(out, method, route, params).await
+            }
             OwnedRoute::ClaudeLiveCheckpoint => self.claude_live_checkpoint_rpc(params).await,
             OwnedRoute::Automations => crate::automations::rpc(method, params).await,
             OwnedRoute::TakeOver => self.take_over_conversation(params).await,
@@ -175,28 +179,44 @@ impl Gateway {
             OwnedRoute::Preferences => self.preferences_rpc(method, params).await,
             OwnedRoute::Projects => self.projects_rpc(params).await,
             OwnedRoute::Changes => self.changes_rpc(method, params).await,
-            OwnedRoute::Settings if params.get("requestId").is_some() => {
-                Box::pin(self.save_chat_selection(out, params)).await
-            }
-            OwnedRoute::Settings => match params["threadId"]
-                .as_str()
-                .and_then(|thread| self.switched_chat(thread))
-            {
-                Some(chat) => Err(RpcError::upgrade_required(&chat, method)),
-                None => {
-                    let result = self.update_conversation_settings(params.clone()).await;
-                    if result.is_ok() {
-                        Box::pin(self.record_legacy_selection(&params)).await;
-                    }
-                    result
-                }
-            },
             OwnedRoute::Interrupt => self.interrupt_codex_turn(params).await,
             OwnedRoute::Native => return Err(anyhow!("unclassified gateway request")),
         };
         self.respond(out, id, response, Some(method))
             .await
             .map(|_| ())
+    }
+
+    fn chat_owned_rpc<'a>(
+        self: &'a Arc<Self>,
+        out: &'a ClientTx,
+        method: &'a str,
+        route: OwnedRoute,
+        params: Value,
+    ) -> Pin<Box<dyn Future<Output = RpcResult> + Send + 'a>> {
+        Box::pin(async move {
+            match route {
+                OwnedRoute::Subscriptions => self.set_chat_subscriptions(out, params).await,
+                OwnedRoute::Chats => self.chats_rpc(out, method, params).await,
+                OwnedRoute::Settings if params.get("requestId").is_some() => {
+                    self.save_chat_selection(out, params).await
+                }
+                OwnedRoute::Settings => match params["threadId"]
+                    .as_str()
+                    .and_then(|thread| self.switched_chat(thread))
+                {
+                    Some(chat) => Err(RpcError::upgrade_required(&chat, method)),
+                    None => {
+                        let result = self.update_conversation_settings(params.clone()).await;
+                        if result.is_ok() {
+                            self.record_legacy_selection(&params).await;
+                        }
+                        result
+                    }
+                },
+                _ => Err(RpcError::new(RpcCode::Internal, "unrouted chat request")),
+            }
+        })
     }
 
     async fn metadata_rpc(&self, method: &str, params: Value) -> RpcResult {
