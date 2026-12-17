@@ -1463,6 +1463,28 @@ impl DispatchPlan {
 mod tests {
     use serde_json::json;
 
+    #[test]
+    fn switched_chats_classify_every_routed_family() {
+        for (method, scope) in [
+            ("thread/read", ChatScope::Chat(RequestLifetime::Query)),
+            ("turn/steer", ChatScope::Chat(RequestLifetime::Command)),
+            ("turn/interrupt", ChatScope::Chat(RequestLifetime::Urgent)),
+            ("conversation/input/submit", ChatScope::Resolving),
+            ("thread/name/set", ChatScope::Public),
+            ("voice/session/start", ChatScope::Public),
+            ("calls/request", ChatScope::Public),
+            ("thread/fork", ChatScope::Origin),
+            ("thread/compact/start", ChatScope::Origin),
+            ("automations/list", ChatScope::Unscoped),
+            ("calls/status", ChatScope::Unscoped),
+            ("turn/start", ChatScope::Unsupported),
+            ("thread/settings/update", ChatScope::Unsupported),
+            ("claude/message", ChatScope::Unsupported),
+        ] {
+            assert_eq!(chat_scope(method), scope, "{method}");
+        }
+    }
+
     use super::*;
 
     fn request(plan: DispatchPlan) -> ClientRequest {

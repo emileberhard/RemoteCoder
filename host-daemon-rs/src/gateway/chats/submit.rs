@@ -1747,6 +1747,9 @@ fn transient_code(code: RpcCode) -> bool {
 }
 
 fn codex_failure(error: &anyhow::Error) -> Sent {
+    if let Some(refused) = error.downcast_ref::<crate::gateway::agent_jobs_codex::StartNotSent>() {
+        return Sent::not_started(format!("notSent: {refused}"), true);
+    }
     match serde_json::from_str::<Value>(&error.to_string()) {
         Ok(wire) if wire.get("code").is_some_and(Value::is_i64) => {
             let rejection = RpcError::from_wire(&wire);
@@ -1760,15 +1763,25 @@ fn codex_failure(error: &anyhow::Error) -> Sent {
 }
 
 fn provider_failure(error: &RpcError) -> Sent {
-    match error.kind() {
-        Some("inputDeliveryUncertain" | "providerUnresponsive") => {
-            Sent::Unknown(error.message.clone())
-        }
-        _ if error.code == RpcCode::Internal => Sent::Unknown(error.message.clone()),
-        _ => Sent::not_started(
+    let uncertain = matches!(
+        error.kind(),
+        Some("inputDeliveryUncertain" | "providerUnresponsive" | "requestTimedOut")
+    );
+    let rejected = matches!(
+        error.code,
+        RpcCode::InvalidParams
+            | RpcCode::InvalidRequest
+            | RpcCode::Conflict
+            | RpcCode::ServerBusy
+            | RpcCode::Capacity
+    );
+    if rejected && !uncertain {
+        Sent::not_started(
             format!("providerRejected: {}", error.message),
             transient_code(error.code),
-        ),
+        )
+    } else {
+        Sent::Unknown(error.message.clone())
     }
 }
 
@@ -1883,6 +1896,20 @@ mod tests {
             provider_failure(&RpcError::new(RpcCode::InvalidParams, "bad")),
             Sent::NotStarted {
                 retryable: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            provider_failure(&RpcError::new(RpcCode::Unavailable, "gone")),
+            Sent::Unknown(_)
+        ));
+        let refused = anyhow::Error::new(crate::gateway::agent_jobs_codex::StartNotSent(
+            "the gateway is draining".into(),
+        ));
+        assert!(matches!(
+            codex_failure(&refused),
+            Sent::NotStarted {
+                retryable: true,
                 ..
             }
         ));
@@ -2040,6 +2067,74 @@ mod tests {
                 .starts_with("legacySelectionIncompatible")
         );
         assert_eq!(submit(legacy).await, blocked);
+    }
+
+    #[tokio::test]
+    async fn a_codex_start_returns_its_claim_then_settles_on_the_native_turn() {
+        let directory = tempfile::tempdir().unwrap();
+        let gateway = crate::test_support::TestGateway::with_native_runtime(directory.path());
+        let mut control = crate::test_support::FakeControl::attach(&gateway, 64)
+            .await
+            .requests;
+        *gateway.control_init_result.lock().await = Some(json!({}));
+        let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let responder = {
+            let gateway = gateway.clone();
+            let starts = Arc::clone(&starts);
+            tokio::spawn(async move {
+                while let Some(raw) = control.recv().await {
+                    let request: Value = serde_json::from_str(&raw).unwrap();
+                    let result = match request["method"].as_str().unwrap() {
+                        "thread/read" => {
+                            json!({"thread":{"id":"thread-a","cwd":"/work","status":{"type":"idle"},"turns":[]}})
+                        }
+                        "thread/turns/list" | "thread/items/list" => {
+                            json!({"data":[],"nextCursor":null})
+                        }
+                        "thread/resume" => json!({"thread":{"id":"thread-a","cwd":"/work"}}),
+                        "thread/input/acceptance/read" => json!({"acceptance":null}),
+                        "turn/start" => {
+                            starts.lock().unwrap().push(request["params"].clone());
+                            json!({"turn":{"id":"turn-9","status":"inProgress","items":[]}})
+                        }
+                        _ => json!({}),
+                    };
+                    if let Some(id) = request["id"].as_str()
+                        && let Some(reply) = gateway.control_requests.lock().unwrap().remove(id)
+                    {
+                        let _ = reply.send(Ok(result));
+                    }
+                }
+            })
+        };
+        let submission = gateway
+            .submit_input("thread-a", "operator", test_request("thread-a", "input-1"))
+            .await
+            .unwrap();
+        assert_eq!(submission.reply["disposition"], "claimed");
+        let settled = tokio::time::timeout(Duration::from_secs(10), submission.settled())
+            .await
+            .unwrap();
+        assert_eq!(
+            (settled["disposition"].as_str(), settled["turnId"].as_str()),
+            (Some("accepted"), Some("turn-9")),
+            "{settled}"
+        );
+        let starts = starts.lock().unwrap().clone();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0]["clientUserMessageId"], "input-1");
+        assert!(
+            starts[0].get("sandboxPolicy").is_none() && starts[0].get("approvalPolicy").is_none()
+        );
+        let read = gateway
+            .chats
+            .store
+            .input("thread-a", "operator", "input-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.disposition, Disposition::Accepted);
+        responder.abort();
     }
 
     #[test]

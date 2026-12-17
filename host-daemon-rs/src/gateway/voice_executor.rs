@@ -17,6 +17,9 @@ pub(super) struct VoiceInput {
 
 impl Gateway {
     pub(super) fn voice_executor(&self, thread: &str) -> Result<VoiceExecutor, RpcError> {
+        if self.switched_chat(thread).is_some() {
+            return Ok(VoiceExecutor::Native);
+        }
         match ConversationProvider::for_thread(thread) {
             ConversationProvider::Codex => Ok(VoiceExecutor::Native),
             ConversationProvider::Claude if self.claude_settings.enabled => {

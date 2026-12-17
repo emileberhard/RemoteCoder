@@ -61,9 +61,7 @@ impl Gateway {
             return ChatView::Native;
         };
         if message["method"] == "thread/deleted"
-            && self
-                .switched_chat(&thread)
-                .is_none_or(|chat| chat == thread)
+            && self.switched_chat(&thread).is_none()
             && let Err(error) = self.chats.store.forget(&thread).await
         {
             tracing::warn!(%error, %thread, "a deleted conversation kept its chat records");
@@ -172,12 +170,13 @@ impl Gateway {
                 }
             };
             let sequence = if index == 0 {
+                let during_voice = self.received_completion_during_voice(&view);
                 self.record_agent_notification_for_clients(
                     frame.text(),
                     message,
                     &view,
                     origin,
-                    false,
+                    during_voice,
                 )
                 .await
             } else {
