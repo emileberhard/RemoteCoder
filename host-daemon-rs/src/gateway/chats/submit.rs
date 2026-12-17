@@ -880,6 +880,7 @@ impl Gateway {
                 .await;
         }
         if member.harness == Harness::Codex
+            && member.state == MemberState::Resumable
             && let Err(error) = self
                 .call_control(
                     "thread/resume",
@@ -1112,7 +1113,7 @@ impl Gateway {
                     .pointer("/thread/id")
                     .and_then(Value::as_str)
                     .ok_or("memberUnavailable: Codex returned no thread")?;
-                (thread.to_owned(), MemberState::Resumable, Some(policy))
+                (thread.to_owned(), MemberState::Minted, Some(policy))
             }
             Harness::Claude => {
                 let agent = self

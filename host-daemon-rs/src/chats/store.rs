@@ -21,7 +21,7 @@ const TERMINAL_RETENTION_SECONDS: i64 = 30 * 24 * 60 * 60;
 const MINIMUM_TERMINAL_RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
 const SETTINGS_REQUESTS_PER_CHAT: i64 = 64;
 const MAX_PAGE_COUNT: i64 = 65_536;
-pub(crate) const INACTIVE_UNKNOWN: &str = "outcomeUnknownExecutionInactive";
+pub(crate) const INACTIVE_UNKNOWN: &str = "inactiveUnknown";
 
 #[derive(Debug)]
 pub(crate) struct StoreCapacity(pub(crate) &'static str);

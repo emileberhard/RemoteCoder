@@ -2559,7 +2559,7 @@ gateway side keeps these invariants:
   `retryable` marks transient ones (draining, restart before send, member or
   route preparation, busy or capacity codes). Every other dispatch failure is
   `unknown`; reconciliation looks for the exact native input and, when the
-  member is idle without it, records `outcomeUnknownExecutionInactive`, which
+  member is idle without it, records `inactiveUnknown`, which
   releases ordering and never resends.
 - **Access.** Constraints never widen access. A read-only occurrence starts only
   in Codex with a read-only sandbox and `never` approval, and steers only a turn
