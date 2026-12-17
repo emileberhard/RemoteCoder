@@ -285,6 +285,7 @@ impl Gateway {
         params: &Value,
     ) -> RpcResult {
         let thread = required(params, "threadId")?;
+        let _guard = self.native_queue_guard(thread, method).await?;
         match ConversationProvider::for_thread(thread) {
             ConversationProvider::Claude => {
                 if method == "thread/queue/add" && !self.serves_claude_queue() {

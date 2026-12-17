@@ -187,12 +187,17 @@ impl Gateway {
                             notification_thread_id(&view),
                             origin,
                         )
-                        .await
-                        .sequence,
+                        .await,
                     ),
                     None => None,
                 }
             };
+            if let Some(record) = sequence
+                && !record.is_new
+            {
+                return Some(record.sequence);
+            }
+            let sequence = sequence.map(|record| record.sequence);
             first = first.or(sequence);
             match frame.stamp(&view, sequence) {
                 Ok(frame) => self.broadcast_claude_content(&frame, &view),
@@ -208,12 +213,11 @@ impl Gateway {
         let Some(generation) = self.control.current() else {
             return false;
         };
-        self.chats
-            .observed
+        generation
+            .observed_chats
             .lock()
             .expect("chat observation poisoned")
-            .get(thread)
-            .is_some_and(|observed| *observed == Arc::as_ptr(&generation) as usize)
+            .contains(thread)
     }
 
     pub(in crate::gateway) async fn observe_chat_members(&self, chat: &str) {
@@ -242,11 +246,11 @@ impl Gateway {
             .await
         {
             Ok(_) => {
-                self.chats
-                    .observed
+                generation
+                    .observed_chats
                     .lock()
                     .expect("chat observation poisoned")
-                    .insert(thread.to_owned(), Arc::as_ptr(&generation) as usize);
+                    .insert(thread.to_owned());
             }
             Err(error) => {
                 tracing::warn!(thread, error = %format!("{error:#}"), "switched conversation member is not observed");

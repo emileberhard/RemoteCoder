@@ -31,6 +31,12 @@ impl Gateway {
         message: &Value,
         origin: NotificationOrigin,
     ) -> Option<u64> {
+        if matches!(origin, NotificationOrigin::Observer { .. })
+            && let Some(thread) = notification_thread_id(message)
+            && self.control_observes(&thread)
+        {
+            return None;
+        }
         match Box::pin(self.chat_view(message)).await {
             super::chats::ChatView::Native => {}
             super::chats::ChatView::Drop => {
@@ -61,6 +67,7 @@ impl Gateway {
             during_voice,
         )
         .await
+        .map(|record| record.sequence)
     }
 
     pub(super) async fn record_agent_notification_for_clients(
@@ -70,7 +77,7 @@ impl Gateway {
         view: &Value,
         origin: NotificationOrigin,
         during_voice: bool,
-    ) -> Option<u64> {
+    ) -> Option<Recorded> {
         // Server requests are not notifications. Keeping them out of history
         // also preserves their byte-identical forwarding contract.
         if message.get("id").is_some() {
@@ -136,7 +143,7 @@ impl Gateway {
                 self.publish_live_activity(live_activity).await;
             }
         }
-        Some(recorded.sequence)
+        Some(recorded)
     }
 
     pub(super) async fn prepare_forwarded_notification(
@@ -145,21 +152,23 @@ impl Gateway {
         message: &Value,
         origin: NotificationOrigin,
     ) -> Result<Option<ClientFrame>> {
-        if !matches!(
-            Box::pin(self.chat_view(message)).await,
-            super::chats::ChatView::Native
-        ) {
-            if let Some(thread) = notification_thread_id(message)
-                && self.control_observes(&thread)
-            {
-                return Ok(None);
+        if message.get("id").is_none()
+            && let Some(thread) = notification_thread_id(message)
+            && let Some(chat) = self.switched_chat(&thread)
+        {
+            if !self.control_observes(&thread) {
+                if message["method"] == "turn/started" {
+                    let gateway = Arc::clone(self);
+                    self.command_tasks
+                        .spawn("observe switched conversation", async move {
+                            gateway.observe_chat_members(&chat).await;
+                            Ok(())
+                        });
+                }
+                self.record_agent_notification_value(raw, message, origin)
+                    .await;
             }
-            if let Some(chat) =
-                notification_thread_id(message).and_then(|thread| self.switched_chat(&thread))
-            {
-                let gateway = Arc::clone(self);
-                tokio::spawn(async move { gateway.observe_chat_members(&chat).await });
-            }
+            return Ok(None);
         }
         let during_voice = self.received_completion_during_voice(message);
         let compacted = compact_notification(self, raw, message, self.tool_media.as_ref()).await?;
@@ -175,7 +184,8 @@ impl Gateway {
                 origin,
                 during_voice,
             )
-            .await;
+            .await
+            .map(|record| record.sequence);
         frame
             .stamp(client_message.as_ref().unwrap_or(message), sequence)
             .map(Some)
@@ -214,7 +224,8 @@ impl Gateway {
                 NotificationOrigin::Provider,
                 during_voice,
             )
-            .await;
+            .await
+            .map(|record| record.sequence);
         match frame.stamp(&message, sequence) {
             Ok(frame) => self.broadcast_claude_content(&frame, &message),
             Err(error) => warn!(%error, "failed to annotate provider notification"),

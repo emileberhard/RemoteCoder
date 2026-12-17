@@ -176,6 +176,11 @@ async function busySwitch(live, peer, header, alias) {
         const queue = await live.call("thread/queue/list", { threadId });
         assert.deepEqual(queue.data.map(row => row.clientUserMessageId), [queued.clientUserMessageId]);
         assert((await live.call("thread/queue/delete", { threadId, queuedSubmissionId: queued.clientUserMessageId })).deleted);
+        for (const name of ["first", "second"]) {
+            await peer.call("thread/queue/add", { threadId: alias, clientUserMessageId: crypto.randomUUID(),
+                input: input("RCJOB_ECHO:" + name) });
+        }
+        assert.equal((await live.call("thread/queue/list", { threadId })).data.length, 2);
         const next = await change(peer, header, "codex", "rcjob-mock");
         const active = await live.call("conversation/resolve", { threadId });
         assert.equal(active.revision, next.revision);
@@ -196,12 +201,17 @@ async function busySwitch(live, peer, header, alias) {
     }
     await lab.waitFor(() => lifecycle(live.events, threadId, turnId).includes("turn/completed"), 45);
     await lab.waitFor(async () => !(await live.call("conversation/resolve", { threadId })).active, 20);
+    await lab.waitFor(async () => model.requests.length >= 3 &&
+        !(await live.call("thread/queue/list", { threadId })).data.length &&
+        !(await live.call("conversation/resolve", { threadId })).active, 50);
+    const drained = model.requests.slice(1).map(request => request.name);
+    assert.deepEqual(drained, ["first", "second"]);
     const count = model.requests.length;
     const queuedTurn = await complete(live, waiting);
     assert.notEqual(queuedTurn, turnId);
     assert.equal(model.requests.length, count + 1);
     assert(!messages.some(body => body.includes("synthetic-denied") || body.includes("synthetic-remove")));
-    return { steered: turnId, waiting: queuedTurn, stalePayload: "conflict", readOnlySteer: "blocked" };
+    return { drained, steered: turnId, waiting: queuedTurn, stalePayload: "conflict", readOnlySteer: "blocked" };
 }
 
 async function run() {
@@ -217,7 +227,7 @@ async function run() {
     const codex = await change(first, same, "codex", "rcjob-mock");
     assert.equal(messages.filter(body => body.includes("synthetic-opening")).length, 1);
     assert.equal((await second.call("conversation/resolve", { threadId })).revision, codex.revision);
-    await Promise.all([subscribe(first, threadId), subscribe(second, threadId)]);
+    const [oldCursor] = await Promise.all([subscribe(first, threadId), subscribe(second, threadId)]);
     const native = await complete(first, {
         inputId: crypto.randomUUID(), threadId, input: input("RCJOB_ECHO:crossing"), ifActive: "queue",
         expectedRevision: codex.revision,
@@ -239,6 +249,9 @@ async function run() {
     const recovered = await live.call("conversation/resolve", { threadId: alias });
     assert.equal(recovered.revision, back.revision);
     assert.equal(recovered.threadId, threadId);
+    const afterRestart = await live.call("conversation/subscriptions/set", { threadIds: [threadId], cursors: [oldCursor] });
+    assert.equal(afterRestart.subscriptions[0].resyncRequired, true);
+    assert.notEqual(afterRestart.subscriptions[0].epoch, oldCursor.epoch);
     await subscribe(live, threadId);
     const cursor = await subscribe(disconnected, threadId);
     disconnected.close();
@@ -259,6 +272,11 @@ async function run() {
     assert(!rows.data.some(row => row.id === alias));
     const turns = await returning.call("thread/turns/list", { threadId, limit: 20, sortDirection: "asc" });
     for (const turn of [native, wake]) assert.equal(turns.data.filter(row => row.id === turn).length, 1);
+    for (const [id, provider] of [[native, "codex"], [wake, "claude"]]) {
+        const marker = turns.data.find(row => row.id === id).rcSwitch;
+        assert.equal(marker.provider, provider);
+        assert.equal(marker.coverage, "complete");
+    }
     const busy = await busySwitch(live, returning, recovered, alias);
     console.log(JSON.stringify({ threadId, busy, revisions: [codex.revision, back.revision], codexRequests: model.requests.length,
         observedClients: 2, native, wake, replay: lifecycle(missed, threadId, wake), turns: turns.data.length }));

@@ -5,6 +5,8 @@ use std::time::Duration;
 use anyhow::Result;
 use serde_json::{Value, json};
 
+use tokio::sync::OwnedMutexGuard;
+
 use super::submit::{Submission, SubmitRequest};
 use crate::chats::{Disposition, IfActive};
 use crate::gateway::Gateway;
@@ -57,6 +59,18 @@ fn failed(error: anyhow::Error) -> RpcError {
 }
 
 impl Gateway {
+    pub(in crate::gateway) async fn native_queue_guard(
+        &self,
+        thread: &str,
+        method: &str,
+    ) -> Result<OwnedMutexGuard<()>, RpcError> {
+        let guard = self.chats.lock(thread).await;
+        if let Some(chat) = self.switched_chat(thread) {
+            return Err(RpcError::upgrade_required(&chat, method));
+        }
+        Ok(guard)
+    }
+
     pub(super) fn request_chat_drain(&self, chat: &str) {
         self.chats.queue.drains.request(chat);
     }
@@ -137,6 +151,7 @@ impl Gateway {
     }
 
     pub(super) async fn hold_chat_queue(&self, chat: &str, message: &str) {
+        let _guard = self.chats.lock(chat).await;
         let message = message.to_owned();
         let _ = self
             .update_chat_queue(chat, move |queue| {
@@ -156,6 +171,7 @@ impl Gateway {
     ) -> RpcResult {
         match method {
             "thread/queue/add" => {
+                let _guard = self.chats.lock(chat).await;
                 let id = required(params, "clientUserMessageId")?.to_owned();
                 let input = params
                     .get("input")
@@ -243,6 +259,23 @@ impl Gateway {
             }
             "thread/queue/delete" => {
                 let id = required(params, "queuedSubmissionId")?.to_owned();
+                let _guard = self.chats.lock(chat).await;
+                if let Some(record) = self.chats.store.input(chat, PRODUCER, &id).await?
+                    && matches!(
+                        record.disposition,
+                        Disposition::Claimed
+                            | Disposition::Sending
+                            | Disposition::Accepted
+                            | Disposition::Recovering
+                            | Disposition::Delivered
+                            | Disposition::Unknown
+                    )
+                {
+                    return Err(RpcError::new(
+                        RpcCode::Conflict,
+                        "This message has already been claimed",
+                    ));
+                }
                 let deleted = self
                     .update_chat_queue(chat, move |queue| {
                         let previous = queue.entries.len();
@@ -256,6 +289,7 @@ impl Gateway {
                 Ok(json!({"deleted": deleted}))
             }
             "thread/queue/start" => {
+                let guard = self.chats.lock(chat).await;
                 let requested = params
                     .get("queuedSubmissionId")
                     .and_then(Value::as_str)
@@ -278,7 +312,11 @@ impl Gateway {
                     .ok_or_else(|| {
                         RpcError::new(RpcCode::InvalidParams, "No queued message to start")
                     })?;
-                let reply = self.submit_queued(chat, &entry).await?.settled().await;
+                let reply = self
+                    .submit_queued(chat, &entry, guard)
+                    .await?
+                    .settled()
+                    .await;
                 self.settle_queued(chat, &entry.id, &reply).await;
                 match reply["disposition"].as_str() {
                     Some("wait") => Err(RpcError::new(
@@ -305,6 +343,7 @@ impl Gateway {
         self: &Arc<Self>,
         chat: &str,
         entry: &QueuedMessage,
+        guard: OwnedMutexGuard<()>,
     ) -> Result<Submission, RpcError> {
         let mut request = SubmitRequest::new(chat, &entry.id, entry.input.clone(), IfActive::Queue);
         if let Some(previous) = self
@@ -317,7 +356,7 @@ impl Gateway {
         {
             request.retry_attempt = Some(previous.attempt);
         }
-        self.submit_input(chat, PRODUCER, request).await
+        self.submit_locked(chat, PRODUCER, request, guard).await
     }
 
     async fn settle_queued(&self, chat: &str, id: &str, reply: &Value) {
@@ -383,6 +422,7 @@ impl Gateway {
         if self.is_draining() {
             return;
         }
+        let guard = self.chats.lock(chat).await;
         let Ok(queue) = self.chat_queue(chat).await else {
             return;
         };
@@ -392,7 +432,7 @@ impl Gateway {
         let Some(head) = queue.entries.first().cloned() else {
             return;
         };
-        match self.submit_queued(chat, &head).await {
+        match self.submit_queued(chat, &head, guard).await {
             Ok(submission) => {
                 let reply = submission.settled().await;
                 self.settle_queued(chat, &head.id, &reply).await;

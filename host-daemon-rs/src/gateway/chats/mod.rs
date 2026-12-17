@@ -31,7 +31,6 @@ pub(super) struct Chats {
     locks: StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     routes: StdMutex<HashMap<String, Option<String>>>,
     markers: StdMutex<HashMap<String, Value>>,
-    observed: StdMutex<HashMap<String, usize>>,
     queue: queue::ChatQueue,
 }
 
@@ -42,7 +41,6 @@ impl Chats {
             locks: StdMutex::default(),
             routes: StdMutex::default(),
             markers: StdMutex::default(),
-            observed: StdMutex::default(),
             queue: queue::ChatQueue::new(state),
         }
     }
@@ -359,11 +357,11 @@ impl Gateway {
                 }),
             Harness::Claude => match self.claude_agent() {
                 Some(agent) => agent.queued_messages(chat).await.map(settled),
-                None => Ok(true),
+                None => return Some("queueUnknown"),
             },
             Harness::Antigravity => match self.antigravity() {
                 Some(provider) => provider.queued_messages(chat).await.map(settled),
-                None => Ok(true),
+                None => return Some("queueUnknown"),
             },
         };
         match empty {

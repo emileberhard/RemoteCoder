@@ -27,6 +27,7 @@ const INVENTORY_BOOTSTRAP_FIRST_RETRY: Duration = Duration::from_secs(1);
 const INVENTORY_BOOTSTRAP_MAX_RETRY: Duration = Duration::from_secs(60);
 
 pub(super) struct ControlGeneration {
+    pub(super) observed_chats: std::sync::Mutex<HashSet<String>>,
     pub(super) out_tx: mpsc::Sender<String>,
     pub(super) auth: std::sync::Mutex<super::external_auth::InstalledAuth>,
     pub(super) auth_change: tokio::sync::Mutex<()>,
@@ -53,6 +54,7 @@ pub(super) struct ControlConnection {
 impl ControlConnection {
     pub(super) fn publish(&self, out_tx: mpsc::Sender<String>) -> Arc<ControlGeneration> {
         let generation = Arc::new(ControlGeneration {
+            observed_chats: std::sync::Mutex::default(),
             out_tx,
             auth: std::sync::Mutex::default(),
             auth_change: tokio::sync::Mutex::new(()),

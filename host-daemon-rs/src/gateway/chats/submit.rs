@@ -358,8 +358,18 @@ impl Gateway {
         producer: &str,
         request: SubmitRequest,
     ) -> Result<Submission, RpcError> {
-        let fingerprint = request.fingerprint();
         let guard = self.chats.lock(chat).await;
+        self.submit_locked(chat, producer, request, guard).await
+    }
+
+    pub(super) async fn submit_locked(
+        self: &Arc<Self>,
+        chat: &str,
+        producer: &str,
+        request: SubmitRequest,
+        guard: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<Submission, RpcError> {
+        let fingerprint = request.fingerprint();
         let mut attempt = 1;
         if let Some(existing) = self
             .chats
@@ -857,6 +867,7 @@ impl Gateway {
     ) -> Value {
         let chat = record.chat.clone();
         let switched = stored.as_ref().is_some_and(|chat| chat.switched);
+        let generation = self.control.current();
         let (member, policy) = match &target.member {
             Some(member) => (member.clone(), None),
             None => match self.create_member(&chat, &cwd, &target, request).await {
@@ -897,6 +908,16 @@ impl Gateway {
                     true,
                 )
                 .await;
+        }
+        if switched
+            && member.harness == Harness::Codex
+            && let Some(generation) = generation
+        {
+            generation
+                .observed_chats
+                .lock()
+                .expect("chat observation poisoned")
+                .insert(member.native.clone());
         }
         let input_bytes = request.input.to_string().len()
             + request.additional_context.as_ref().map_or(0, |context| {
@@ -1379,112 +1400,96 @@ impl Gateway {
         member: &Member,
         input_bytes: usize,
     ) -> Result<Option<handoff::Note>, String> {
+        let unavailable = |error: anyhow::Error| format!("handoffUnavailable: {error:#}");
         let rows = self
             .chats
             .store
-            .timeline(&chat.id, None, Some(member.coverage), HANDOFF_TURNS, true)
+            .timeline(
+                &chat.id,
+                None,
+                Some(member.coverage),
+                HANDOFF_TURNS + 1,
+                true,
+            )
             .await
-            .map_err(|error| format!("handoffUnavailable: {error:#}"))?;
-        let missed: Vec<_> = rows
-            .into_iter()
-            .filter(|row| row.member != member.native)
-            .collect();
+            .map_err(unavailable)?;
         let needs_origin = member.native != chat.id && member.coverage == 0;
         let budget = handoff::budget(input_bytes);
         let mut source = handoff::Source {
             chat: chat.id.clone(),
-            reaches_start: true,
+            reaches_start: rows.len() <= HANDOFF_TURNS,
             ..handoff::Source::default()
         };
-        let members = self.chats.store.members(&chat.id).await.unwrap_or_default();
-        let harness_of = |native: &str| {
-            members
-                .iter()
-                .find(|candidate| candidate.native == native)
-                .map_or_else(|| Harness::for_thread(native), |member| member.harness)
-        };
-        let mut gathered = 0usize;
-        for row in &missed {
-            if gathered > budget * 2 {
-                source.reaches_start = false;
-                break;
-            }
-            let model = row
-                .switch
-                .as_ref()
-                .and_then(|marker| marker["model"].as_str())
-                .map(str::to_owned);
-            match self
-                .chat_items(&row.member, Some(&row.turn), "desc", None, HANDOFF_PAGE)
-                .await
-            {
-                Ok(page) => {
-                    for entry in page["data"].as_array().into_iter().flatten() {
-                        gathered += entry.to_string().len();
-                        source.newest_first.push(handoff::Entry {
-                            member: row.member.clone(),
-                            harness: harness_of(&row.member),
-                            model: model.clone(),
-                            turn: row.turn.clone(),
-                            item: entry["item"].clone(),
-                        });
-                    }
-                }
-                Err(_) => {
-                    if !source.unavailable.contains(&row.member) {
-                        source.unavailable.push(row.member.clone());
-                    }
-                }
-            }
-        }
-        if needs_origin && source.reaches_start {
-            let indexed = self
-                .chats
+        let indexed = if needs_origin {
+            self.chats
                 .store
                 .indexed_turns(&chat.id, &chat.id)
                 .await
-                .unwrap_or_default();
+                .map_err(unavailable)?
+        } else {
+            Default::default()
+        };
+        let mut pages = HANDOFF_PAGES;
+        let mut gathered = 0usize;
+        let missed = rows
+            .iter()
+            .take(HANDOFF_TURNS)
+            .filter(|row| row.member != member.native)
+            .map(|row| {
+                (
+                    row.member.as_str(),
+                    Some(row.turn.as_str()),
+                    row.switch.as_ref(),
+                )
+            })
+            .chain(needs_origin.then_some((chat.id.as_str(), None, None)));
+        'history: for (native, turn, marker) in missed {
+            let model = marker
+                .and_then(|marker| marker["model"].as_str())
+                .map(str::to_owned);
             let mut cursor = None;
-            let mut finished = false;
-            for _ in 0..HANDOFF_PAGES {
-                if gathered > budget * 2 {
-                    break;
+            loop {
+                if pages == 0 || gathered > budget * 2 {
+                    source.reaches_start = false;
+                    break 'history;
                 }
+                pages -= 1;
                 let page = match self
-                    .chat_items(&chat.id, None, "desc", cursor.clone(), HANDOFF_PAGE)
+                    .chat_items(native, turn, "desc", cursor, HANDOFF_PAGE)
                     .await
                 {
-                    Ok(page) => page,
-                    Err(_) => {
-                        source.unavailable.push(chat.id.clone());
-                        finished = true;
+                    Ok(page) if page["data"].is_array() => page,
+                    _ => {
+                        if !source.unavailable.iter().any(|id| id == native) {
+                            source.unavailable.push(native.to_owned());
+                        }
                         break;
                     }
                 };
                 for entry in page["data"].as_array().into_iter().flatten() {
-                    let turn = entry["turnId"].as_str().unwrap_or_default();
-                    if indexed.contains(turn) {
+                    let id = turn
+                        .or_else(|| entry["turnId"].as_str())
+                        .ok_or("handoffUnavailable: missing turn identity")?;
+                    if turn.is_none() && indexed.contains(id) {
                         continue;
                     }
                     gathered += entry.to_string().len();
                     source.newest_first.push(handoff::Entry {
-                        member: chat.id.clone(),
-                        harness: Harness::for_thread(&chat.id),
-                        model: None,
-                        turn: turn.to_owned(),
+                        member: native.to_owned(),
+                        harness: Harness::for_thread(native),
+                        model: model.clone(),
+                        turn: id.to_owned(),
                         item: entry["item"].clone(),
                     });
                 }
                 cursor = page["nextCursor"].as_str().map(str::to_owned);
                 if cursor.is_none() {
-                    finished = true;
                     break;
                 }
             }
-            source.reaches_start = finished && source.unavailable.is_empty();
-            if (!finished || !source.reaches_start)
-                && let Ok(page) = self.chat_items(&chat.id, None, "asc", None, 20).await
-            {
+        }
+        if needs_origin && (!source.reaches_start || !source.unavailable.is_empty()) {
+            if let Ok(page) = self.chat_items(&chat.id, None, "asc", None, 20).await {
                 source.first_request = page["data"]
                     .as_array()
                     .into_iter()
@@ -1498,8 +1503,7 @@ impl Gateway {
                         item: entry["item"].clone(),
                     });
             }
-        }
-        if source.first_request.is_none() {
+        } else if source.reaches_start {
             source.first_request = source
                 .newest_first
                 .iter()

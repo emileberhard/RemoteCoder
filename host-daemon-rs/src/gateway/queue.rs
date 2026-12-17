@@ -51,6 +51,9 @@ impl Gateway {
         method: &str,
         params: Value,
     ) -> RpcResult {
+        let _guard = self
+            .native_queue_guard(required_str(&params, "threadId")?, method)
+            .await?;
         let response = match method {
             "thread/queue/add" => self.queue_add(client_id, params).await,
             "thread/queue/start" => self.queue_start(client_id, params).await,

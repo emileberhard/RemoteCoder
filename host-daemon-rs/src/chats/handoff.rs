@@ -68,7 +68,8 @@ pub(crate) fn pack(source: &Source, budget: usize) -> Result<Option<Note>> {
     if let Some(first) = &first {
         blocks.retain(|block| block.key != first.key);
     }
-    if blocks.is_empty() && first.is_none() && source.unavailable.is_empty() {
+    if blocks.is_empty() && first.is_none() && source.unavailable.is_empty() && source.reaches_start
+    {
         return Ok(None);
     }
     let newest_turn = blocks.first().map_or(0, |newest| {
@@ -121,13 +122,14 @@ pub(crate) fn pack(source: &Source, budget: usize) -> Result<Option<Note>> {
     }
     loop {
         let text = render(source, &blocks, first.as_ref(), plan);
-        if text.len() <= budget {
+        let encoded = serde_json::to_string(&text)?.len();
+        if encoded <= budget {
             return Ok(Some(Note {
                 coverage: coverage(source, &blocks, first.as_ref(), plan),
                 text,
             }));
         }
-        let excess = text.len() - budget;
+        let excess = encoded - budget;
         if plan.tail > newest_turn {
             plan.tail -= 1;
         } else if plan.first {
@@ -138,7 +140,8 @@ pub(crate) fn pack(source: &Source, budget: usize) -> Result<Option<Note>> {
             plan.tail = 0;
             plan.excerpt = Some(blocks[0].text.len().saturating_sub(excess));
         } else if let Some(bytes) = plan.excerpt {
-            let smaller = bytes.min(blocks[0].text.len()).saturating_sub(excess);
+            let current = bytes.min(blocks[0].text.len());
+            let smaller = current.saturating_sub(excess.min(current.div_ceil(2)));
             plan.excerpt = (smaller >= MINIMUM_EXCERPT_BYTES).then_some(smaller);
         } else {
             bail!("the handoff coverage note does not fit the remaining input budget");
@@ -206,7 +209,7 @@ fn render(source: &Source, blocks: &[Block], first: Option<&Block>, plan: Plan) 
         || (plan.first && first.is_some_and(|first| first.truncated));
     if shown_truncated {
         omissions.push(format!(
-            "Tool output and arguments longer than {} KiB are truncated where marked.",
+            "Some items are omitted or clipped to {} KiB where marked.",
             TOOL_TEXT_BYTES / 1024
         ));
     }
@@ -347,12 +350,8 @@ fn block(entry: &Entry) -> Option<Block> {
         "webSearch" => format!("Web search: {}", item["query"].as_str().unwrap_or_default()),
         "imageView" => format!("Viewed image {}", item["path"].as_str().unwrap_or_default()),
         _ => {
-            let mut rest = item.clone();
-            if let Some(fields) = rest.as_object_mut() {
-                fields.remove("id");
-                fields.remove("type");
-            }
-            format!("{kind}: {}", clip(&rest.to_string()))
+            truncated = true;
+            format!("[{kind} omitted. Inspect the original item.]")
         }
     };
     let id = item["id"].as_str().unwrap_or_default().to_owned();
@@ -517,6 +516,24 @@ mod tests {
         assert!(note.text.contains("[truncated: 4096 of 10000 bytes shown]"));
         assert!(note.text.contains("Command (completed, exit 0): make"));
         assert!(pack(&source(history, true), 64).is_err());
+    }
+
+    #[test]
+    fn escaped_input_counts_against_the_wire_budget_and_opaque_items_stay_local() {
+        let quoted = agent("t", "a", &"\"".repeat(9000));
+        let note = pack(&source(vec![quoted], true), 4096).unwrap().unwrap();
+        assert!(serde_json::to_string(&note.text).unwrap().len() <= 4096);
+        assert!(note.text.contains("[excerpt ends]"));
+        let opaque = entry(
+            "t",
+            "x",
+            json!({"type":"futureItem","payload":"opaque-secret"}),
+        );
+        let note = pack(&source(vec![opaque], true), 4096).unwrap().unwrap();
+        assert_eq!(note.coverage, Coverage::Partial);
+        assert!(!note.text.contains("opaque-secret"));
+        let missing = pack(&source(vec![], false), 4096).unwrap().unwrap();
+        assert_eq!(missing.coverage, Coverage::Unavailable);
     }
 
     #[test]
