@@ -464,6 +464,11 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
                 </IconButton>
               </div>
             )}
+            {switching?.inputHold && (
+              <div className="composer-notice neutral wraps" role="status">
+                <span>{switching.inputHold.message}</span>
+              </div>
+            )}
             {linkedAutomations && conversation && (
               <LinkedAutomationsNotice linked={linkedAutomations} address={conversation.address} />
             )}

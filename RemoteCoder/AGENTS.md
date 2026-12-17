@@ -1476,7 +1476,12 @@ entrypoint linked above.
     message id as `inputId` and never opens a native session itself. A pending
     claim, or a submit whose acknowledgement was lost, is read again by the same
     id, never resent; `missing`, `inactiveUnknown` and unknown dispositions hold
-    the message as uncertain. Explicit steering names its exact
+    the message as uncertain. An `unknown` receipt whose reason is
+    `evidenceUnavailable` is uncertain at once, and a `wait` with that reason
+    leaves the later message Not sent. Rows show the receipt's optional
+    `message`, else a local explanation, never a reason code. The header's
+    `inputHold.message` shows above the composer while the gateway holds input;
+    the next send rechecks, so there is no retry control. Explicit steering names its exact
     turn and never falls back to a start. `turn.rcSwitch` projects one
     `HarnessSwitchDivider` on that turn, live and from history.
 - Deep links: `remotecoder://chat/new` starts a new chat and focuses the

@@ -2370,6 +2370,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                                           disabledReason: header.switchDisabledReason, runningModel: running)
     }
 
+    var inputHold: String? {
+        activeSessionID.flatMap { target.switchDirectory.header(for: $0)?.inputHold?.message }
+    }
+
     var linkedAutomations: LinkedAutomations? {
         guard let threadID = activeSessionID, target.switchDirectory.header(for: threadID) != nil else { return nil }
         return target.linkedAutomations(threadID)

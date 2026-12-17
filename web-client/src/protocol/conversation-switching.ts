@@ -37,6 +37,7 @@ export type SwitchExecution = Readonly<{
   model: string | null;
   effort: string | null;
 }>;
+export type InputHold = Readonly<{ message: string }>;
 export type SwitchHeader = Readonly<{
   threadId: string;
   cwd: string | null;
@@ -47,6 +48,7 @@ export type SwitchHeader = Readonly<{
   actions: ReadonlySet<SwitchAction>;
   active: SwitchExecution | null;
   switchDisabledReason: string | null;
+  inputHold: InputHold | null;
 }>;
 export type TurnSwitch = Readonly<{
   provider: Provider;
@@ -58,6 +60,13 @@ export type TurnSwitch = Readonly<{
 function provider(value: unknown): Provider {
   if (value === "codex" || value === "claude" || value === "antigravity") return value;
   throw new Error("Gateway sent an unknown harness");
+}
+function userMessage(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
+}
+function inputHold(value: unknown): InputHold | null {
+  const message = value && typeof value === "object" ? userMessage((value as Record<string, unknown>).message) : null;
+  return message ? { message } : null;
 }
 function revision(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
@@ -103,6 +112,7 @@ export function switchHeader(value: unknown): SwitchHeader {
         }
       : null,
     switchDisabledReason: optionalString(record.switchDisabledReason),
+    inputHold: inputHold(record.inputHold),
   };
 }
 
@@ -187,6 +197,7 @@ export type InputReceipt = Readonly<{
   disposition: string;
   turnId: string | null;
   reason: string | null;
+  message: string | null;
 }>;
 
 export function inputReceipt(value: unknown): InputReceipt {
@@ -197,40 +208,53 @@ export function inputReceipt(value: unknown): InputReceipt {
     disposition: string(record.disposition),
     turnId: optionalString(record.turnId),
     reason: optionalString(record.reason),
+    message: userMessage(record.message),
   };
 }
 
+const refusals: ReadonlyMap<string | null, string> = new Map([
+  ["busy", "The chat was busy, so this message wasn't sent."],
+  ["revisionChanged", "The chat's model changed, so this message wasn't sent."],
+  ["turnChanged", "The reply you were guiding ended, so this message wasn't sent."],
+  ["turnNotRunning", "The reply you were guiding ended, so this message wasn't sent."],
+  ["gatewayRestartedBeforeSend", "The gateway restarted before sending this message."],
+]);
+
 export function receiptOutcome(receipt: InputReceipt): ReceiptOutcome {
+  const notSent = (fallback: string): ReceiptOutcome => ({ kind: "notSent", reason: receipt.message ?? fallback });
+  const uncertain = (fallback: string): ReceiptOutcome => ({ kind: "uncertain", reason: receipt.message ?? fallback });
   switch (receipt.disposition) {
     case "accepted":
     case "recovering":
       return receipt.turnId
         ? { kind: "started", turnId: receipt.turnId }
-        : { kind: "uncertain", reason: "The gateway accepted the message without naming its turn." };
+        : uncertain("The gateway accepted the message without naming its turn.");
     case "delivered":
       return receipt.turnId
         ? { kind: "steered", turnId: receipt.turnId }
-        : { kind: "uncertain", reason: "The gateway delivered the message without naming its turn." };
+        : uncertain("The gateway delivered the message without naming its turn.");
     case "unknown":
-      return receipt.reason === "inactiveUnknown"
-        ? { kind: "uncertain", reason: "The chat stopped before confirming this message." }
-        : { kind: "pending" };
+      if (receipt.reason === "inactiveUnknown") return uncertain("The chat stopped before confirming this message.");
+      if (receipt.reason === "evidenceUnavailable")
+        return uncertain("The gateway can't confirm this message yet, so it's holding later messages.");
+      return { kind: "pending" };
     case "claimed":
     case "sending":
       return { kind: "pending" };
     case "wait":
-      return { kind: "notSent", reason: receipt.reason ?? "The chat was busy, so this message wasn't sent." };
+      return notSent(
+        receipt.reason === "evidenceUnavailable"
+          ? "An earlier message is still unconfirmed, so this one wasn't sent."
+          : "The chat was busy, so this message wasn't sent.",
+      );
     case "skipped":
     case "blocked":
     case "conflict":
     case "notStarted":
-      return { kind: "notSent", reason: receipt.reason ?? "The gateway didn't send this message." };
+      return notSent(refusals.get(receipt.reason) ?? "The gateway didn't send this message.");
     case "missing":
-      return {
-        kind: "uncertain",
-        reason: receipt.reason ?? "The gateway has no record of this message after it may have been sent.",
-      };
+      return uncertain("The gateway has no record of this message yet.");
     default:
-      return { kind: "uncertain", reason: `The gateway reported an unknown outcome: ${receipt.disposition}` };
+      return uncertain("The gateway couldn't confirm whether this message was sent.");
   }
 }
