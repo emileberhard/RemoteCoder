@@ -26,17 +26,36 @@ fn addressed_thread(object: &Map<String, Value>) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-fn mentioned_threads(object: &Map<String, Value>) -> impl Iterator<Item = &str> {
+fn mentioned_threads(object: &Map<String, Value>, scope: ChatScope) -> impl Iterator<Item = &str> {
     object
         .get("params")
         .and_then(Value::as_object)
         .into_iter()
         .flatten()
-        .filter(|(key, _)| key.ends_with("hreadId") || key.ends_with("hreadIds"))
-        .flat_map(|(_, value)| match value {
-            Value::String(thread) => vec![thread.as_str()],
-            Value::Array(threads) => threads.iter().filter_map(Value::as_str).collect(),
-            _ => Vec::new(),
+        .filter(move |(key, _)| {
+            matches!(
+                key.as_str(),
+                "threadId"
+                    | "threadIds"
+                    | "conversationThreadId"
+                    | "agentThreadId"
+                    | "ancestorThreadId"
+                    | "parentThreadId"
+                    | "realtimeThreadId"
+                    | "sourceThreadId"
+                    | "sourceThreadIds"
+                    | "receiverThreadIds"
+            ) || matches!(scope, ChatScope::Unsupported)
+                && (key.ends_with("ThreadId") || key.ends_with("ThreadIds"))
+        })
+        .flat_map(|(_, value)| {
+            value.as_str().into_iter().chain(
+                value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str),
+            )
         })
 }
 
@@ -58,7 +77,9 @@ impl Gateway {
         let Some((thread, chat)) =
             addressed_thread(object).and_then(|thread| Some((thread, self.switched_chat(thread)?)))
         else {
-            return match mentioned_threads(object).find_map(|thread| self.switched_chat(thread)) {
+            return match mentioned_threads(object, scope)
+                .find_map(|thread| self.switched_chat(thread))
+            {
                 Some(chat) if !matches!(scope, ChatScope::Resolving | ChatScope::Unscoped) => {
                     ChatRoute::Refuse(RpcError::upgrade_required(&chat, method))
                 }

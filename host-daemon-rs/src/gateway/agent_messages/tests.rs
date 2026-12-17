@@ -866,8 +866,7 @@ async fn missing_native_target_retains_peer_route_guidance_without_peer_discover
         .remove(request["id"].as_str().unwrap())
         .unwrap()
         .send(Err(
-            json!({"code":-32600,"message":"thread is not present in this native home"})
-                .to_string(),
+            json!({"code":-32600,"message":"thread is not present in this native home"}),
         ))
         .unwrap();
     let receipt = caller.await.unwrap().unwrap();

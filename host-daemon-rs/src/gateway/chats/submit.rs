@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 
 use super::{Activity, invalid, store_error, thread_param};
 use crate::auth::installation_credentials::Grant;
-use crate::chats::store::{ClaimOutcome, INACTIVE_UNKNOWN};
+use crate::chats::store::{ClaimOutcome, EVIDENCE_UNAVAILABLE, INACTIVE_UNKNOWN};
 use crate::chats::{
     Chat, Coverage, Disposition, Harness, IfActive, InputMode, InputRecord, Member, MemberState,
     Selection, handoff,
@@ -22,8 +22,9 @@ const HANDOFF_PAGE: u32 = 100;
 const HANDOFF_PAGES: usize = 40;
 const HANDOFF_TURNS: usize = 512;
 const EVIDENCE_PAGES: usize = 8;
-const RECONCILE_DELAY: Duration = Duration::from_secs(5);
-const RECONCILE_MAX_DELAY: Duration = Duration::from_secs(60);
+const RECONCILE_DELAYS: [u64; 4] = [5, 10, 20, 40];
+pub(super) const HOLD_MESSAGE: &str =
+    "An earlier message may have been sent. This chat is waiting for delivery confirmation.";
 const STEER_CONTEXT: &str = "remote_coder_steer_context";
 const VOICE_CONTEXT: &str = "remote_coder_voice";
 
@@ -170,14 +171,6 @@ impl SubmitRequest {
         Ok(())
     }
 
-    fn stored(&self) -> Value {
-        json!({
-            "input": self.input,
-            "constraints": self.constraints,
-            "automation": self.automation,
-        })
-    }
-
     fn read_only(&self) -> bool {
         self.constraints
             .as_ref()
@@ -227,6 +220,40 @@ pub(in crate::gateway) fn producer(grant: &Grant) -> String {
     }
 }
 
+fn delivery_message(disposition: Disposition, reason: &str) -> &'static str {
+    match reason.split_once(':').map_or(reason, |(code, _)| code) {
+        EVIDENCE_UNAVAILABLE if disposition == Disposition::Unknown => {
+            "Delivery is unconfirmed. Later messages are on hold."
+        }
+        EVIDENCE_UNAVAILABLE => HOLD_MESSAGE,
+        INACTIVE_UNKNOWN => "The chat stopped before confirming this message.",
+        "busy" => "The chat was busy, so this message wasn’t sent.",
+        "revisionChanged" => {
+            "The model changed on another device. Check the selection before sending again."
+        }
+        "inputChanged" => "This message ID was already used for a different message.",
+        "turnChanged" | "turnNotRunning" => "The original turn is no longer running.",
+        "activityAmbiguous" => "More than one turn is running. Wait for them to finish.",
+        "legacySelectionIncompatible" => "This automation’s model no longer matches the chat.",
+        "accessIncompatible" | "accessUnavailable" => {
+            "The selected model can’t use the required access."
+        }
+        "cwdMismatch" => "This chat uses a different working directory.",
+        "accountIncompatible" => "This chat can’t use the requested account.",
+        "unsupportedForHarness" | "unsupportedForSteer" => {
+            "The current model can’t accept this input."
+        }
+        "routeUnavailable" => "The selected inference route is unavailable.",
+        "handoffTooLarge" => "The previous context is too large to transfer with this message.",
+        "handoffUnavailable" => "The earlier messages are unavailable for this switch.",
+        "gatewayRestartedBeforeSend" | "gatewayDraining" => {
+            "The gateway restarted before sending this message."
+        }
+        _ if disposition == Disposition::Unknown => "Delivery is unconfirmed.",
+        _ => "The gateway didn’t send this message.",
+    }
+}
+
 fn reply(record: &InputRecord) -> Value {
     let mut reply = json!({
         "threadId": record.chat,
@@ -244,6 +271,9 @@ fn reply(record: &InputRecord) -> Value {
         if let Some(value) = value {
             reply[key] = value;
         }
+    }
+    if let Some(reason) = &record.reason {
+        reply["message"] = json!(delivery_message(record.disposition, reason));
     }
     if record.disposition == Disposition::NotStarted && record.retryable {
         reply["retryable"] = json!(true);
@@ -358,6 +388,13 @@ impl Gateway {
             .ok_or_else(|| invalid("inputId is required"))?;
         let chat = self.resolve_chat(thread).await?;
         let producer = producer(&client.grant);
+        if let Some(hold) = self.chats.store.input_hold(&chat).await?
+            && hold.producer == producer
+            && hold.input_id == input
+        {
+            let _guard = self.chats.lock(&chat).await;
+            self.recheck_hold(&chat).await?;
+        }
         Ok(
             match self
                 .chats
@@ -389,6 +426,7 @@ impl Gateway {
         request: SubmitRequest,
         guard: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<Submission, RpcError> {
+        let held = self.recheck_hold(chat).await?;
         let fingerprint = request.fingerprint();
         let mut attempt = 1;
         if let Some(existing) = self
@@ -409,6 +447,7 @@ impl Gateway {
             match request.retry_attempt {
                 Some(previous)
                     if existing.disposition == Disposition::NotStarted
+                        && existing.retryable
                         && previous == existing.attempt =>
                 {
                     attempt = previous + 1;
@@ -426,6 +465,15 @@ impl Gateway {
             conflict["revision"] = json!(revision);
             return Ok(Submission::done(conflict));
         }
+        if held {
+            return Ok(Submission::done(transient(
+                chat,
+                &request,
+                Disposition::Wait,
+                EVIDENCE_UNAVAILABLE,
+            )));
+        }
+        let cwd = self.chat_cwd(chat, stored.as_ref()).await?;
         let members = self.chat_members(chat).await.map_err(RpcError::from)?;
         let origin = members
             .iter()
@@ -446,7 +494,7 @@ impl Gateway {
             mode: Some(InputMode::Start),
             turn_id: None,
             reason: None,
-            request: Some(request.stored()),
+            coverage: None,
             retryable: false,
             access: request
                 .constraints
@@ -466,15 +514,6 @@ impl Gateway {
                 .finish(record, Disposition::Blocked, refusal.reason())
                 .await;
         }
-        let cwd = match &stored {
-            Some(stored) => stored.cwd.clone(),
-            None => self
-                .review_header(chat)
-                .await
-                .ok()
-                .and_then(|header| super::header_cwd(&header))
-                .unwrap_or_default(),
-        };
         let mut running = Vec::new();
         let mut pending = false;
         for member in &members {
@@ -661,11 +700,6 @@ impl Gateway {
             ClaimOutcome::Claimed(_) => {}
             ClaimOutcome::Existing(existing) => return Ok(Submission::done(reply(&existing))),
         }
-        self.chats
-            .store
-            .update_input(&record)
-            .await
-            .map_err(RpcError::from)?;
         Ok(Submission::done(reply(&record)))
     }
 
@@ -886,6 +920,22 @@ impl Gateway {
     ) -> Value {
         let chat = record.chat.clone();
         let switched = stored.as_ref().is_some_and(|chat| chat.switched);
+        let input_bytes = request.input.to_string().len()
+            + request.additional_context.as_ref().map_or(0, |context| {
+                Value::Object(context.clone()).to_string().len()
+            });
+        let note = if switched && let Some(stored) = &stored {
+            match self.handoff_note(stored, &target, input_bytes).await {
+                Ok(note) => note,
+                Err(reason) => {
+                    return self
+                        .settle(record, Disposition::Blocked, Some(reason), None, false)
+                        .await;
+                }
+            }
+        } else {
+            None
+        };
         let generation = self.control.current();
         let (member, policy) = match &target.member {
             Some(member) => (member.clone(), None),
@@ -938,22 +988,6 @@ impl Gateway {
                 .expect("chat observation poisoned")
                 .insert(member.native.clone());
         }
-        let input_bytes = request.input.to_string().len()
-            + request.additional_context.as_ref().map_or(0, |context| {
-                Value::Object(context.clone()).to_string().len()
-            });
-        let note = if switched && let Some(stored) = &stored {
-            match self.handoff_note(stored, &member, input_bytes).await {
-                Ok(note) => note,
-                Err(reason) => {
-                    return self
-                        .settle(record, Disposition::Blocked, Some(reason), None, false)
-                        .await;
-                }
-            }
-        } else {
-            None
-        };
         if self.is_draining() {
             return self
                 .settle(
@@ -965,18 +999,13 @@ impl Gateway {
                 )
                 .await;
         }
-        let coverage = note.as_ref().map_or(Coverage::Native, |note| note.coverage);
+        record.coverage =
+            switched.then(|| note.as_ref().map_or(Coverage::Native, |note| note.coverage));
         record.disposition = Disposition::Sending;
         if let Err(error) = self.chats.store.update_input(&record).await {
             tracing::warn!(%error, %chat, "chat input could not record its send attempt");
             record.disposition = Disposition::Claimed;
             return reply(&record);
-        }
-        if switched && let Some(selection) = &target.selection {
-            self.chats.markers.lock().expect("chat markers poisoned").insert(
-                member.native.clone(),
-                json!({"provider":selection.provider,"model":selection.model,"revision":record.revision,"coverage":coverage}),
-            );
         }
         let sent = self
             .dispatch_start(
@@ -989,19 +1018,6 @@ impl Gateway {
                 policy,
             )
             .await;
-        if let Sent::Accepted(turn) = &sent
-            && switched
-        {
-            self.bind_switched_turn(&chat, &member, turn, record.revision)
-                .await;
-        }
-        if !matches!(sent, Sent::Unknown(_)) {
-            self.chats
-                .markers
-                .lock()
-                .expect("chat markers poisoned")
-                .remove(&member.native);
-        }
         self.settle_sent(record, sent).await
     }
 
@@ -1056,59 +1072,45 @@ impl Gateway {
         if turn.is_some() {
             record.turn_id = turn;
         }
+        let retire = disposition == Disposition::NotStarted
+            && record.provider == Some(Harness::Codex)
+            && record.mode == Some(InputMode::Start)
+            && record.member.as_ref().is_some_and(|id| id != &record.chat);
+        let _guard = if retire {
+            Some(self.chats.lock(&record.chat).await)
+        } else {
+            None
+        };
         if let Err(error) = self.chats.store.update_input(&record).await {
             tracing::warn!(%error, chat = %record.chat, input = %record.input_id, "chat input outcome was not recorded");
+            record.disposition = Disposition::Unknown;
+            record.reason = Some(EVIDENCE_UNAVAILABLE.into());
+        } else if retire
+            && let Some(native) = &record.member
+            && let Err(error) = self.retire_unstarted(&record.chat, native).await
+        {
+            tracing::warn!(%error, %native, "failed to retire an unused Codex execution");
         }
         reply(&record)
     }
 
-    pub(in crate::gateway) async fn bind_switched_turn(
-        &self,
-        chat: &str,
-        member: &Member,
-        turn: &str,
-        revision: Option<u64>,
-    ) {
-        let indexed = self
-            .chats
-            .store
-            .index_turn(
-                chat,
-                &member.native,
-                turn,
-                Some("inProgress"),
-                Some(crate::time::unix_seconds() as i64),
-            )
-            .await;
-        let Ok(indexed) = indexed else {
-            return;
-        };
-        let marker = self
-            .chats
-            .markers
-            .lock()
-            .expect("chat markers poisoned")
-            .get(&member.native)
-            .cloned();
-        if let (Some(marker), Some(revision)) = (marker, revision) {
-            let _ = self
-                .chats
-                .store
-                .mark_switch(chat, &member.native, turn, revision, marker)
-                .await;
+    pub(super) async fn retire_unstarted(&self, chat: &str, member: &str) -> anyhow::Result<()> {
+        if self.chats.store.discard_unstarted(chat, member).await? {
+            if let Some(generation) = self.control.current() {
+                generation
+                    .observed_chats
+                    .lock()
+                    .expect("chat observation poisoned")
+                    .remove(member);
+            }
+            if self.inference_router.get().is_some()
+                && let Err(error) =
+                    super::super::conversation_routes::write_route(self, member, None).await
+            {
+                tracing::warn!(%member, reason=%error.message, "failed to clear a retired conversation route");
+            }
         }
-        let _ = self
-            .chats
-            .store
-            .advance_coverage(&member.native, indexed)
-            .await;
-        if member.state == MemberState::Minted {
-            let _ = self
-                .chats
-                .store
-                .update_member(&member.native, MemberState::Resumable, None)
-                .await;
-        }
+        Ok(())
     }
 
     async fn create_member(
@@ -1483,11 +1485,13 @@ impl Gateway {
     async fn handoff_note(
         &self,
         chat: &Chat,
-        member: &Member,
+        target: &Target,
         input_bytes: usize,
     ) -> Result<Option<handoff::Note>, String> {
         let unavailable = |error: anyhow::Error| format!("handoffUnavailable: {error:#}");
-        if member.harness != Harness::Claude
+        let native = target.member.as_ref().map(|member| member.native.as_str());
+        let coverage = target.member.as_ref().map_or(0, |member| member.coverage);
+        if target.harness != Harness::Claude
             && let Some(agent) = self.claude_agent()
             && self
                 .chats
@@ -1506,16 +1510,10 @@ impl Gateway {
         let rows = self
             .chats
             .store
-            .timeline(
-                &chat.id,
-                None,
-                Some(member.coverage),
-                HANDOFF_TURNS + 1,
-                true,
-            )
+            .timeline(&chat.id, None, Some(coverage), HANDOFF_TURNS + 1, true)
             .await
             .map_err(unavailable)?;
-        let needs_origin = member.native != chat.id && member.coverage == 0;
+        let needs_origin = native != Some(chat.id.as_str()) && coverage == 0;
         let budget = handoff::budget(input_bytes);
         let mut source = handoff::Source {
             chat: chat.id.clone(),
@@ -1536,7 +1534,7 @@ impl Gateway {
         let missed = rows
             .iter()
             .take(HANDOFF_TURNS)
-            .filter(|row| row.member != member.native)
+            .filter(|row| Some(row.member.as_str()) != native)
             .map(|row| {
                 (
                     row.member.as_str(),
@@ -1568,7 +1566,10 @@ impl Gateway {
                         break;
                     }
                 };
-                for entry in page["data"].as_array().into_iter().flatten() {
+                let entries = page["data"]
+                    .as_array()
+                    .ok_or_else(|| anyhow::anyhow!("missing history evidence"))?;
+                for entry in entries {
                     let id = turn
                         .or_else(|| entry["turnId"].as_str())
                         .ok_or("handoffUnavailable: missing turn identity")?;
@@ -1635,113 +1636,133 @@ impl Gateway {
         Ok(page)
     }
 
-    fn spawn_chat_reconcile(self: &Arc<Self>, record: InputRecord) {
+    fn spawn_chat_reconcile(self: &Arc<Self>, mut record: InputRecord) {
         let gateway = Arc::clone(self);
         self.command_tasks
             .spawn("chat input reconcile", async move {
-                let mut delay = RECONCILE_DELAY;
-                loop {
-                    tokio::time::sleep(delay).await;
-                    if gateway.reconcile_chat_input(record.clone()).await {
+                for delay in RECONCILE_DELAYS {
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    let _guard = gateway.chats.lock(&record.chat).await;
+                    if gateway.reconcile_chat_input(record.clone()).await? {
                         return Ok(());
                     }
-                    delay = (delay * 2).min(RECONCILE_MAX_DELAY);
                 }
+                let _guard = gateway.chats.lock(&record.chat).await;
+                record.disposition = Disposition::Unknown;
+                record.reason = Some(EVIDENCE_UNAVAILABLE.into());
+                gateway.chats.store.update_input(&record).await?;
+                gateway.publish_hold_change(&record.chat).await;
+                Ok(())
             });
     }
 
-    pub(in crate::gateway) async fn reconcile_chat_inputs(self: &Arc<Self>) {
-        let Ok(unresolved) = self.chats.store.unresolved_inputs().await else {
-            tracing::warn!("chat input claims are unreadable; switched chats hold new sends");
-            return;
+    async fn publish_hold_change(&self, chat: &str) {
+        self.publish_chat_queue_changed(chat);
+        if let Ok(header) = self.chat_header(chat).await {
+            self.publish_chat_changed(&header);
+        }
+    }
+
+    async fn recheck_hold(&self, chat: &str) -> anyhow::Result<bool> {
+        let Some(record) = self.chats.store.input_hold(chat).await? else {
+            return Ok(false);
         };
-        for mut record in unresolved {
+        if !self.reconcile_chat_input(record).await? {
+            return Ok(true);
+        }
+        self.publish_hold_change(chat).await;
+        Ok(false)
+    }
+
+    pub(super) async fn reconcile_chat_inputs(self: &Arc<Self>) -> anyhow::Result<()> {
+        for mut record in self.chats.store.unresolved_inputs().await? {
             match record.disposition {
                 Disposition::Claimed => {
                     record.disposition = Disposition::NotStarted;
                     record.reason = Some("gatewayRestartedBeforeSend".into());
                     record.retryable = true;
-                    if let Err(error) = self.chats.store.update_input(&record).await {
-                        tracing::warn!(%error, chat = %record.chat, "an unsent chat input stays claimed");
-                    }
+                    self.chats.store.update_input(&record).await?;
                 }
-                Disposition::Unknown if record.reason.as_deref() == Some(INACTIVE_UNKNOWN) => {}
                 _ => self.spawn_chat_reconcile(record),
             }
         }
+        Ok(())
     }
 
-    async fn reconcile_chat_input(self: &Arc<Self>, mut record: InputRecord) -> bool {
+    async fn reconcile_chat_input(&self, mut record: InputRecord) -> anyhow::Result<bool> {
         let (Some(native), Some(harness)) = (record.member.clone(), record.provider) else {
-            return true;
+            return Ok(false);
         };
         let client_id = record.native_client_id();
         let found = match harness {
             Harness::Codex => self
                 .job_read_codex_acceptance(&native, &client_id)
                 .await
-                .map(|accepted| accepted.map(|accepted| accepted.turn_id))
-                .map_err(|_| ()),
-            Harness::Claude | Harness::Antigravity => self
-                .find_input_turn(&native, &client_id)
-                .await
-                .map_err(|_| ()),
+                .map(|accepted| accepted.map(|accepted| accepted.turn_id)),
+            Harness::Claude | Harness::Antigravity => {
+                self.find_input_turn(&native, &client_id).await
+            }
         };
-        let steer = record.mode == Some(InputMode::Steer);
-        match found {
-            Ok(Some(turn)) => {
-                if !steer
-                    && let Ok(Some(chat)) = self.chats.store.chat(&record.chat).await
-                    && chat.switched
-                    && let Ok(members) = self.chats.store.members(&record.chat).await
-                    && let Some(member) = members.into_iter().find(|member| member.native == native)
-                {
-                    self.bind_switched_turn(&record.chat, &member, &turn, record.revision)
-                        .await;
-                    self.chats
-                        .markers
-                        .lock()
-                        .expect("chat markers poisoned")
-                        .remove(&native);
-                }
-                record.disposition = if steer {
-                    Disposition::Delivered
-                } else if self.is_draining() {
-                    Disposition::Recovering
-                } else {
-                    Disposition::Accepted
-                };
-                record.turn_id = Some(turn);
-                record.reason = None;
+        let mut retire = false;
+        if let Ok(Some(turn)) = found {
+            if record.mode == Some(InputMode::Steer) && record.turn_id.as_ref() != Some(&turn) {
+                return Ok(false);
             }
-            Ok(None) => {
-                let member = Member {
-                    native: native.clone(),
-                    chat: record.chat.clone(),
-                    harness,
-                    model_provider: None,
-                    state: MemberState::Resumable,
-                    coverage: 0,
-                };
-                if !matches!(self.member_activity(&member).await, Activity::Idle) {
-                    return false;
+            record.disposition = if record.mode == Some(InputMode::Steer) {
+                Disposition::Delivered
+            } else if self.is_draining() {
+                Disposition::Recovering
+            } else {
+                Disposition::Accepted
+            };
+            record.turn_id = Some(turn);
+            record.reason = None;
+        } else {
+            let Some(member) = self
+                .chat_members(&record.chat)
+                .await?
+                .into_iter()
+                .find(|m| m.native == native)
+            else {
+                return Ok(false);
+            };
+            if member.harness == Harness::Codex
+                && member.state == MemberState::Minted
+                && native != record.chat
+                && self.observed_codex_turn(&native).await.is_none()
+                && self
+                    .call_control(
+                        "thread/read",
+                        json!({"threadId":native,"includeTurns":false}),
+                    )
+                    .await
+                    .is_err_and(|e| {
+                        e.downcast_ref::<crate::runtime::rpc::ThreadNotFound>()
+                            .is_some_and(|missing| missing.absent)
+                    })
+            {
+                retire = true;
+            } else if found.is_err() {
+                return Ok(false);
+            } else if harness == Harness::Codex && record.mode == Some(InputMode::Start) {
+                if !matches!(self.current_codex_turn(&native).await, Ok(None)) {
+                    return Ok(false);
                 }
-                record.disposition = Disposition::Unknown;
-                record.reason = Some(INACTIVE_UNKNOWN.into());
-                self.chats
-                    .markers
-                    .lock()
-                    .expect("chat markers poisoned")
-                    .remove(&native);
+            } else if !matches!(self.member_activity(&member).await, Activity::Idle) {
+                return Ok(false);
             }
-            Err(()) => return false,
+            if harness == Harness::Codex && record.mode == Some(InputMode::Start) {
+                self.clear_unaccepted_input(&native, &client_id).await?;
+            }
+            record.disposition = Disposition::Unknown;
+            record.reason = Some(INACTIVE_UNKNOWN.into());
         }
-        if let Err(error) = self.chats.store.update_input(&record).await {
-            tracing::warn!(%error, chat = %record.chat, "chat input evidence was not recorded");
-            return false;
+        self.chats.store.update_input(&record).await?;
+        if retire {
+            self.retire_unstarted(&record.chat, &native).await?;
         }
         self.request_chat_drain(&record.chat);
-        true
+        Ok(true)
     }
 
     async fn find_input_turn(
@@ -1754,20 +1775,27 @@ impl Gateway {
             let page = self
                 .chat_items(native, None, "desc", cursor.clone(), HANDOFF_PAGE)
                 .await?;
-            for entry in page["data"].as_array().into_iter().flatten() {
+            let entries = page["data"]
+                .as_array()
+                .ok_or_else(|| anyhow::anyhow!("missing history evidence"))?;
+            for entry in entries {
                 let item = &entry["item"];
                 if item["type"] == "userMessage"
                     && (item["clientId"] == client_id || item["clientUserMessageId"] == client_id)
                 {
-                    return Ok(entry["turnId"].as_str().map(str::to_owned));
+                    return entry["turnId"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(|id| Some(id.to_owned()))
+                        .ok_or_else(|| anyhow::anyhow!("missing accepted turn identity"));
                 }
             }
             cursor = page["nextCursor"].as_str().map(str::to_owned);
             if cursor.is_none() {
-                break;
+                return Ok(None);
             }
         }
-        Ok(None)
+        anyhow::bail!("delivery evidence exceeds the search window")
     }
 }
 
@@ -1776,7 +1804,7 @@ fn is_read_only_access(policy: &Value) -> bool {
 }
 
 fn transient(chat: &str, request: &SubmitRequest, disposition: Disposition, reason: &str) -> Value {
-    json!({"threadId":chat,"inputId":request.input_id,"disposition":disposition,"reason":reason})
+    json!({"threadId":chat,"inputId":request.input_id,"disposition":disposition,"reason":reason,"message":delivery_message(disposition, reason)})
 }
 
 fn admission_request(record: &InputRecord, params: &Value) -> Map<String, Value> {
@@ -1861,15 +1889,12 @@ fn codex_failure(error: &anyhow::Error) -> Sent {
     if let Some(refused) = error.downcast_ref::<crate::gateway::agent_jobs_codex::StartNotSent>() {
         return Sent::not_started(format!("notSent: {refused}"), true);
     }
-    match serde_json::from_str::<Value>(&error.to_string()) {
-        Ok(wire) if wire.get("code").is_some_and(Value::is_i64) => {
-            let rejection = RpcError::from_wire(&wire);
-            Sent::not_started(
-                format!("nativeRejected: {}", rejection.message),
-                transient_code(rejection.code),
-            )
-        }
-        _ => Sent::Unknown(format!("{error:#}")),
+    match crate::gateway::control::NativeRejection::refused_input(error) {
+        Some(rejection) => Sent::not_started(
+            format!("nativeRejected: {}", rejection.message),
+            transient_code(rejection.code),
+        ),
+        None => Sent::Unknown(format!("{error:#}")),
     }
 }
 
@@ -1973,12 +1998,23 @@ mod tests {
 
     #[test]
     fn only_typed_rejections_prove_that_nothing_started() {
-        let busy = anyhow::Error::msg(json!({"code":-32001,"message":"overloaded"}).to_string());
+        let rejection = |wire| anyhow::Error::new(crate::gateway::control::NativeRejection(wire));
+        let busy = rejection(json!({"code":-32001,"message":"overloaded"}));
+        assert!(matches!(
+            codex_failure(&anyhow::Error::msg(busy.to_string())),
+            Sent::Unknown(_)
+        ));
         assert!(matches!(
             codex_failure(&busy),
             Sent::NotStarted { retryable, .. } if retryable == transient_code(RpcCode::from(-32001))
         ));
-        let rejected = anyhow::Error::msg(json!({"code":-32600,"message":"bad"}).to_string());
+        for wire in [
+            json!({"code":-32603,"message":"internal"}),
+            json!({"code":-32001,"data":{"kind":"inputDeliveryUncertain"}}),
+        ] {
+            assert!(matches!(codex_failure(&rejection(wire)), Sent::Unknown(_)));
+        }
+        let rejected = rejection(json!({"code":-32600,"message":"bad"}));
         assert!(matches!(
             codex_failure(&rejected),
             Sent::NotStarted {
@@ -2041,7 +2077,7 @@ mod tests {
             mode: Some(InputMode::Start),
             turn_id: None,
             reason: Some("gatewayDraining".into()),
-            request: None,
+            coverage: None,
             retryable: true,
             access: None,
             account: None,
@@ -2115,7 +2151,7 @@ mod tests {
                 mode: Some(InputMode::Start),
                 turn_id: Some("turn-1".into()),
                 reason: None,
-                request: Some(request.stored()),
+                coverage: None,
                 retryable: false,
                 access: None,
                 account: None,

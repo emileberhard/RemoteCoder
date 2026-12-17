@@ -53,6 +53,10 @@ impl NativeInputAcceptance {
     }
 }
 
+fn input_request_id(thread: &str, input: &str) -> Value {
+    json!(format!("agent-input:{thread}:{input}"))
+}
+
 impl Gateway {
     pub(crate) async fn job_deliver_codex(
         self: &Arc<Self>,
@@ -188,7 +192,7 @@ impl Gateway {
                     })
                 }
                 Err(error) => Ok(
-                    match super::agent_gateway::parse_native_error(&error.to_string()) {
+                    match super::control::NativeRejection::refused_input(&error) {
                         Some(error) => DeliveryState::Blocked {
                             reason: error.message,
                         },
@@ -300,7 +304,7 @@ impl Gateway {
             .filter(|id| !id.is_empty())
             .context("a stable clientUserMessageId is required")
             .map_err(not_sent)?;
-        let id = json!(format!("agent-input:{thread}:{input}"));
+        let id = input_request_id(thread, input);
         let request = json!({"id":id,"method":"turn/start","params":params});
         let object = request
             .as_object()
@@ -324,6 +328,11 @@ impl Gateway {
             self.capture_client_request_locked(0, object).await?;
         }
         let response = self.call_control("turn/start", params).await;
+        if let Err(error) = &response
+            && super::control::NativeRejection::refused_input(error).is_some()
+        {
+            self.clear_unaccepted_input(thread, input).await?;
+        }
         if let Ok(response) = &response {
             let turn_id = response
                 .pointer("/turn/id")
@@ -341,6 +350,15 @@ impl Gateway {
         }
         self.spawn_observers_for_client(0).await;
         response
+    }
+
+    pub(super) async fn clear_unaccepted_input(&self, thread: &str, input: &str) -> Result<()> {
+        let key = format!("0:{}", input_request_id(thread, input));
+        let removed = self.core.lock().await.turns.take_pending(&key).is_some();
+        if removed {
+            self.commit_turn_state().await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn job_stop_codex_input(&self, thread: &str, input: &str) -> RpcResult {

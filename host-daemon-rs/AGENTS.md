@@ -2543,6 +2543,8 @@ gateway side keeps these invariants:
   the router's current mapping and verify its response to a change. Newly minted
   members use their recorded ownership before a first native transcript exists.
   The first Codex turn runs on the control connection that created the member.
+  Until a real change, read settings from the native owner and keep only the
+  revision and replay identity for unchanged picks.
 - **Routing.** `chat_scope` classifies every method for switched chats; an
   unclassified method addressed to one returns `upgradeRequired`. Public-scope
   methods (metadata, voice starts) pass through only on the public ID.
@@ -2559,18 +2561,21 @@ gateway side keeps these invariants:
   serializes per chat, resolves duplicates by producer and input ID before
   today's selection, fences unknown or multiple activity, persists the claim
   and returns `claimed` before any slow preparation. The gateway-owned
-  continuation creates the member, applies the route, builds the handoff,
-  persists `sending` and dispatches. Callers that need the outcome await
+  continuation prepares the handoff before creating a member, applies the route,
+  persists coverage with `sending` and dispatches. Callers that need the outcome await
   `Submission::settled`; RPC callers poll `conversation/input/read`.
 - **Proof of non-start.** `notStarted` requires evidence: a failure before
-  `sending`, a `StartNotSent` refusal from the Codex start path, a JSON-RPC
-  error object from Codex, or a provider rejection whose code proves it never
+  `sending`, a `StartNotSent` refusal from the Codex start path, or a typed
+  provider rejection whose code proves it never
   ran (invalid params or request, conflict, busy, capacity).
   `retryable` marks transient ones (draining, restart before send, member or
   route preparation, busy or capacity codes). Every other dispatch failure is
   `unknown`; reconciliation looks for the exact native input and, when the
   member is idle without it, records `inactiveUnknown`, which
-  releases ordering and never resends.
+  releases ordering and never resends. Exhausted evidence reads leave a visible
+  `inputHold` until a demand read or submit can determine inactivity or acceptance.
+  Retire only unused secondary Codex members with no turn, coverage or unresolved
+  claim. Remove their access override, observation and route together with ownership.
 - **Access.** Constraints never widen access. A read-only occurrence starts only
   in Codex with a read-only sandbox and `never` approval, and steers only a turn
   whose own claim was read-only. Codex keeps turn overrides for later turns, so
@@ -2587,6 +2592,10 @@ gateway side keeps these invariants:
   reports the running turn's frozen model and effort, falling back to native
   settings only for turns started outside admission, so a later save never
   relabels running work.
+- **History.** Keep public order, native identity and the switch marker in the
+  timeline. Bind the exact turn, claim and member coverage transactionally.
+  Native members own turn contents, status, errors and times. Use native
+  paging for a single member even after an effort or model change.
 - **Observation.** Control-observed native notifications are projected once by
   `chat_view` onto the public ID, with `rcSwitch` on turns and secondary
   lifecycle events dropped. Only the current control connection owns live

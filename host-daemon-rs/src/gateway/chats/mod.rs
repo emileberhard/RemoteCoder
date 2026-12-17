@@ -31,7 +31,6 @@ const MAX_CATALOG_PAGES: usize = 8;
 pub(super) struct Chats {
     pub(super) store: ChatStore,
     locks: StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    markers: StdMutex<HashMap<String, Value>>,
     queue: queue::ChatQueue,
 }
 
@@ -40,7 +39,6 @@ impl Chats {
         Self {
             store: ChatStore::new(state),
             locks: StdMutex::default(),
-            markers: StdMutex::default(),
             queue: queue::ChatQueue::new(state),
         }
     }
@@ -98,7 +96,10 @@ pub(super) fn supports_chat_route(target: &str) -> bool {
 impl Gateway {
     pub(super) async fn start_chats(self: &Arc<Self>) -> Result<()> {
         self.chats.store.load().await?;
-        self.reconcile_chat_inputs().await;
+        self.reconcile_chat_inputs().await?;
+        for (chat, member) in self.chats.store.unused_codex_members().await? {
+            self.retire_unstarted(&chat, &member).await?;
+        }
         self.start_chat_queue();
         Ok(())
     }
@@ -176,6 +177,16 @@ impl Gateway {
                 Ok(Some(turn)) => Activity::Running(turn),
                 Ok(None) if self.has_pending_codex_start(&member.native).await => Activity::Pending,
                 Ok(None) => Activity::Idle,
+                Err(error)
+                    if member.state == crate::chats::MemberState::Minted
+                        && super::control::is_unmaterialized_turns_error(
+                            &member.native,
+                            &error,
+                        )
+                        && !self.has_pending_codex_start(&member.native).await =>
+                {
+                    Activity::Idle
+                }
                 Err(_) => Activity::Pending,
             },
             Harness::Claude => {
@@ -219,18 +230,24 @@ impl Gateway {
             .any(|(_, pending)| pending.thread_id == thread)
     }
 
+    async fn chat_cwd(&self, chat: &str, stored: Option<&Chat>) -> Result<String, RpcError> {
+        if let Some(chat) = stored
+            && !chat.cwd.trim().is_empty()
+        {
+            return Ok(chat.cwd.clone());
+        }
+        let header = self
+            .review_header(chat)
+            .await
+            .map_err(|_| RpcError::conversation_unresolved(chat))?;
+        header_cwd(&header).ok_or_else(|| RpcError::conversation_unresolved(chat))
+    }
+
     pub(super) async fn chat_header(&self, chat: &str) -> RpcResult {
         let stored = self.chats.store.chat(chat).await.map_err(RpcError::from)?;
         let members = self.chat_members(chat).await.map_err(RpcError::from)?;
         let origin = Harness::for_thread(chat);
-        let cwd = match &stored {
-            Some(stored) => stored.cwd.clone(),
-            None => self
-                .review_header(chat)
-                .await
-                .map(|header| header_cwd(&header).unwrap_or_default())
-                .map_err(|_| RpcError::conversation_unresolved(chat))?,
-        };
+        let cwd = self.chat_cwd(chat, stored.as_ref()).await?;
         let selection = self
             .effective_selection(chat, origin, stored.as_ref())
             .await?;
@@ -252,6 +269,9 @@ impl Gateway {
             "switched": switched,
             "actions": actions,
         });
+        if let Some(hold) = self.chats.store.input_hold(chat).await? {
+            header["inputHold"] = json!({"inputId":hold.input_id,"reason":hold.reason,"message":submit::HOLD_MESSAGE});
+        }
         if let Some(active) = active {
             header["active"] = active;
         }
@@ -397,15 +417,8 @@ impl Gateway {
             {
                 return Ok(None);
             }
-            let cwd = match self.chats.store.chat(&chat).await? {
-                Some(stored) => stored.cwd,
-                None => self
-                    .review_header(&chat)
-                    .await
-                    .ok()
-                    .and_then(|header| header_cwd(&header))
-                    .ok_or_else(|| anyhow::anyhow!("the read-only turn's directory is unknown"))?,
-            };
+            let stored = self.chats.store.chat(&chat).await?;
+            let cwd = self.chat_cwd(&chat, stored.as_ref()).await?;
             Ok(Some(cwd.into()))
         })
     }
@@ -440,11 +453,12 @@ impl Gateway {
             .chat(chat)
             .await?
             .ok_or_else(|| anyhow::anyhow!("the switched conversation has no saved state"))?;
+        let cwd = self.chat_cwd(chat, Some(&stored)).await?;
         let selection = stored
             .selection
             .ok_or_else(|| anyhow::anyhow!("the switched conversation has no saved selection"))?;
         Ok((
-            stored.cwd,
+            cwd,
             selection.model,
             selection.effort,
             selection.provider.as_str(),
@@ -569,7 +583,7 @@ impl Gateway {
                     .iter()
                     .find(|member| member.native == chat)
                     .and_then(|member| member.model_provider.clone());
-                (stored.cwd.clone(), origin_provider)
+                (self.chat_cwd(&chat, Some(stored)).await?, origin_provider)
             }
             None => {
                 let header = self
@@ -577,8 +591,10 @@ impl Gateway {
                     .await
                     .map_err(|_| RpcError::conversation_unresolved(&chat))?;
                 (
-                    header_cwd(&header).unwrap_or_default(),
-                    self.native_provider(origin, &chat, &header).await,
+                    header_cwd(&header).ok_or_else(|| RpcError::conversation_unresolved(&chat))?,
+                    self.native_provider(origin, &chat, &header)
+                        .await
+                        .map(|provider| compatibility(origin, &provider)),
                 )
             }
         };
@@ -589,8 +605,7 @@ impl Gateway {
             .await
             .ok();
         let switched = stored.as_ref().is_some_and(|chat| chat.switched)
-            || compatibility(request.selection.provider, &target)
-                != compatibility(origin, &origin_provider)
+            || compatibility(request.selection.provider, &target) != origin_provider
             || current.as_ref() != Some(&request.selection);
         if switched
             && !stored.as_ref().is_some_and(|chat| chat.switched)
@@ -610,7 +625,7 @@ impl Gateway {
                 chat: chat.clone(),
                 cwd,
                 origin,
-                origin_model_provider: Some(compatibility(origin, &origin_provider)),
+                origin_model_provider: Some(origin_provider),
                 request_id: request.request_id.clone(),
                 fingerprint,
                 expected_revision: request.expected_revision,
@@ -644,61 +659,21 @@ impl Gateway {
         }
     }
 
-    pub(super) async fn record_legacy_selection(&self, settings: &Value) {
-        let Some(chat) = settings["threadId"].as_str() else {
-            return;
-        };
-        let Ok(Some(stored)) = self.chats.store.chat(chat).await else {
-            return;
-        };
-        if stored.switched {
-            return;
+    pub(super) async fn save_native_settings(&self, params: Value) -> RpcResult {
+        let chat = thread_param(&params)?.to_owned();
+        let _guard = self.chats.lock(&chat).await;
+        if let Some(owner) = self.switched_chat(&chat) {
+            return Err(RpcError::upgrade_required(
+                &owner,
+                "conversation/settings/update",
+            ));
         }
-        let _guard = self.chats.lock(chat).await;
-        let Some(previous) = stored.selection.clone() else {
-            return;
-        };
-        let text = |key: &str| {
-            settings
-                .get(key)
-                .map(|value| value.as_str().map(str::to_owned))
-        };
-        let selection = Selection {
-            provider: previous.provider,
-            model: settings["model"]
-                .as_str()
-                .filter(|model| !model.is_empty())
-                .map_or(previous.model.clone(), str::to_owned),
-            effort: text("effort").unwrap_or(previous.effort.clone()),
-            route: text("route").unwrap_or(previous.route.clone()),
-            service_tier: text("serviceTier").unwrap_or(previous.service_tier.clone()),
-            summary: text("summary").unwrap_or(previous.summary.clone()),
-        };
-        if selection == previous {
-            return;
-        }
-        let saved = self
-            .chats
-            .store
-            .save_selection(SaveRequest {
-                chat: chat.to_owned(),
-                cwd: stored.cwd.clone(),
-                origin: Harness::for_thread(chat),
-                origin_model_provider: None,
-                request_id: format!("legacy:{}", crate::ids::new_session_uuid()),
-                fingerprint: crate::chats::fingerprint(&json!({"selection": selection})),
-                expected_revision: stored.revision,
-                selection,
-                target: None,
-                switched: false,
-            })
-            .await;
-        drop(_guard);
-        if let Ok(SaveOutcome::Saved(_)) = saved
-            && let Ok(header) = self.chat_header(chat).await
-        {
+        let result = self.update_conversation_settings(params).await?;
+        if self.chats.store.native_settings_changed(&chat).await? {
+            let header = self.chat_header(&chat).await?;
             self.publish_chat_changed(&header);
         }
+        Ok(result)
     }
 
     pub(super) fn publish_chat_changed(&self, header: &Value) {
@@ -856,8 +831,12 @@ impl Gateway {
                 continue;
             };
             if self.chats.store.switched_chat(&id).as_deref() == Some(id.as_str())
-                && let Ok(Some(chat)) = self.chats.store.chat(&id).await
+                && let Ok(Some(mut chat)) = self.chats.store.chat(&id).await
             {
+                if chat.cwd.trim().is_empty() {
+                    let Some(cwd) = header_cwd(row) else { continue };
+                    chat.cwd = cwd;
+                }
                 row["rcConversation"] = stored_header(
                     &chat,
                     Harness::for_thread(&id),
@@ -935,6 +914,7 @@ fn header_cwd(header: &Value) -> Option<String> {
         .pointer("/thread/cwd")
         .or_else(|| header.get("cwd"))
         .and_then(Value::as_str)
+        .filter(|cwd| !cwd.trim().is_empty())
         .map(str::to_owned)
 }
 

@@ -160,6 +160,14 @@ pub(crate) async fn set(
             ));
         }
     }
+    write_route(gateway, thread_id, route).await
+}
+
+pub(super) async fn write_route(
+    gateway: &Gateway,
+    thread_id: &str,
+    route: Option<String>,
+) -> Result<Value, RouteError> {
     let path = gateway
         .thread_routes_path()
         .await

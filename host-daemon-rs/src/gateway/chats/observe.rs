@@ -12,7 +12,6 @@ use crate::notifications::history::NotificationOrigin;
 use crate::notifications::notification_thread_id;
 use crate::rpc::error::{RpcCode, RpcData};
 use crate::rpc::{RpcError, RpcResult};
-use crate::time::unix_seconds;
 
 const MAX_SUBSCRIPTIONS: usize = 64;
 
@@ -92,11 +91,21 @@ impl Gateway {
             view["params"]["turn"]["id"].as_str().map(str::to_owned),
         ) {
             let started = method == "turn/started";
-            if let Some(marker) = self
-                .observe_chat_turn(&chat, &thread, &turn, started, &view["params"]["turn"])
-                .await
-            {
-                view["params"]["turn"]["rcSwitch"] = marker;
+            let marker = if started {
+                self.chats.store.observe_turn(&chat, &thread, &turn).await
+            } else {
+                self.request_chat_drain(&chat);
+                self.chats.store.turn(&chat, &turn).await.map(|turns| {
+                    turns
+                        .into_iter()
+                        .find(|row| row.member == thread)
+                        .and_then(|row| row.switch)
+                })
+            };
+            match marker {
+                Ok(Some(marker)) => view["params"]["turn"]["rcSwitch"] = marker,
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error,%chat,%turn,"failed to index a switched turn"),
             }
             views.push(view);
             let status = if started {
@@ -109,52 +118,6 @@ impl Gateway {
             views.push(view);
         }
         ChatView::Chat(views)
-    }
-
-    async fn observe_chat_turn(
-        &self,
-        chat: &str,
-        member: &str,
-        turn: &str,
-        started: bool,
-        value: &Value,
-    ) -> Option<Value> {
-        let store = &self.chats.store;
-        let now = unix_seconds() as i64;
-        if started {
-            let started_at = value["startedAt"].as_i64().unwrap_or(now);
-            if let Ok(indexed) = store
-                .index_turn(chat, member, turn, Some("inProgress"), Some(started_at))
-                .await
-            {
-                let _ = store.advance_coverage(member, indexed).await;
-            }
-            let pending = self
-                .chats
-                .markers
-                .lock()
-                .expect("chat markers poisoned")
-                .get(member)
-                .cloned();
-            if let Some(marker) = pending
-                && let Some(revision) = marker["revision"].as_u64()
-            {
-                let _ = store
-                    .mark_switch(chat, member, turn, revision, marker)
-                    .await;
-            }
-        } else {
-            let status = value["status"].as_str().unwrap_or("completed");
-            let _ = store.set_turn_status(member, turn, status, Some(now)).await;
-            self.request_chat_drain(chat);
-        }
-        store
-            .turn(chat, turn)
-            .await
-            .ok()?
-            .into_iter()
-            .find(|row| row.member == member)?
-            .switch
     }
 
     pub(in crate::gateway) async fn record_chat_views(

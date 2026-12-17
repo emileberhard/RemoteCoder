@@ -69,7 +69,7 @@ async fn claim(gateway: &TestGateway, input: &str, turn: &str, access: &str, cho
             mode: Some(InputMode::Start),
             turn_id: Some(turn.into()),
             reason: None,
-            request: None,
+            coverage: None,
             retryable: false,
             access: Some(access.into()),
             account: None,
@@ -185,6 +185,11 @@ async fn native_operations_follow_the_origin_and_unrouted_methods_never_reach_a_
         "thread/unsubscribe",
         json!({"threadId":"plain","sourceThreadIds":["claude_member"]})
     )));
+    assert!(refused(route(
+        &gateway,
+        "thread/unknown",
+        json!({"futureThreadId":"claude_member"})
+    )));
     for (method, params) in [
         (
             "calls/request",
@@ -294,5 +299,71 @@ async fn voice_tails_go_to_the_running_execution_or_the_saved_target() {
     );
     run(&gateway, "thread-b", Some("turn-9")).await;
     assert_eq!(tail(gateway.chat_tail_member(CHAT).await.unwrap()), None);
+    control.abort();
+}
+
+#[tokio::test]
+async fn completion_notifications_group_and_deduplicate_by_public_chat() {
+    let gateway = TestGateway::new();
+    save(&gateway, 0, selection("gpt-a", "high")).await;
+    add(&gateway, "claude_member", Harness::Claude, "claude:claude").await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    *gateway.apns_completion_tx.lock().await = Some(tx);
+    let send = crate::gateway::turn_state::completion_alert(
+        "claude_member",
+        "turn:7",
+        "completed",
+        String::new(),
+        None,
+        None,
+    );
+    gateway.enqueue_completion_alert(send, false).await;
+    let send = rx.try_recv().unwrap();
+    assert_eq!(send.collapse_id, CHAT);
+    assert_eq!(send.payload["sessionID"], CHAT);
+    assert_eq!(send.payload["eventID"], format!("{CHAT}:turn:7"));
+}
+
+#[tokio::test]
+async fn unreadable_delivery_is_visible_without_queue_entries_and_never_resent() {
+    let gateway = TestGateway::new();
+    let control = idle_codex(&gateway).await;
+    save(&gateway, 0, selection("gpt-a", "high")).await;
+    claim(
+        &gateway,
+        "uncertain",
+        "unused",
+        "full-access",
+        selection("gpt-a", "high"),
+    )
+    .await;
+    let store = &gateway.chats.store;
+    let mut held = store
+        .input(CHAT, "operator", "uncertain")
+        .await
+        .unwrap()
+        .unwrap();
+    held.disposition = Disposition::Unknown;
+    held.turn_id = None;
+    held.reason = Some(crate::chats::store::EVIDENCE_UNAVAILABLE.into());
+    store.update_input(&held).await.unwrap();
+    let header = gateway.chat_header(CHAT).await.unwrap();
+    assert_eq!(header["inputHold"]["inputId"], "uncertain");
+    let later = gateway
+        .submit_input(CHAT, "operator", submit::test_request(CHAT, "later"))
+        .await
+        .unwrap()
+        .reply;
+    assert_eq!(later["disposition"], "wait");
+    assert_eq!(later["reason"], "evidenceUnavailable");
+    assert_eq!(later["message"], header["inputHold"]["message"]);
+    assert!(
+        store
+            .input(CHAT, "operator", "later")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.input_hold(CHAT).await.unwrap(), Some(held));
     control.abort();
 }

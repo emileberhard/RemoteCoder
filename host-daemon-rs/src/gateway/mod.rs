@@ -178,7 +178,7 @@ pub(crate) struct DurableTurnState {
     queued_submissions: HashMap<String, ThreadQueue>,
 }
 
-type ControlReplies = std::sync::Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>;
+type ControlReplies = std::sync::Mutex<HashMap<String, oneshot::Sender<Result<Value, Value>>>>;
 
 #[derive(Clone)]
 struct NativeMutationTransport {

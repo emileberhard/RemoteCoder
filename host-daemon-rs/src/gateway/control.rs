@@ -119,12 +119,49 @@ pub(super) fn active_turn_in(
     Ok(None)
 }
 
-fn invalid_request_message(error: &anyhow::Error) -> Option<String> {
-    let native = serde_json::from_str::<Value>(&error.to_string()).ok()?;
-    if native["code"] != -32600 {
-        return None;
+#[derive(Debug)]
+pub(super) struct NativeRejection(pub(super) Value);
+
+impl NativeRejection {
+    pub(super) fn refused_input(error: &anyhow::Error) -> Option<crate::rpc::RpcError> {
+        let rejection = Self::from_error(error)?;
+        let wire = &error.downcast_ref::<Self>()?.0;
+        if matches!(
+            wire["data"]["kind"].as_str(),
+            Some("inputDeliveryUncertain" | "providerUnresponsive" | "requestTimedOut")
+        ) {
+            return None;
+        }
+        matches!(
+            rejection.code,
+            RpcCode::InvalidRequest
+                | RpcCode::InvalidParams
+                | RpcCode::Conflict
+                | RpcCode::ServerBusy
+                | RpcCode::Capacity
+        )
+        .then_some(rejection)
     }
-    native["message"].as_str().map(str::to_owned)
+
+    pub(super) fn from_error(error: &anyhow::Error) -> Option<crate::rpc::RpcError> {
+        let wire = &error.downcast_ref::<Self>()?.0;
+        wire["code"]
+            .is_i64()
+            .then(|| crate::rpc::RpcError::from_wire(wire))
+    }
+}
+
+impl std::fmt::Display for NativeRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::error::Error for NativeRejection {}
+
+fn invalid_request_message(error: &anyhow::Error) -> Option<String> {
+    let rejection = NativeRejection::from_error(error)?;
+    (rejection.code == RpcCode::InvalidRequest).then_some(rejection.message)
 }
 
 pub(super) fn is_unmaterialized_turns_error(thread_id: &str, error: &anyhow::Error) -> bool {
@@ -569,7 +606,7 @@ impl Gateway {
                     .remove(&control_id)
             {
                 let result = match obj.remove("error") {
-                    Some(error) => Err(error.to_string()),
+                    Some(error) => Err(error),
                     None => Ok(obj.remove("result").unwrap_or(Value::Null)),
                 };
                 let _ = reply.send(result);
@@ -694,7 +731,7 @@ impl Gateway {
         reply
             .await
             .context("Codex read response channel closed")?
-            .map_err(anyhow::Error::msg)
+            .map_err(|wire| anyhow::Error::new(NativeRejection(wire)))
     }
 
     pub(super) async fn call_control(&self, method: &str, params: Value) -> Result<Value> {
@@ -721,12 +758,11 @@ impl Gateway {
             .map_err(|error| {
                 if method == "thread/read"
                     && let Some(thread_id) = thread_id.as_deref()
-                    && let Ok(value) = serde_json::from_str::<Value>(&error)
-                    && let Some(missing) = crate::runtime::rpc::thread_not_found(thread_id, &value)
+                    && let Some(missing) = crate::runtime::rpc::thread_not_found(thread_id, &error)
                 {
                     return missing.into();
                 }
-                anyhow::Error::msg(error)
+                NativeRejection(error).into()
             })
     }
 
@@ -743,7 +779,7 @@ impl Gateway {
         .await
         .context("codex internal JSON-RPC timed out")?
         .context("codex internal JSON-RPC response channel closed")?
-        .map_err(anyhow::Error::msg)
+        .map_err(|wire| anyhow::Error::new(NativeRejection(wire)))
     }
 
     async fn begin_control_call(
@@ -751,7 +787,7 @@ impl Gateway {
         method: &str,
         mut params: Value,
     ) -> Result<(
-        oneshot::Receiver<Result<Value, String>>,
+        oneshot::Receiver<Result<Value, Value>>,
         PendingControlReply<'_>,
     )> {
         self.admit_native(method, &mut params)
@@ -790,7 +826,7 @@ impl Gateway {
         method: &str,
         params: Value,
     ) -> Result<(
-        oneshot::Receiver<Result<Value, String>>,
+        oneshot::Receiver<Result<Value, Value>>,
         PendingControlReply<'_>,
     )> {
         anyhow::ensure!(
@@ -829,11 +865,9 @@ impl Gateway {
             .map_err(|error| RenameFailure::Definite(super::agent_gateway::native_error(&error)))?;
         match reply_rx.await {
             Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => Err(RenameFailure::Definite(
-                serde_json::from_str::<Value>(&error)
-                    .map(|error| crate::rpc::RpcError::from_wire(&error))
-                    .unwrap_or_else(|_| crate::rpc::RpcError::from(anyhow!(error))),
-            )),
+            Ok(Err(error)) => Err(RenameFailure::Definite(crate::rpc::RpcError::from_wire(
+                &error,
+            ))),
             Err(error) => Err(RenameFailure::Unknown(
                 anyhow!("Codex rename response channel closed: {error}").into(),
             )),

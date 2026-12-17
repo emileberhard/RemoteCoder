@@ -201,19 +201,7 @@ impl Gateway {
                 OwnedRoute::Settings if params.get("requestId").is_some() => {
                     self.save_chat_selection(out, params).await
                 }
-                OwnedRoute::Settings => match params["threadId"]
-                    .as_str()
-                    .and_then(|thread| self.switched_chat(thread))
-                {
-                    Some(chat) => Err(RpcError::upgrade_required(&chat, method)),
-                    None => {
-                        let result = self.update_conversation_settings(params.clone()).await;
-                        if result.is_ok() {
-                            self.record_legacy_selection(&params).await;
-                        }
-                        result
-                    }
-                },
+                OwnedRoute::Settings => self.save_native_settings(params).await,
                 _ => Err(RpcError::new(RpcCode::Internal, "unrouted chat request")),
             }
         })
@@ -1863,7 +1851,7 @@ impl Gateway {
             .call_control("thread/compact/start", json!({"threadId":thread_id}))
             .await
             .map_err(|error| {
-                super::agent_gateway::parse_native_error(&error.to_string()).unwrap_or_else(|| {
+                super::control::NativeRejection::from_error(&error).unwrap_or_else(|| {
                     RpcError::new(RpcCode::Unavailable,
                         format!("Compaction delivery could not be confirmed; refresh this conversation before retrying: {error:#}"))
                         .with_data(RpcData::Kind(ErrorKind::CompactionDeliveryUncertain { thread_id }))

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Database } from "bun:sqlite";
 import { mkdir, realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { IsolatedGateway, startStubRouter } from "./isolated-gateway.mjs";
@@ -316,19 +317,49 @@ async function codexOrigin() {
     console.log(JSON.stringify({ codexOrigin: threadId, accepted, returned, routeMismatch: "notStarted", retry: 1 }));
 }
 
-async function run() {
+async function restartBeforeFirstSend(client, threadId) {
+    const { thread } = await client.call("thread/start", {
+        cwd: work, modelProvider: "probe", model: "rcjob-mock", approvalPolicy: "never", sandbox: "danger-full-access",
+    });
+    const inputId = crypto.randomUUID();
+    await lab.stop();
+    if (await lab.hasNativeDaemon(lab.nativeDefault)) assert.equal(await lab.stopNativeDaemon(lab.nativeDefault), 0);
+    const db = new Database(lab.path(".remote-coder/chats/chats.sqlite3"), { readwrite: true });
+    try {
+        db.run(`INSERT INTO members(native,chat,harness,model_provider,state,coverage,created_at)
+            SELECT ?,id,'codex',target,'minted',0,unixepoch() FROM chats WHERE id=?`, thread.id, threadId);
+        db.run(`INSERT INTO inputs(chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,created_at,updated_at)
+            SELECT id,'operator',?,'lost','claimed',1,revision,?,'codex','start',unixepoch(),unixepoch() FROM chats WHERE id=?`,
+            inputId, thread.id, threadId);
+        assert.equal(db.query("SELECT chat FROM members WHERE native=?").get(thread.id).chat, threadId);
+    } finally {
+        db.close();
+    }
+    await lab.start();
     const first = await observer();
-    const second = await observer();
-    const threadId = await seed(first);
-    const header = await first.call("conversation/resolve", { threadId });
+    const recovered = await first.call("conversation/input/read", { threadId, inputId });
+    assert.equal(recovered.disposition, "notStarted");
+    assert.equal(recovered.reason, "gatewayRestartedBeforeSend");
+    assert.equal(recovered.retryable, true);
+    assert.equal(model.requests.length, 0);
+    return { first, stale: thread.id };
+}
+
+async function run() {
+    const seedClient = await observer();
+    const peer = await observer();
+    const threadId = await seed(seedClient);
+    const header = await seedClient.call("conversation/resolve", { threadId });
     assert.equal(header.threadId, threadId);
     const effort = header.selection.effort === "high" ? "medium" : "high";
-    const same = await change(first, header, "claude", "sonnet", effort);
+    const same = await change(seedClient, header, "claude", "sonnet", effort);
     assert.equal(same.selection.effort, effort);
     if (header.actions.includes("voice")) assert(same.actions.includes("voice"), "An effort edit disabled voice");
-    const codex = await change(first, same, "codex", "rcjob-mock");
+    const codex = await change(seedClient, same, "codex", "rcjob-mock");
     assert.equal(messages.filter(body => body.includes("synthetic-opening")).length, 1);
-    assert.equal((await second.call("conversation/resolve", { threadId })).revision, codex.revision);
+    assert.equal((await peer.call("conversation/resolve", { threadId })).revision, codex.revision);
+    const { first, stale } = await restartBeforeFirstSend(seedClient, threadId);
+    const second = await observer();
     const [oldCursor] = await Promise.all([subscribe(first, threadId), subscribe(second, threadId)]);
     const native = await complete(first, {
         inputId: crypto.randomUUID(), threadId, input: input("RCJOB_ECHO:crossing"), ifActive: "queue",
@@ -343,6 +374,8 @@ async function run() {
     assert.equal(rollouts.length, 1);
     const alias = JSON.parse((await Bun.file(rollouts[0]).text()).split("\n")[0]).payload.id;
     assert(alias && alias !== threadId);
+    assert.notEqual(alias, stale);
+    console.log(JSON.stringify({ restartedBeforeSend: true, freshDestination: true }));
     assert.equal((await first.call("conversation/resolve", { threadId: alias })).threadId, threadId);
     const back = await change(second, codex, "claude", "sonnet");
     await lab.stop();

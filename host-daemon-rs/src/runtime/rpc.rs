@@ -250,14 +250,20 @@ pub(crate) struct RpcClient {
 }
 
 #[derive(Debug)]
-pub(crate) struct ThreadNotFound(String);
+pub(crate) struct ThreadNotFound {
+    wire: String,
+    pub(crate) absent: bool,
+}
 
 pub(crate) fn thread_not_found(thread_id: &str, error: &Value) -> Option<ThreadNotFound> {
     let message = error["message"].as_str()?;
     (error["code"] == -32600
         && (message == format!("thread not loaded: {thread_id}")
             || message == format!("thread not found: {thread_id}")))
-    .then(|| ThreadNotFound(error.to_string()))
+    .then(|| ThreadNotFound {
+        wire: error.to_string(),
+        absent: message == format!("thread not found: {thread_id}"),
+    })
 }
 
 #[derive(Debug)]
@@ -273,7 +279,7 @@ impl std::error::Error for EphemeralTurnsUnavailable {}
 
 impl std::fmt::Display for ThreadNotFound {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(&self.wire)
     }
 }
 

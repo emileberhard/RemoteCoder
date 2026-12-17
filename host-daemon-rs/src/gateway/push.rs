@@ -24,6 +24,15 @@ impl Gateway {
             .as_str()
             .and_then(|thread| self.switched_chat(thread))
         {
+            if let Some(thread) = alert.payload["sessionID"].as_str()
+                && let Some(turn) = alert.payload["eventID"]
+                    .as_str()
+                    .and_then(|event| event.strip_prefix(thread))
+                    .and_then(|rest| rest.strip_prefix(':'))
+            {
+                alert.payload["eventID"] = serde_json::json!(format!("{chat}:{turn}"));
+            }
+            alert.collapse_id = chat.clone();
             alert.payload["sessionID"] = serde_json::json!(chat);
         }
         if during_voice {

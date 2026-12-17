@@ -141,7 +141,7 @@ impl Gateway {
         Ok(result)
     }
 
-    fn publish_chat_queue_changed(&self, chat: &str) {
+    pub(super) fn publish_chat_queue_changed(&self, chat: &str) {
         let message = json!({"method":"thread/queue/changed","params":{"threadId":chat}});
         self.jobs.notify_provider_event(&message);
         match crate::gateway::transport::ClientFrame::encode(&message) {
@@ -254,6 +254,8 @@ impl Gateway {
                 let mut response = json!({"data": data, "nextCursor": next_cursor});
                 if let Some(hold) = queue.hold {
                     response["hold"] = json!(hold);
+                } else if self.chats.store.input_hold(chat).await?.is_some() {
+                    response["hold"] = json!({"message":super::submit::HOLD_MESSAGE});
                 }
                 Ok(response)
             }
@@ -321,17 +323,18 @@ impl Gateway {
                 match reply["disposition"].as_str() {
                     Some("wait") => Err(RpcError::new(
                         RpcCode::InvalidRequest,
-                        "thread already has an active or pending turn",
+                        reply["message"]
+                            .as_str()
+                            .unwrap_or("thread already has an active or pending turn"),
                     )),
                     _ if reply["turnId"].is_string() => Ok(
                         json!({"turn":{"id":reply["turnId"],"items":[],"itemsView":"full","status":"inProgress"}}),
                     ),
                     _ => Err(RpcError::new(
                         RpcCode::InvalidRequest,
-                        format!(
-                            "The queued message did not start: {}",
-                            reply["reason"].as_str().unwrap_or("unknown")
-                        ),
+                        reply["message"]
+                            .as_str()
+                            .unwrap_or("The queued message did not start."),
                     )),
                 }
             }
@@ -367,10 +370,10 @@ impl Gateway {
             None | Some(Disposition::Wait | Disposition::Claimed) => {}
             Some(Disposition::NotStarted) if reply["retryable"] == true => {
                 let id = id.to_owned();
-                let message = format!(
-                    "The next message did not start: {}",
-                    reply["reason"].as_str().unwrap_or("unknown")
-                );
+                let message = reply["message"]
+                    .as_str()
+                    .unwrap_or("The queued message did not start.")
+                    .to_owned();
                 let _ = self
                     .update_chat_queue(chat, move |queue| {
                         let Some(entry) = queue.entries.iter_mut().find(|entry| entry.id == id)
@@ -404,10 +407,10 @@ impl Gateway {
                     .await;
             }
             Some(_) => {
-                let message = format!(
-                    "The next message did not start: {}",
-                    reply["reason"].as_str().unwrap_or("unknown")
-                );
+                let message = reply["message"]
+                    .as_str()
+                    .unwrap_or("The queued message did not start.")
+                    .to_owned();
                 let _ = self
                     .update_chat_queue(chat, move |queue| {
                         queue.hold = Some(QueueHold { message });
@@ -426,7 +429,7 @@ impl Gateway {
         let Ok(queue) = self.chat_queue(chat).await else {
             return;
         };
-        if queue.hold.is_some() {
+        if queue.hold.is_some() || !matches!(self.chats.store.input_hold(chat).await, Ok(None)) {
             return;
         }
         let Some(head) = queue.entries.first().cloned() else {

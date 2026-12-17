@@ -117,10 +117,6 @@ impl Disposition {
         .find(|disposition| disposition.as_str() == value)
         .ok_or_else(|| anyhow::anyhow!("unknown input disposition {value}"))
     }
-
-    pub(crate) fn holds_order(self) -> bool {
-        matches!(self, Self::Claimed | Self::Sending | Self::Unknown)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,9 +193,6 @@ pub(crate) struct TimelineTurn {
     pub position: u64,
     pub member: String,
     pub turn: String,
-    pub status: Option<String>,
-    pub started_at: Option<i64>,
-    pub completed_at: Option<i64>,
     pub switch: Option<Value>,
 }
 
@@ -217,7 +210,7 @@ pub(crate) struct InputRecord {
     pub mode: Option<InputMode>,
     pub turn_id: Option<String>,
     pub reason: Option<String>,
-    pub request: Option<Value>,
+    pub coverage: Option<Coverage>,
     pub retryable: bool,
     pub access: Option<String>,
     pub account: Option<String>,

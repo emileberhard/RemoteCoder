@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     Chat, Disposition, Harness, InputMode, InputRecord, Member, MemberState, Selection,
@@ -15,13 +15,14 @@ use crate::storage::private_state::ensure_private_directory;
 pub(crate) const MAX_OUTSTANDING_PER_CHAT: i64 = 64;
 pub(crate) const MAX_OUTSTANDING: i64 = 4096;
 pub(crate) const MAX_MEMBERS_PER_CHAT: i64 = 16;
-pub(crate) const MAX_SWITCHED_CHATS: i64 = 8192;
+const MAX_MIXED_CHATS: i64 = 8192;
 const MAX_INPUT_RECORDS: i64 = 200_000;
 const TERMINAL_RETENTION_SECONDS: i64 = 30 * 24 * 60 * 60;
 const MINIMUM_TERMINAL_RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
 const SETTINGS_REQUESTS_PER_CHAT: i64 = 64;
 const MAX_PAGE_COUNT: i64 = 65_536;
 pub(crate) const INACTIVE_UNKNOWN: &str = "inactiveUnknown";
+pub(crate) const EVIDENCE_UNAVAILABLE: &str = "evidenceUnavailable";
 
 #[derive(Debug)]
 pub(crate) struct StoreCapacity(pub(crate) &'static str);
@@ -37,7 +38,6 @@ impl std::error::Error for StoreCapacity {}
 #[derive(Default)]
 struct Index {
     members: HashMap<String, String>,
-    switched: HashSet<String>,
     diverged: HashSet<String>,
 }
 
@@ -88,14 +88,11 @@ impl ChatStore {
         let index = Arc::clone(&self.index);
         self.run(move |db| {
             let mut loaded = Index::default();
-            let mut switched = db.prepare("SELECT id FROM chats WHERE switched=1")?;
-            for id in switched.query_map([], |row| row.get::<_, String>(0))? {
-                let id = id?;
-                if diverged(db, &id)? {
-                    loaded.diverged.insert(id.clone());
-                }
-                loaded.switched.insert(id);
-            }
+            let mut diverged = db.prepare(
+                "SELECT c.id FROM chats c JOIN members m ON m.chat=c.id
+                 WHERE c.switched=1 AND (m.native<>c.id OR (c.target IS NOT NULL AND m.model_provider IS NOT c.target))",
+            )?;
+            loaded.diverged = diverged.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
             let mut members = db.prepare(
                 "SELECT members.native,members.chat FROM members JOIN chats ON chats.id=members.chat WHERE chats.switched=1",
             )?;
@@ -112,21 +109,21 @@ impl ChatStore {
     }
 
     pub(crate) fn switched_chat(&self, thread: &str) -> Option<String> {
-        let index = self.index.read().expect("chat index poisoned");
-        index
+        self.index
+            .read()
+            .expect("chat index poisoned")
             .members
             .get(thread)
             .cloned()
-            .or_else(|| index.switched.contains(thread).then(|| thread.to_owned()))
     }
 
     pub(crate) fn bound_to_origin(&self, chat: &str) -> bool {
-        let index = self.index.read().expect("chat index poisoned");
-        !index.diverged.contains(chat)
-            && !index
-                .members
-                .iter()
-                .any(|(native, owner)| owner == chat && native != chat)
+        !self
+            .index
+            .read()
+            .expect("chat index poisoned")
+            .diverged
+            .contains(chat)
     }
 
     pub(crate) async fn replayed_save(
@@ -199,21 +196,12 @@ impl ChatStore {
                 return Ok(SaveOutcome::Conflict(current));
             }
             let switched = request.switched || current.as_ref().is_some_and(|chat| chat.switched);
-            if switched && !current.as_ref().is_some_and(|chat| chat.switched) {
-                let count: i64 =
-                    tx.query_row("SELECT count(*) FROM chats WHERE switched=1", [], |row| {
-                        row.get(0)
-                    })?;
-                if count >= MAX_SWITCHED_CHATS {
-                    return Err(StoreCapacity("switched conversations").into());
-                }
-            }
             let now = now();
-            let selection = serde_json::to_string(&request.selection)?;
+            let selection = switched.then(|| serde_json::to_string(&request.selection)).transpose()?;
             tx.execute(
                 "INSERT INTO chats(id,cwd,revision,selection,target,switched,position,accepted_revision,created_at,updated_at)
                  VALUES(?1,?2,?3,?4,?7,?5,0,0,?6,?6)
-                 ON CONFLICT(id) DO UPDATE SET revision=?3,selection=?4,target=coalesce(?7,target),switched=?5,updated_at=?6",
+                 ON CONFLICT(id) DO UPDATE SET cwd=?2,revision=?3,selection=?4,target=coalesce(?7,target),switched=?5,updated_at=?6",
                 params![request.chat, request.cwd, (revision + 1) as i64, selection, switched, now, request.target],
             )?;
             tx.execute(
@@ -245,7 +233,6 @@ impl ChatStore {
             tx.commit()?;
             if switched {
                 let mut index = index.write().expect("chat index poisoned");
-                index.switched.insert(request.chat.clone());
                 if left_origin {
                     index.diverged.insert(request.chat.clone());
                 } else {
@@ -280,6 +267,11 @@ impl ChatStore {
                         [&member.chat],
                         |row| row.get(0),
                     )?;
+                    if count == 1 && tx.query_row(
+                        "SELECT count(DISTINCT chat) FROM members WHERE native<>chat", [], |row| row.get::<_, i64>(0)
+                    )? >= MAX_MIXED_CHATS {
+                        return Err(StoreCapacity("multi-member conversations").into());
+                    }
                     if count >= MAX_MEMBERS_PER_CHAT {
                         return Err(StoreCapacity("conversation execution members").into());
                     }
@@ -305,44 +297,51 @@ impl ChatStore {
                 .unwrap_or(false);
             tx.commit()?;
             if switched {
-                index
-                    .write()
-                    .expect("chat index poisoned")
-                    .members
-                    .insert(member.native, member.chat);
+                let mut index = index.write().expect("chat index poisoned");
+                if member.native != member.chat { index.diverged.insert(member.chat.clone()); }
+                index.members.insert(member.native, member.chat);
             }
             Ok(())
         })
         .await
     }
 
-    pub(crate) async fn update_member(
-        &self,
-        native: &str,
-        state: MemberState,
-        model_provider: Option<String>,
-    ) -> Result<()> {
-        let native = native.to_owned();
-        self.run(move |db| {
-            db.execute(
-                "UPDATE members SET state=?2,model_provider=coalesce(?3,model_provider) WHERE native=?1",
-                params![native, state.as_str(), model_provider],
-            )?;
-            Ok(())
-        })
-        .await
+    pub(crate) async fn native_settings_changed(&self, chat: &str) -> Result<bool> {
+        let chat = chat.to_owned();
+        self.run(move |db| Ok(db.execute(
+            "UPDATE chats SET revision=revision+1,selection=NULL,updated_at=?2 WHERE id=?1 AND switched=0",
+            params![chat,now()],
+        )? != 0)).await
     }
 
-    pub(crate) async fn advance_coverage(&self, native: &str, position: u64) -> Result<()> {
-        let native = native.to_owned();
-        self.run(move |db| {
-            db.execute(
-                "UPDATE members SET coverage=max(coverage,?2) WHERE native=?1",
-                params![native, position as i64],
+    pub(crate) async fn unused_codex_members(&self) -> Result<Vec<(String, String)>> {
+        self.run(|db| {
+            let mut statement = db.prepare("SELECT chat,native FROM members WHERE harness='codex' AND state='minted' AND native<>chat")?;
+            Ok(statement.query_map([], |r| Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+        }).await
+    }
+
+    pub(crate) async fn discard_unstarted(&self, chat: &str, native: &str) -> Result<bool> {
+        let (chat, native, index) = (chat.to_owned(), native.to_owned(), Arc::clone(&self.index));
+        self.run(move |db|{
+            let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let removed=tx.execute(
+                "DELETE FROM members WHERE chat=?1 AND native=?2 AND native<>chat AND harness='codex' AND state='minted' AND coverage=0
+                 AND NOT EXISTS(SELECT 1 FROM timeline WHERE member=?2)
+                 AND NOT EXISTS(SELECT 1 FROM inputs WHERE chat=?1 AND member=?2 AND
+                  (turn IS NOT NULL OR disposition IN ('claimed','sending','accepted','recovering','delivered')
+                   OR (disposition='unknown' AND coalesce(reason,'')<>?3)))",
+                params![chat,native,INACTIVE_UNKNOWN],
             )?;
-            Ok(())
-        })
-        .await
+            if removed == 0 {return Ok(false);}
+            tx.execute("DELETE FROM access_overrides WHERE native=?", [&native])?;
+            let away=diverged(&tx,&chat)?;
+            tx.commit()?;
+            let mut index=index.write().expect("chat index poisoned");
+            index.members.remove(&native);
+            if !away {index.diverged.remove(&chat);}
+            Ok(true)
+        }).await
     }
 
     pub(crate) async fn input(
@@ -367,8 +366,8 @@ impl ChatStore {
                 return Ok(ClaimOutcome::Existing(existing));
             }
             let (chat_outstanding, outstanding): (i64, i64) = tx.query_row(
-                "SELECT coalesce(sum(chat=?1),0),count(*) FROM inputs WHERE disposition IN ('claimed','sending','unknown')",
-                [&record.chat],
+                "SELECT coalesce(sum(chat=?1),0),count(*) FROM inputs WHERE disposition IN ('claimed','sending') OR (disposition='unknown' AND coalesce(reason,'')<>?2)",
+                params![record.chat, INACTIVE_UNKNOWN],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             if chat_outstanding >= MAX_OUTSTANDING_PER_CHAT || outstanding >= MAX_OUTSTANDING {
@@ -384,7 +383,26 @@ impl ChatStore {
 
     pub(crate) async fn update_input(&self, record: &InputRecord) -> Result<()> {
         let record = record.clone();
-        self.run(move |db| write_input(db, &record)).await
+        self.run(move |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            write_input(&tx, &record)?;
+            if matches!(
+                record.disposition,
+                Disposition::Accepted | Disposition::Recovering
+            ) && record.mode == Some(InputMode::Start)
+                && let (Some(member), Some(turn)) = (&record.member, &record.turn_id)
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM chats WHERE id=? AND switched=1)",
+                    [&record.chat],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                bind_turn(&tx, &record.chat, member, turn, Some(&record))?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) async fn holds_order(
@@ -429,109 +447,36 @@ impl ChatStore {
     pub(crate) async fn unresolved_inputs(&self) -> Result<Vec<InputRecord>> {
         self.run(|db| {
             let mut statement = db.prepare(&format!(
-                "SELECT {INPUT_COLUMNS} FROM inputs WHERE disposition IN ('claimed','sending','unknown') ORDER BY created_at,rowid"
+                "SELECT {INPUT_COLUMNS} FROM inputs WHERE disposition IN ('claimed','sending') OR (disposition='unknown' AND coalesce(reason,'') NOT IN (?1,?2)) ORDER BY created_at,rowid"
             ))?;
             let rows = statement
-                .query_map([], input_row)?
+                .query_map(params![INACTIVE_UNKNOWN,EVIDENCE_UNAVAILABLE], input_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             rows.into_iter().collect()
         })
         .await
     }
 
-    pub(crate) async fn index_turn(
+    pub(crate) async fn observe_turn(
         &self,
         chat: &str,
         member: &str,
         turn: &str,
-        status: Option<&str>,
-        started_at: Option<i64>,
-    ) -> Result<u64> {
-        let (chat, member, turn, status) = (
-            chat.to_owned(),
-            member.to_owned(),
-            turn.to_owned(),
-            status.map(str::to_owned),
-        );
-        self.run(move |db| {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if let Some(position) = tx
-                .query_row(
-                    "SELECT position FROM timeline WHERE member=? AND turn=?",
-                    params![member, turn],
-                    |row| row.get::<_, i64>(0),
-                )
-                .optional()?
-            {
-                return Ok(position as u64);
-            }
-            let position: i64 = tx
-                .query_row(
-                    "UPDATE chats SET position=position+1 WHERE id=? RETURNING position",
-                    [&chat],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .context("the conversation is not recorded")?;
-            tx.execute(
-                "INSERT INTO timeline(chat,position,member,turn,status,started_at) VALUES(?,?,?,?,?,?)",
-                params![chat, position, member, turn, status, started_at],
-            )?;
-            tx.commit()?;
-            Ok(position as u64)
-        })
-        .await
-    }
-
-    pub(crate) async fn mark_switch(
-        &self,
-        chat: &str,
-        member: &str,
-        turn: &str,
-        revision: u64,
-        marker: Value,
-    ) -> Result<bool> {
+    ) -> Result<Option<Value>> {
         let (chat, member, turn) = (chat.to_owned(), member.to_owned(), turn.to_owned());
         self.run(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let accepted: i64 = tx.query_row(
-                "SELECT accepted_revision FROM chats WHERE id=?",
-                [&chat],
-                |row| row.get(0),
-            )?;
-            if accepted as u64 >= revision {
-                return Ok(false);
-            }
-            tx.execute(
-                "UPDATE chats SET accepted_revision=? WHERE id=?",
-                params![revision as i64, chat],
-            )?;
-            tx.execute(
-                "UPDATE timeline SET switch=? WHERE member=? AND turn=?",
-                params![marker.to_string(), member, turn],
-            )?;
+            let marker = bind_turn(&tx, &chat, &member, &turn, None)?;
             tx.commit()?;
-            Ok(true)
+            Ok(marker)
         })
         .await
     }
 
-    pub(crate) async fn set_turn_status(
-        &self,
-        member: &str,
-        turn: &str,
-        status: &str,
-        completed_at: Option<i64>,
-    ) -> Result<()> {
-        let (member, turn, status) = (member.to_owned(), turn.to_owned(), status.to_owned());
-        self.run(move |db| {
-            db.execute(
-                "UPDATE timeline SET status=?3,completed_at=coalesce(?4,completed_at) WHERE member=?1 AND turn=?2",
-                params![member, turn, status, completed_at],
-            )?;
-            Ok(())
-        })
-        .await
+    pub(crate) async fn input_hold(&self, chat: &str) -> Result<Option<InputRecord>> {
+        let chat = chat.to_owned();
+        self.run(move |db| db.query_row(&format!("SELECT {INPUT_COLUMNS} FROM inputs WHERE chat=?1 AND disposition='unknown' AND reason=?2 LIMIT 1"),
+                                params![chat,EVIDENCE_UNAVAILABLE], input_row).optional()?.transpose()).await
     }
 
     pub(crate) async fn timeline(
@@ -546,7 +491,7 @@ impl ChatStore {
         self.run(move |db| {
             let order = if descending { "DESC" } else { "ASC" };
             let mut statement = db.prepare(&format!(
-                "SELECT position,member,turn,status,started_at,completed_at,switch FROM timeline
+                "SELECT position,member,turn,switch FROM timeline
                  WHERE chat=?1 AND (?2 IS NULL OR position<?2) AND (?3 IS NULL OR position>?3)
                  ORDER BY position {order} LIMIT ?4"
             ))?;
@@ -570,7 +515,7 @@ impl ChatStore {
         let (chat, turn) = (chat.to_owned(), turn.to_owned());
         self.run(move |db| {
             let mut statement = db.prepare(
-                "SELECT position,member,turn,status,started_at,completed_at,switch FROM timeline WHERE chat=? AND turn=?",
+                "SELECT position,member,turn,switch FROM timeline WHERE chat=? AND turn=?",
             )?;
             let rows = statement
                 .query_map(params![chat, turn], timeline_row)?
@@ -667,7 +612,6 @@ impl ChatStore {
             tx.execute("DELETE FROM chats WHERE id=?", [&chat])?;
             tx.commit()?;
             let mut index = index.write().expect("chat index poisoned");
-            index.switched.remove(&chat);
             index.diverged.remove(&chat);
             index.members.retain(|_, owner| *owner != chat);
             Ok(())
@@ -704,44 +648,108 @@ fn open(directory: Option<&Path>) -> Result<Connection> {
            chat TEXT NOT NULL, producer TEXT NOT NULL, input TEXT NOT NULL, fingerprint TEXT NOT NULL,
            disposition TEXT NOT NULL, attempt INTEGER NOT NULL, revision INTEGER, member TEXT,
            provider TEXT, mode TEXT, turn TEXT, reason TEXT, request TEXT,
-           retryable INTEGER NOT NULL DEFAULT 0, access TEXT, account TEXT, selection TEXT,
+           retryable INTEGER NOT NULL DEFAULT 0, access TEXT, account TEXT, selection TEXT, coverage TEXT,
            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
            PRIMARY KEY(chat,producer,input));
          CREATE INDEX IF NOT EXISTS inputs_unresolved ON inputs(disposition,chat);
          CREATE INDEX IF NOT EXISTS inputs_turn ON inputs(chat,turn);
          CREATE TABLE IF NOT EXISTS timeline(
            chat TEXT NOT NULL, position INTEGER NOT NULL, member TEXT NOT NULL, turn TEXT NOT NULL,
-           status TEXT, started_at INTEGER, completed_at INTEGER, switch TEXT,
+           switch TEXT,
            PRIMARY KEY(chat,position), UNIQUE(member,turn));
          CREATE INDEX IF NOT EXISTS timeline_turn ON timeline(chat,turn);
          CREATE TABLE IF NOT EXISTS access_overrides(
            native TEXT PRIMARY KEY, chat TEXT NOT NULL, restore TEXT NOT NULL, at INTEGER NOT NULL);"
     ))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let has_selection: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('inputs') WHERE name='selection')",
+    let has_coverage: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('inputs') WHERE name='coverage')",
         [],
         |row| row.get(0),
     )?;
-    if !has_selection {
-        tx.execute("ALTER TABLE inputs ADD COLUMN selection TEXT", [])?;
+    if !has_coverage {
+        tx.execute("ALTER TABLE inputs ADD COLUMN coverage TEXT", [])?;
     }
     tx.commit()?;
     Ok(db)
 }
 
 fn diverged(db: &Connection, chat: &str) -> Result<bool> {
-    let pair = db
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chats c JOIN members m ON m.chat=c.id
+         WHERE c.id=?1 AND (m.native<>c.id OR (c.target IS NOT NULL AND m.model_provider IS NOT c.target)))",
+        [chat],|row|row.get(0),
+    )?)
+}
+
+fn bind_turn(
+    db: &Connection,
+    chat: &str,
+    member: &str,
+    turn: &str,
+    accepted: Option<&InputRecord>,
+) -> Result<Option<Value>> {
+    let existing = db
         .query_row(
-            "SELECT chats.target,members.model_provider FROM chats LEFT JOIN members ON members.native=chats.id WHERE chats.id=?",
-            [chat],
-            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?)),
+            "SELECT switch FROM timeline WHERE chat=? AND member=? AND turn=?",
+            params![chat, member, turn],
+            |r| r.get::<_, Option<String>>(0),
         )
         .optional()?;
-    Ok(match pair {
-        Some((Some(target), origin)) => origin.as_deref() != Some(target.as_str()),
-        _ => false,
-    })
+    if let Some(Some(marker)) = existing.as_ref() {
+        return Ok(Some(serde_json::from_str(marker)?));
+    }
+    if existing.is_none() {
+        let position: i64 = db.query_row(
+            "UPDATE chats SET position=position+1 WHERE id=? RETURNING position",
+            [chat],
+            |r| r.get(0),
+        )?;
+        db.execute(
+            "INSERT INTO timeline(chat,position,member,turn) VALUES(?,?,?,?)",
+            params![chat, position, member, turn],
+        )?;
+        ensure!(db.execute("UPDATE members SET coverage=max(coverage,?3),state='resumable' WHERE chat=?1 AND native=?2",
+                params![chat,member,position])?==1,"the conversation member is absent");
+    }
+    let pending;
+    let claim = if let Some(claim) = accepted {
+        claim
+    } else if existing.is_none() {
+        pending=db.query_row(&format!("SELECT {INPUT_COLUMNS} FROM inputs WHERE chat=? AND member=? AND mode='start' AND disposition='sending'"),
+            params![chat,member],input_row).optional()?.transpose()?;
+        let Some(claim) = pending.as_ref() else {
+            return Ok(None);
+        };
+        claim
+    } else {
+        return Ok(None);
+    };
+    let (Some(selection), Some(revision)) = (&claim.selection, claim.revision) else {
+        return Ok(None);
+    };
+    let marker = json!({"revision":revision,"provider":selection.provider,"model":selection.model,
+        "coverage":claim.coverage.unwrap_or(super::Coverage::Unavailable)});
+    if accepted.is_none() {
+        let fresh: bool = db.query_row(
+            "SELECT accepted_revision<?2 FROM chats WHERE id=?1",
+            params![chat, revision],
+            |r| r.get(0),
+        )?;
+        return Ok(fresh.then_some(marker));
+    }
+    if db.execute(
+        "UPDATE chats SET accepted_revision=?2 WHERE id=?1 AND accepted_revision<?2",
+        params![chat, revision],
+    )? == 0
+    {
+        return Ok(None);
+    }
+    db.execute(
+        "UPDATE timeline SET switch=? WHERE member=? AND turn=?",
+        params![marker.to_string(), member, turn],
+    )?;
+    Ok(Some(marker))
 }
 
 fn replayed_save(
@@ -798,6 +806,7 @@ fn read_chat(db: &Connection, id: &str) -> Result<Option<Chat>> {
                 cwd,
                 revision: revision as u64,
                 selection: selection
+                    .filter(|_| switched)
                     .map(|selection| serde_json::from_str(&selection))
                     .transpose()
                     .context("stored chat selection is unreadable")?,
@@ -853,32 +862,23 @@ fn member_row(row: &Row<'_>) -> rusqlite::Result<Result<Member>> {
 }
 
 fn timeline_row(row: &Row<'_>) -> rusqlite::Result<Result<TimelineTurn>> {
-    let (position, member, turn, status, started_at, completed_at, switch) = (
-        row.get::<_, i64>(0)?,
-        row.get::<_, String>(1)?,
-        row.get::<_, String>(2)?,
-        row.get::<_, Option<String>>(3)?,
-        row.get::<_, Option<i64>>(4)?,
-        row.get::<_, Option<i64>>(5)?,
-        row.get::<_, Option<String>>(6)?,
-    );
-    Ok((|| {
-        Ok(TimelineTurn {
-            position: position as u64,
+    let switch = row.get::<_, Option<String>>(3)?;
+    let position = row.get::<_, u64>(0)?;
+    let member = row.get(1)?;
+    let turn = row.get(2)?;
+    Ok(switch
+        .map(|raw| serde_json::from_str(&raw))
+        .transpose()
+        .context("stored switch marker is unreadable")
+        .map(|switch| TimelineTurn {
+            position,
             member,
             turn,
-            status,
-            started_at,
-            completed_at,
-            switch: switch
-                .map(|switch| serde_json::from_str(&switch))
-                .transpose()
-                .context("stored switch marker is unreadable")?,
-        })
-    })())
+            switch,
+        }))
 }
 
-const INPUT_COLUMNS: &str = "chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,turn,reason,request,retryable,access,account,selection";
+const INPUT_COLUMNS: &str = "chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,turn,reason,coverage,retryable,access,account,selection";
 
 fn input_row(row: &Row<'_>) -> rusqlite::Result<Result<InputRecord>> {
     let columns = (
@@ -913,7 +913,7 @@ fn input_row(row: &Row<'_>) -> rusqlite::Result<Result<InputRecord>> {
         mode,
         turn_id,
         reason,
-        request,
+        coverage,
         retryable,
         access,
         account,
@@ -938,10 +938,10 @@ fn input_row(row: &Row<'_>) -> rusqlite::Result<Result<InputRecord>> {
             },
             turn_id,
             reason,
-            request: request
-                .map(|request| serde_json::from_str(&request))
+            coverage: coverage
+                .map(|coverage| serde_json::from_str(&coverage))
                 .transpose()
-                .context("stored input request is unreadable")?,
+                .context("stored handoff coverage is unreadable")?,
             retryable,
             access,
             account,
@@ -970,15 +970,10 @@ fn read_input(
 
 fn write_input(db: &Connection, record: &InputRecord) -> Result<()> {
     ensure!(record.attempt >= 1, "input attempts start at one");
-    let request = if record.disposition.holds_order() {
-        record
-            .request
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?
-    } else {
-        None
-    };
+    let coverage = record
+        .coverage
+        .map(|value| serde_json::to_string(&value))
+        .transpose()?;
     let selection = record
         .selection
         .as_ref()
@@ -986,10 +981,10 @@ fn write_input(db: &Connection, record: &InputRecord) -> Result<()> {
         .transpose()?;
     let now = now();
     db.execute(
-        "INSERT INTO inputs(chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,turn,reason,request,retryable,access,account,selection,created_at,updated_at)
+        "INSERT INTO inputs(chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,turn,reason,coverage,retryable,access,account,selection,created_at,updated_at)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?15,?16,?17,?18,?14,?14)
          ON CONFLICT(chat,producer,input) DO UPDATE SET fingerprint=?4,disposition=?5,attempt=?6,revision=?7,member=?8,
-           provider=?9,mode=?10,turn=?11,reason=?12,request=?13,retryable=?15,access=?16,account=?17,selection=?18,updated_at=?14",
+           provider=?9,mode=?10,turn=?11,reason=?12,coverage=?13,request=NULL,retryable=?15,access=?16,account=?17,selection=?18,updated_at=?14",
         params![
             record.chat,
             record.producer,
@@ -1003,7 +998,7 @@ fn write_input(db: &Connection, record: &InputRecord) -> Result<()> {
             record.mode.map(InputMode::as_str),
             record.turn_id,
             record.reason,
-            request,
+            coverage,
             now,
             record.retryable,
             record.access,
@@ -1085,7 +1080,7 @@ mod tests {
             mode: None,
             turn_id: None,
             reason: None,
-            request: Some(json!({"input":[]})),
+            coverage: None,
             retryable: false,
             access: None,
             account: None,
@@ -1152,6 +1147,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unchanged_choice_never_masks_native_settings() {
+        let store = ChatStore::new(None);
+        store
+            .save_selection(save("c", "no-op", 0, false))
+            .await
+            .unwrap();
+        assert_eq!(store.chat("c").await.unwrap().unwrap().selection, None);
+        assert!(store.native_settings_changed("c").await.unwrap());
+        assert!(
+            matches!(store.save_selection(save("c","later",1,true)).await.unwrap(), SaveOutcome::Conflict(Some(chat)) if chat.revision==2 && !chat.switched)
+        );
+    }
+
+    #[tokio::test]
     async fn a_native_identity_belongs_to_one_chat_and_aliases_resolve_after_restart() {
         let directory = tempfile::tempdir().unwrap();
         let store = ChatStore::new(Some(directory.path()));
@@ -1186,13 +1195,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reopening_an_earlier_claim_keeps_its_identity_and_unknown_selection() {
+    async fn reopening_an_earlier_claim_keeps_its_identity_and_unknown_coverage() {
         let directory = tempfile::tempdir().unwrap();
         {
             let path = directory.path().join("chats");
             let db = open(Some(&path)).unwrap();
             write_input(&db, &record("chat", "run", Disposition::Sending)).unwrap();
-            db.execute("ALTER TABLE inputs DROP COLUMN selection", [])
+            db.execute("ALTER TABLE inputs DROP COLUMN coverage", [])
                 .unwrap();
         }
         let store = ChatStore::new(Some(directory.path()));
@@ -1200,11 +1209,11 @@ mod tests {
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].input_id, "run");
         assert_eq!(claims[0].disposition, Disposition::Sending);
-        assert_eq!(claims[0].selection, None);
+        assert_eq!(claims[0].coverage, None);
     }
 
     #[tokio::test]
-    async fn claims_are_idempotent_bounded_and_survive_reopen_without_payload_once_final() {
+    async fn claims_are_idempotent_bounded_and_survive_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let store = ChatStore::new(Some(directory.path()));
         let ClaimOutcome::Claimed(mut claimed) = store
@@ -1236,7 +1245,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(read.disposition, Disposition::Accepted);
-        assert_eq!(read.request, None);
+        assert_eq!(read.turn_id.as_deref(), Some("turn"));
         assert!(reopened.unresolved_inputs().await.unwrap().is_empty());
         for index in 0..MAX_OUTSTANDING_PER_CHAT {
             store
@@ -1254,37 +1263,32 @@ mod tests {
 
     #[tokio::test]
     async fn the_timeline_orders_turns_once_and_marks_only_the_first_turn_after_a_change() {
-        let store = ChatStore::new(None);
+        let directory = tempfile::tempdir().unwrap();
+        let store = ChatStore::new(Some(directory.path()));
         store.save_selection(save("c", "r", 0, true)).await.unwrap();
-        let first = store
-            .index_turn("c", "c", "t1", Some("inProgress"), Some(1))
-            .await
-            .unwrap();
+        let mut start = record("c", "i", Disposition::Sending);
+        start.member = Some("c".into());
+        start.mode = Some(InputMode::Start);
+        start.selection = Some(selection(Harness::Codex, "model"));
+        start.coverage = Some(super::super::Coverage::Complete);
+        store.claim(start.clone()).await.unwrap();
+        drop(store);
+        let store = ChatStore::new(Some(directory.path()));
+        store.load().await.unwrap();
+        let mut start = store.unresolved_inputs().await.unwrap().pop().unwrap();
+        let marker = store.observe_turn("c", "c", "t1").await.unwrap().unwrap();
+        assert_eq!(marker["coverage"], "complete");
+        assert!(store.observe_turn("c", "c", "t1").await.unwrap().is_none());
+        start.turn_id = Some("t1".into());
+        start.disposition = Disposition::Accepted;
+        store.update_input(&start).await.unwrap();
         assert_eq!(
-            store.index_turn("c", "c", "t1", None, None).await.unwrap(),
-            first
+            store.observe_turn("c", "c", "t1").await.unwrap(),
+            Some(marker.clone())
         );
-        let second = store
-            .index_turn("c", "claude_x", "t2", None, None)
-            .await
-            .unwrap();
-        assert_eq!((first, second), (1, 2));
-        assert!(
-            store
-                .mark_switch("c", "claude_x", "t2", 1, json!({"revision":1}))
-                .await
-                .unwrap()
-        );
-        assert!(
-            !store
-                .mark_switch("c", "c", "t1", 1, json!({"revision":1}))
-                .await
-                .unwrap()
-        );
-        store
-            .set_turn_status("c", "t1", "completed", Some(9))
-            .await
-            .unwrap();
+        start.input_id = "second".into();
+        start.turn_id = Some("t2".into());
+        store.update_input(&start).await.unwrap();
         let newest = store.timeline("c", None, None, 10, true).await.unwrap();
         assert_eq!(
             newest
@@ -1293,8 +1297,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["t2", "t1"]
         );
-        assert_eq!(newest[0].switch, Some(json!({"revision":1})));
-        assert_eq!(newest[1].status.as_deref(), Some("completed"));
+        assert_eq!(newest[0].switch, None);
+        assert_eq!(newest[1].switch, Some(marker));
         assert_eq!(
             store
                 .timeline("c", Some(2), None, 10, true)
@@ -1303,7 +1307,7 @@ mod tests {
                 .len(),
             1
         );
-        assert_eq!(store.turn("c", "t2").await.unwrap()[0].member, "claude_x");
+        assert_eq!(store.turn("c", "t2").await.unwrap()[0].member, "c");
         store.forget("c").await.unwrap();
         assert!(store.switched_chat("c").is_none());
         assert!(
@@ -1316,6 +1320,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unused_members_are_discardable_only_before_the_first_turn_and_without_a_live_claim() {
+        let store = ChatStore::new(None);
+        store.save_selection(save("c", "r", 0, true)).await.unwrap();
+        for native in ["rejected", "uncertain", "accepted"] {
+            store
+                .add_member(Member {
+                    native: native.into(),
+                    chat: "c".into(),
+                    harness: Harness::Codex,
+                    model_provider: Some("codex:other".into()),
+                    state: MemberState::Minted,
+                    coverage: 0,
+                })
+                .await
+                .unwrap();
+            let mut input = record("c", native, Disposition::Sending);
+            input.member = Some(native.into());
+            input.mode = Some(InputMode::Start);
+            store.claim(input.clone()).await.unwrap();
+            assert!(!store.discard_unstarted("c", native).await.unwrap());
+            match native {
+                "accepted" => {
+                    input.disposition = Disposition::Accepted;
+                    input.turn_id = Some("t".into());
+                }
+                "uncertain" => {
+                    input.disposition = Disposition::Unknown;
+                    input.reason = Some(EVIDENCE_UNAVAILABLE.into());
+                }
+                _ => input.disposition = Disposition::NotStarted,
+            }
+            store.update_input(&input).await.unwrap();
+        }
+        store
+            .keep_access_override("c", "rejected", &json!({}))
+            .await
+            .unwrap();
+        assert!(store.discard_unstarted("c", "rejected").await.unwrap());
+        assert_eq!(store.switched_chat("rejected"), None);
+        assert!(store.access_override("rejected").await.unwrap().is_none());
+        assert!(!store.discard_unstarted("c", "uncertain").await.unwrap());
+        assert_eq!(
+            store.input_hold("c").await.unwrap().unwrap().input_id,
+            "uncertain"
+        );
+        store
+            .run(|db| {
+                db.execute("DELETE FROM inputs WHERE disposition='accepted'", [])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(!store.discard_unstarted("c", "accepted").await.unwrap());
+        assert!(!store.discard_unstarted("c", "c").await.unwrap());
+        assert_eq!(
+            store.unused_codex_members().await.unwrap(),
+            vec![("c".into(), "uncertain".into())]
+        );
+    }
+
+    #[tokio::test]
     async fn claims_keep_their_frozen_selection_and_read_only_restores_stay_first() {
         let store = ChatStore::new(None);
         let mut claim = record("c", "i1", Disposition::Accepted);
@@ -1323,7 +1388,7 @@ mod tests {
         claim.mode = Some(InputMode::Start);
         claim.turn_id = Some("t1".into());
         claim.access = Some("read-only".into());
-        claim.request = None;
+        claim.coverage = Some(super::super::Coverage::Complete);
         claim.selection = Some(Selection {
             effort: Some("high".into()),
             ..selection(Harness::Codex, "gpt-a")

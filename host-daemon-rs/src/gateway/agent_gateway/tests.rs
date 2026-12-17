@@ -46,7 +46,7 @@ async fn answer_control(
     tokio::spawn(async move {
         for _ in 0..count {
             let request: Value = serde_json::from_str(&requests.recv().await.unwrap()).unwrap();
-            let result = answer(&request).map_err(|error| error.to_string());
+            let result = answer(&request);
             owner
                 .control_requests
                 .lock()
@@ -1588,7 +1588,7 @@ async fn an_antigravity_child_lists_and_classifies_without_codex_subtree_reads()
             let request: Value = serde_json::from_str(&raw).unwrap();
             let params = request["params"].to_string();
             let result = if params.contains("antigravity_") {
-                Err("invalid thread id".to_owned())
+                Err(json!({"code":-32602,"message":"invalid thread id"}))
             } else {
                 match request["method"].as_str().unwrap() {
                     "thread/list" => Ok(json!({"data":[],"nextCursor":null})),

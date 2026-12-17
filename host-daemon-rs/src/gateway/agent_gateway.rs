@@ -39,6 +39,7 @@ pub(super) fn parse_native_error(text: &str) -> Option<RpcError> {
 
 pub(super) fn native_error(error: &anyhow::Error) -> RpcError {
     crate::rpc::error::CodexUnavailable::find(error)
+        .or_else(|| super::control::NativeRejection::from_error(error))
         .or_else(|| parse_native_error(&error.to_string()))
         .unwrap_or_else(|| RpcError::new(RpcCode::Internal, format!("{error:#}")))
 }

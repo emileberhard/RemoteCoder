@@ -6432,12 +6432,15 @@ async fn compaction_transport_uncertainty_retains_ownership_and_starts_connected
             .unwrap()
             .remove(native["id"].as_str().unwrap())
             .unwrap();
-        let error = if uncertain {
-            "Control connection closed".to_owned()
+        if uncertain {
+            drop(reply);
         } else {
-            json!({"code":-32602,"message":"Native command rejected"}).to_string()
-        };
-        reply.send(Err(error)).unwrap();
+            reply
+                .send(Err(
+                    json!({"code":-32602,"message":"Native command rejected"}),
+                ))
+                .unwrap();
+        }
         compacting.await.unwrap().unwrap();
         let ClientCommand::Text(text) = rx.recv().await.unwrap() else {
             panic!("JSON reply")
