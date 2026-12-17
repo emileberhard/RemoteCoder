@@ -369,42 +369,45 @@ impl Gateway {
         }))
     }
 
-    pub(in crate::gateway) async fn read_only_turn_root(
-        &self,
-        thread: &str,
-    ) -> Result<Option<std::path::PathBuf>> {
-        let chat = self
-            .switched_chat(thread)
-            .unwrap_or_else(|| thread.to_owned());
-        if !self.chats.store.read_only_member(&chat, thread).await? {
-            return Ok(None);
-        }
-        let member = self
-            .chat_members(&chat)
-            .await?
-            .into_iter()
-            .find(|member| member.native == thread)
-            .ok_or_else(|| anyhow::anyhow!("the read-only conversation member is unknown"))?;
-        if let Activity::Running(turn) = self.member_activity(&member).await
-            && self
-                .chats
-                .store
-                .turn_input(&chat, &turn)
+    pub(in crate::gateway) fn read_only_turn_root<'a>(
+        &'a self,
+        thread: &'a str,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<Option<std::path::PathBuf>>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let chat = self
+                .switched_chat(thread)
+                .unwrap_or_else(|| thread.to_owned());
+            if !self.chats.store.read_only_member(&chat, thread).await? {
+                return Ok(None);
+            }
+            let member = self
+                .chat_members(&chat)
                 .await?
-                .is_none_or(|record| record.access.as_deref() != Some(submit::READ_ONLY))
-        {
-            return Ok(None);
-        }
-        let cwd = match self.chats.store.chat(&chat).await? {
-            Some(stored) => stored.cwd,
-            None => self
-                .review_header(&chat)
-                .await
-                .ok()
-                .and_then(|header| header_cwd(&header))
-                .ok_or_else(|| anyhow::anyhow!("the read-only turn's directory is unknown"))?,
-        };
-        Ok(Some(cwd.into()))
+                .into_iter()
+                .find(|member| member.native == thread)
+                .ok_or_else(|| anyhow::anyhow!("the read-only conversation member is unknown"))?;
+            if let Activity::Running(turn) = self.member_activity(&member).await
+                && self
+                    .chats
+                    .store
+                    .turn_input(&chat, &turn)
+                    .await?
+                    .is_none_or(|record| record.access.as_deref() != Some(submit::READ_ONLY))
+            {
+                return Ok(None);
+            }
+            let cwd = match self.chats.store.chat(&chat).await? {
+                Some(stored) => stored.cwd,
+                None => self
+                    .review_header(&chat)
+                    .await
+                    .ok()
+                    .and_then(|header| header_cwd(&header))
+                    .ok_or_else(|| anyhow::anyhow!("the read-only turn's directory is unknown"))?,
+            };
+            Ok(Some(cwd.into()))
+        })
     }
 
     pub(super) async fn question_thread(&self, requested: &str) -> Result<String, String> {

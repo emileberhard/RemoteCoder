@@ -45,12 +45,10 @@ impl Gateway {
                     .and_then(|agent| agent.tool_scope)
                 {
                     Some(scope) => scope,
-                    None => {
-                        match Box::pin(self.read_only_turn_root(&conversation.thread_id)).await? {
-                            Some(root) => ToolScope::ReadOnly { root },
-                            None => ToolScope::Full,
-                        }
-                    }
+                    None => match self.read_only_turn_root(&conversation.thread_id).await? {
+                        Some(root) => ToolScope::ReadOnly { root },
+                        None => ToolScope::Full,
+                    },
                 };
                 let authority = CallerAuthority::Agent {
                     conversation,
