@@ -26,6 +26,20 @@ fn addressed_thread(object: &Map<String, Value>) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+fn mentioned_threads(object: &Map<String, Value>) -> impl Iterator<Item = &str> {
+    object
+        .get("params")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| key.ends_with("hreadId") || key.ends_with("hreadIds"))
+        .flat_map(|(_, value)| match value {
+            Value::String(thread) => vec![thread.as_str()],
+            Value::Array(threads) => threads.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        })
+}
+
 fn required<'a>(params: &'a Value, field: &str) -> Result<&'a str, RpcError> {
     params
         .get(field)
@@ -40,14 +54,19 @@ impl Gateway {
         method: &str,
         object: &Map<String, Value>,
     ) -> ChatRoute {
-        let Some(thread) = addressed_thread(object) else {
-            return ChatRoute::Unchanged;
-        };
-        let Some(chat) = self.switched_chat(thread) else {
-            return ChatRoute::Unchanged;
+        let scope = chat_scope(method);
+        let Some((thread, chat)) =
+            addressed_thread(object).and_then(|thread| Some((thread, self.switched_chat(thread)?)))
+        else {
+            return match mentioned_threads(object).find_map(|thread| self.switched_chat(thread)) {
+                Some(chat) if !matches!(scope, ChatScope::Resolving | ChatScope::Unscoped) => {
+                    ChatRoute::Refuse(RpcError::upgrade_required(&chat, method))
+                }
+                _ => ChatRoute::Unchanged,
+            };
         };
         let alias = chat != thread;
-        match chat_scope(method) {
+        match scope {
             ChatScope::Chat(lifetime) => ChatRoute::Owned(OwnedRequest {
                 target: OwnedTarget::Gateway(OwnedRoute::Chats),
                 lifetime,
@@ -128,13 +147,26 @@ impl Gateway {
                 turn,
             )? {
                 Some(row) => row.member,
-                None => chat.to_owned(),
+                None => self
+                    .running_member(&members, chat, turn)
+                    .await
+                    .unwrap_or_else(|| chat.to_owned()),
             }
         };
         members
             .into_iter()
             .find(|member| member.native == native)
             .ok_or_else(|| super::missing_turn(chat, turn))
+    }
+
+    async fn running_member(&self, members: &[Member], chat: &str, turn: &str) -> Option<String> {
+        for member in members.iter().filter(|member| member.native != chat) {
+            if matches!(self.member_activity(member).await, super::Activity::Running(running) if running == turn)
+            {
+                return Some(member.native.clone());
+            }
+        }
+        None
     }
 
     async fn interrupt_member(&self, member: &Member, turn: &str) -> RpcResult {

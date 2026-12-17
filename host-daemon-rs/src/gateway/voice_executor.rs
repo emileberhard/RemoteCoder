@@ -6,7 +6,7 @@ use crate::rpc::RpcError;
 use crate::rpc::error::RpcCode;
 use crate::voice::session::{VoiceExecutor, VoiceSession};
 use anyhow::Context;
-use serde_json::{Map, json};
+use serde_json::json;
 use std::sync::Arc;
 
 pub(super) struct VoiceInput {
@@ -143,8 +143,7 @@ impl Gateway {
             VoiceExecutor::Native => {
                 let thread = &session.conversation_thread_id;
                 if input.is_tail {
-                    self.call_control("thread/inject_items",json!({"threadId":thread,"items":[{"type":"message","role":"user","content":[{"type":"input_text","text":input.text}]}]})).await?;
-                    return Ok((input.client_id.clone(), false));
+                    return self.inject_voice_tail(thread, input).await;
                 }
                 let mut params = json!({"threadId":thread,"clientUserMessageId":input.client_id,
                     "input":[{"type":"text","text":input.text}],
@@ -205,16 +204,25 @@ impl Gateway {
         }
     }
 
+    async fn inject_voice_tail(
+        &self,
+        thread: &str,
+        input: &VoiceInput,
+    ) -> Result<(String, bool), RpcError> {
+        self.call_control("thread/inject_items",json!({"threadId":thread,"items":[{"type":"message","role":"user","content":[{"type":"input_text","text":input.text}]}]})).await?;
+        Ok((input.client_id.clone(), false))
+    }
+
     async fn chat_voice_submit(
         self: &Arc<Self>,
         chat: &str,
         input: &VoiceInput,
     ) -> Result<(String, bool), RpcError> {
-        if input.is_tail {
-            return Err(RpcError::new(
-                RpcCode::InvalidRequest,
-                "a switched conversation takes voice transcripts only as ordinary input",
-            ));
+        if input.is_tail
+            && let Some(member) = self.chat_tail_member(chat).await?
+            && member.harness == crate::chats::Harness::Codex
+        {
+            return self.inject_voice_tail(&member.native, input).await;
         }
         let mut request = super::chats::SubmitRequest::new(
             chat,
@@ -222,10 +230,7 @@ impl Gateway {
             json!([{"type":"text","text":input.text}]),
             crate::chats::IfActive::Steer,
         );
-        request.additional_context = Some(Map::from_iter([(
-            "remote_coder_voice".to_owned(),
-            json!({"kind":"application","value":include_str!("../../prompts/voice-call-agent.md")}),
-        )]));
+        request.voice = true;
         let reply = self
             .submit_input(chat, "voice", request)
             .await?

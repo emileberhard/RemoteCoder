@@ -593,12 +593,74 @@ impl ChatStore {
         .await
     }
 
+    pub(crate) async fn read_only_member(&self, chat: &str, member: &str) -> Result<bool> {
+        let (chat, member) = (chat.to_owned(), member.to_owned());
+        self.run(move |db| {
+            Ok(db
+                .query_row(
+                    "SELECT 1 FROM inputs WHERE chat=? AND member=? AND access='read-only' AND mode='start' LIMIT 1",
+                    params![chat, member],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some())
+        })
+        .await
+    }
+
+    pub(crate) async fn access_override(&self, native: &str) -> Result<Option<Value>> {
+        let native = native.to_owned();
+        self.run(move |db| {
+            db.query_row(
+                "SELECT restore FROM access_overrides WHERE native=?",
+                [&native],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|restore| serde_json::from_str(&restore))
+            .transpose()
+            .context("stored access restore policy is unreadable")
+        })
+        .await
+    }
+
+    pub(crate) async fn keep_access_override(
+        &self,
+        chat: &str,
+        native: &str,
+        restore: &Value,
+    ) -> Result<()> {
+        let (chat, native, restore) = (chat.to_owned(), native.to_owned(), restore.to_string());
+        self.run(move |db| {
+            db.execute(
+                "INSERT OR IGNORE INTO access_overrides(native,chat,restore,at) VALUES(?,?,?,?)",
+                params![native, chat, restore, now()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub(crate) async fn clear_access_override(&self, native: &str) -> Result<()> {
+        let native = native.to_owned();
+        self.run(move |db| {
+            db.execute("DELETE FROM access_overrides WHERE native=?", [&native])?;
+            Ok(())
+        })
+        .await
+    }
+
     pub(crate) async fn forget(&self, chat: &str) -> Result<()> {
         let chat = chat.to_owned();
         let index = Arc::clone(&self.index);
         self.run(move |db| {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            for table in ["timeline", "settings_requests", "inputs"] {
+            for table in [
+                "timeline",
+                "settings_requests",
+                "inputs",
+                "access_overrides",
+            ] {
                 tx.execute(&format!("DELETE FROM {table} WHERE chat=?"), [&chat])?;
             }
             tx.execute("DELETE FROM members WHERE chat=?", [&chat])?;
@@ -642,7 +704,7 @@ fn open(directory: Option<&Path>) -> Result<Connection> {
            chat TEXT NOT NULL, producer TEXT NOT NULL, input TEXT NOT NULL, fingerprint TEXT NOT NULL,
            disposition TEXT NOT NULL, attempt INTEGER NOT NULL, revision INTEGER, member TEXT,
            provider TEXT, mode TEXT, turn TEXT, reason TEXT, request TEXT,
-           retryable INTEGER NOT NULL DEFAULT 0, access TEXT, account TEXT,
+           retryable INTEGER NOT NULL DEFAULT 0, access TEXT, account TEXT, selection TEXT,
            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
            PRIMARY KEY(chat,producer,input));
          CREATE INDEX IF NOT EXISTS inputs_unresolved ON inputs(disposition,chat);
@@ -651,7 +713,9 @@ fn open(directory: Option<&Path>) -> Result<Connection> {
            chat TEXT NOT NULL, position INTEGER NOT NULL, member TEXT NOT NULL, turn TEXT NOT NULL,
            status TEXT, started_at INTEGER, completed_at INTEGER, switch TEXT,
            PRIMARY KEY(chat,position), UNIQUE(member,turn));
-         CREATE INDEX IF NOT EXISTS timeline_turn ON timeline(chat,turn);"
+         CREATE INDEX IF NOT EXISTS timeline_turn ON timeline(chat,turn);
+         CREATE TABLE IF NOT EXISTS access_overrides(
+           native TEXT PRIMARY KEY, chat TEXT NOT NULL, restore TEXT NOT NULL, at INTEGER NOT NULL);"
     ))?;
     Ok(db)
 }
@@ -804,7 +868,7 @@ fn timeline_row(row: &Row<'_>) -> rusqlite::Result<Result<TimelineTurn>> {
     })())
 }
 
-const INPUT_COLUMNS: &str = "chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,turn,reason,request,retryable,access,account";
+const INPUT_COLUMNS: &str = "chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,turn,reason,request,retryable,access,account,selection";
 
 fn input_row(row: &Row<'_>) -> rusqlite::Result<Result<InputRecord>> {
     let columns = (
@@ -824,6 +888,7 @@ fn input_row(row: &Row<'_>) -> rusqlite::Result<Result<InputRecord>> {
         row.get::<_, bool>(13)?,
         row.get::<_, Option<String>>(14)?,
         row.get::<_, Option<String>>(15)?,
+        row.get::<_, Option<String>>(16)?,
     );
     let (
         chat,
@@ -842,6 +907,7 @@ fn input_row(row: &Row<'_>) -> rusqlite::Result<Result<InputRecord>> {
         retryable,
         access,
         account,
+        selection,
     ) = columns;
     Ok((|| {
         Ok(InputRecord {
@@ -869,6 +935,10 @@ fn input_row(row: &Row<'_>) -> rusqlite::Result<Result<InputRecord>> {
             retryable,
             access,
             account,
+            selection: selection
+                .map(|selection| serde_json::from_str(&selection))
+                .transpose()
+                .context("stored claim selection is unreadable")?,
         })
     })())
 }
@@ -899,12 +969,17 @@ fn write_input(db: &Connection, record: &InputRecord) -> Result<()> {
     } else {
         None
     };
+    let selection = record
+        .selection
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
     let now = now();
     db.execute(
-        "INSERT INTO inputs(chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,turn,reason,request,retryable,access,account,created_at,updated_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?15,?16,?17,?14,?14)
+        "INSERT INTO inputs(chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,turn,reason,request,retryable,access,account,selection,created_at,updated_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?15,?16,?17,?18,?14,?14)
          ON CONFLICT(chat,producer,input) DO UPDATE SET fingerprint=?4,disposition=?5,attempt=?6,revision=?7,member=?8,
-           provider=?9,mode=?10,turn=?11,reason=?12,request=?13,retryable=?15,access=?16,account=?17,updated_at=?14",
+           provider=?9,mode=?10,turn=?11,reason=?12,request=?13,retryable=?15,access=?16,account=?17,selection=?18,updated_at=?14",
         params![
             record.chat,
             record.producer,
@@ -922,7 +997,8 @@ fn write_input(db: &Connection, record: &InputRecord) -> Result<()> {
             now,
             record.retryable,
             record.access,
-            record.account
+            record.account,
+            selection
         ],
     )?;
     Ok(())
@@ -1003,6 +1079,7 @@ mod tests {
             retryable: false,
             access: None,
             account: None,
+            selection: None,
         }
     }
 
@@ -1208,5 +1285,45 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn claims_keep_their_frozen_selection_and_read_only_restores_stay_first() {
+        let store = ChatStore::new(None);
+        let mut claim = record("c", "i1", Disposition::Accepted);
+        claim.member = Some("c".into());
+        claim.mode = Some(InputMode::Start);
+        claim.turn_id = Some("t1".into());
+        claim.access = Some("read-only".into());
+        claim.request = None;
+        claim.selection = Some(Selection {
+            effort: Some("high".into()),
+            ..selection(Harness::Codex, "gpt-a")
+        });
+        store.claim(claim.clone()).await.unwrap();
+        assert_eq!(store.turn_input("c", "t1").await.unwrap(), Some(claim));
+        assert!(store.read_only_member("c", "c").await.unwrap());
+        assert!(!store.read_only_member("c", "other").await.unwrap());
+
+        let original =
+            json!({"approvalPolicy":"on-request","sandboxPolicy":{"type":"workspaceWrite"}});
+        store
+            .keep_access_override("c", "c", &original)
+            .await
+            .unwrap();
+        store
+            .keep_access_override("c", "c", &json!({"approvalPolicy":"never"}))
+            .await
+            .unwrap();
+        assert_eq!(store.access_override("c").await.unwrap(), Some(original));
+        store.clear_access_override("c").await.unwrap();
+        assert_eq!(store.access_override("c").await.unwrap(), None);
+        store
+            .keep_access_override("c", "c", &json!({}))
+            .await
+            .unwrap();
+        store.forget("c").await.unwrap();
+        assert_eq!(store.access_override("c").await.unwrap(), None);
+        assert!(!store.read_only_member("c", "c").await.unwrap());
     }
 }

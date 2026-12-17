@@ -38,12 +38,20 @@ impl Gateway {
         match self.resolve_job_caller(caller).await? {
             Origin::TopLevel => Ok(CallerAuthority::Operator),
             Origin::Parent { conversation } => {
-                let scope = self
+                let scope = match self
                     .jobs
                     .agent_for_conversation(&conversation)
                     .await?
                     .and_then(|agent| agent.tool_scope)
-                    .unwrap_or(ToolScope::Full);
+                {
+                    Some(scope) => scope,
+                    None => {
+                        match Box::pin(self.read_only_turn_root(&conversation.thread_id)).await? {
+                            Some(root) => ToolScope::ReadOnly { root },
+                            None => ToolScope::Full,
+                        }
+                    }
+                };
                 let authority = CallerAuthority::Agent {
                     conversation,
                     scope,

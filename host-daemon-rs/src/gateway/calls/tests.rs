@@ -704,6 +704,77 @@ async fn agent_controls_require_exact_thread_and_provider() {
 }
 
 #[tokio::test]
+async fn a_switched_chat_owns_its_calls_from_every_execution_and_no_other() {
+    let gateway = gateway();
+    gateway
+        .chats
+        .store
+        .save_selection(crate::chats::store::SaveRequest {
+            chat: "thread-owned".into(),
+            cwd: "/tmp".into(),
+            origin: crate::chats::Harness::Codex,
+            origin_model_provider: Some("codex:openai".into()),
+            request_id: "save".into(),
+            fingerprint: "save".into(),
+            expected_revision: 0,
+            selection: crate::chats::Selection {
+                provider: crate::chats::Harness::Claude,
+                model: "sonnet".into(),
+                effort: None,
+                route: None,
+                service_tier: None,
+                summary: None,
+            },
+            target: Some("claude:claude".into()),
+            switched: true,
+        })
+        .await
+        .unwrap();
+    gateway
+        .chats
+        .store
+        .add_member(crate::chats::Member {
+            native: "claude_member".into(),
+            chat: "thread-owned".into(),
+            harness: crate::chats::Harness::Claude,
+            model_provider: Some("claude:claude".into()),
+            state: crate::chats::MemberState::Resumable,
+            coverage: 0,
+        })
+        .await
+        .unwrap();
+    let mut owned = record("self");
+    owned.provider = "claude".into();
+    gateway.calls.state.lock().await.records.push(owned.clone());
+    let caller = |provider, thread: &str| Caller {
+        turn_id: None,
+        provider,
+        thread_id: Some(thread.into()),
+    };
+    for allowed in [
+        caller(Provider::Codex, "thread-owned"),
+        caller(Provider::Claude, "claude_member"),
+    ] {
+        assert_eq!(
+            gateway
+                .agent_call_status(&allowed, &owned.call_id)
+                .await
+                .unwrap()["conversationThreadId"],
+            "thread-owned"
+        );
+    }
+    let stranger = caller(Provider::Claude, "claude_stranger");
+    assert_eq!(
+        gateway
+            .agent_call_status(&stranger, &owned.call_id)
+            .await
+            .unwrap_err()
+            .to_string(),
+        "call belongs to another conversation"
+    );
+}
+
+#[tokio::test]
 async fn wrong_device_expired_and_duplicate_answer_never_start_media() {
     let gateway = gateway();
     let mut original = record("self");

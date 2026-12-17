@@ -456,10 +456,19 @@ impl Gateway {
     async fn read_questions(self: &Arc<Self>, client: u64, request: ReadRequest) -> Result<Value> {
         let mut results = Vec::new();
         for query in request.queries {
-            let receiver = self
-                .ensure_question_watch(&query.thread_id, Some(client))
-                .await;
-            let snapshot = match receiver {
+            let source = match self.question_thread(&query.thread_id).await {
+                Ok(source) => source,
+                Err(reason) => {
+                    results.push(unavailable(
+                        &query.thread_id,
+                        Coverage::Unavailable,
+                        &reason,
+                    ));
+                    continue;
+                }
+            };
+            let receiver = self.ensure_question_watch(&source, Some(client)).await;
+            let mut snapshot = match receiver {
                 Ok(mut receiver) => {
                     let _ = tokio::time::timeout(
                         Duration::from_millis(500),
@@ -482,12 +491,17 @@ impl Gateway {
                     unavailable(&query.thread_id, Coverage::Unavailable, &error.to_string())
                 }
             };
+            snapshot.thread_id = query.thread_id.clone();
             results.push(snapshot.select(&query.item_ids));
         }
         Ok(json!({"threads":results}))
     }
 
-    async fn dismiss_question(self: &Arc<Self>, request: DismissRequest) -> Result<Value> {
+    async fn dismiss_question(self: &Arc<Self>, mut request: DismissRequest) -> Result<Value> {
+        request.thread_id = self
+            .question_thread(&request.thread_id)
+            .await
+            .map_err(anyhow::Error::msg)?;
         let thread = request.thread_id.clone();
         let snapshot = self
             .questions
@@ -548,7 +562,7 @@ impl Gateway {
             entry.verified_at = (snapshot.coverage == Coverage::Ready).then(Instant::now);
             entry.snapshot.send_replace(Some(snapshot.clone()));
             json!({"method":"conversation/questions/changed", "params":{
-                "threadId":thread,"epoch":snapshot.epoch,"revision":snapshot.revision,
+                "threadId":self.switched_chat(thread).unwrap_or_else(|| thread.to_owned()),"epoch":snapshot.epoch,"revision":snapshot.revision,
                 "itemIds":snapshot.records.iter().map(|record| &record.item_id).take(128).collect::<Vec<_>>()
             }})
         };
@@ -807,13 +821,16 @@ impl Gateway {
                 Ok((document.clone(), alerts))
             })
             .await?;
+        let address = self
+            .switched_chat(thread)
+            .unwrap_or_else(|| thread.to_owned());
         for record in alerts {
             let title = record
                 .questions
                 .first()
                 .map(|slot| slot.title.clone())
                 .unwrap_or_default();
-            let payload = json!({"eventID":format!("question:{thread}:{}",record.item_id),"source":"codex","sessionID":thread,
+            let payload = json!({"eventID":format!("question:{thread}:{}",record.item_id),"source":"codex","sessionID":address,
                 "conversationID":Value::Null,"promptPreview":"Codex question","messagePreview":title,"workingDirectory":Value::Null,
                 "createdAtUnixSeconds":unix_seconds(),"questionItemID":record.item_id});
             let sender = self.apns_completion_tx.lock().await.clone();

@@ -17,7 +17,7 @@ use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
 
 const FULL_ACCESS: &str = "full-access";
-const READ_ONLY: &str = "read-only";
+pub(super) const READ_ONLY: &str = "read-only";
 const HANDOFF_PAGE: u32 = 100;
 const HANDOFF_PAGES: usize = 40;
 const HANDOFF_TURNS: usize = 512;
@@ -25,6 +25,7 @@ const EVIDENCE_PAGES: usize = 8;
 const RECONCILE_DELAY: Duration = Duration::from_secs(5);
 const RECONCILE_MAX_DELAY: Duration = Duration::from_secs(60);
 const STEER_CONTEXT: &str = "remote_coder_steer_context";
+const VOICE_CONTEXT: &str = "remote_coder_voice";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -78,6 +79,8 @@ pub(in crate::gateway) struct SubmitRequest {
     pub(in crate::gateway) cyber_access_program: Option<Value>,
     #[serde(default)]
     pub(in crate::gateway) collaboration_mode: Option<Value>,
+    #[serde(skip)]
+    pub(in crate::gateway) voice: bool,
 }
 
 impl SubmitRequest {
@@ -100,6 +103,7 @@ impl SubmitRequest {
             additional_context: None,
             cyber_access_program: None,
             collaboration_mode: None,
+            voice: false,
         }
     }
 
@@ -190,6 +194,17 @@ impl SubmitRequest {
         self.constraints
             .as_ref()
             .and_then(|constraints| constraints.legacy_selection.as_ref())
+    }
+
+    fn codex_context(&self) -> Map<String, Value> {
+        let mut context = self.additional_context.clone().unwrap_or_default();
+        if self.voice {
+            context.insert(
+                VOICE_CONTEXT.into(),
+                json!({"kind":"application","value":crate::providers::session_context::VOICE_CALL_AGENT_CONTEXT}),
+            );
+        }
+        context
     }
 
     fn context_note(&self, extra: Option<String>) -> Option<String> {
@@ -288,6 +303,11 @@ struct StartWork {
     stored: Option<Chat>,
     cwd: String,
     target: Target,
+}
+
+struct CodexAccess {
+    policy: Option<Value>,
+    restores: bool,
 }
 
 enum Sent {
@@ -433,6 +453,7 @@ impl Gateway {
                 .as_ref()
                 .map(|constraints| constraints.access.clone()),
             account: request.account().map(str::to_owned),
+            selection: None,
         };
         if let Some(legacy) = request.legacy()
             && (switched || legacy.provider != origin.harness)
@@ -548,6 +569,7 @@ impl Gateway {
             }
         };
         record.provider = Some(target.harness);
+        record.selection = target.selection.clone();
         if let Err(refusal) = check_start(&request, target.harness, &cwd) {
             return self
                 .finish(record, Disposition::Blocked, refusal.reason())
@@ -811,8 +833,9 @@ impl Gateway {
         });
         let sent = match member.harness {
             Harness::Codex => {
-                if let Some(context) = &request.additional_context {
-                    params["additionalContext"] = Value::Object(context.clone());
+                let context = request.codex_context();
+                if !context.is_empty() {
+                    params["additionalContext"] = Value::Object(context);
                 }
                 match self.call_control("turn/steer", params).await {
                     Ok(response) if response["turnId"] == turn => Sent::Accepted(turn.to_owned()),
@@ -1242,9 +1265,9 @@ impl Gateway {
             }
         }
         let full = target.selection.as_ref().filter(|_| !target.legacy);
-        let mut context = request.additional_context.clone().unwrap_or_default();
         match member.harness {
             Harness::Codex => {
+                let mut context = request.codex_context();
                 if let Some(note) = note {
                     context.insert(
                         crate::chats::SWITCH_CONTEXT.into(),
@@ -1260,13 +1283,16 @@ impl Gateway {
                         params["summary"] = json!(summary);
                     }
                 }
-                if let Some(policy) = policy {
+                let access = match self
+                    .codex_access(&record.chat, member, request.read_only(), policy)
+                    .await
+                {
+                    Ok(access) => access,
+                    Err(reason) => return Sent::not_started(reason, true),
+                };
+                if let Some(policy) = &access.policy {
                     params["approvalPolicy"] = policy["approvalPolicy"].clone();
                     params["sandboxPolicy"] = policy["sandboxPolicy"].clone();
-                }
-                if request.read_only() {
-                    params["approvalPolicy"] = json!("never");
-                    params["sandboxPolicy"] = json!({"type":"readOnly"});
                 }
                 for (key, value) in [
                     ("cyberAccessProgram", &request.cyber_access_program),
@@ -1276,10 +1302,17 @@ impl Gateway {
                         params[key] = value.clone();
                     }
                 }
-                match self.job_start_codex_input(params).await {
+                let sent = match self.job_start_codex_input(params).await {
                     Ok(response) => accepted_turn(&response, "Codex"),
                     Err(error) => codex_failure(&error),
+                };
+                if access.restores
+                    && matches!(sent, Sent::Accepted(_))
+                    && let Err(error) = self.chats.store.clear_access_override(&member.native).await
+                {
+                    tracing::warn!(%error, member = %member.native, "a restored Codex access policy kept its override record");
                 }
+                sent
             }
             Harness::Claude => {
                 if let Some(note) = request.context_note(note) {
@@ -1304,6 +1337,7 @@ impl Gateway {
                 }
             }
             Harness::Antigravity => {
+                let mut context = request.additional_context.clone().unwrap_or_default();
                 if let Some(note) = note {
                     context.insert(
                         crate::chats::SWITCH_CONTEXT.into(),
@@ -1337,6 +1371,73 @@ impl Gateway {
                     Err(error) => provider_failure(&error),
                 }
             }
+        }
+    }
+
+    async fn codex_access(
+        &self,
+        chat: &str,
+        member: &Member,
+        read_only: bool,
+        created: Option<Value>,
+    ) -> Result<CodexAccess, String> {
+        let store = &self.chats.store;
+        let unavailable = |error: anyhow::Error| format!("accessUnavailable: {error:#}");
+        let saved = store
+            .access_override(&member.native)
+            .await
+            .map_err(unavailable)?;
+        if read_only {
+            if saved.is_none() {
+                let current = match created {
+                    Some(policy) => policy,
+                    None => self.codex_thread_access(&member.native).await?,
+                };
+                if !is_read_only_access(&current) {
+                    store
+                        .keep_access_override(chat, &member.native, &current)
+                        .await
+                        .map_err(unavailable)?;
+                }
+            }
+            return Ok(CodexAccess {
+                policy: Some(json!({"approvalPolicy":"never","sandboxPolicy":{"type":"readOnly"}})),
+                restores: false,
+            });
+        }
+        if let Some(restore) = saved {
+            if is_read_only_access(&self.codex_thread_access(&member.native).await?) {
+                return Ok(CodexAccess {
+                    policy: Some(restore),
+                    restores: true,
+                });
+            }
+            store
+                .clear_access_override(&member.native)
+                .await
+                .map_err(unavailable)?;
+        }
+        Ok(CodexAccess {
+            policy: created,
+            restores: false,
+        })
+    }
+
+    async fn codex_thread_access(&self, native: &str) -> Result<Value, String> {
+        let resumed = self
+            .call_control(
+                "thread/resume",
+                json!({"threadId": native, "excludeTurns": true}),
+            )
+            .await
+            .map_err(|error| format!("memberUnavailable: {error:#}"))?;
+        match (resumed.get("approvalPolicy"), resumed.get("sandbox")) {
+            (Some(approval), Some(sandbox)) if !approval.is_null() && sandbox.is_object() => {
+                Ok(json!({"approvalPolicy": approval, "sandboxPolicy": sandbox}))
+            }
+            _ => Err(
+                "memberUnavailable: the Codex execution did not report its access policy".into(),
+            ),
         }
     }
 
@@ -1685,6 +1786,10 @@ impl Gateway {
     }
 }
 
+fn is_read_only_access(policy: &Value) -> bool {
+    policy["approvalPolicy"] == "never" && policy["sandboxPolicy"]["type"] == "readOnly"
+}
+
 fn transient(chat: &str, request: &SubmitRequest, disposition: Disposition, reason: &str) -> Value {
     json!({"threadId":chat,"inputId":request.input_id,"disposition":disposition,"reason":reason})
 }
@@ -1955,6 +2060,7 @@ mod tests {
             retryable: true,
             access: None,
             account: None,
+            selection: None,
         };
         assert_eq!(reply(&record)["retryable"], true);
         record.disposition = Disposition::Unknown;
@@ -2028,6 +2134,7 @@ mod tests {
                 retryable: false,
                 access: None,
                 account: None,
+                selection: None,
             })
             .await
             .unwrap();
@@ -2155,6 +2262,89 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(read.disposition, Disposition::Accepted);
+        responder.abort();
+    }
+
+    #[test]
+    fn only_voice_requests_carry_the_codex_voice_context() {
+        let mut request = test_request("t", "i");
+        assert!(!request.codex_context().contains_key(VOICE_CONTEXT));
+        request.voice = true;
+        assert_eq!(
+            request.codex_context()[VOICE_CONTEXT]["value"],
+            crate::providers::session_context::VOICE_CALL_AGENT_CONTEXT
+        );
+    }
+
+    #[tokio::test]
+    async fn read_only_claims_restore_only_the_access_they_narrowed() {
+        let gateway = crate::test_support::TestGateway::new();
+        let mut control = crate::test_support::FakeControl::attach(&gateway, 16)
+            .await
+            .requests;
+        let writable =
+            json!({"approvalPolicy":"on-request","sandboxPolicy":{"type":"workspaceWrite"}});
+        let read_only = json!({"approvalPolicy":"never","sandboxPolicy":{"type":"readOnly"}});
+        let narrowed = json!({"approvalPolicy":"untrusted","sandboxPolicy":{"type":"readOnly"}});
+        let thread = Arc::new(std::sync::Mutex::new(writable.clone()));
+        let responder = {
+            let gateway = Arc::clone(&gateway);
+            let thread = Arc::clone(&thread);
+            tokio::spawn(async move {
+                while let Some(raw) = control.recv().await {
+                    let request: Value = serde_json::from_str(&raw).unwrap();
+                    assert_eq!(request["method"], "thread/resume");
+                    let access = thread.lock().unwrap().clone();
+                    let result = json!({"approvalPolicy":access["approvalPolicy"],"sandbox":access["sandboxPolicy"]});
+                    if let Some(id) = request["id"].as_str()
+                        && let Some(reply) = gateway.control_requests.lock().unwrap().remove(id)
+                    {
+                        let _ = reply.send(Ok(result));
+                    }
+                }
+            })
+        };
+        let member = Member {
+            native: "thread-a".into(),
+            chat: "thread-a".into(),
+            harness: Harness::Codex,
+            model_provider: None,
+            state: crate::chats::MemberState::Resumable,
+            coverage: 0,
+        };
+        let store = &gateway.chats.store;
+        let access = |read| gateway.codex_access("thread-a", &member, read, None);
+        let set = |policy: &Value| *thread.lock().unwrap() = policy.clone();
+
+        let first = access(true).await.unwrap();
+        assert_eq!(
+            (first.policy.as_ref(), first.restores),
+            (Some(&read_only), false)
+        );
+        set(&read_only);
+        access(true).await.unwrap();
+        assert_eq!(
+            store.access_override("thread-a").await.unwrap(),
+            Some(writable.clone())
+        );
+        let restored = access(false).await.unwrap();
+        assert_eq!(
+            (restored.policy, restored.restores),
+            (Some(writable.clone()), true)
+        );
+
+        set(&narrowed);
+        let manual = access(false).await.unwrap();
+        assert_eq!((manual.policy, manual.restores), (None, false));
+        assert_eq!(store.access_override("thread-a").await.unwrap(), None);
+        access(true).await.unwrap();
+        set(&read_only);
+        assert_eq!(access(false).await.unwrap().policy, Some(narrowed));
+        store.clear_access_override("thread-a").await.unwrap();
+
+        access(true).await.unwrap();
+        assert_eq!(store.access_override("thread-a").await.unwrap(), None);
+        assert_eq!(access(false).await.unwrap().policy, None);
         responder.abort();
     }
 

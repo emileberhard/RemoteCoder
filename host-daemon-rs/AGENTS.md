@@ -2531,7 +2531,8 @@ gateway side keeps these invariants:
   the ordered turn index. Its in-memory index answers alias and switched
   lookups synchronously; only its transactions change it. The public ID is the
   origin native ID. A native identity belongs to at most one chat. Deleting
-  the origin conversation removes the chat's records with it.
+  an unswitched origin removes its records. Nothing deletes a switched chat's
+  native members in bulk: deletion and rollback are never routed for it.
 - **Saves.** A revisioned `conversation/settings/update` fingerprints the
   selection with `expectedRevision` and records the revision it produced.
   Replays are answered before catalog validation: the same request returns
@@ -2544,9 +2545,15 @@ gateway side keeps these invariants:
   The first Codex turn runs on the control connection that created the member.
 - **Routing.** `chat_scope` classifies every method for switched chats; an
   unclassified method addressed to one returns `upgradeRequired`. Public-scope
-  methods (metadata, voice and call starts) pass through only on the public ID.
-  `thread/fork` and `thread/compact/start` pass through only while the chat is
-  bound to its origin: no secondary member and a target equal to the origin.
+  methods (metadata, voice starts) pass through only on the public ID.
+  `thread/fork`, `thread/compact/start` and change review pass through only
+  while the chat is bound to its origin: no secondary member and a target equal
+  to the origin, because they read or change only the origin's native thread;
+  the header advertises them only then. An unclassified method that names a
+  switched chat in any other `*ThreadId` or `*ThreadIds` field is refused too.
+  `calls/request` and the question methods resolve aliases themselves. Exact
+  turn actions use the indexed member, then the member whose running turn
+  matches, then the origin, whose turns before the switch are not indexed.
 - **Admission.** `submit_input` is the single owner for new work: interactive
   sends, automations, agent deliveries, the chat queue and voice. It
   serializes per chat, resolves duplicates by producer and input ID before
@@ -2566,19 +2573,37 @@ gateway side keeps these invariants:
   releases ordering and never resends.
 - **Access.** Constraints never widen access. A read-only occurrence starts only
   in Codex with a read-only sandbox and `never` approval, and steers only a turn
-  whose own claim was read-only. An account constraint applies only to Claude
+  whose own claim was read-only. Codex keeps turn overrides for later turns, so
+  a read-only start records the thread's previous policy and the next start
+  restores it only while the thread still has the read-only override; any
+  other change wins and drops the record. Agent tools called during a turn
+  claimed read-only get a read-only scope rooted at the chat's directory, so
+  spawned children cannot widen it. An account constraint applies only to Claude
   and steers only a turn claimed with that account. A new Codex member copies
   the origin's approval and sandbox policy exactly; Claude and Antigravity
   origins run full access. Claude receives every additional-context entry as
   one note because its adapter reads only the gateway's context slots.
+- **Claims.** A start claim freezes its selection. The header's `active`
+  reports the running turn's frozen model and effort, falling back to native
+  settings only for turns started outside admission, so a later save never
+  relabels running work.
 - **Observation.** Control-observed native notifications are projected once by
   `chat_view` onto the public ID, with `rcSwitch` on turns and secondary
   lifecycle events dropped. Only the current control connection owns live
   Codex frames for the members it observes. Replay never contains text deltas.
   Voice listens on the public ID too.
 - **Voice.** A voice session on a switched chat uses the saved selection and
-  submits each request through admission as producer `voice`; a closing
-  transcript tail is not injected into a switched chat.
+  submits each request through admission as producer `voice`. Only Codex gets
+  the voice prompt as additional context; Claude and Antigravity already carry
+  it in their session context. A closing transcript tail is injected into the
+  running or selected Codex member, and otherwise submitted like a request.
+  A call requested from any member of a switched chat belongs to the public
+  chat, its metadata follows the saved selection, and only that chat's members
+  can read, steer or end it.
+- **Questions.** Async questions exist per Codex thread. The public ID maps to
+  the chat's only Codex member, an alias to itself; with several Codex members
+  a read reports `unavailable` and dismissal is refused. Change notifications
+  and alerts carry the public ID.
 - **Queue.** The chat queue reuses `QueuedMessages` and `QueueDrains` under
   `<state>/chats/queue`, removes an entry only on a final outcome that may have
   run, holds after a refusal or three transient failures, and Stop holds it.
