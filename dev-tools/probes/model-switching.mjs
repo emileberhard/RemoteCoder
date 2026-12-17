@@ -317,6 +317,15 @@ async function codexOrigin() {
     console.log(JSON.stringify({ codexOrigin: threadId, accepted, returned, routeMismatch: "notStarted", retry: 1 }));
 }
 
+function changeStoppedStore(change) {
+    const db = new Database(lab.path(".remote-coder/chats/chats.sqlite3"), { readwrite: true });
+    try {
+        change(db);
+    } finally {
+        db.close();
+    }
+}
+
 async function restartBeforeFirstSend(client, threadId, phase) {
     const { thread } = await client.call("thread/start", {
         cwd: work, modelProvider: "probe", model: "rcjob-mock", approvalPolicy: "never", sandbox: "danger-full-access",
@@ -324,17 +333,14 @@ async function restartBeforeFirstSend(client, threadId, phase) {
     const inputId = crypto.randomUUID();
     await lab.stop();
     if (await lab.hasNativeDaemon(lab.nativeDefault)) assert.equal(await lab.stopNativeDaemon(lab.nativeDefault), 0);
-    const db = new Database(lab.path(".remote-coder/chats/chats.sqlite3"), { readwrite: true });
-    try {
+    changeStoppedStore(db => {
         db.run(`INSERT INTO members(native,chat,harness,model_provider,state,coverage,created_at)
             SELECT ?,id,'codex',target,'minted',0,unixepoch() FROM chats WHERE id=?`, thread.id, threadId);
         db.run(`INSERT INTO inputs(chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,created_at,updated_at)
             SELECT id,'operator',?,'lost',?,1,revision,?,'codex','start',unixepoch(),unixepoch() FROM chats WHERE id=?`,
             inputId, phase, thread.id, threadId);
         assert.equal(db.query("SELECT chat FROM members WHERE native=?").get(thread.id).chat, threadId);
-    } finally {
-        db.close();
-    }
+    });
     await lab.start();
     const first = await observer();
     const recovered = await lab.waitFor(async () => {
@@ -381,10 +387,11 @@ async function run() {
     const { first, stale } = await restartBeforeFirstSend(claimed.first, threadId, "sending");
     const second = await observer();
     const [oldCursor] = await Promise.all([subscribe(first, threadId), subscribe(second, threadId)]);
-    const native = await complete(first, {
+    const crossing = {
         inputId: crypto.randomUUID(), threadId, input: input("RCJOB_ECHO:crossing"), ifActive: "queue",
         expectedRevision: codex.revision,
-    });
+    };
+    const native = await complete(first, crossing);
     assert.equal(model.requests.length, 1);
     assert(codexInputs[0].includes("synthetic-opening"), "The first Codex input lacked the opening context");
     for (const client of [first, second]) {
@@ -400,8 +407,19 @@ async function run() {
     assert.equal((await first.call("conversation/resolve", { threadId: alias })).threadId, threadId);
     const back = await change(second, codex, "claude", "sonnet");
     await lab.stop();
+    changeStoppedStore(db => {
+        assert.equal(db.run(`UPDATE inputs SET disposition='sending',turn=NULL
+            WHERE chat=? AND input=? AND turn=? AND disposition='accepted'`, threadId, crossing.inputId, native).changes, 1);
+        assert.equal(db.run("UPDATE timeline SET switch=NULL WHERE chat=? AND turn=?", threadId, native).changes, 1);
+        db.run("UPDATE chats SET accepted_revision=0 WHERE id=?", threadId);
+    });
     await lab.start();
     const live = await observer();
+    const receipt = await confirmed(live, threadId, crossing.inputId, "accepted");
+    assert.equal(receipt.turnId, native);
+    assert.equal((await live.call("conversation/input/submit", crossing)).turnId, native);
+    assert.equal(model.requests.length, 1);
+    console.log(JSON.stringify({ lostAcknowledgement: "reconciled", exactTurn: true, modelRequests: 1 }));
     const disconnected = await observer();
     const recovered = await live.call("conversation/resolve", { threadId: alias });
     assert.equal(recovered.revision, back.revision);
