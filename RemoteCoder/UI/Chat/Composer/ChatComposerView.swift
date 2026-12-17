@@ -952,8 +952,7 @@ struct ChatComposerView: View {
     }
 
     private var inputPrompt: String {
-        if screen.canSteerCurrentConversation { return "Guide the next steps…" }
-        return screen.currentAgentProvider.messagePrompt
+        screen.canSteerCurrentConversation ? "Guide the next steps…" : "Message…"
     }
 
     private var inputActions: ComposerInputActions {

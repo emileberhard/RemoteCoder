@@ -565,11 +565,7 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
               <ComposerTextField
                 fieldRef={textarea}
                 span={finalSpan}
-                placeholder={
-                  conversation?.activeTurnId
-                    ? "Guide the next steps…"
-                    : `Message ${providerNames[draft.provider]}…`
-                }
+                placeholder={conversation?.activeTurnId ? "Guide the next steps…" : "Message…"}
                 {...fieldActions}
               />
               {stopState !== "hidden" && (

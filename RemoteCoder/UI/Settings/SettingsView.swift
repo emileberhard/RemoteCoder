@@ -107,12 +107,4 @@ extension AgentProvider {
         case .antigravity: "Gemini"
         }
     }
-
-    var messagePrompt: String {
-        switch self {
-        case .codex: "Message Codex…"
-        case .claude: "Message Claude…"
-        case .antigravity: "Message Gemini…"
-        }
-    }
 }
