@@ -713,9 +713,9 @@ struct ConversationState: Sendable {
         markPersistedChange()
     }
 
-    private mutating func recordTurnCompletion(header: Int64?, observed turns: [CodexAppServerV2.Turn]) {
-        recordTurnCompletion(at: header)
-        guard threadID?.hasPrefix("claude_") == false else { return }
+    private mutating func recordTurnCompletion(of header: ConversationHeader, observed turns: [CodexAppServerV2.Turn]) {
+        recordTurnCompletion(at: header.lastTurnCompletedAt)
+        guard header.switching?.switched == true || threadID?.hasPrefix("claude_") == false else { return }
         recordTurnCompletion(at: turns.lazy.compactMap(\.completedAt).max())
     }
 
@@ -888,7 +888,7 @@ struct ConversationState: Sendable {
         let applied = snapshot.source == .storedTail
             ? adoptStoredTail(snapshot.window)
             : adopt(snapshot.update, resulting: snapshot.window, read: read)
-        recordTurnCompletion(header: snapshot.header.lastTurnCompletedAt, observed: window?.turns.compactMap(\.metadata) ?? [])
+        recordTurnCompletion(of: snapshot.header, observed: window?.turns.compactMap(\.metadata) ?? [])
         let rereadsTail = applied && snapshot.update?.placement.readsTail == true && snapshot.window.newer == nil
         if rereadsTail || applied && snapshot.source == .storedTail { hasVerifiedTail = snapshot.source == .gateway }
         if applied, snapshot.update?.placement == .reset, snapshot.window.newer != nil { hasVerifiedTail = false }
@@ -1030,7 +1030,7 @@ struct ConversationState: Sendable {
         read: HistoryRead
     ) {
         guard header.id == threadID else { return }
-        recordTurnCompletion(header: header.lastTurnCompletedAt, observed: history.turns)
+        recordTurnCompletion(of: header, observed: history.turns)
         rememberExpandedActivity()
         if let update = history.update {
             var fresh = HistoryWindow()

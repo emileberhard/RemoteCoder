@@ -89,7 +89,7 @@ through `ConversationSessions.rereadSwitchHeader`, where the latest read wins.
   uses `ifActive: "steer"` with `expectedTurnId` and never becomes a start.
   Pending receipts, and a submit whose acknowledgement was lost, are read back
   by `conversation/input/read` within a bounded window; `missing`,
-  `inactiveUnknown` and unknown outcomes stay uncertain and are never resent.
+  `outcomeUnknownExecutionInactive` and unknown outcomes stay uncertain and are never resent.
   Explicit Queue keeps `thread/queue/*`.
 - Capable hosts take `conversation/subscriptions/set` for every
   gateway-observed chat, not only Claude ids. `HostContext.notificationCursor`

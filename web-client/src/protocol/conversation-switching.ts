@@ -205,7 +205,7 @@ export function receiptOutcome(receipt: InputReceipt): ReceiptOutcome {
         ? { kind: "steered", turnId: receipt.turnId }
         : { kind: "uncertain", reason: "The gateway delivered the message without naming its turn." };
     case "unknown":
-      return receipt.reason === "inactiveUnknown"
+      return receipt.reason === "outcomeUnknownExecutionInactive"
         ? { kind: "uncertain", reason: "The chat stopped before confirming this message." }
         : { kind: "pending" };
     case "claimed":

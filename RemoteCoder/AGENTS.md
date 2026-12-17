@@ -1472,7 +1472,7 @@ entrypoint linked above.
   - A switched chat sends through `conversation/input/submit` with the user
     message id as `inputId` and never opens a native session itself. A pending
     claim, or a submit whose acknowledgement was lost, is read again by the same
-    id, never resent; `missing`, `inactiveUnknown` and unknown dispositions hold
+    id, never resent; `missing`, `outcomeUnknownExecutionInactive` and unknown dispositions hold
     the message as uncertain. Explicit steering names its exact
     turn and never falls back to a start. `turn.rcSwitch` projects one
     `HarnessSwitchDivider` on that turn, live and from history.

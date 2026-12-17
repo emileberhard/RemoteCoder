@@ -117,7 +117,7 @@ test("an inactive chat's unresolved input is uncertain, never pending", () => {
     threadId: "codex-thread",
     inputId: "input-1",
     disposition: "unknown",
-    reason: "inactiveUnknown",
+    reason: "outcomeUnknownExecutionInactive",
   });
   expect(receiptOutcome(receipt).kind).toBe("uncertain");
 });
@@ -397,6 +397,11 @@ for (const [name, resync, page] of [
       skipped: [{ sequence: 13, threadId: "claude_switched" }],
       notifications: [],
     },
+  ],
+  [
+    "a message is still streaming after the replay",
+    false,
+    { epoch: "e1", throughSequence: 15, hasMore: false, gapBefore: false, skipped: [], notifications: [] },
   ],
 ] as const)
   test(`a reconnect reloads the whole chat when ${name}`, async () => {

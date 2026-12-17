@@ -176,6 +176,11 @@ final class ConversationSwitchDirectory {
         headers[threadID].flatMap { $0.switched ? $0 : nil }
     }
 
+    func forksAtTurnBoundaries(threadID: String) -> Bool {
+        if let header = switchedHeader(for: threadID) { return header.actions.contains(.fork) }
+        return AgentProvider.provider(forThreadID: threadID).forksAtTurnBoundaries
+    }
+
     func nextProvider(threadID: String) -> AgentProvider {
         headers[threadID]?.selection.provider ?? AgentProvider.provider(forThreadID: threadID)
     }
@@ -313,7 +318,7 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
         case .delivered:
             guard let turnId, !turnId.isEmpty else { return .uncertain("The gateway delivered the message without naming its turn.") }
             return .steered(turnId)
-        case .unknown where reason == "inactiveUnknown":
+        case .unknown where reason == "outcomeUnknownExecutionInactive":
             return .uncertain("The chat stopped before confirming this message.")
         case .claimed, .sending, .unknown:
             return .pending

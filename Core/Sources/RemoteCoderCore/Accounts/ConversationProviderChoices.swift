@@ -73,8 +73,8 @@ struct ConversationProviderChoices: Decodable, Equatable, Sendable {
     }
 
     func offersChoice(for thread: ConversationHeader) -> Bool {
-        if case .select? = selection(for: thread.id) { return true }
         guard thread.switching?.switched != true else { return false }
+        if case .select? = selection(for: thread.id) { return true }
         return ThreadModelProvider(thread.modelProvider, provider: thread.agentProvider)?.externalID == nil
             && !options(for: thread.id).isEmpty
     }

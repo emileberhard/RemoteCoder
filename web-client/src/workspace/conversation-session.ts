@@ -593,12 +593,7 @@ export class ConversationSession {
       const activity = await host.rpc.call("daemon/activeTurns", {}, { signal: controller.signal });
       checked();
       if (host.activityRead === activityRead) this.actions.applyActivity(host, activity);
-      if (
-        current.header.provider === "claude" &&
-        !current.header.switching?.switched &&
-        current.rows.some((row) => row.entry.isComplete === false)
-      )
-        return false;
+      if (current.rows.some((row) => row.entry.isComplete === false)) return false;
       this.publish();
       await Promise.allSettled([this.refreshQuestions(), this.refreshQueue()]);
       return true;

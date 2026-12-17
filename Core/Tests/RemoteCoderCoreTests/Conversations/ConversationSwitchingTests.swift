@@ -11,6 +11,18 @@ struct ConversationSwitchingTests {
             + #""active":{"turnId":"turn-1","provider":"codex","model":"rcjob-mock"}}"#
     }
 
+    @MainActor @Test func aSwitchedChatForksAtTurnsOnlyWhenTheGatewayAdvertisesFork() throws {
+        let directory = ConversationSwitchDirectory()
+        #expect(!directory.forksAtTurnBoundaries(threadID: "antigravity_chat"))
+        #expect(directory.forksAtTurnBoundaries(threadID: "codex-chat"))
+        let forking = Self.header(threadID: "antigravity_chat", provider: "codex")
+            .replacingOccurrences(of: #""switch","#, with: #""switch","fork","#)
+        #expect(directory.accept(try decodeHeader(forking), authoritative: true))
+        #expect(directory.forksAtTurnBoundaries(threadID: "antigravity_chat"))
+        #expect(directory.accept(try decodeHeader(Self.header(threadID: "codex-chat", provider: "antigravity")), authoritative: true))
+        #expect(!directory.forksAtTurnBoundaries(threadID: "codex-chat"))
+    }
+
     private func notification(_ json: String) throws -> ServerNotification {
         let frame = Data(json.utf8)
         let method = try #require(JSONSerialization.jsonObject(with: frame) as? [String: Any])["method"] as? String
@@ -154,7 +166,7 @@ struct ConversationSwitchingTests {
 
     @Test func aSteerClaimedWithATurnIsStillPendingAndAnInactiveUnknownIsNeverResent() throws {
         #expect(try receipt("claimed", turnID: "turn-2").outcome == .pending)
-        guard case .uncertain = try receipt("unknown", turnID: nil, reason: "inactiveUnknown").outcome else {
+        guard case .uncertain = try receipt("unknown", turnID: nil, reason: "outcomeUnknownExecutionInactive").outcome else {
             Issue.record("An inactive chat's unresolved input must not be resent"); return
         }
     }

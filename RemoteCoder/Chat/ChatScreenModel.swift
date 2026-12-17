@@ -55,7 +55,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     private var projectedForkBoundaries: [UUID: ForkBoundary] = [:]
     var forkBoundaries: [UUID: ForkBoundary] {
         guard let activeSessionID else { return projectedForkBoundaries.filter { $0.value.isTurnEnd } }
-        guard target.supports(.fork, threadID: activeSessionID) else { return [:] }
+        guard target.forksAtTurnBoundaries(threadID: activeSessionID), target.supports(.fork, threadID: activeSessionID) else {
+            return [:]
+        }
         guard target.supportsItemForks(threadID: activeSessionID) else {
             return projectedForkBoundaries.filter { $0.value.isTurnEnd }
         }
@@ -63,7 +65,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
     private var projectedEditBases: [UUID: MessageEditBase] = [:]
     var editBases: [UUID: MessageEditBase] {
-        guard let activeSessionID, !target.supports(.fork, threadID: activeSessionID) else { return projectedEditBases }
+        guard let activeSessionID else { return projectedEditBases }
+        guard target.forksAtTurnBoundaries(threadID: activeSessionID) else { return [:] }
+        guard !target.supports(.fork, threadID: activeSessionID) else { return projectedEditBases }
         return projectedEditBases.filter { $0.value == .threadStart }
     }
     var isComposerFocused = false
@@ -2718,7 +2722,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         case .saved:
             target.realtimeVoice.applyConversationSettings(settings, hostID: hostID)
         case .conflict:
-            settingsFeedback[threadID] = .failure("This chat’s model was changed elsewhere first.")
+            settingsFeedback[threadID] = .deferred("This chat’s model was changed elsewhere first.")
         }
         target.acceptSwitchHeader(result.conversation, authoritative: true)
         if let header = target.switchDirectory.header(for: threadID) { adoptSwitchHeader(header) }

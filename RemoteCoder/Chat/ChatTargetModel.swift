@@ -1214,6 +1214,10 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         }
     }
 
+    func forksAtTurnBoundaries(threadID: String) -> Bool {
+        switchDirectory.forksAtTurnBoundaries(threadID: threadID)
+    }
+
     func supportsItemForks(threadID: String) -> Bool {
         let header = switchDirectory.header(for: threadID)
         if header?.allows(.fork) == false { return false }
@@ -1837,8 +1841,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         case .turnStarted, .turnCompleted: if !replay { rereadSwitchHeader(threadID: turnEvent.threadID) }
         default: break
         }
-        if case .turnCompleted(let completion) = turnEvent.note.server, !turnEvent.threadID.hasPrefix("claude_"),
-           let completedAt = completion.completedAt {
+        if case .turnCompleted(let completion) = turnEvent.note.server, let completedAt = completion.completedAt,
+           switchDirectory.switchedHeader(for: turnEvent.threadID) != nil || !turnEvent.threadID.hasPrefix("claude_") {
             await conversationList.recordTurnCompletion(threadID: turnEvent.threadID, completedAt: completedAt)
         }
     }
@@ -2212,7 +2216,11 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
                   let shown = screenShowing(threadID), let thread = shown.activeConversation else { return }
             let saved = await metadataService.metadata(for: threadID)
             guard acceptsWork, shown.activeSessionID == threadID else { return }
-            shown.restorePicker(from: thread, saved: saved)
+            if supportsConversationSwitching {
+                if let header = switchDirectory.header(for: threadID) { shown.adoptSwitchHeader(header) }
+            } else {
+                shown.restorePicker(from: thread, saved: saved)
+            }
             shown.refreshReasoningVisibility()
         }
     }
