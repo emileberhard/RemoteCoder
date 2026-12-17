@@ -10,6 +10,8 @@ const lab = await IsolatedGateway.create(binary);
 const work = lab.path("work");
 const model = startModel();
 const messages = [];
+let releaseHeld;
+const heldResponse = new Promise(resolve => { releaseHeld = resolve; });
 const routes = new Map();
 const router = Bun.serve({
     hostname: "127.0.0.1", port: 0, idleTimeout: 0,
@@ -31,6 +33,7 @@ const router = Bun.serve({
         if (!path.endsWith("/messages")) return new Response("", { status: 404 });
         const body = await request.json();
         messages.push(JSON.stringify(body.messages));
+        if (messages.at(-1).includes("synthetic-hold")) await heldResponse;
         const usage = { input_tokens: 32, output_tokens: 2, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
         const message = { type: "message", id: "msg_" + crypto.randomUUID(), role: "assistant", content: [], model: body.model,
             stop_reason: null, stop_sequence: null, usage };
@@ -136,6 +139,64 @@ async function complete(client, params) {
     return turnId;
 }
 
+async function busySwitch(live, peer, header, alias) {
+    const { threadId, revision } = header;
+    const run = text => {
+        const inputId = crypto.randomUUID();
+        return {
+            threadId, inputId, input: input(text), ifActive: "queue",
+            automation: { id: "synthetic-busy", runId: inputId }, constraints: { access: "full-access", cwd: work },
+        };
+    };
+    const held = run("synthetic-hold");
+    const waiting = run("synthetic-waiting");
+    let turnId;
+    try {
+        const started = await live.call("conversation/input/submit", held);
+        assert(["claimed", "accepted", "sending"].includes(started.disposition), JSON.stringify(started));
+        await lab.waitFor(() => messages.some(body => body.includes("synthetic-hold")), 35);
+        const receipt = await lab.waitFor(async () => {
+            const value = await live.call("conversation/input/read", { threadId, inputId: held.inputId });
+            return value.turnId && value;
+        }, 10);
+        turnId = receipt.turnId;
+        assert.equal(receipt.revision, revision);
+        const pending = await peer.call("conversation/input/submit", waiting);
+        assert.equal(pending.disposition, "wait");
+        assert.deepEqual((await peer.call("thread/queue/list", { threadId })).data, []);
+        const queued = { threadId: alias, clientUserMessageId: crypto.randomUUID(), input: input("synthetic-remove") };
+        await peer.call("thread/queue/add", queued);
+        await peer.call("thread/queue/add", queued);
+        const queue = await live.call("thread/queue/list", { threadId });
+        assert.deepEqual(queue.data.map(row => row.clientUserMessageId), [queued.clientUserMessageId]);
+        assert((await live.call("thread/queue/delete", { threadId, queuedSubmissionId: queued.clientUserMessageId })).deleted);
+        const next = await change(peer, header, "codex", "rcjob-mock");
+        const active = await live.call("conversation/resolve", { threadId });
+        assert.equal(active.revision, next.revision);
+        assert.equal(active.active?.turnId, turnId);
+        assert.equal(active.active?.provider, "claude");
+        const incompatible = { ...run("synthetic-denied"), ifActive: "steer", expectedTurnId: turnId,
+            constraints: { access: "read-only", cwd: work } };
+        assert.equal((await peer.call("conversation/input/submit", incompatible)).disposition, "blocked");
+        const steer = { ...run("synthetic-steer"), ifActive: "steer", expectedTurnId: turnId };
+        const steered = await peer.call("conversation/input/submit", steer);
+        assert.equal(steered.disposition, "delivered", JSON.stringify(steered));
+        assert.equal(steered.turnId, turnId);
+        assert.equal((await peer.call("conversation/input/submit", steer)).turnId, turnId);
+        assert.equal((await peer.call("conversation/input/submit", { ...steer, input: input("different") })).disposition, "conflict");
+    } finally {
+        releaseHeld();
+    }
+    await lab.waitFor(() => lifecycle(live.events, threadId, turnId).includes("turn/completed"), 45);
+    await lab.waitFor(async () => !(await live.call("conversation/resolve", { threadId })).active, 20);
+    const count = model.requests.length;
+    const queuedTurn = await complete(live, waiting);
+    assert.notEqual(queuedTurn, turnId);
+    assert.equal(model.requests.length, count + 1);
+    assert(!messages.some(body => body.includes("synthetic-denied") || body.includes("synthetic-remove")));
+    return { steered: turnId, waiting: queuedTurn, stalePayload: "conflict", readOnlySteer: "blocked" };
+}
+
 async function run() {
     const first = await observer();
     const second = await observer();
@@ -186,7 +247,8 @@ async function run() {
     assert(!rows.data.some(row => row.id === alias));
     const turns = await returning.call("thread/turns/list", { threadId, limit: 20, sortDirection: "asc" });
     for (const turn of [native, wake]) assert.equal(turns.data.filter(row => row.id === turn).length, 1);
-    console.log(JSON.stringify({ threadId, revisions: [codex.revision, back.revision], codexRequests: model.requests.length,
+    const busy = await busySwitch(live, returning, recovered, alias);
+    console.log(JSON.stringify({ threadId, busy, revisions: [codex.revision, back.revision], codexRequests: model.requests.length,
         observedClients: 2, native, wake, replay: lifecycle(missed, threadId, wake), turns: turns.data.length }));
 }
 
@@ -199,9 +261,10 @@ try {
     await lab.start();
     await run();
 } catch (error) {
-    console.error(String(error).replaceAll(lab.token, "[redacted]"), lab.root);
+    console.error(String(error.stack ?? error).replaceAll(lab.token, "[redacted]"), lab.root);
     process.exitCode = 1;
 } finally {
+    releaseHeld();
     await lab.stop();
     if (await lab.hasNativeDaemon(lab.nativeDefault)) assert.equal(await lab.stopNativeDaemon(lab.nativeDefault), 0);
     await lab.router?.stop(true);
