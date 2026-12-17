@@ -14,7 +14,11 @@ import {
   subscribesToGatewayContent,
 } from "../src/workspace/conversation-header";
 import type { HostState } from "../src/workspace/host-services";
-import { automationChat, followChatRequest } from "../src/workspace/linked-automations";
+import {
+  automationChat,
+  followChatRequest,
+  LinkedAutomationIndex,
+} from "../src/workspace/linked-automations";
 import { activity, cleanupWorkspaces, deferred, header, setup } from "./fixtures/workspace";
 
 afterEach(cleanupWorkspaces);
@@ -46,7 +50,18 @@ test("a switched header drops unknown actions and exposes the still-running exec
     turnId: "turn-1",
     provider: "codex",
     model: "rcjob-mock",
+    effort: null,
   });
+  const sameModel = { turnId: "turn-1", provider: "claude", model: "claude-test" } as const;
+  expect(distinctActiveExecution(switchHeader({ ...wire, active: { ...sameModel, effort: "low" } }))).toEqual(
+    {
+      ...sameModel,
+      effort: "low",
+    },
+  );
+  expect(
+    distinctActiveExecution(switchHeader({ ...wire, active: { ...sameModel, effort: null } })),
+  ).toBeUndefined();
 });
 
 test("an unswitched header leaves listed actions to the provider and refuses unlisted ones", () => {
@@ -117,7 +132,7 @@ test("an inactive chat's unresolved input is uncertain, never pending", () => {
     threadId: "codex-thread",
     inputId: "input-1",
     disposition: "unknown",
-    reason: "outcomeUnknownExecutionInactive",
+    reason: "inactiveUnknown",
   });
   expect(receiptOutcome(receipt).kind).toBe("uncertain");
 });
@@ -147,6 +162,28 @@ test("a group adoption sends the whole envelope keyed by its primary rule", () =
     },
   });
   expect(() => followChatRequest(switchHeader(wire), "builder", [], "adopt-2")).toThrow();
+});
+
+test("every linked automation that does not follow the chat can adopt it, and only overrides keep their own model", () => {
+  const address = { hostId: "mini", threadId: "codex-thread" };
+  const chat = (follows: boolean, overrides: boolean) => ({
+    gatewayHost: "builder",
+    threadId: "codex-thread",
+    followsChat: follows,
+    overridesChat: overrides,
+  });
+  const index = new LinkedAutomationIndex();
+  index.record({ hostId: "mini" }, [
+    { id: "follower", revision: 1, chat: chat(true, false), address },
+    { id: "override", revision: 2, chat: chat(false, true), address },
+    { id: "legacy", revision: 3, chat: chat(false, false), address },
+    { id: "elsewhere", revision: 4, chat: chat(false, true), address: { hostId: "mini", threadId: "other" } },
+  ]);
+  const linked = index.linked(address);
+  expect(linked?.adoptable.map((rule) => rule.id)).toEqual(["override", "legacy"]);
+  expect(linked?.summary).toBe("1 automation follows this chat · 1 keeps its own model · 1 attached");
+  index.followed(["override", "legacy"]);
+  expect(index.linked(address)?.summary).toBe("3 automations follow this chat");
 });
 
 test("an automation's chat link reads follow and override flags", () => {

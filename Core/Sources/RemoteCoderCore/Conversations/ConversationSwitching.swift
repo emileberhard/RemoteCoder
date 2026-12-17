@@ -58,6 +58,7 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
         let turnId: String
         let provider: AgentProvider
         let model: String?
+        let effort: String?
     }
 
     let threadId: String
@@ -129,6 +130,7 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
 
     var distinctActiveExecution: Execution? {
         guard let active, active.provider != selection.provider || active.model.map({ $0 != selection.model }) == true
+            || active.effort.map({ $0 != selection.effort }) == true
         else { return nil }
         return active
     }
@@ -318,7 +320,7 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
         case .delivered:
             guard let turnId, !turnId.isEmpty else { return .uncertain("The gateway delivered the message without naming its turn.") }
             return .steered(turnId)
-        case .unknown where reason == "outcomeUnknownExecutionInactive":
+        case .unknown where reason == "inactiveUnknown":
             return .uncertain("The chat stopped before confirming this message.")
         case .claimed, .sending, .unknown:
             return .pending

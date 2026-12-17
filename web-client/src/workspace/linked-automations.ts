@@ -19,7 +19,7 @@ export type LinkedAutomations = Readonly<{
   owner: ExecutionTarget;
   gatewayHost: string;
   following: number;
-  pinned: readonly LinkedRule[];
+  adoptable: readonly LinkedRule[];
   summary: string;
 }>;
 type RuleRevision = Readonly<{ id: string; revision: number }>;
@@ -58,24 +58,28 @@ export function followChatRequest(
   };
 }
 
-export function pinnedTo<T extends { id: string; chat?: AutomationChat }>(
+export function adoptableFor<T extends { id: string; chat?: AutomationChat }>(
   rules: readonly T[],
   chat: AutomationChat,
 ) {
   return rules.filter(
     (rule) =>
-      rule.chat?.overridesChat === true &&
+      rule.chat !== undefined &&
+      !rule.chat.followsChat &&
       rule.chat.gatewayHost === chat.gatewayHost &&
       rule.chat.threadId === chat.threadId,
   );
 }
 
-function summary(following: number, pinned: number) {
+function summary(following: number, adoptable: readonly LinkedRule[]) {
+  const overriding = adoptable.filter((rule) => rule.chat.overridesChat).length;
+  const attached = adoptable.length - overriding;
   return [
     following > 0
       ? `${following} automation${following === 1 ? " follows" : "s follow"} this chat`
       : undefined,
-    pinned > 0 ? `${pinned} keep${pinned === 1 ? "s its" : " their"} own model` : undefined,
+    overriding > 0 ? `${overriding} keep${overriding === 1 ? "s its" : " their"} own model` : undefined,
+    attached > 0 ? `${attached} attached` : undefined,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -112,14 +116,14 @@ export class LinkedAutomationIndex {
     const rules = [...this.rules.values()].filter((rule) => addressKey(rule.address) === key);
     const [first] = rules;
     if (!first) return undefined;
-    const pinned = pinnedTo(rules, first.chat);
+    const adoptable = adoptableFor(rules, first.chat);
     const following = rules.filter((rule) => rule.chat.followsChat).length;
     return {
       owner,
       gatewayHost: first.chat.gatewayHost,
       following,
-      pinned,
-      summary: summary(following, pinned.length),
+      adoptable,
+      summary: summary(following, adoptable),
     };
   }
 }

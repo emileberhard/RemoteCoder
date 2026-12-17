@@ -23,6 +23,16 @@ struct ConversationSwitchingTests {
         #expect(!directory.forksAtTurnBoundaries(threadID: "codex-chat"))
     }
 
+    @Test func aRunningTurnOnAnotherEffortIsItsOwnChoice() throws {
+        let running = Self.header().replacingOccurrences(of: #""provider":"codex","model":"rcjob-mock"}"#,
+                                                          with: #""provider":"claude","model":"sonnet","effort":"low"}"#)
+        let header = try decodeHeader(running)
+        #expect(header.active?.effort == "low")
+        #expect(header.distinctActiveExecution?.effort == "low")
+        let unknownEffort = try decodeHeader(running.replacingOccurrences(of: #""effort":"low"}"#, with: #""effort":null}"#))
+        #expect(unknownEffort.distinctActiveExecution == nil)
+    }
+
     private func notification(_ json: String) throws -> ServerNotification {
         let frame = Data(json.utf8)
         let method = try #require(JSONSerialization.jsonObject(with: frame) as? [String: Any])["method"] as? String
@@ -41,7 +51,7 @@ struct ConversationSwitchingTests {
         #expect(header.actions == [.switchModel, .start, .steer])
         #expect(header.allowsSwitching)
         #expect(header.allows(.queue) == false)
-        #expect(header.distinctActiveExecution == .init(turnId: "turn-1", provider: .codex, model: "rcjob-mock"))
+        #expect(header.distinctActiveExecution == .init(turnId: "turn-1", provider: .codex, model: "rcjob-mock", effort: nil))
     }
 
     @Test func anUnswitchedHeaderLeavesListedActionsToItsHarnessAndAThreadlessOneIsRejected() throws {
@@ -166,7 +176,7 @@ struct ConversationSwitchingTests {
 
     @Test func aSteerClaimedWithATurnIsStillPendingAndAnInactiveUnknownIsNeverResent() throws {
         #expect(try receipt("claimed", turnID: "turn-2").outcome == .pending)
-        guard case .uncertain = try receipt("unknown", turnID: nil, reason: "outcomeUnknownExecutionInactive").outcome else {
+        guard case .uncertain = try receipt("unknown", turnID: nil, reason: "inactiveUnknown").outcome else {
             Issue.record("An inactive chat's unresolved input must not be resent"); return
         }
     }
@@ -189,18 +199,19 @@ struct ConversationSwitchingTests {
         let link = try JSONDecoder().decode(AutomationChatLink.self, from: Data(Self.chat.utf8))
         let rules = [try rule("nightly", revision: 3), try rule("weekly", revision: 7),
                      try rule("other", revision: 1, chat: #"{"gateway_host":"host-b","thread_id":"chat-1","override":true}"#),
-                     try rule("follower", revision: 2, chat: #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":true}"#)]
-        let pinned = rules.pinned(linkedTo: link)
+                     try rule("follower", revision: 2, chat: #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":true}"#),
+                     try rule("legacy", revision: 5, chat: #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":false,"override":false}"#)]
+        let adoptable = rules.adoptable(linkedTo: link)
         #expect(link.overridesChat && !link.followsChat)
-        #expect(pinned.map(\.id) == ["nightly", "weekly"])
+        #expect(adoptable.map(\.id) == ["nightly", "weekly", "legacy"])
         let request = try #require(AutomationChatLink.adoption(of: try decodeHeader(Self.header(revision: 9)), gatewayHost: "host-a",
-                                                               rules: pinned, requestID: "adopt-1"))
+                                                               rules: adoptable, requestID: "adopt-1"))
         let encoded = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(request))
         #expect(encoded == .object([
             "id": .string("nightly"), "expectedRevision": .number(3), "requestId": .string("adopt-1"),
             "data": .object(["follow_chat": .object([
                 "thread_id": .string("chat-1"), "gateway_host": .string("host-a"), "revision": .number(9),
-                "rules": .object(["nightly": .number(3), "weekly": .number(7)])
+                "rules": .object(["nightly": .number(3), "weekly": .number(7), "legacy": .number(5)])
             ])])
         ]))
         #expect(AutomationChatLink.adoption(of: try decodeHeader(Self.header()), gatewayHost: "host-a", rules: [],

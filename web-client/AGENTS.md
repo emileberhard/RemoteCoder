@@ -89,7 +89,7 @@ through `ConversationSessions.rereadSwitchHeader`, where the latest read wins.
   uses `ifActive: "steer"` with `expectedTurnId` and never becomes a start.
   Pending receipts, and a submit whose acknowledgement was lost, are read back
   by `conversation/input/read` within a bounded window; `missing`,
-  `outcomeUnknownExecutionInactive` and unknown outcomes stay uncertain and are never resent.
+  `inactiveUnknown` and unknown outcomes stay uncertain and are never resent.
   Explicit Queue keeps `thread/queue/*`.
 - Capable hosts take `conversation/subscriptions/set` for every
   gateway-observed chat, not only Claude ids. `HostContext.notificationCursor`
@@ -98,14 +98,16 @@ through `ConversationSessions.rereadSwitchHeader`, where the latest read wins.
   `ConversationSessions.resume` sends those cursors, buffers live frames, pages
   `daemon/replayNotifications` for each chat up to the returned watermark, then
   applies buffered frames above it. A resync, epoch change, gap, skipped
-  notification or a streaming ordinary Claude reply reloads the chat instead.
+  notification or a row still streaming after replay reloads the chat instead,
+  because replay carries no deltas.
 - Switched chats show a transcript divider before each turn carrying
   `rcSwitch`; partial or unavailable context coverage is called out.
-- An automation bound to a chat shows whether it follows or overrides the
-  chat's model. Adoption resolves the chat header and sends
-  `followChatRequest`: `automations/set` keyed by the primary rule's id and
-  revision, with `data.follow_chat.rules` naming every adopted rule. The panel
-  confirms one rule or all pinned rules of that chat. Inventories it loads feed
+- An automation bound to a chat shows whether it follows, overrides or is only
+  attached to the chat. Every bound rule that does not follow can adopt it:
+  adoption resolves the chat header and sends `followChatRequest`,
+  `automations/set` keyed by the primary rule's id and revision, with
+  `data.follow_chat.rules` naming every adopted rule. The panel confirms one
+  rule or every rule of that chat that does not follow yet. Inventories it loads feed
   `LinkedAutomationIndex`, so the composer names linked automations and offers
   the same confirmed adoption. A follow-chat rule's editor shows the chat's
   resolved model, its last known one or unavailable, and opens the chat.

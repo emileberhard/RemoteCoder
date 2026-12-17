@@ -132,8 +132,8 @@ struct AutomationChatLink: Decodable, Equatable, Sendable {
 }
 
 extension [AutomationSummary] {
-    func pinned(linkedTo link: AutomationChatLink) -> [AutomationSummary] {
-        filter { $0.chat.map { $0.overridesChat && $0.links(link) } == true }
+    func adoptable(linkedTo link: AutomationChatLink) -> [AutomationSummary] {
+        filter { $0.chat.map { !$0.followsChat && $0.links(link) } == true }
     }
 }
 

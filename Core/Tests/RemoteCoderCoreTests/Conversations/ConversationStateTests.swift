@@ -307,6 +307,22 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(ConversationProjection.project(replayed).messages.map(\.text) == [unknownSource])
     }
 
+    @Test func onlyASwitchedClaudeChatTakesFinishedTurnTimesFromItsHistory() throws {
+        let finished = GatewayHistoryService.ConversationSnapshot.fixture(threadID: "claude_chat",
+            wire: entries([.agentMessage(id: "done", text: "Done")], turnID: "finished"), turns: [finishedTurn(at: 250)])
+        var ordinary = ConversationState(conversationID: UUID(), threadID: "claude_chat")
+        ordinary.merge(finished)
+        #expect(ordinary.lastTurnCompletedAt == nil)
+
+        var header = finished.header
+        let switching = #"{"threadId":"claude_chat","cwd":"/work","revision":3,"observationMode":"gateway","switched":true,"actions":["switch"],"selection":{"provider":"codex","model":"gpt","effort":"high","route":null,"serviceTier":null,"summary":null}}"#
+        header.switching = try JSONDecoder().decode(ConversationSwitchHeader.self, from: Data(switching.utf8))
+        var switched = ConversationState(conversationID: UUID(), threadID: "claude_chat")
+        switched.merge(.init(header: header, window: finished.window, update: finished.update, fetchedAt: finished.fetchedAt,
+                             source: finished.source))
+        #expect(switched.lastTurnCompletedAt == 250)
+    }
+
     @Test func theTranscriptKeepsTheNewestFinishedTurnItWasGiven() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         #expect(state.lastTurnCompletedAt == nil)
