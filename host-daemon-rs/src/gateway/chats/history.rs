@@ -92,6 +92,14 @@ fn summary_items(items: Vec<Value>) -> Vec<Value> {
     first_user.into_iter().chain(last_agent).collect()
 }
 
+fn without_ordinals(entries: &mut Value) {
+    for entry in entries.as_array_mut().into_iter().flatten() {
+        if let Some(entry) = entry.as_object_mut() {
+            entry.remove("startedAtOrdinal");
+        }
+    }
+}
+
 fn rewrite_thread(value: &mut Value, chat: &str) {
     match value {
         Value::Object(object) => {
@@ -348,6 +356,7 @@ impl Gateway {
                 .await
                 .map_err(RpcError::from)?;
             rewrite_thread(&mut page["data"], chat);
+            without_ordinals(&mut page["data"]);
             return Ok(page);
         }
         let indexed = self
@@ -454,6 +463,8 @@ impl Gateway {
                 }
             }
         }
+        let mut data = Value::Array(data);
+        without_ordinals(&mut data);
         Ok(json!({"data": data, "nextCursor": cursor.map(|cursor| cursor.encode())}))
     }
 }
@@ -486,6 +497,13 @@ mod tests {
         rewrite_thread(&mut page, "chat");
         assert_eq!(page[0]["threadId"], "chat");
         assert_eq!(page[0]["item"]["threadId"], "quoted");
+    }
+
+    #[test]
+    fn public_entries_drop_member_ordinals() {
+        let mut page = json!([{"turnId":"t","startedAtOrdinal":0,"item":{"id":"a"}}]);
+        without_ordinals(&mut page);
+        assert_eq!(page, json!([{"turnId":"t","item":{"id":"a"}}]));
     }
 
     #[test]

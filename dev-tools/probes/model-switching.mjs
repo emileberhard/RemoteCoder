@@ -243,6 +243,27 @@ async function checkScopedAccess(client, threadId, rollout) {
     return policies;
 }
 
+function checkItemEvents(events, threadId, turnId) {
+    const items = events.filter(e => ["item/started", "item/completed"].includes(e.method)
+        && e.params.threadId === threadId && e.params.turnId === turnId);
+    assert(items.length > 0);
+    assert(items.every(e => !("startedAtOrdinal" in e.params)));
+}
+
+async function checkHistory(client, threadId, expected, sortDirection, turnId) {
+    const data = [];
+    let cursor;
+    do {
+        const page = await client.call("thread/items/list", { threadId, turnId, sortDirection, limit: 2, cursor });
+        assert(page.data.every(item => !("startedAtOrdinal" in item)));
+        data.push(...page.data.map(item => item.turnId));
+        assert(data.length < 100);
+        assert(!page.nextCursor || page.nextCursor !== cursor);
+        cursor = page.nextCursor;
+    } while (cursor);
+    assert.deepEqual(data.filter((id, i) => id !== data[i - 1]), expected);
+}
+
 async function codexOrigin() {
     const first = await observer();
     const second = await observer();
@@ -283,8 +304,14 @@ async function codexOrigin() {
     for (const client of [first, second]) {
         for (const turnId of [accepted, returned]) {
             assert.deepEqual(lifecycle(client.events, threadId, turnId), ["turn/started", "turn/completed"]);
+            checkItemEvents(client.events, threadId, turnId);
         }
     }
+    await Promise.all([
+        checkHistory(first, threadId, [turn.id, accepted, returned], "asc"),
+        checkHistory(second, threadId, [returned, accepted, turn.id], "desc"),
+        checkHistory(first, threadId, [accepted], "desc", accepted),
+    ]);
     assert(codexInputs.at(-1).includes("synthetic-from-Claude"));
     console.log(JSON.stringify({ codexOrigin: threadId, accepted, returned, routeMismatch: "notStarted", retry: 1 }));
 }
@@ -344,6 +371,7 @@ async function run() {
     const missed = replay.notifications.map(entry => entry.message);
     assert.deepEqual(lifecycle(missed, threadId, wake), ["turn/started", "turn/completed"]);
     assert(!missed.some(event => event.method.endsWith("/delta")));
+    checkItemEvents(missed, threadId, wake);
     const rows = await returning.call("thread/list", { limit: 50 });
     assert(!rows.data.some(row => row.id === alias));
     const turns = await returning.call("thread/turns/list", { threadId, limit: 20, sortDirection: "asc" });
@@ -353,6 +381,7 @@ async function run() {
         assert.equal(marker.provider, provider);
         assert.equal(marker.coverage, "complete");
     }
+    await checkHistory(returning, threadId, [turns.data[0].id, native, wake], "asc");
     const busy = await busySwitch(live, returning, recovered, alias);
     const policies = await checkScopedAccess(live, threadId, rollouts[0]);
     console.log(JSON.stringify({ threadId, busy, policies, revisions: [codex.revision, back.revision], codexRequests: model.requests.length,

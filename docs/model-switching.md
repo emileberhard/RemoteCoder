@@ -52,7 +52,7 @@ A bound scheduler submits a run ID as inputId. It includes the event and prompt 
 
 ## Observe
 
-`conversation/subscriptions/set` atomically replaces the whole set using `{threadIds:[...],cursors:[{threadId,epoch,afterSequence}]}`. Include cursors even when empty to opt into public addressing. Keep the old form for legacy Claude subscriptions. Limit 64 distinct IDs. Return `{subscriptions:[{threadId,epoch,watermark,resyncRequired}]}`. Use existing daemon/replayNotifications with threadId, epoch and afterSequence through the watermark, buffering newer events. Resync on gaps. Only live traffic contains text deltas. Keep public IDs in existing notification shapes, private exact execution identity at the gateway.
+`conversation/subscriptions/set` atomically replaces the whole set using `{threadIds:[...],cursors:[{threadId,epoch,afterSequence}]}`. Include cursors even when empty to opt into public addressing. Keep the old form for legacy Claude subscriptions. Limit 64 distinct IDs. Return `{subscriptions:[{threadId,epoch,watermark,resyncRequired}]}`. Use existing daemon/replayNotifications with threadId, epoch and afterSequence through the watermark, buffering newer events. Resync on gaps. Only live traffic contains text deltas. Keep public IDs in existing notification shapes, private exact execution identity at the gateway. Item ordinals are local to each native member, so a switched chat omits `startedAtOrdinal` from its public item pages and notifications. The public timeline defines turn order. Clients keep page and arrival order even if older checkpoints contain member positions.
 
 ## Queue and replay ownership
 

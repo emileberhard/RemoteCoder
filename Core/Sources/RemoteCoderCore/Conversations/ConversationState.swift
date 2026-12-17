@@ -315,6 +315,7 @@ struct ConversationState: Sendable {
     private(set) var windowStamp: UInt64 = 0
     private(set) var tokenUsage: TokenUsageRecord?
     private var hasVerifiedTail = false
+    private var followsChatOrder = false
     private var startedHistoryReads: UInt64 = 0
     private var appliedTailRead: UInt64 = 0
     private var startedQueueReads: UInt64 = 0
@@ -385,6 +386,7 @@ struct ConversationState: Sendable {
             turn.startedAt = turn.startedAt ?? saved.startedAt
             turn.completedAt = turn.completedAt ?? saved.completedAt
             turn.harnessSwitch = turn.harnessSwitch ?? saved.harnessSwitch
+            if turn.harnessSwitch != nil { followsChatOrder = true }
             if turns[id] == nil {
                 turn.terminal = saved.terminal; turn.terminalStatus = saved.terminalStatus; turn.isActive = live && saved.isActive
                 turn.terminalError = saved.terminalError; turn.completionObservedLive = saved.completionObservedLive
@@ -410,6 +412,10 @@ struct ConversationState: Sendable {
             turns.removeValue(forKey: id)
         }
         order.removeAll { turns[$0] == nil }
+        if followsChatOrder, let window {
+            let history = window.turns.map { resolvedTurnID($0.id) }.filter { turns[$0] != nil }
+            order = Self.mergeOrder(existing: order, observed: history)
+        }
         orderTurnsByOrdinal()
         revision = max(revision, checkpoint.revision) + 1
         persistenceRevision = max(persistenceRevision, checkpoint.durableRevision) + (mergesChanges ? 1 : 0)
@@ -713,9 +719,10 @@ struct ConversationState: Sendable {
         markPersistedChange()
     }
 
-    private mutating func recordTurnCompletion(of header: ConversationHeader, observed turns: [CodexAppServerV2.Turn]) {
+    private mutating func applyHeader(_ header: ConversationHeader, observed turns: [CodexAppServerV2.Turn]) {
+        if header.switching?.switched == true || turns.contains(where: { $0.rcSwitch != nil }) { followsChatOrder = true }
         recordTurnCompletion(at: header.lastTurnCompletedAt)
-        guard header.switching?.switched == true || threadID?.hasPrefix("claude_") == false else { return }
+        guard followsChatOrder || threadID?.hasPrefix("claude_") == false else { return }
         recordTurnCompletion(at: turns.lazy.compactMap(\.completedAt).max())
     }
 
@@ -763,7 +770,10 @@ struct ConversationState: Sendable {
         switch event.note.server {
         case .turnStarted(_, let harnessSwitch):
             turn.startedAt = turn.startedAt ?? observed
-            if let harnessSwitch { turn.harnessSwitch = harnessSwitch }
+            if let harnessSwitch {
+                turn.harnessSwitch = harnessSwitch
+                followsChatOrder = true
+            }
             if turn.terminalStatus != .completed && turn.terminalStatus != .failed, !replay || !turn.terminal {
                 turn.isActive = true; turn.terminal = false; turn.terminalStatus = nil; turn.terminalError = nil
                 turn.completionObservedLive = nil; turn.completedAt = nil
@@ -888,7 +898,7 @@ struct ConversationState: Sendable {
         let applied = snapshot.source == .storedTail
             ? adoptStoredTail(snapshot.window)
             : adopt(snapshot.update, resulting: snapshot.window, read: read)
-        recordTurnCompletion(of: snapshot.header, observed: window?.turns.compactMap(\.metadata) ?? [])
+        applyHeader(snapshot.header, observed: window?.turns.compactMap(\.metadata) ?? [])
         let rereadsTail = applied && snapshot.update?.placement.readsTail == true && snapshot.window.newer == nil
         if rereadsTail || applied && snapshot.source == .storedTail { hasVerifiedTail = snapshot.source == .gateway }
         if applied, snapshot.update?.placement == .reset, snapshot.window.newer != nil { hasVerifiedTail = false }
@@ -1030,7 +1040,7 @@ struct ConversationState: Sendable {
         read: HistoryRead
     ) {
         guard header.id == threadID else { return }
-        recordTurnCompletion(of: header, observed: history.turns)
+        applyHeader(header, observed: history.turns)
         rememberExpandedActivity()
         if let update = history.update {
             var fresh = HistoryWindow()
@@ -1201,6 +1211,7 @@ struct ConversationState: Sendable {
     }
 
     private mutating func orderTurnsByOrdinal() {
+        guard !followsChatOrder else { return }
         var placed: [(id: String, placement: Placement)] = []
         var following: [String?: [String]] = [:]
         var latest: (id: String, placement: Placement)?

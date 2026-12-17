@@ -614,6 +614,32 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(ConversationProjection.project(state).messages.first?.text == "Final answer")
     }
 
+    @Test(arguments: [[15, 0, 6], [0, 2, 19, 16], [0, 2, 16, 33, 5]])
+    func switchedHistorySupersedesMemberPositionsEvenAfterRestore(positions: [Int]) throws {
+        let ids = positions.indices.map { "turn-\($0)" }
+        var previous = ConversationState(conversationID: UUID(), threadID: "thread")
+        for (id, position) in zip(ids, positions) {
+            previous.apply(try GatewayEventFixture.item("item/completed", item: .agentMessage(id: id, text: id),
+                threadID: "thread", turnID: id, ordinal: position, startedAtMs: 1000, completedAtMs: 2000))
+        }
+        let checkpoint = previous.checkpoint
+        var state = ConversationState(conversationID: previous.conversationID, threadID: "thread")
+        state.restore(checkpoint)
+        let wire = ids.reversed().flatMap { entries([.agentMessage(id: $0, text: $0)], turnID: $0, ordered: false) }
+        let page = GatewayHistoryService.ConversationSnapshot.fixture(wire: wire)
+        var header = page.header
+        header.switching = .init(threadId: "thread", cwd: nil, revision: 2,
+            selection: .init(provider: .claude, model: "opus", effort: nil, route: nil, serviceTier: nil, summary: nil),
+            observationMode: .gateway, switched: true, actions: [], active: nil, switchDisabledReason: nil)
+        state.merge(.init(header: header, window: page.window, update: page.update, fetchedAt: page.fetchedAt, source: .gateway))
+        #expect(ConversationProjection.project(state).messages.map(\.text) == ids)
+        state.restore(checkpoint)
+        let late = try GatewayEventFixture.item("item/completed", item: .agentMessage(id: "late", text: "late"),
+            threadID: "thread", turnID: "last", ordinal: 1, startedAtMs: 3000, completedAtMs: 4000)
+        state.apply(late, replay: true)
+        #expect(ConversationProjection.project(state).messages.map(\.text) == ids + ["late"])
+    }
+
     @Test func anOlderPageAddsItsTurnBeneathTheTail() throws {
         var state = ConversationState(conversationID: UUID(), threadID: "thread")
         state.merge(.fixture(wire: entries([.agentMessage(id: "b", text: "Second")], turnID: "b"), turns: [summary("b"), summary("a")],

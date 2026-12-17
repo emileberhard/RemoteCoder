@@ -80,6 +80,9 @@ impl Gateway {
             return ChatView::Drop;
         }
         let mut view = message.clone();
+        if let Some(params) = view["params"].as_object_mut() {
+            params.remove("startedAtOrdinal");
+        }
         if secondary && view["params"].get("threadId").is_some() {
             view["params"]["threadId"] = json!(chat);
         }
