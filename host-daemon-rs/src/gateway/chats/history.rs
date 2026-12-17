@@ -794,18 +794,29 @@ impl Gateway {
             let left = limit - data.len();
             match current {
                 Cursor::Timeline { bound, open, scans } => {
+                    let (before, after) = match (&listing, &open) {
+                        (Listing::Items, Some((position, _))) => direction.through(*position),
+                        _ => direction.beyond(bound),
+                    };
+                    let rows = self
+                        .chats
+                        .store
+                        .timeline(chat, before, after, left, direction.descending())
+                        .await?;
+                    let start = data.len();
                     cursor = match listing {
                         Listing::Turns(view) => {
-                            self.timeline_turns(
-                                chat, bound, scans, direction, left, view, &mut data,
-                            )
-                            .await?
+                            self.timeline_turns(&rows, scans, direction, left, view, &mut data)
+                                .await?
                         }
                         Listing::Items => {
-                            self.timeline_items(chat, bound, open, direction, left, &mut data)
+                            self.timeline_items(&rows, open, direction, left, &mut data)
                                 .await?
                         }
                     };
+                    if data.len() == start && matches!(cursor, Some(Cursor::Timeline { .. })) {
+                        break;
+                    }
                 }
                 Cursor::Origin {
                     inner,
@@ -856,36 +867,24 @@ impl Gateway {
 
     async fn timeline_turns(
         &self,
-        chat: &str,
-        bound: Option<u64>,
+        rows: &[TimelineTurn],
         mut scans: BTreeMap<String, Scan>,
         direction: Direction,
         left: usize,
         view: &str,
         data: &mut Vec<Value>,
     ) -> Result<Option<Cursor>, RpcError> {
-        let (before, after) = direction.beyond(bound);
-        let rows = self
-            .chats
-            .store
-            .timeline(chat, before, after, left, direction.descending())
-            .await
-            .map_err(RpcError::from)?;
-        let mut members: Vec<MemberScan> = Vec::new();
-        for row in &rows {
-            let index = match members.iter().position(|scan| scan.member == row.member) {
-                Some(index) => index,
-                None => {
-                    let start = scans.get(&row.member).cloned().unwrap_or(START);
-                    members.push(MemberScan::new(row.member.clone(), start));
-                    members.len() - 1
-                }
-            };
-            members[index].remaining.insert(row.turn.clone());
+        let mut members = BTreeMap::new();
+        for row in rows {
+            let member = members.entry(&row.member).or_insert_with(|| {
+                let start = scans.remove(&row.member).unwrap_or(START);
+                MemberScan::new(row.member.clone(), start)
+            });
+            member.remaining.insert(row.turn.clone());
         }
         let members = futures_util::stream::iter(
             members
-                .into_iter()
+                .into_values()
                 .map(|scan| self.read_member(scan, direction, view).boxed()),
         )
         .buffered(MEMBER_READS)
@@ -893,7 +892,7 @@ impl Gateway {
         .await
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
-        merge_rows(&rows, members, &mut scans, data)?;
+        merge_rows(rows, members, &mut scans, data)?;
         Ok(match rows.last() {
             Some(last) if rows.len() == left => Some(Cursor::Timeline {
                 bound: Some(last.position),
@@ -921,28 +920,17 @@ impl Gateway {
 
     async fn timeline_items(
         &self,
-        chat: &str,
-        bound: Option<u64>,
+        rows: &[TimelineTurn],
         open: Option<(u64, String)>,
         direction: Direction,
         left: usize,
         data: &mut Vec<Value>,
     ) -> Result<Option<Cursor>, RpcError> {
-        let (before, after) = match &open {
-            Some((position, _)) => direction.through(*position),
-            None => direction.beyond(bound),
-        };
-        let rows = self
-            .chats
-            .store
-            .timeline(chat, before, after, left, direction.descending())
-            .await
-            .map_err(RpcError::from)?;
         let mut inner = open
             .filter(|(position, _)| rows.first().is_some_and(|row| row.position == *position))
             .map(|(_, inner)| inner);
         let start = data.len();
-        for row in &rows {
+        for row in rows {
             let wanted = left - (data.len() - start);
             let mut page = self
                 .chat_items(
