@@ -2553,7 +2553,9 @@ gateway side keeps these invariants:
   persists `sending` and dispatches. Callers that need the outcome await
   `Submission::settled`; RPC callers poll `conversation/input/read`.
 - **Proof of non-start.** `notStarted` requires evidence: a failure before
-  `sending`, a JSON-RPC error object from Codex, or a typed provider rejection.
+  `sending`, a `StartNotSent` refusal from the Codex start path, a JSON-RPC
+  error object from Codex, or a provider rejection whose code proves it never
+  ran (invalid params or request, conflict, busy, capacity).
   `retryable` marks transient ones (draining, restart before send, member or
   route preparation, busy or capacity codes). Every other dispatch failure is
   `unknown`; reconciliation looks for the exact native input and, when the
@@ -2570,6 +2572,9 @@ gateway side keeps these invariants:
   `chat_view` onto the public ID, with `rcSwitch` on turns and secondary
   lifecycle events dropped; voice listens on the public ID too. Replay never
   contains text deltas.
+- **Voice.** A voice session on a switched chat uses the saved selection and
+  submits each request through admission as producer `voice`; a closing
+  transcript tail is not injected into a switched chat.
 - **Queue.** The chat queue reuses `QueuedMessages` and `QueueDrains` under
   `<state>/chats/queue`, removes an entry only on a final outcome that may have
   run, holds after a refusal or three transient failures, and Stop holds it.
