@@ -32,6 +32,40 @@ const metadataByHost = new Map<string, { revision: number; entries: Map<string, 
 const fixturePatch =
   "diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1,2 +1,2 @@\n-const identity = threadId;\n+const identity = { hostId, threadId };\n export { identity };\n";
 const epoch = "fixture-epoch-20261013";
+type FixtureSelection = {
+  provider: string;
+  model: string;
+  effort: string | null;
+  route: string | null;
+  serviceTier: string | null;
+  summary: string | null;
+};
+const switchedActions = ["switch", "start", "steer", "interrupt", "queue", "rename", "changes"];
+const originSelection = (value: Record<string, unknown>): FixtureSelection => ({
+  provider: value.modelProvider === "claude" ? "claude" : "codex",
+  model: String(value.model),
+  effort: typeof value.reasoningEffort === "string" ? value.reasoningEffort : null,
+  route: null,
+  serviceTier: object(value.extra ?? {}).fastModeSelection === true ? "fast" : null,
+  summary: null,
+});
+function switchHeader(value: Record<string, unknown>) {
+  const selection = (value.selection as FixtureSelection | undefined) ?? originSelection(value);
+  const switched = value.switched === true;
+  return {
+    threadId: value.id,
+    cwd: value.cwd,
+    revision: Number(value.switchRevision ?? 0),
+    selection,
+    observationMode: switched || value.modelProvider === "claude" ? "gateway" : "native",
+    switched,
+    actions: switched ? switchedActions : [...switchedActions, "fork", "compact", "voice"],
+    active: value.activeTurnId
+      ? { turnId: value.activeTurnId, provider: selection.provider, model: selection.model }
+      : null,
+    switchDisabledReason: null,
+  };
+}
 const agent = (id: string, text: string, phase = "final_answer") => ({
   type: "agentMessage",
   id,
@@ -156,6 +190,7 @@ function database(hostId: string) {
     "Long conversation history",
   ].entries()) {
     const claude = index === 3;
+    const switched = index === 1;
     const id = index === 0 ? "shared-thread-id" : `${claude ? "claude_" : ""}fixture-thread-${index}`;
     const thread = {
       id,
@@ -210,6 +245,21 @@ function database(hostId: string) {
       activeTurnId: index === 4 ? "fixture-long-turn" : null,
       questionPending: index === 0,
       questionRevision: 1,
+      inputs: new Map<string, Record<string, unknown>>(),
+      ...(switched
+        ? {
+            switched: true,
+            switchRevision: 2,
+            selection: {
+              provider: "claude",
+              model: String(claudeCatalog[0]?.id),
+              effort: "high",
+              route: null,
+              serviceTier: null,
+              summary: null,
+            },
+          }
+        : {}),
     };
     records.set(id, thread);
   }
@@ -260,6 +310,14 @@ export class FixtureConnection {
     const set = emitters.get(hostId) ?? new Set();
     set.add(emit);
     emitters.set(hostId, set);
+    emit({
+      method: "daemon/ready",
+      params: {
+        notificationEpoch: epoch,
+        notificationSequence: 0,
+        capabilities: { conversationSwitching: true },
+      },
+    });
   }
   private broadcast(method: string, params: unknown) {
     for (const emit of emitters.get(this.hostId) ?? []) emit({ method, params });
@@ -296,17 +354,95 @@ export class FixtureConnection {
     };
     const headers = () =>
       [...records.values()].map(
-        ({ entries, queue, activeTurnId, questionPending, questionRevision, ...header }) => header,
+        ({
+          entries,
+          queue,
+          activeTurnId,
+          questionPending,
+          questionRevision,
+          inputs,
+          switched,
+          switchRevision,
+          selection,
+          settingsRequest,
+          ...header
+        }) =>
+          switched
+            ? {
+                ...header,
+                rcConversation: switchHeader({
+                  ...header,
+                  switched,
+                  switchRevision,
+                  selection,
+                  activeTurnId,
+                }),
+              }
+            : header,
       );
-    if (
-      [
-        "initialize",
-        "device/tools/declare",
-        "conversation/subscriptions/set",
-        "thread/subscription/close",
-      ].includes(method)
-    )
-      return {};
+    if (["initialize", "device/tools/declare", "thread/subscription/close"].includes(method)) return {};
+    if (method === "conversation/subscriptions/set") {
+      const cursors = Array.isArray(params.cursors) ? params.cursors.map(object) : [];
+      return {
+        subscriptions: (Array.isArray(params.threadIds) ? params.threadIds : []).map((id) => ({
+          threadId: id,
+          epoch,
+          watermark: 0,
+          resyncRequired: cursors.some((cursor) => cursor.threadId === id),
+        })),
+      };
+    }
+    if (method === "daemon/replayNotifications")
+      return {
+        generatedAtUnixSeconds: Date.now() / 1000,
+        epoch,
+        throughSequence: 0,
+        hasMore: false,
+        evictedBefore: true,
+        gapBefore: true,
+        skipped: [],
+        oldestSequence: null,
+        latestSequence: 0,
+        notifications: [],
+      };
+    if (method === "conversation/resolve") return switchHeader(requireThread());
+    if (method === "conversation/input/read") {
+      const receipt = (requireThread().inputs as Map<string, Record<string, unknown>>).get(
+        String(params.inputId),
+      );
+      return (
+        receipt ?? { threadId, inputId: params.inputId, disposition: "missing", turnId: null, reason: null }
+      );
+    }
+    if (method === "conversation/input/submit") {
+      const value = requireThread();
+      const inputs = value.inputs as Map<string, Record<string, unknown>>;
+      const inputId = String(params.inputId);
+      const existing = inputs.get(inputId);
+      if (existing) return existing;
+      const steer = params.ifActive === "steer";
+      const receipt: Record<string, unknown> = { threadId, inputId, turnId: null, reason: null };
+      if (!steer && value.activeTurnId) {
+        receipt.disposition = "wait";
+        receipt.reason = "The chat is working. Send again when it finishes.";
+      } else if (!steer && params.expectedRevision !== switchHeader(value).revision) {
+        receipt.disposition = "conflict";
+        receipt.reason = "This chat’s model changed. Check it and send again.";
+      } else {
+        const started = object(
+          this.dispatch(steer ? "turn/steer" : "turn/start", {
+            threadId,
+            input: params.input,
+            clientUserMessageId: inputId,
+            ...(steer ? { expectedTurnId: params.expectedTurnId } : {}),
+          }),
+        );
+        receipt.disposition = steer ? "delivered" : "accepted";
+        receipt.turnId = steer ? started.turnId : object(started.turn).id;
+      }
+      inputs.set(inputId, receipt);
+      return receipt;
+    }
     if (method === "conversation/agents/classify")
       return { relations: {}, knownRoots: params.threadIds, warnings: [] };
     if (method === "conversation/projects/resolve")
@@ -448,7 +584,10 @@ export class FixtureConnection {
       return { data: headers().filter((header) => header.modelProvider !== "claude"), nextCursor: null };
     if (method === "claude/thread/list")
       return { data: headers().filter((header) => header.modelProvider === "claude"), nextCursor: null };
-    if (method === "thread/read" || method === "thread/resume") return { thread: requireThread() };
+    if (method === "thread/read" || method === "thread/resume") {
+      const value = requireThread();
+      return { thread: value.switched ? { ...value, rcConversation: switchHeader(value) } : value };
+    }
     if (method === "claude/thread/liveCheckpoint")
       return { status: "unknown", threadId: requireThread().id, reason: "noLiveState" };
     if (method === "thread/subscribe") {
@@ -501,7 +640,20 @@ export class FixtureConnection {
       return {
         data: [
           ...new Set((requireThread().entries as { turnId: string }[]).map((entry) => entry.turnId)),
-        ].map((id) => ({ id, status: requireThread().activeTurnId === id ? "inProgress" : "completed" })),
+        ].map((id) => ({
+          id,
+          status: requireThread().activeTurnId === id ? "inProgress" : "completed",
+          ...(requireThread().switched && id === "fixture-turn-1"
+            ? {
+                rcSwitch: {
+                  provider: "claude",
+                  model: String(claudeCatalog[0]?.id),
+                  revision: 2,
+                  coverage: "complete",
+                },
+              }
+            : {}),
+        })),
         nextCursor: null,
       };
     if (method === "daemon/activeTurns")
@@ -537,6 +689,27 @@ export class FixtureConnection {
       };
       records.set(id, value);
       return { thread: value };
+    }
+    if (method === "conversation/settings/update" && params.selection !== undefined) {
+      const value = requireThread();
+      const selection = object(params.selection) as FixtureSelection;
+      const request = value.settingsRequest as { requestId: string; selection: string } | undefined;
+      if (request && request.requestId === params.requestId) {
+        if (request.selection !== JSON.stringify(selection))
+          throw new Error("The request ID was already used for another selection");
+        return { status: "saved", conversation: switchHeader(value) };
+      }
+      if (params.expectedRevision !== switchHeader(value).revision)
+        return { status: "conflict", conversation: switchHeader(value) };
+      Object.assign(value, {
+        selection,
+        switched: value.switched === true || selection.provider !== originSelection(value).provider,
+        switchRevision: Number(value.switchRevision ?? 0) + 1,
+        settingsRequest: { requestId: params.requestId, selection: JSON.stringify(selection) },
+      });
+      const conversation = switchHeader(value);
+      this.broadcast("conversation/changed", conversation);
+      return { status: "saved", conversation };
     }
     if (method === "conversation/settings/update") {
       Object.assign(requireThread(), {
