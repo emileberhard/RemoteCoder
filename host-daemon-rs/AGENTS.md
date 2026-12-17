@@ -213,9 +213,15 @@ blocks startup or provider journal retirement.
   `thread/unsubscribe`; idle clients and permanent observers keep no thread
   loaded. The observer resumes with `excludeTurns: true` and a 20-turn
   newest-first `notLoaded` `initialTurnsPage`, so its subscription keeps
-  execution membership without transferring history. It keeps answering
-  registry tool calls while it reads further evidence, deferring other frames
-  in order within a bound (`src/gateway/turns.rs`).
+  execution membership while the wire carries only turn metadata; a legacy
+  thread still rebuilds its turns from the rollout inside the app-server, so
+  resume cost there grows with history. It keeps answering registry tool calls
+  while it reads further evidence, deferring stored notifications in order
+  within a byte bound and dropping deltas (`src/gateway/turns.rs`). Item
+  evidence comes only from the newest turn's `summary` view (its first user
+  message and last agent message) over a one-shot connection, because a user
+  message can carry inline images and an oversized reply must never close the
+  shared control connection.
 - Codex pending and accepted turn ownership is persisted before the client
   acknowledgement. A gateway restart therefore reconciles an already completed
   turn or resumes the same bounded observer path without replaying work.
@@ -223,7 +229,8 @@ blocks startup or provider journal retirement.
   `thread/read` without turns and the same metadata page through the control
   connection. An identified start's turn comes only from its acceptance, and a
   status that contradicts the page leaves the start pending. A recovered
-  terminal turn replays only its final agent message. A
+  terminal turn that is still the newest turn replays its final agent message
+  from that summary; an older turn or a failed read settles without it. A
   tracked turn whose completion no client observed finishes when the control
   connection reports its thread inactive and `thread/turns/list` confirms that
   exact turn ended. Claude turns stay in their provider-owned runtime and never
@@ -524,7 +531,8 @@ Provider failures must leave any retained reading visibly stale.
     carrying its client id, so a queued turn never takes another client's
     `turn/start` context. A turn awaiting attribution records that in its
     persisted turn context and is matched from its user-message item, which an
-    observer reads from the first items of a running turn it adopts; a matched
+    observer reads from the newest turn's summary only while that turn is the
+    running one it adopts, leaving attribution unresolved otherwise; a matched
     lease's owner replaces the provisional
     owner a `thread/queue/start` from another client set. Writers on other
     connections, such as launcher parent callbacks, are not leased.

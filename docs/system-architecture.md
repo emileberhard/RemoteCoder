@@ -2574,13 +2574,17 @@ submit the transaction; they do not reconstruct thread state themselves.
 
 A phone disconnect during a Codex turn hands completion to a temporary gateway
 observer. It resumes the thread with `excludeTurns` and a newest-first page of
-turn metadata, so observation costs the same for any history size. It finishes
+turn metadata, so the wire stays bounded for any history size. It finishes
 its turn only on positive evidence: the turn's terminal row, another running
 turn or an inactive thread. A turn outside that page is read through bounded
 exact-turn pages, and on an active thread a turn missing from the page stays
 unresolved. Pending starts after a restart reconcile through control-connection
-reads without subscribing. Threads in legacy history mode still rebuild their
-turn list from the rollout inside the app-server; only the wire is bounded.
+metadata reads without subscribing. Queue attribution and a recovered turn's
+final message come only from the newest turn's summary, read over a one-shot
+connection because a user message may carry inline images. Threads in legacy
+history mode still rebuild their turn list from the rollout inside the
+app-server, so their resume and summary cost still grows with history; only
+the wire is bounded.
 
 Retiring legacy Codex profiles uses this same transaction to capture each exact
 active task tree, suspend leaves before parents and stop the verified source

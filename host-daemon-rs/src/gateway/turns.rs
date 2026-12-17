@@ -7,8 +7,9 @@ use crate::gateway::turn_state::{
     is_other_turn_terminal_on_thread, is_terminal_turn_for_pending, terminal_turn_status,
 };
 use crate::notifications::history::NotificationOrigin;
+use crate::notifications::should_store_notification_method;
 use crate::providers::codex::daemon::CodexWebSocket;
-use crate::runtime::rpc::ThreadNotFound;
+use crate::runtime::rpc::{RpcClient, ThreadNotFound};
 use crate::time::unix_seconds;
 use crate::turns::{ActiveTurn, PendingTurnStart, TurnKey, is_durable_codex_thread};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -28,10 +29,7 @@ use tracing::{info, warn};
 const QUEUED_SUCCESSOR_WAIT: Duration = Duration::from_secs(30);
 const OBSERVER_IDLE_RECHECK: Duration = Duration::from_secs(5);
 const OBSERVER_TOOL_REPLIES: usize = 64;
-const OBSERVER_DEFERRED_FRAMES: usize = 4096;
 const OBSERVER_DEFERRED_BYTES: usize = 32 * 1024 * 1024;
-const ATTRIBUTION_ITEMS: usize = 2;
-const FINAL_MESSAGE_ITEMS: usize = 10;
 
 enum Observed {
     Turn(ActiveTurn),
@@ -116,11 +114,23 @@ struct Frame {
     message: Option<Value>,
 }
 
+impl Frame {
+    fn is_stored_notification(&self) -> bool {
+        self.message.as_ref().is_some_and(|message| {
+            message.get("id").is_none()
+                && message
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .is_some_and(should_store_notification_method)
+        })
+    }
+}
+
 struct ObserverConnection {
     sink: SplitSink<CodexWebSocket, UpstreamMessage>,
     stream: SplitStream<CodexWebSocket>,
     tool_replies: JoinSet<Result<String>>,
-    deferred: VecDeque<String>,
+    deferred: VecDeque<Frame>,
     deferred_bytes: usize,
 }
 
@@ -139,10 +149,9 @@ impl ObserverConnection {
     }
 
     async fn next_frame(&mut self, gateway: &Arc<Gateway>) -> Result<Option<Frame>> {
-        if let Some(raw) = self.deferred.pop_front() {
-            self.deferred_bytes -= raw.len();
-            let message = serde_json::from_str(&raw).ok();
-            return Ok(Some(Frame { raw, message }));
+        if let Some(frame) = self.deferred.pop_front() {
+            self.deferred_bytes -= frame.raw.len();
+            return Ok(Some(frame));
         }
         tokio::select! {
             reply = self.tool_replies.join_next(), if !self.tool_replies.is_empty() => {
@@ -169,14 +178,15 @@ impl ObserverConnection {
                     self.send_tool_reply(reply).await?;
                 }
                 frame = self.stream.next() => {
-                    if let Some(frame) = self.receive(gateway, frame)? {
+                    if let Some(frame) = self.receive(gateway, frame)?
+                        && frame.is_stored_notification()
+                    {
                         ensure!(
-                            self.deferred.len() < OBSERVER_DEFERRED_FRAMES
-                                && self.deferred_bytes + frame.raw.len() <= OBSERVER_DEFERRED_BYTES,
+                            self.deferred_bytes + frame.raw.len() <= OBSERVER_DEFERRED_BYTES,
                             "observer frames received during evidence reads exceed their bound"
                         );
                         self.deferred_bytes += frame.raw.len();
-                        self.deferred.push_back(frame.raw);
+                        self.deferred.push_back(frame);
                     }
                 }
             }
@@ -538,14 +548,21 @@ impl Gateway {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .context("recovered terminal turn has no id")?;
-        let final_message = self
-            .turn_items(&pending.thread_id, &turn_id, FINAL_MESSAGE_ITEMS, "desc")
-            .await?
-            .into_iter()
-            .find(|item| {
+        let final_message = match self.newest_turn_summary(&pending.thread_id, &turn_id).await {
+            Ok(items) => items.into_iter().flatten().find(|item| {
                 item["type"] == "agentMessage"
                     && (item["phase"].is_null() || item["phase"] == "final_answer")
-            });
+            }),
+            Err(error) => {
+                warn!(
+                    thread_id = pending.thread_id,
+                    turn_id,
+                    %error,
+                    "recovered terminal turn settles without its final message preview"
+                );
+                None
+            }
+        };
         let thread_id = {
             let mut core = self.core.lock().await;
             let Some(recovered) = core.turns.take_pending_matching(key, pending) else {
@@ -627,42 +644,42 @@ impl Gateway {
         )
     }
 
-    async fn turn_items(
+    async fn newest_turn_summary(
         &self,
         thread_id: &str,
         turn_id: &str,
-        limit: usize,
-        sort_direction: &str,
-    ) -> Result<Vec<Value>> {
-        let page = self
-            .call_control(
-                "thread/items/list",
+    ) -> Result<Option<Vec<Value>>> {
+        let mut reader = RpcClient::connect(&self.codex).await?;
+        let page: Value = reader
+            .request(
+                "thread/turns/list",
                 json!({
                     "threadId": thread_id,
-                    "turnId": turn_id,
-                    "limit": limit,
-                    "sortDirection": sort_direction,
+                    "limit": 1,
+                    "sortDirection": "desc",
+                    "itemsView": "summary",
                 }),
             )
             .await?;
-        let entries = page
+        let newest = page
             .get("data")
             .and_then(Value::as_array)
-            .context("thread/items/list returned no item page")?;
+            .context("newest turn summary has no data array")?;
         ensure!(
-            entries.len() <= limit,
-            "thread/items/list exceeded its requested bound"
+            newest.len() <= 1,
+            "newest turn summary exceeds its requested bound"
         );
-        entries
-            .iter()
-            .map(|entry| {
-                ensure!(
-                    entry["turnId"].as_str() == Some(turn_id),
-                    "thread/items/list returned another turn's item"
-                );
-                Ok(entry["item"].clone())
-            })
-            .collect()
+        let Some(turn) = newest
+            .first()
+            .filter(|turn| turn["id"].as_str() == Some(turn_id))
+        else {
+            return Ok(None);
+        };
+        turn["items"]
+            .as_array()
+            .cloned()
+            .map(Some)
+            .context("newest turn summary omitted its items")
     }
 
     async fn running_turn_user_messages(
@@ -680,8 +697,11 @@ impl Gateway {
             return Ok(Vec::new());
         }
         Ok(self
-            .turn_items(thread_id, turn_id, ATTRIBUTION_ITEMS, "asc")
+            .newest_turn_summary(thread_id, turn_id)
             .await?
+            .context(
+                "the running turn is no longer the newest turn; attribution remains unresolved",
+            )?
             .iter()
             .filter(|item| item["type"] == "userMessage")
             .filter_map(|item| item["clientId"].as_str().map(str::to_owned))
@@ -1104,7 +1124,7 @@ fn started_turn_on_thread<'a>(message: &'a Value, thread_id: &str) -> Option<&'a
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{FakeControl, TestGateway};
+    use crate::test_support::{FakeControl, TestGateway, answer_isolated_reads};
     use crate::turns::{PromptContext, QueuedSubmission};
 
     #[tokio::test]
@@ -1285,61 +1305,67 @@ mod tests {
 
     #[tokio::test]
     async fn another_running_turn_finishes_the_tracked_turn_and_adopts_its_queued_message() {
-        let gateway = TestGateway::new();
-        let mut control = FakeControl::attach(&gateway, 4).await.requests;
-        let tracked = track(&gateway, "thread", "first").await;
-        gateway
-            .core
-            .lock()
-            .await
-            .turns
-            .enqueue("thread", queued_submission("q1", "Queued work", 12))
+        for newest in ["queued", "later"] {
+            let directory = tempfile::tempdir().unwrap();
+            let (gateway, listener) = TestGateway::with_codex_listener(directory.path());
+            let mut control = FakeControl::attach(&gateway, 4).await.requests;
+            let tracked = track(&gateway, "thread", "first").await;
+            gateway
+                .core
+                .lock()
+                .await
+                .turns
+                .enqueue("thread", queued_submission("q1", "Queued work", 12))
+                .unwrap();
+            let page = TurnPage::parse(&json!({
+                "data": [
+                    {"id": "queued", "status": "inProgress"},
+                    {"id": "first", "status": "completed"},
+                ],
+                "nextCursor": "older",
+            }))
             .unwrap();
-        let page = TurnPage::parse(&json!({
-            "data": [
-                {"id": "queued", "status": "inProgress"},
-                {"id": "first", "status": "completed"},
-            ],
-            "nextCursor": "older",
-        }))
-        .unwrap();
-        let owner = gateway.clone();
-        let responder = tokio::spawn(async move {
-            let request = next_request(&mut control).await;
-            assert_eq!(request["method"], "thread/items/list");
+            let reads = tokio::spawn(answer_isolated_reads(
+                listener,
+                vec![summary(newest, &[user_message("q1")])],
+            ));
+            let verdict = gateway
+                .resume_verdict("thread", Some(&tracked), "active", &page)
+                .await;
+            let requests = reads.await.unwrap();
             assert_eq!(
-                request["params"],
-                json!({"threadId": "thread", "turnId": "queued", "limit": 2, "sortDirection": "asc"})
+                requests[0]["params"],
+                json!({"threadId": "thread", "limit": 1, "sortDirection": "desc", "itemsView": "summary"})
             );
-            answer(
-                &owner,
-                &request,
-                json!({"data": [{"turnId": "queued", "item": {
-                    "type": "userMessage", "id": "user", "clientId": "q1", "content": []
-                }}]}),
-            )
-            .await;
-        });
-        let verdict = gateway
-            .resume_verdict("thread", Some(&tracked), "active", &page)
-            .await
-            .unwrap();
-        responder.await.unwrap();
-        assert_eq!(verdict.finish.as_deref(), Some("completed"));
-        assert_eq!(verdict.lookup, "notNeeded");
-        assert_eq!(
-            verdict.adopt,
-            Some(("queued".to_owned(), vec!["q1".to_owned()]))
-        );
+            assert!(control.try_recv().is_err());
+            if newest == "later" {
+                assert!(verdict.is_err(), "attribution must stay unresolved");
+                continue;
+            }
+            let verdict = verdict.unwrap();
+            assert_eq!(verdict.finish.as_deref(), Some("completed"));
+            assert_eq!(verdict.lookup, "notNeeded");
+            assert_eq!(
+                verdict.adopt,
+                Some(("queued".to_owned(), vec!["q1".to_owned()]))
+            );
+        }
     }
 
     #[tokio::test]
     async fn identified_pending_ownership_comes_from_native_acceptance() {
         for owns in [true, false] {
-            let gateway = TestGateway::new();
+            let directory = tempfile::tempdir().unwrap();
+            let (gateway, listener) = TestGateway::with_codex_listener(directory.path());
             let mut control = FakeControl::attach(&gateway, 8).await.requests;
             let pending = pending_start(Some("input"), None);
             insert_pending(&gateway, &pending).await;
+            let reads = if owns {
+                Vec::new()
+            } else {
+                vec![summary("running", &[user_message("another")])]
+            };
+            let reads = tokio::spawn(answer_isolated_reads(listener, reads));
             let owner = gateway.clone();
             let responder = tokio::spawn(async move {
                 let accepted = if owns { "running" } else { "earlier" };
@@ -1358,18 +1384,6 @@ mod tests {
                     json!({"data": [{"id": "running", "status": "inProgress"}], "nextCursor": null}),
                 )
                 .await;
-                if !owns {
-                    let request = next_request(&mut control).await;
-                    assert_eq!(request["method"], "thread/items/list");
-                    answer(
-                        &owner,
-                        &request,
-                        json!({"data": [{"turnId": "running", "item": {
-                            "type": "userMessage", "id": "user", "clientId": "another", "content": []
-                        }}]}),
-                    )
-                    .await;
-                }
                 control
             });
             let turn = gateway
@@ -1379,6 +1393,7 @@ mod tests {
                 .unwrap();
             let mut control = responder.await.unwrap();
             assert!(control.try_recv().is_err());
+            assert_eq!(reads.await.unwrap().len(), usize::from(!owns));
             assert_eq!(turn.turn_id, "running");
             assert_eq!(turn.owner_client_id == 42, owns);
             assert_eq!(
@@ -1516,20 +1531,7 @@ mod tests {
                 json!({"data": [{"id": "accepted", "status": "failed", "itemsView": "notLoaded", "items": []}], "nextCursor": null}),
             )
             .await;
-            let request = next_request(&mut control).await;
-            assert_eq!(
-                request["params"],
-                json!({"threadId": "thread", "turnId": "accepted", "limit": 10, "sortDirection": "desc"})
-            );
-            answer(
-                &owner,
-                &request,
-                json!({"data": [
-                    {"turnId": "accepted", "item": {"type": "agentMessage", "id": "final", "phase": "final_answer", "text": "Done"}},
-                    {"turnId": "accepted", "item": {"type": "agentMessage", "id": "note", "phase": "commentary", "text": "Working"}},
-                ]}),
-            )
-            .await;
+            control
         });
         assert!(
             gateway
@@ -1538,14 +1540,14 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        responder.await.unwrap();
+        assert!(responder.await.unwrap().try_recv().is_err());
         let core = gateway.core.lock().await;
         assert!(core.turns.pending_start("pending").is_none());
         assert!(
             core.turns
                 .completion_recorded(&TurnKey::new("thread", "accepted"))
         );
-        assert_eq!(core.notification_history.len(), 2);
+        assert_eq!(core.notification_history.len(), 1);
     }
 
     async fn track(gateway: &TestGateway, thread: &str, turn: &str) -> ActiveTurn {
@@ -1597,6 +1599,14 @@ mod tests {
         json!({"acceptance": {
             "turnId": turn, "rootTurnId": turn, "fingerprint": "a".repeat(64), "facts": facts,
         }})
+    }
+
+    fn summary(turn: &str, items: &[Value]) -> Value {
+        json!({"data": [{"id": turn, "status": "inProgress", "itemsView": "summary", "items": items}], "nextCursor": null})
+    }
+
+    fn user_message(client_id: &str) -> Value {
+        json!({"type": "userMessage", "id": "user", "clientId": client_id, "content": []})
     }
 
     fn thread_status(status: &str) -> Value {

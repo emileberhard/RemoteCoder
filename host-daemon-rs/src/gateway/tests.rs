@@ -964,7 +964,9 @@ async fn durable_state_excludes_claude_and_seeds_client_ids() {
 
 #[tokio::test]
 async fn recovered_terminal_turn_is_recorded_without_removing_a_replacement() {
-    let gateway = test_gateway();
+    let directory = tempfile::tempdir().expect("Codex home");
+    let (gateway, listener) =
+        crate::test_support::TestGateway::with_codex_listener(directory.path());
     let pending = PendingTurnStart {
         thread_id: "thread-1".to_string(),
         context: PromptContext {
@@ -994,24 +996,24 @@ async fn recovered_terminal_turn_is_recorded_without_removing_a_replacement() {
     let mut control = crate::test_support::FakeControl::attach(&gateway, 1)
         .await
         .requests;
-    let owner = gateway.clone();
-    let responder = tokio::spawn(async move {
-        let request: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
-        assert_eq!(request["method"], "thread/items/list");
-        owner
-            .handle_control_text(
-                json!({"id": request["id"], "result": {"data": [{"turnId": "new-turn", "item":
-                    {"type": "agentMessage", "id": "message", "text": "finished"}}]}})
-                .to_string(),
-                CONTROL,
-            )
-            .await;
-    });
+    let reads = tokio::spawn(crate::test_support::answer_isolated_reads(
+        listener,
+        vec![
+            json!({"data": [{"id": "new-turn", "status": "completed", "itemsView": "summary", "items": [
+            {"type": "userMessage", "id": "user", "content": []},
+            {"type": "agentMessage", "id": "message", "phase": "final_answer", "text": "finished"},
+        ]}], "nextCursor": "older"}),
+        ],
+    ));
     gateway
         .record_recovered_terminal_turn("7:1", &pending, &terminal)
         .await
         .expect("record terminal turn");
-    responder.await.expect("items responder");
+    assert_eq!(
+        reads.await.expect("summary reader")[0]["params"],
+        json!({"threadId": "thread-1", "limit": 1, "sortDirection": "desc", "itemsView": "summary"})
+    );
+    assert!(control.try_recv().is_err());
     let replacement = PendingTurnStart {
         created_at_unix_seconds: pending.created_at_unix_seconds + 1.0,
         ..pending.clone()
@@ -2329,6 +2331,18 @@ async fn a_disconnect_observer_follows_the_queued_successor_turn() {
         let fake_codex = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.expect("observer accept");
             let mut websocket = accept_async(stream).await.expect("observer WebSocket");
+            let summaries = if started_during_disconnect {
+                vec![
+                    json!({"data": [{"id": "queued", "status": "inProgress", "itemsView": "summary", "items": [
+                    {"type": "userMessage", "id": "user-1", "clientId": "queued-message", "content": []},
+                ]}], "nextCursor": "first"}),
+                ]
+            } else {
+                Vec::new()
+            };
+            let summary_reads = tokio::spawn(crate::test_support::answer_isolated_reads(
+                listener, summaries,
+            ));
             async fn next_request(
                 websocket: &mut WebSocketStream<tokio::net::UnixStream>,
                 method: &str,
@@ -2418,6 +2432,7 @@ async fn a_disconnect_observer_follows_the_queued_successor_turn() {
                     break;
                 }
             }
+            summary_reads.await.expect("summary reads").len()
         });
 
         let codex = Arc::new(CodexAppServer::new_for_test_socket(
@@ -2431,24 +2446,6 @@ async fn a_disconnect_observer_follows_the_queued_successor_turn() {
         let mut control = crate::test_support::FakeControl::attach(&gateway, 1)
             .await
             .requests;
-        let owner = gateway.clone();
-        let attribution = tokio::spawn(async move {
-            let request: Value = serde_json::from_str(&control.recv().await?).ok()?;
-            assert_eq!(
-                request["params"],
-                json!({"threadId": thread, "turnId": "queued", "limit": 2, "sortDirection": "asc"})
-            );
-            owner
-                .handle_control_text(
-                    json!({"id": request["id"], "result": {"data": [{"turnId": "queued", "item": {
-                        "type": "userMessage", "id": "user-1", "clientId": "queued-message", "content": []
-                    }}]}})
-                    .to_string(),
-                    CONTROL,
-                )
-                .await;
-            Some(())
-        });
         let (completion_tx, mut completion_rx) = mpsc::channel(4);
         *gateway.apns_completion_tx.lock().await = Some(completion_tx);
         {
@@ -2483,7 +2480,15 @@ async fn a_disconnect_observer_follows_the_queued_successor_turn() {
             .await
             .expect("observer did not unsubscribe")
             .expect("unsubscribe signal");
-        fake_codex.await.expect("fake Codex");
+        assert_eq!(
+            fake_codex.await.expect("fake Codex"),
+            usize::from(started_during_disconnect)
+        );
+        while let Ok(request) = control.try_recv() {
+            let request: Value = serde_json::from_str(&request).expect("control request");
+            assert_ne!(request["method"], "thread/items/list", "{request}");
+            assert_ne!(request["params"]["itemsView"], "summary", "{request}");
+        }
         let first = completion_rx.recv().await.expect("first completion");
         let queued = completion_rx.recv().await.expect("queued completion");
         assert_eq!(first.payload["eventID"], format!("{thread}:first"));
@@ -2491,11 +2496,6 @@ async fn a_disconnect_observer_follows_the_queued_successor_turn() {
         assert_eq!(queued.subtitle.as_deref(), Some("Queued work"));
         assert_eq!(queued.body, "Queued reply");
         assert_eq!(queued.payload["workingDirectory"], "/repo");
-        if started_during_disconnect {
-            assert!(attribution.await.expect("attribution responder").is_some());
-        } else {
-            attribution.abort();
-        }
         let core = gateway.core.lock().await;
         assert_eq!(core.turns.active_count(), 0);
         assert!(!core.turns.awaits_queued_successor(thread));

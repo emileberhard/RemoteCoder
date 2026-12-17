@@ -268,6 +268,17 @@ impl TestGateway {
         }
     }
 
+    pub(crate) fn with_codex_listener(codex_home: &Path) -> (Self, tokio::net::UnixListener) {
+        let socket_dir = codex_home.join("app-server-control");
+        std::fs::create_dir_all(&socket_dir).expect("Codex socket directory");
+        let listener = tokio::net::UnixListener::bind(socket_dir.join("app-server-control.sock"))
+            .expect("Codex listener");
+        let codex = Arc::new(CodexAppServer::new_for_test_socket(
+            codex_home.to_path_buf(),
+        ));
+        (Self::with_codex(codex, None), listener)
+    }
+
     pub(crate) fn with_native_runtime(directory: &Path) -> Self {
         Self::with_native_runtime_journal(directory, Journal::disabled())
     }
@@ -336,6 +347,53 @@ impl FakeControl {
         gateway.attach_fake_control(tx).await;
         Self { requests }
     }
+}
+
+pub(crate) async fn answer_isolated_reads(
+    listener: tokio::net::UnixListener,
+    results: Vec<serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let mut requests = Vec::new();
+    for result in results {
+        let (stream, _) = listener.accept().await.expect("isolated read accept");
+        let mut websocket = tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("isolated read WebSocket");
+        loop {
+            let Message::Text(raw) = websocket
+                .next()
+                .await
+                .expect("isolated read frame")
+                .expect("isolated read receive")
+            else {
+                continue;
+            };
+            let request: serde_json::Value =
+                serde_json::from_str(&raw).expect("isolated read JSON");
+            if request.get("id").is_none() {
+                continue;
+            }
+            let initialize = request["method"] == "initialize";
+            let reply = if initialize {
+                serde_json::json!({})
+            } else {
+                result.clone()
+            };
+            websocket
+                .send(Message::Text(
+                    serde_json::json!({"id": request["id"], "result": reply}).to_string(),
+                ))
+                .await
+                .expect("isolated read reply");
+            if !initialize {
+                requests.push(request);
+                break;
+            }
+        }
+    }
+    requests
 }
 
 pub(crate) fn claude_catalog_fixture_address() -> SocketAddr {
