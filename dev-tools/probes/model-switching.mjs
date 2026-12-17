@@ -317,7 +317,7 @@ async function codexOrigin() {
     console.log(JSON.stringify({ codexOrigin: threadId, accepted, returned, routeMismatch: "notStarted", retry: 1 }));
 }
 
-async function restartBeforeFirstSend(client, threadId) {
+async function restartBeforeFirstSend(client, threadId, phase) {
     const { thread } = await client.call("thread/start", {
         cwd: work, modelProvider: "probe", model: "rcjob-mock", approvalPolicy: "never", sandbox: "danger-full-access",
     });
@@ -329,18 +329,28 @@ async function restartBeforeFirstSend(client, threadId) {
         db.run(`INSERT INTO members(native,chat,harness,model_provider,state,coverage,created_at)
             SELECT ?,id,'codex',target,'minted',0,unixepoch() FROM chats WHERE id=?`, thread.id, threadId);
         db.run(`INSERT INTO inputs(chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,created_at,updated_at)
-            SELECT id,'operator',?,'lost','claimed',1,revision,?,'codex','start',unixepoch(),unixepoch() FROM chats WHERE id=?`,
-            inputId, thread.id, threadId);
+            SELECT id,'operator',?,'lost',?,1,revision,?,'codex','start',unixepoch(),unixepoch() FROM chats WHERE id=?`,
+            inputId, phase, thread.id, threadId);
         assert.equal(db.query("SELECT chat FROM members WHERE native=?").get(thread.id).chat, threadId);
     } finally {
         db.close();
     }
     await lab.start();
     const first = await observer();
-    const recovered = await first.call("conversation/input/read", { threadId, inputId });
-    assert.equal(recovered.disposition, "notStarted");
-    assert.equal(recovered.reason, "gatewayRestartedBeforeSend");
-    assert.equal(recovered.retryable, true);
+    const recovered = await lab.waitFor(async () => {
+        const receipt = await first.call("conversation/input/read", { threadId, inputId });
+        return receipt.disposition !== phase && receipt;
+    }, 25);
+    if (phase === "claimed") {
+        assert.equal(recovered.disposition, "notStarted");
+        assert.equal(recovered.reason, "gatewayRestartedBeforeSend");
+        assert.equal(recovered.retryable, true);
+    } else {
+        assert.equal(recovered.disposition, "unknown");
+        assert.equal(recovered.reason, "inactiveUnknown");
+        assert(!recovered.retryable);
+    }
+    console.log(JSON.stringify({ phase, disposition: recovered.disposition, reason: recovered.reason }));
     assert.equal(model.requests.length, 0);
     return { first, stale: thread.id };
 }
@@ -352,13 +362,23 @@ async function run() {
     const header = await seedClient.call("conversation/resolve", { threadId });
     assert.equal(header.threadId, threadId);
     const effort = header.selection.effort === "high" ? "medium" : "high";
-    const same = await change(seedClient, header, "claude", "sonnet", effort);
+    let unchanged = header;
+    for (let i = 0; i < 2; i++) {
+        const noOp = await seedClient.call("conversation/settings/update", {
+            threadId, requestId: crypto.randomUUID(), expectedRevision: unchanged.revision, selection: header.selection,
+        });
+        assert.equal(noOp.status, "saved");
+        unchanged = noOp.conversation;
+        assert.equal(unchanged.switched, false);
+    }
+    const same = await change(seedClient, unchanged, "claude", "sonnet", effort);
     assert.equal(same.selection.effort, effort);
     if (header.actions.includes("voice")) assert(same.actions.includes("voice"), "An effort edit disabled voice");
     const codex = await change(seedClient, same, "codex", "rcjob-mock");
     assert.equal(messages.filter(body => body.includes("synthetic-opening")).length, 1);
     assert.equal((await peer.call("conversation/resolve", { threadId })).revision, codex.revision);
-    const { first, stale } = await restartBeforeFirstSend(seedClient, threadId);
+    const claimed = await restartBeforeFirstSend(seedClient, threadId, "claimed");
+    const { first, stale } = await restartBeforeFirstSend(claimed.first, threadId, "sending");
     const second = await observer();
     const [oldCursor] = await Promise.all([subscribe(first, threadId), subscribe(second, threadId)]);
     const native = await complete(first, {
@@ -375,6 +395,7 @@ async function run() {
     const alias = JSON.parse((await Bun.file(rollouts[0]).text()).split("\n")[0]).payload.id;
     assert(alias && alias !== threadId);
     assert.notEqual(alias, stale);
+    assert.notEqual(alias, claimed.stale);
     console.log(JSON.stringify({ restartedBeforeSend: true, freshDestination: true }));
     assert.equal((await first.call("conversation/resolve", { threadId: alias })).threadId, threadId);
     const back = await change(second, codex, "claude", "sonnet");

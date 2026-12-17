@@ -1729,9 +1729,19 @@ impl Gateway {
             if member.harness == Harness::Codex
                 && member.state == MemberState::Minted
                 && native != record.chat
-                && self.observed_codex_turn(&native).await.is_none()
-                && self
-                    .call_control(
+            {
+                if self.observed_codex_turn(&native).await.is_some() {
+                    return Ok(false);
+                }
+                retire = if found.is_ok() {
+                    match self.call_control("thread/turns/list",json!({
+                        "threadId":native, "limit":1, "sortDirection":"desc","itemsView":"notLoaded"
+                    })).await {
+                        Ok(page)=>page["data"].as_array().is_some_and(Vec::is_empty) && page.get("nextCursor")==Some(&Value::Null),
+                        Err(error)=>crate::gateway::control::is_unmaterialized_turns_error(&native,&error),
+                    }
+                } else {
+                    self.call_control(
                         "thread/read",
                         json!({"threadId":native,"includeTurns":false}),
                     )
@@ -1740,8 +1750,10 @@ impl Gateway {
                         e.downcast_ref::<crate::runtime::rpc::ThreadNotFound>()
                             .is_some_and(|missing| missing.absent)
                     })
-            {
-                retire = true;
+                };
+                if !retire {
+                    return Ok(false);
+                }
             } else if found.is_err() {
                 return Ok(false);
             } else if harness == Harness::Codex && record.mode == Some(InputMode::Start) {
