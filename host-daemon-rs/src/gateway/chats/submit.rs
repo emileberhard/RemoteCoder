@@ -1663,7 +1663,7 @@ impl Gateway {
         }
     }
 
-    async fn recheck_hold(&self, chat: &str) -> anyhow::Result<bool> {
+    pub(super) async fn recheck_hold(&self, chat: &str) -> anyhow::Result<bool> {
         let Some(record) = self.chats.store.input_hold(chat).await? else {
             return Ok(false);
         };
@@ -1899,19 +1899,7 @@ fn codex_failure(error: &anyhow::Error) -> Sent {
 }
 
 fn provider_failure(error: &RpcError) -> Sent {
-    let uncertain = matches!(
-        error.kind(),
-        Some("inputDeliveryUncertain" | "providerUnresponsive" | "requestTimedOut")
-    );
-    let rejected = matches!(
-        error.code,
-        RpcCode::InvalidParams
-            | RpcCode::InvalidRequest
-            | RpcCode::Conflict
-            | RpcCode::ServerBusy
-            | RpcCode::Capacity
-    );
-    if rejected && !uncertain {
+    if error.proves_input_refusal() {
         Sent::not_started(
             format!("providerRejected: {}", error.message),
             transient_code(error.code),

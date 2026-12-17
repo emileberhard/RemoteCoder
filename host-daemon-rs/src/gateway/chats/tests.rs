@@ -367,3 +367,89 @@ async fn unreadable_delivery_is_visible_without_queue_entries_and_never_resent()
     assert_eq!(store.input_hold(CHAT).await.unwrap(), Some(held));
     control.abort();
 }
+
+#[tokio::test]
+async fn only_a_missing_native_thread_releases_a_held_first_start() {
+    let gateway = TestGateway::new();
+    save(&gateway, 0, selection("gpt-a", "high")).await;
+    let store = &gateway.chats.store;
+    store
+        .add_member(Member {
+            chat: CHAT.into(),
+            native: "fresh".into(),
+            harness: Harness::Codex,
+            model_provider: Some("codex:other".into()),
+            state: MemberState::Minted,
+            coverage: 0,
+        })
+        .await
+        .unwrap();
+    claim(
+        &gateway,
+        "held",
+        "unused",
+        "full-access",
+        selection("gpt-a", "high"),
+    )
+    .await;
+    let mut held = store
+        .input(CHAT, "operator", "held")
+        .await
+        .unwrap()
+        .unwrap();
+    held.disposition = Disposition::Unknown;
+    held.member = Some("fresh".into());
+    held.turn_id = None;
+    held.reason = Some(crate::chats::store::EVIDENCE_UNAVAILABLE.into());
+    store.update_input(&held).await.unwrap();
+    let mut control = FakeControl::attach(&gateway, 8).await.requests;
+    let answer = async {
+        for message in ["thread not loaded: fresh", "thread not found: fresh"] {
+            for method in ["thread/input/acceptance/read", "thread/read"] {
+                let request: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
+                assert_eq!(request["method"], method);
+                let error = json!({"code":-32600,"message":message});
+                gateway
+                    .control_requests
+                    .lock()
+                    .unwrap()
+                    .remove(request["id"].as_str().unwrap())
+                    .unwrap()
+                    .send(Err(error))
+                    .unwrap();
+            }
+        }
+        let request: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
+        assert_eq!(request["method"], "thread/turns/list");
+        gateway
+            .control_requests
+            .lock()
+            .unwrap()
+            .remove(request["id"].as_str().unwrap())
+            .unwrap()
+            .send(Ok(json!({"data":[]})))
+            .unwrap();
+    };
+    let check = async {
+        assert!(gateway.recheck_hold(CHAT).await.unwrap());
+        assert!(store.is_secondary_member("fresh"));
+        assert!(!gateway.recheck_hold(CHAT).await.unwrap());
+        assert!(!store.is_secondary_member("fresh"));
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(check, answer)
+    })
+    .await
+    .unwrap();
+    let final_receipt = store
+        .input(CHAT, "operator", "held")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(final_receipt.disposition, Disposition::Unknown);
+    assert_eq!(
+        final_receipt.reason.as_deref(),
+        Some(crate::chats::store::INACTIVE_UNKNOWN)
+    );
+    assert!(!final_receipt.retryable);
+}

@@ -357,6 +357,24 @@ impl RpcError {
         self.data.kind()
     }
 
+    pub(crate) fn proves_input_refusal(&self) -> bool {
+        let kind = match &self.data {
+            RpcData::Raw(data) => data["kind"].as_str(),
+            _ => self.kind(),
+        };
+        matches!(
+            self.code,
+            RpcCode::InvalidRequest
+                | RpcCode::InvalidParams
+                | RpcCode::Conflict
+                | RpcCode::ServerBusy
+                | RpcCode::Capacity
+        ) && !matches!(
+            kind,
+            Some("inputDeliveryUncertain" | "providerUnresponsive" | "requestTimedOut")
+        )
+    }
+
     pub(crate) fn response(&self, id: &Value) -> Value {
         let mut error = json!({"code": self.code.value(), "message": self.message});
         if let Some(data) = self.data.to_value() {

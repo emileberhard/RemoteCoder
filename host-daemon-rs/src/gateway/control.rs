@@ -124,23 +124,7 @@ pub(super) struct NativeRejection(pub(super) Value);
 
 impl NativeRejection {
     pub(super) fn refused_input(error: &anyhow::Error) -> Option<crate::rpc::RpcError> {
-        let rejection = Self::from_error(error)?;
-        let wire = &error.downcast_ref::<Self>()?.0;
-        if matches!(
-            wire["data"]["kind"].as_str(),
-            Some("inputDeliveryUncertain" | "providerUnresponsive" | "requestTimedOut")
-        ) {
-            return None;
-        }
-        matches!(
-            rejection.code,
-            RpcCode::InvalidRequest
-                | RpcCode::InvalidParams
-                | RpcCode::Conflict
-                | RpcCode::ServerBusy
-                | RpcCode::Capacity
-        )
-        .then_some(rejection)
+        Self::from_error(error).filter(crate::rpc::RpcError::proves_input_refusal)
     }
 
     pub(super) fn from_error(error: &anyhow::Error) -> Option<crate::rpc::RpcError> {
