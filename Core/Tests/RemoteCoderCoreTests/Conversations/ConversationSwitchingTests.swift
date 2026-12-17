@@ -31,6 +31,9 @@ struct ConversationSwitchingTests {
         #expect(header.distinctActiveExecution?.effort == "low")
         let unknownEffort = try decodeHeader(running.replacingOccurrences(of: #""effort":"low"}"#, with: #""effort":null}"#))
         #expect(unknownEffort.distinctActiveExecution == nil)
+        let unsavedEffort = try decodeHeader(running.replacingOccurrences(of: #""model":"sonnet","effort":"high""#,
+                                                                          with: #""model":"sonnet","effort":null"#))
+        #expect(unsavedEffort.distinctActiveExecution == nil)
     }
 
     private func notification(_ json: String) throws -> ServerNotification {

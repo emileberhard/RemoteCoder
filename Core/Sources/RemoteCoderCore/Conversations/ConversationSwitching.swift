@@ -130,7 +130,7 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
 
     var distinctActiveExecution: Execution? {
         guard let active, active.provider != selection.provider || active.model.map({ $0 != selection.model }) == true
-            || active.effort.map({ $0 != selection.effort }) == true
+            || active.effort.flatMap({ running in selection.effort.map { running != $0 } }) == true
         else { return nil }
         return active
     }
