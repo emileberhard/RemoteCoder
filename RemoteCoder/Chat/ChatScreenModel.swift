@@ -2359,10 +2359,12 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     var modelSwitching: ModelSwitchingPresentation? {
         guard let threadID = activeSessionID, let header = target.switchDirectory.header(for: threadID) else { return nil }
         let running = header.distinctActiveExecution.map { active in
-            active.model.map {
+            let model = active.model.map {
                 target.modelCatalog.option(id: $0, provider: active.provider, modelProvider: nil, effort: nil,
                                            reportedSpeed: nil)?.displayName ?? $0
             } ?? active.provider.settingsTitle
+            guard let effort = active.effort else { return model }
+            return "\(model) · \(ReasoningEffort(rawValue: effort)?.label ?? effort)"
         }
         return ModelSwitchingPresentation(provider: header.selection.provider, route: header.selection.route,
                                           disabledReason: header.switchDisabledReason, runningModel: running)
@@ -2378,7 +2380,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         do {
             guard let header = try await target.resolveSwitchHeader(threadID: threadID), activeSessionID == threadID,
                   let request = AutomationChatLink.adoption(of: header, gatewayHost: linked.link.gatewayHost,
-                                                            rules: linked.pinned, requestID: UUID().uuidString) else { return }
+                                                            rules: linked.adoptable, requestID: UUID().uuidString) else { return }
             _ = try await linked.authority.mutate(AutomationMutation(operation: .save, request: request))
         } catch {
             present(.conversation(error.localizedDescription))

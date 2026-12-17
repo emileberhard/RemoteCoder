@@ -227,13 +227,13 @@ struct LinkedAutomationsStatus: View {
                 Label(linked.summary, systemImage: "clock.arrow.circlepath")
                     .scaledFont(.caption)
                     .foregroundStyle(.secondary)
-                if !linked.pinned.isEmpty {
-                    Button(linked.pinned.count == 1 ? "Make it follow" : "Make them follow") { confirming = true }
+                if !linked.adoptable.isEmpty {
+                    Button(linked.adoptable.count == 1 ? "Make it follow" : "Make them follow") { confirming = true }
                         .scaledFont(.caption)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .confirmationDialog("Make \(linked.pinned.map(\.label).formatted()) follow this chat’s model?",
+            .confirmationDialog("Make \(linked.adoptable.map(\.label).formatted()) follow this chat’s model?",
                                 isPresented: $confirming, titleVisibility: .visible) {
                 Button("Follow the chat’s model") { Task { await screen.makeLinkedAutomationsFollow(linked) } }
             } message: {

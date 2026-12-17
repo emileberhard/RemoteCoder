@@ -31,7 +31,12 @@ export type SwitchSelection = Readonly<{
   serviceTier: string | null;
   summary: string | null;
 }>;
-export type SwitchExecution = Readonly<{ turnId: string; provider: Provider; model: string | null }>;
+export type SwitchExecution = Readonly<{
+  turnId: string;
+  provider: Provider;
+  model: string | null;
+  effort: string | null;
+}>;
 export type SwitchHeader = Readonly<{
   threadId: string;
   cwd: string | null;
@@ -94,6 +99,7 @@ export function switchHeader(value: unknown): SwitchHeader {
           turnId: identifier(active.turnId),
           provider: provider(active.provider),
           model: optionalString(active.model),
+          effort: optionalString(active.effort),
         }
       : null,
     switchDisabledReason: optionalString(record.switchDisabledReason),
@@ -163,7 +169,8 @@ export function distinctActiveExecution(header: SwitchHeader | undefined): Switc
   const active = header?.active;
   if (!header || !active) return undefined;
   return active.provider !== header.selection.provider ||
-    (active.model !== null && active.model !== header.selection.model)
+    (active.model !== null && active.model !== header.selection.model) ||
+    (active.effort !== null && active.effort !== header.selection.effort)
     ? active
     : undefined;
 }
@@ -205,7 +212,7 @@ export function receiptOutcome(receipt: InputReceipt): ReceiptOutcome {
         ? { kind: "steered", turnId: receipt.turnId }
         : { kind: "uncertain", reason: "The gateway delivered the message without naming its turn." };
     case "unknown":
-      return receipt.reason === "outcomeUnknownExecutionInactive"
+      return receipt.reason === "inactiveUnknown"
         ? { kind: "uncertain", reason: "The chat stopped before confirming this message." }
         : { kind: "pending" };
     case "claimed":

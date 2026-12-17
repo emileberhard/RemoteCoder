@@ -1457,22 +1457,25 @@ entrypoint linked above.
   - Header actions gate fork, compaction, voice, queue, changes and rename
     (`ConversationSwitchHeader.allows`): an unlisted action is refused with
     `actionUnavailable`, a listed one on a switched chat is allowed, and an
-    unswitched chat leaves it to its harness. Activity, questions, route labels
+    unswitched chat leaves it to its harness. The projection computes fork and
+    edit points for every thread; `ConversationSwitchDirectory.forksAtTurnBoundaries`
+    decides them by the `fork` action for switched chats and the harness otherwise. Activity, questions, route labels
     and the desktop link read the header too.
   - The picker offers every harness when the header lists `switch`, marks
     choices that hand off with `arrow.triangle.swap`, shows
-    `switchDisabledReason` and keeps a running turn's own model as
+    `switchDisabledReason` and keeps a running turn's own model and effort as
     "Running on …" beside the next choice. One pick saves through the revisioned
     `conversation/settings/update` form with a request id minted per pick; it
     sends nothing, a lost acknowledgement resends the same request id, a
     conflict adopts the returned header, and header-managed chats write no
     picker metadata and ignore native `thread/settings/updated`. Voice Mode's
     picker offers the same switch for harnesses that support voice. The
-    composer names automations linked to the chat and can adopt pinned ones.
+    composer names automations linked to the chat and can adopt every one that
+    does not follow it, overriding or only attached.
   - A switched chat sends through `conversation/input/submit` with the user
     message id as `inputId` and never opens a native session itself. A pending
     claim, or a submit whose acknowledgement was lost, is read again by the same
-    id, never resent; `missing`, `outcomeUnknownExecutionInactive` and unknown dispositions hold
+    id, never resent; `missing`, `inactiveUnknown` and unknown dispositions hold
     the message as uncertain. Explicit steering names its exact
     turn and never falls back to a start. `turn.rcSwitch` projects one
     `HarnessSwitchDivider` on that turn, live and from history.

@@ -4,9 +4,9 @@ import { array, identifier, object, string } from "../../protocol/boundary";
 import type { SwitchHeader } from "../../protocol/conversation-switching";
 import {
   type AutomationChat,
+  adoptableFor,
   automationChat,
   followChatRequest,
-  pinnedTo,
 } from "../../workspace/linked-automations";
 import {
   automationValue,
@@ -145,7 +145,7 @@ export function AutomationsPanel({
     setAdoptionError(undefined);
     try {
       const header = await execution.resolveChat(chat.gatewayHost, chat.threadId);
-      const others = pinnedTo(inventory.value?.items ?? [], chat).filter((other) => other.id !== item.id);
+      const others = adoptableFor(inventory.value?.items ?? [], chat).filter((other) => other.id !== item.id);
       setPendingAdoption({ item, chat, header, others });
     } catch (error) {
       setAdoptionError(failure(error));
@@ -293,14 +293,17 @@ export function AutomationsPanel({
                         : "Paused"}{" "}
                 · Revision {item.revision}
               </span>
-              {item.chat?.overridesChat ? (
-                <span className="panel-error">Overrides the chat’s model</span>
-              ) : (
-                item.chat?.followsChat && <span>Follows the chat’s model</span>
-              )}
+              {item.chat &&
+                (item.chat.overridesChat ? (
+                  <span className="panel-error">Overrides the chat’s model</span>
+                ) : item.chat.followsChat ? (
+                  <span>Follows the chat’s model</span>
+                ) : (
+                  <span>Attached to a chat</span>
+                ))}
               {item.nextDue != null && <span>Next: {date(item.nextDue)}</span>}
             </button>
-            {item.chat?.overridesChat && (
+            {item.chat && !item.chat.followsChat && (
               <button
                 type="button"
                 disabled={!available || adoption.pending !== undefined}
@@ -379,7 +382,7 @@ function AdoptionConfirmation({
   adopt(rules: readonly InventoryItem[]): void;
   cancel(): void;
 }) {
-  const { item, header, others } = pending;
+  const { item, chat, header, others } = pending;
   return (
     <div className="panel-notice">
       <p>
@@ -388,9 +391,11 @@ function AdoptionConfirmation({
         </strong>
       </p>
       <p>
-        Its own model choice is replaced, and later chat changes apply to it.
+        {chat.overridesChat
+          ? "Its own model choice is replaced, and later chat changes apply to it."
+          : "Later chat changes apply to it."}
         {others.length > 0 &&
-          ` ${new Intl.ListFormat(undefined).format(others.map(ruleLabel))} also keep their own model for this chat.`}
+          ` ${new Intl.ListFormat(undefined).format(others.map(ruleLabel))} can follow this chat too.`}
       </p>
       <div className="panel-actions">
         <button type="button" className="primary" onClick={() => adopt([item])}>

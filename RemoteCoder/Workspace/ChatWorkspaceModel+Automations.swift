@@ -73,7 +73,7 @@ extension ChatWorkspaceModel {
         }
         guard let link = items.first?.chat else { return nil }
         return LinkedAutomations(authority: authority, link: link, following: items.filter { $0.chat?.followsChat == true }.count,
-                                 pinned: items.pinned(linkedTo: link))
+                                 adoptable: items.adoptable(linkedTo: link))
     }
 
     func automationConversation(_ run: AutomationRunDetail) -> ConversationAddress? {
@@ -87,11 +87,14 @@ struct LinkedAutomations {
     let authority: AutomationManagement
     let link: AutomationChatLink
     let following: Int
-    let pinned: [AutomationSummary]
+    let adoptable: [AutomationSummary]
 
     var summary: String {
-        [following > 0 ? "\(following) automation\(following == 1 ? "" : "s") follow\(following == 1 ? "s" : "") this chat" : nil,
-         pinned.isEmpty ? nil : "\(pinned.count) keep\(pinned.count == 1 ? "s its" : " their") own model"]
+        let overriding = adoptable.filter { $0.chat?.overridesChat == true }.count
+        let attached = adoptable.count - overriding
+        return [following > 0 ? "\(following) automation\(following == 1 ? "" : "s") follow\(following == 1 ? "s" : "") this chat" : nil,
+                overriding > 0 ? "\(overriding) keep\(overriding == 1 ? "s its" : " their") own model" : nil,
+                attached > 0 ? "\(attached) attached" : nil]
             .compactMap { $0 }.joined(separator: " · ")
     }
 }

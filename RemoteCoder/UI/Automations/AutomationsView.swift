@@ -78,7 +78,7 @@ struct AutomationsView: View {
             Section("Automations") {
                 ForEach((inventory?.items ?? []).filter { !$0.isSource }) { item in
                     inventoryLink(item)
-                    if let link = item.chat, link.overridesChat {
+                    if let link = item.chat, !link.followsChat {
                         Button("Follow the chat’s model") { Task { await prepareAdoption(item, link: link) } }
                     }
                 }
@@ -130,10 +130,12 @@ struct AutomationsView: View {
                 Button("Make all \(pending.others.count + 1) follow") { Task { await adopt(pending, rules: [pending.item] + pending.others) } }
             }
         } message: { pending in
+            let consequence = pending.link.overridesChat ? "Its own model choice is replaced, and later chat changes apply to it."
+                : "Later chat changes apply to it."
             if pending.others.isEmpty {
-                Text("Its own model choice is replaced, and later chat changes apply to it.")
+                Text(consequence)
             } else {
-                Text("Its own model choice is replaced, and later chat changes apply to it. \(pending.others.map(\.label).formatted()) also keep their own model for this chat.")
+                Text("\(consequence) \(pending.others.map(\.label).formatted()) can follow this chat too.")
             }
         }
         .sheet(isPresented: $editorPresented) {
@@ -152,7 +154,7 @@ struct AutomationsView: View {
         adoptionError = nil
         do {
             let header = try await workspace.resolveAutomationChat(host: link.gatewayHost, threadID: link.threadID)
-            let others = (inventory?.items ?? []).pinned(linkedTo: link).filter { $0.id != item.id }
+            let others = (inventory?.items ?? []).adoptable(linkedTo: link).filter { $0.id != item.id }
             adoption = ChatAdoption(item: item, link: link, header: header, others: others)
         } catch { adoptionError = error.localizedDescription }
     }
@@ -183,6 +185,8 @@ struct AutomationsView: View {
                         Label("Overrides the chat’s model", systemImage: "exclamationmark.triangle").scaledFont(.caption)
                     } else if link.followsChat {
                         Label("Follows the chat’s model", systemImage: "link").scaledFont(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Label("Attached to a chat", systemImage: "bubble.left").scaledFont(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if let next = item.nextDueLabel { Text("Next: \(next)").scaledFont(.caption) }

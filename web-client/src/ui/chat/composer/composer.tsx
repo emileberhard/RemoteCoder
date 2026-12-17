@@ -86,11 +86,13 @@ function ComposerEditor({ ref, conversation }: ComposerProps) {
     [choices, provider, switchable],
   );
   const running = distinctActiveExecution(switching);
-  const runningName =
+  const runningModel =
     running &&
     (choices.find((choice) => choice.provider === running.provider && choice.id === running.model)?.name ??
       running.model ??
       providerNames[running.provider]);
+  const runningName =
+    runningModel && (running?.effort ? `${runningModel} · ${effortLabel(running.effort)}` : runningModel);
   const handsOff = (choice: { provider: Provider; modelProvider?: string }) =>
     switching !== undefined &&
     (choice.provider !== switching.selection.provider ||
