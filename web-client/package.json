@@ -14,17 +14,17 @@
     "protocol": "bun scripts/generate-protocol.ts && bun scripts/generate-native-models.ts"
   },
   "dependencies": {
-    "highlight.js": "11.12.0",
-    "lucide-react": "1.88.0",
-    "marked": "18.4.0",
-    "mermaid": "12.4.1",
+    "highlight.js": "11.13.0",
+    "lucide-react": "1.93.0",
+    "marked": "18.4.2",
+    "mermaid": "13.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.10",
+    "@biomejs/biome": "2.6.11",
     "@types/bun": "1.4.5",
-    "@types/react": "19.3.3",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "happy-dom": "21.0.4",
     "typescript": "7.0.2"
