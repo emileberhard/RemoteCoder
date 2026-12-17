@@ -8,7 +8,7 @@ const shellTools = ["exec_command", "shell_command", "shell"];
 const probeProvider = "probe";
 const probeModel = "rcjob-mock";
 
-export function startModel() {
+export function startModel(observeInput) {
     const holds = new Map();
     const requests = [];
     const hold = name => {
@@ -44,6 +44,7 @@ export function startModel() {
             }
             const body = await request.json();
             const input = body.input ?? [];
+            observeInput?.(input);
             const lastUser = input.findLastIndex(item => item.role === "user");
             const texts = input.filter(item => item.role === "user")
                 .map(item => (item.content ?? []).map(part => part.text ?? "").join("\n"));

@@ -676,7 +676,7 @@ impl Antigravity {
             .map_err(save_error)
     }
 
-    async fn validate_route(&self, route: Option<&str>) -> Result<(), RpcError> {
+    pub(crate) async fn validate_route(&self, route: Option<&str>) -> Result<(), RpcError> {
         if let Some(route) = route.filter(|route| !matches!(*route, SUBSCRIPTION | AUTO)) {
             let options = self.gemini_router.options().await.map_err(|_| {
                 RpcError::new(RpcCode::Unavailable, "Gemini router routes are unavailable")

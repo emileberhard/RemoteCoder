@@ -770,11 +770,7 @@ impl Gateway {
         }
         Ok(Target {
             harness: selection.provider,
-            applies_route: compat.as_deref().is_some_and(|compat| {
-                compat.ends_with(":openai")
-                    || compat.ends_with(":claude")
-                    || compat.ends_with(":antigravity")
-            }),
+            applies_route: compat.as_deref().is_some_and(super::supports_chat_route),
             compat,
             selection: Some(selection),
             legacy: false,
@@ -1345,27 +1341,31 @@ impl Gateway {
     }
 
     async fn apply_chat_route(&self, member: &Member, route: Option<String>) -> Result<(), String> {
-        let applied = self
-            .chats
-            .routes
-            .lock()
-            .expect("chat routes poisoned")
-            .get(&member.native)
-            .cloned();
-        if applied.as_ref() == Some(&route) {
+        if member.harness == Harness::Antigravity {
+            return super::super::conversation_routes::set(self, &member.native, route)
+                .await
+                .map(|_| ())
+                .map_err(|error| format!("routeUnavailable: {}", error.message));
+        }
+        if route.is_none() && self.inference_router.get().is_none() {
             return Ok(());
         }
-        if route.is_none() && applied.is_none() && self.inference_router.get().is_none() {
-            return Ok(());
-        }
-        super::super::conversation_routes::set(self, &member.native, route.clone())
+        let matches = |snapshot: &Value| {
+            snapshot["routes"].is_object() && snapshot["routes"][&member.native] == json!(route)
+        };
+        let choices = self
+            .chat_route_choices()
             .await
             .map_err(|error| format!("routeUnavailable: {}", error.message))?;
-        self.chats
-            .routes
-            .lock()
-            .expect("chat routes poisoned")
-            .insert(member.native.clone(), route);
+        if matches(&choices) {
+            return Ok(());
+        }
+        let applied = super::super::conversation_routes::set(self, &member.native, route.clone())
+            .await
+            .map_err(|error| format!("routeUnavailable: {}", error.message))?;
+        if !matches(&applied) {
+            return Err("routeUnavailable: The router did not confirm the requested route".into());
+        }
         Ok(())
     }
 

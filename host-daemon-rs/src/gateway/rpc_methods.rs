@@ -615,6 +615,29 @@ impl Gateway {
         thread_id: &str,
     ) -> Result<ConversationProviderChange> {
         use ConversationProviderChange::{Allowed, Busy, ExternalProvider};
+        if let Some(chat) = self.switched_chat(thread_id)
+            && let Some(member) =
+                self.chats
+                    .store
+                    .members(&chat)
+                    .await?
+                    .into_iter()
+                    .find(|member| {
+                        member.native == thread_id
+                            && member.state == crate::chats::MemberState::Minted
+                    })
+        {
+            if !matches!(
+                self.member_activity(&member).await,
+                super::chats::Activity::Idle
+            ) {
+                return Ok(Busy);
+            }
+            return Ok(match member.model_provider.as_deref() {
+                Some(target) if super::chats::supports_chat_route(target) => Allowed,
+                _ => ExternalProvider,
+            });
+        }
         if let Some(session) = crate::providers::claude::session_uuid_from_thread_id(thread_id) {
             let agent = self.claude_agent().context("Claude is unavailable")?;
             let thread = self

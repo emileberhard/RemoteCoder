@@ -23,7 +23,7 @@ dev-tools` and warm a wrapper with `--help` before unattended use.
 uses absolute paths and isolated homes. Both harnesses receive loopback synthetic
 model replies. Two clients observe the same public chat, revisit an input ID,
 resolve a native alias and reconnect after a restart. The probe checks the public
-history, exact inspection and replay. It retains a failed fixture for diagnosis.
+history, exact inspection, replay, queued messages, steering and both handoff directions. It simulates an unconfirmed route write before a safe retry. It retains a failed fixture for diagnosis.
 No installed gateway, scheduler or account is used.
 
 ## Credential sync probe

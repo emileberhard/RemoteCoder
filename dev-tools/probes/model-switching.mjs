@@ -8,17 +8,19 @@ const [binary, runtime, claude] = process.argv.slice(2);
 assert([binary, runtime, claude].every(path => path && isAbsolute(path)), "Pass the gateway candidate, matched Codex package and Claude executable as absolute paths");
 const lab = await IsolatedGateway.create(binary);
 const work = lab.path("work");
-const model = startModel();
+const codexInputs = [];
+const model = startModel(items => codexInputs.push(JSON.stringify(items)));
 const messages = [];
 let releaseHeld;
 const heldResponse = new Promise(resolve => { releaseHeld = resolve; });
 const routes = new Map();
+let refuseRouteWrite = false;
 const router = Bun.serve({
     hostname: "127.0.0.1", port: 0, idleTimeout: 0,
     async fetch(request) {
         const path = new URL(request.url).pathname;
         if (path === "/accounts/thread-routes") {
-            if (request.method === "PUT") {
+            if (request.method === "PUT" && !refuseRouteWrite) {
                 const { thread_id, route } = await request.json();
                 if (route) routes.set(thread_id, route);
                 else routes.delete(thread_id);
@@ -89,11 +91,11 @@ async function subscribe(client, threadId, cursors = []) {
     return { threadId, epoch: cursor.epoch, afterSequence: cursor.watermark };
 }
 
-async function change(client, header, provider, name, effort = "medium") {
-    const outstanding = model.requests.length;
+async function change(client, header, provider, name, effort = "medium", route = null) {
+    const outstanding = [model.requests.length, messages.length];
     const params = {
         threadId: header.threadId, requestId: crypto.randomUUID(), expectedRevision: header.revision,
-        selection: { provider, model: name, effort, route: null, serviceTier: null, summary: null },
+        selection: { provider, model: name, effort, route, serviceTier: null, summary: null },
     };
     const saved = await client.call("conversation/settings/update", params);
     assert.equal(saved.status, "saved");
@@ -105,7 +107,7 @@ async function change(client, header, provider, name, effort = "medium") {
     assert.equal(retry.conversation.revision, saved.conversation.revision);
     const stale = await client.call("conversation/settings/update", { ...params, requestId: crypto.randomUUID() });
     assert.equal(stale.status, "conflict");
-    assert.equal(model.requests.length, outstanding);
+    assert.deepEqual([model.requests.length, messages.length], outstanding);
     return saved.conversation;
 }
 
@@ -206,12 +208,61 @@ async function busySwitch(live, peer, header, alias) {
         !(await live.call("conversation/resolve", { threadId })).active, 50);
     const drained = model.requests.slice(1).map(request => request.name);
     assert.deepEqual(drained, ["first", "second"]);
+    assert(codexInputs[1].includes("synthetic-hold"), "Codex missed the intervening Claude turn");
+    assert(codexInputs[1].includes("synthetic-steer"), "Codex missed the accepted steer");
+    assert(codexInputs[1].split("synthetic-opening").length <= 2, "Codex received duplicate opening context");
     const count = model.requests.length;
     const queuedTurn = await complete(live, waiting);
     assert.notEqual(queuedTurn, turnId);
     assert.equal(model.requests.length, count + 1);
-    assert(!messages.some(body => body.includes("synthetic-denied") || body.includes("synthetic-remove")));
+    assert(![...messages, ...codexInputs].some(body => body.includes("synthetic-denied") || body.includes("synthetic-remove")));
     return { drained, steered: turnId, waiting: queuedTurn, stalePayload: "conflict", readOnlySteer: "blocked" };
+}
+
+async function codexOrigin() {
+    const first = await observer();
+    const second = await observer();
+    const { thread } = await first.call("thread/start", { cwd: work, model: "rcjob-mock", modelProvider: "probe" });
+    const threadId = thread.id;
+    const { turn } = await first.call("turn/start", {
+        threadId, input: input("RCJOB_ECHO:fromCodex"), clientUserMessageId: crypto.randomUUID(),
+    });
+    await lab.waitFor(() => lifecycle(first.events, threadId, turn.id).includes("turn/completed"), 45);
+    const header = await first.call("conversation/resolve", { threadId });
+    const claude = await change(second, header, "claude", "sonnet", "medium", "subscription");
+    assert.equal(routes.size, 0);
+    await Promise.all([subscribe(first, threadId), subscribe(second, threadId)]);
+    const params = { threadId, inputId: crypto.randomUUID(), input: input("synthetic-from-Claude"),
+        ifActive: "queue", expectedRevision: claude.revision };
+    const before = messages.length;
+    refuseRouteWrite = true;
+    try {
+        await second.call("conversation/input/submit", params);
+        const refusal = await lab.waitFor(async () => {
+            const status = await second.call("conversation/input/read", { threadId, inputId: params.inputId });
+            return status.disposition !== "claimed" && status;
+        }, 25);
+        assert.equal(refusal.disposition, "notStarted", JSON.stringify(refusal));
+        assert(refusal.retryable && refusal.reason.startsWith("routeUnavailable:"), JSON.stringify(refusal));
+        assert.equal(messages.length, before);
+    } finally {
+        refuseRouteWrite = false;
+    }
+    const accepted = await complete(second, { ...params, retryAttempt: 1 });
+    assert.deepEqual([...routes.values()], ["subscription"]);
+    assert(messages.some(body => body.includes("fromCodex") && body.includes("synthetic-from-Claude")));
+    const back = await change(first, claude, "codex", "rcjob-mock");
+    const returned = await complete(first, {
+        threadId, inputId: crypto.randomUUID(), input: input("RCJOB_ECHO:back"),
+        ifActive: "queue", expectedRevision: back.revision,
+    });
+    for (const client of [first, second]) {
+        for (const turnId of [accepted, returned]) {
+            assert.deepEqual(lifecycle(client.events, threadId, turnId), ["turn/started", "turn/completed"]);
+        }
+    }
+    assert(codexInputs.at(-1).includes("synthetic-from-Claude"));
+    console.log(JSON.stringify({ codexOrigin: threadId, accepted, returned, routeMismatch: "notStarted", retry: 1 }));
 }
 
 async function run() {
@@ -233,6 +284,7 @@ async function run() {
         expectedRevision: codex.revision,
     });
     assert.equal(model.requests.length, 1);
+    assert(codexInputs[0].includes("synthetic-opening"), "The first Codex input lacked the opening context");
     for (const client of [first, second]) {
         assert.deepEqual(lifecycle(client.events, threadId, native), ["turn/started", "turn/completed"]);
     }
@@ -279,7 +331,7 @@ async function run() {
     }
     const busy = await busySwitch(live, returning, recovered, alias);
     console.log(JSON.stringify({ threadId, busy, revisions: [codex.revision, back.revision], codexRequests: model.requests.length,
-        observedClients: 2, native, wake, replay: lifecycle(missed, threadId, wake), turns: turns.data.length }));
+        observedClients: 2, handoff: "opening + return delta", native, wake, replay: lifecycle(missed, threadId, wake), turns: turns.data.length }));
 }
 
 try {
@@ -290,6 +342,7 @@ try {
         "RC_CLAUDE_PATH=" + claude, "RC_CODEX_GATEWAY_EXTERNAL_PROVIDERS_FILE=" + lab.path("external-providers.json")]);
     await lab.start();
     await run();
+    await codexOrigin();
 } catch (error) {
     console.error(String(error.stack ?? error).replaceAll(lab.token, "[redacted]"), lab.root);
     process.exitCode = 1;

@@ -2,6 +2,14 @@
 
 The gateway advertises `capabilities.conversationSwitching: true` in `daemon/ready` params. Resolution is a read, also usable by authenticated headless callers. Keep the existing paths with older hosts for ordinary chats. Fail closed if a switched chat cannot be operated safely. All identifiers below are opaque strings scoped by the connected host. Revisions and sequences are nonnegative integers. Optional fields may be absent or null.
 
+## Identity and handoff
+
+The public key is the execution host and original thread ID. Resolve a native member ID to that key before accepting new work. A question, Stop, inspection or steer belongs to its original execution, even after another save. Alias lookup does not confer authority. Use the header’s actions for operations that require history from one native member. A disabled action must not run against only the original member.
+
+Create another member only when the first incompatible input is claimed. A new Codex member starts on its existing control connection before a rollout exists. A newly minted Claude member has a saved selection before its first transcript exists. Only resume a member after confirmed acceptance. The gateway applies the chosen inference route after admission. The router’s returned mapping must confirm an override change before dispatch. The provider owns Antigravity route persistence.
+
+Keep each member’s native history intact. Pack only the missing range into application context on the next real input. Count JSON escaping and attribution against the byte limit. Keep private reasoning and compaction data local. An unknown item gets a reference, never a dump of its fields. A page limit, missing source or excerpt precludes complete coverage. Cache reuse within a provider depends on that provider.
+
 ## Resolve and save
 
 `conversation/resolve` accepts `{threadId}` (public ID or verified native alias) and returns the header directly. An unknown or ambiguous ID fails. Also expose the header as `thread.rcConversation` on switched rows and reads. Send `conversation/changed` with that header as params on each committed change. Ignore stale revisions.
@@ -15,11 +23,11 @@ The gateway advertises `capabilities.conversationSwitching: true` in `daemon/rea
   "observationMode": "gateway",
   "switched": true,
   "actions": ["switch","start","steer","interrupt"],
-  "active": {"turnId":"original-turn","provider":"claude","model":"previous-model"}
+  "active": {"turnId":"original-turn","provider":"claude","model":"previous-model","effort":"medium"}
 }
 ```
 
-Provider is the harness (`codex`, `claude`, `antigravity`). Use the host model catalog including external model IDs. The last four selection fields are nullable. Active is optional. Mode is `gateway` or `native`. The client recognizes switch, start, steer, interrupt, queue, fork, compact, voice, rename and changes. The switch action authorizes showing the picker, subject to target validation. Optional `switchDisabledReason` explains unavailable switching. Preserve the active execution independently. The first accepted turn after a change carries `turn.rcSwitch` with `{provider,model,revision,coverage}` in live and historical data. Coverage is `native`, `complete`, `partial` or `unavailable`.
+Provider is the harness (`codex`, `claude`, `antigravity`). Use the host model catalog including external model IDs. The last four selection fields are nullable. Active is optional. Its model and effort are nullable. Use the running turn’s frozen choice when available. Mode is `gateway` or `native`. The client recognizes switch, start, steer, interrupt, queue, fork, compact, voice, rename and changes. The switch action authorizes showing the picker, subject to target validation. Optional `switchDisabledReason` explains unavailable switching. Preserve the active execution independently. The first accepted turn after a change carries `turn.rcSwitch` with `{provider,model,revision,coverage}` in live and historical data. Coverage is `native`, `complete`, `partial` or `unavailable`.
 
 `conversation/settings/update` takes `{threadId,requestId,expectedRevision,selection}` and returns `{status:"saved"|"conflict",conversation:Header}`. Reuse the same request ID for transport retries. Validate the complete choice before commit. The first change to the effective selection sets `switched` immediately, including a change within one harness. It remains set when returning to the original model. It selects the gateway admission and observation paths. Only incompatible changes require a new native member. A replay after a later save returns conflict with the current header. Saving starts no turn and changes neither an active route nor a rule. Do not silently downgrade an incompatible choice.
 
@@ -45,6 +53,12 @@ A bound scheduler submits a run ID as inputId. It includes the event and prompt 
 ## Observe
 
 `conversation/subscriptions/set` atomically replaces the whole set using `{threadIds:[...],cursors:[{threadId,epoch,afterSequence}]}`. Include cursors even when empty to opt into public addressing. Keep the old form for legacy Claude subscriptions. Limit 64 distinct IDs. Return `{subscriptions:[{threadId,epoch,watermark,resyncRequired}]}`. Use existing daemon/replayNotifications with threadId, epoch and afterSequence through the watermark, buffering newer events. Resync on gaps. Only live traffic contains text deltas. Keep public IDs in existing notification shapes, private exact execution identity at the gateway.
+
+## Queue and replay ownership
+
+A native queue mutation and the first switch take the same chat lock. Recheck membership after acquiring it. A switch requires proof the old queue is empty and released. For a switched queue, select the head and claim it under that lock. Deletion can win before the claim. An ambiguous send cannot be removed as an unsent message. Waiting scheduler events stay in the scheduler.
+
+A generation of the Codex control connection owns live events for its observed members. Auxiliary observers still track recovery. Only a new history record can generate a second-order status change. One accepted turn produces one public start and one public completion.
 
 ## Automation editor
 

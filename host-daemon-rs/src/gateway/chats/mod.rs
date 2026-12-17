@@ -29,7 +29,6 @@ const MAX_CATALOG_PAGES: usize = 8;
 pub(super) struct Chats {
     pub(super) store: ChatStore,
     locks: StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    routes: StdMutex<HashMap<String, Option<String>>>,
     markers: StdMutex<HashMap<String, Value>>,
     queue: queue::ChatQueue,
 }
@@ -39,7 +38,6 @@ impl Chats {
         Self {
             store: ChatStore::new(state),
             locks: StdMutex::default(),
-            routes: StdMutex::default(),
             markers: StdMutex::default(),
             queue: queue::ChatQueue::new(state),
         }
@@ -86,6 +84,13 @@ fn thread_param(params: &Value) -> Result<&str, RpcError> {
 
 fn compatibility(harness: Harness, provider: &str) -> String {
     format!("{}:{provider}", harness.as_str())
+}
+
+pub(super) fn supports_chat_route(target: &str) -> bool {
+    matches!(
+        target,
+        "codex:openai" | "claude:claude" | "antigravity:antigravity"
+    )
 }
 
 impl Gateway {
@@ -398,11 +403,32 @@ impl Gateway {
         let row = self.catalog_row(client, &request.selection).await?;
         let target = self.target_provider(&request.selection, &row)?;
         if request.selection.route.is_some()
-            && !matches!(target.as_str(), "openai" | "claude" | "antigravity")
+            && !supports_chat_route(&compatibility(request.selection.provider, &target))
         {
             return Err(invalid(
                 "a route can only be chosen for a model served by its harness's default provider",
             ));
+        }
+        if let Some(route) = &request.selection.route {
+            match request.selection.provider {
+                Harness::Antigravity => {
+                    self.antigravity()
+                        .ok_or_else(|| invalid("Antigravity is unavailable"))?
+                        .validate_route(Some(route))
+                        .await?
+                }
+                provider => {
+                    let choices = self.chat_route_choices().await?;
+                    if !choices[provider.as_str()]
+                        .as_array()
+                        .is_some_and(|options| options.iter().any(|id| id == route))
+                    {
+                        return Err(invalid(
+                            "This inference route is unavailable for the selected harness",
+                        ));
+                    }
+                }
+            }
         }
         let origin = Harness::for_thread(&chat);
         let _guard = self.chats.lock(&chat).await;
@@ -552,6 +578,22 @@ impl Gateway {
             Ok(frame) => self.broadcast_claude_content(&frame, &message),
             Err(error) => tracing::warn!(%error, "failed to encode conversation change"),
         }
+    }
+
+    async fn chat_route_choices(&self) -> Result<Value, RpcError> {
+        use super::conversation_routes::RouteError;
+
+        let router = self.inference_router.get().ok_or_else(|| {
+            RpcError::new(RpcCode::Unavailable, "The inference router is unavailable")
+        })?;
+        let path = self
+            .thread_routes_path()
+            .await
+            .map_err(|_| RouteError::installation())?;
+        router
+            .get(&path)
+            .await
+            .map_err(|error| RouteError::from_router(error).into())
     }
 
     async fn catalog_row(
