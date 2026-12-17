@@ -806,7 +806,7 @@ actor DeviceToolSocketFixture {
     private var withholdsReady = false
     private var closeBeforeReadyCode: NWProtocolWebSocket.CloseCode?
     private var initializeRejected = false
-    private var cancelRequestCapability: Bool?
+    private var capabilities: [String: JSONValue] = [:]
     private var providers: JSONValue?
     private var failures: [String: CodexAppServerV2.JSONRPC.ErrorObject] = [:]
     private(set) var recordedNotifications: [CodexAppServerV2.JSONRPC.Notification] = []
@@ -881,7 +881,7 @@ actor DeviceToolSocketFixture {
         let sendsReady = !withholdsReady && (answersPings || acceptedConnections == 1)
         guard sendsReady else { return }
         var ready: [String: JSONValue] = ["notificationEpoch": .string("fixture"), "notificationSequence": .number(0)]
-        if let cancelRequestCapability { ready["capabilities"] = .object(["cancelRequest": .bool(cancelRequestCapability)]) }
+        if !capabilities.isEmpty { ready["capabilities"] = .object(capabilities) }
         if let providers { ready["providers"] = providers }
         let params = JSONValue.object(ready)
         Task { try? await send(.notification(.init(method: "daemon/ready", params: params)), on: connection) }
@@ -1062,7 +1062,8 @@ actor DeviceToolSocketFixture {
         try await send(Data(text.utf8), on: try #require(connections.last))
     }
 
-    func advertiseCancellation(_ supported: Bool) { cancelRequestCapability = supported }
+    func advertiseCancellation(_ supported: Bool) { capabilities["cancelRequest"] = .bool(supported) }
+    func advertiseSwitching() { capabilities["conversationSwitching"] = .bool(true) }
 
     func advertiseProviders(_ providers: JSONValue?) { self.providers = providers }
 

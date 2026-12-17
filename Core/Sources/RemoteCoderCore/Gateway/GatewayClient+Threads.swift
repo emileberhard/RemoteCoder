@@ -319,11 +319,15 @@ extension GatewayClient {
         return response.queuedSubmission
     }
 
-    func resolveConversation(threadID: String) async throws -> ConversationSwitchHeader {
+    func resolveConversationIfSupported(threadID: String) async throws -> ConversationSwitchHeader? {
         struct Request: Encodable { let threadId: String }
         guard !threadID.isEmpty else { throw ClientError.invalidMessage }
-        return try await callDecodable(method: "conversation/resolve",
+        try await connectIfNeeded()
+        guard supportsConversationSwitching else { return nil }
+        let header: ConversationSwitchHeader = try await callDecodable(method: "conversation/resolve",
             params: encodeToJSONValue(Request(threadId: threadID)), timeout: timeouts.request)
+        guard header.threadId == threadID else { throw ClientError.invalidMessage }
+        return header
     }
 
     func saveConversationSelection(_ save: ConversationSelectionSave) async throws -> ConversationSelectionSaveResult {

@@ -2239,9 +2239,25 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     func restoreConversationSettings(_ thread: ConversationHeader, loadID: UUID, revision: UInt64) async -> ConversationHeader? {
         let isCurrent = { self.isCurrentResumeLoad(loadID, threadID: thread.id) && self.settingsSelectionRevision == revision }
         guard isCurrent() else { return nil }
+        defer {
+            if isCurrent() {
+                pickerSelection.failIfLoading("Could not load this conversation’s model settings. Reopen the conversation to retry.")
+                refreshReasoningVisibility()
+            }
+        }
+        if let cached = thread.switching { target.acceptSwitchHeader(cached, authoritative: false) }
         if restorePendingConversationSettings(for: thread.id) { return nil }
-        if target.supportsConversationSwitching {
-            await restoreConversationSelection(thread, isCurrent: isCurrent)
+        if let cached = target.switchDirectory.header(for: thread.id) { adoptSwitchHeader(cached) }
+        do {
+            let header = try await target.resolveSwitchHeader(threadID: thread.id)
+            guard isCurrent() else { return nil }
+            if let header {
+                adoptSwitchHeader(header)
+                return nil
+            }
+        } catch {
+            guard isCurrent() else { return nil }
+            logger.notice("Could not resolve conversation selection thread=\(thread.id): \(error.localizedDescription)")
             return nil
         }
         async let current = target.gatewayClient.readThread(threadID: thread.id, includeTurns: false)
@@ -2256,34 +2272,16 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             let read = await ConversationHeader.prepare(response.thread)
             refreshed = read
             guard isCurrent() else { return read }
-            restorePicker(from: read, saved: saved)
+            if let header = read.switching {
+                target.acceptSwitchHeader(header, authoritative: true)
+            } else {
+                restorePicker(from: read, saved: saved)
+            }
         } catch {
             guard isCurrent() else { return nil }
             logger.notice("Could not refresh conversation settings thread=\(thread.id): \(error.localizedDescription)")
         }
-        if isCurrent() {
-            pickerSelection.failIfLoading("Could not load this conversation’s model settings. Reopen the conversation to retry.")
-        }
-        if isCurrent() { refreshReasoningVisibility() }
         return refreshed
-    }
-
-    private func restoreConversationSelection(_ thread: ConversationHeader, isCurrent: () -> Bool) async {
-        if let cached = thread.switching {
-            target.acceptSwitchHeader(cached, authoritative: false)
-            adoptSwitchHeader(target.switchDirectory.header(for: thread.id) ?? cached)
-        }
-        do {
-            if let header = try await target.resolveSwitchHeader(threadID: thread.id), isCurrent() {
-                adoptSwitchHeader(header)
-            }
-        } catch {
-            guard isCurrent() else { return }
-            logger.notice("Could not resolve conversation selection thread=\(thread.id): \(error.localizedDescription)")
-        }
-        guard isCurrent() else { return }
-        pickerSelection.failIfLoading("Could not load this conversation’s model settings. Reopen the conversation to retry.")
-        refreshReasoningVisibility()
     }
 
     func adoptSwitchHeader(_ header: ConversationSwitchHeader) {

@@ -112,7 +112,6 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
 
     let turns = TurnRegistry()
     @ObservationIgnored let switchDirectory = ConversationSwitchDirectory()
-    @ObservationIgnored private(set) var supportsConversationSwitching = false
 
     @ObservationIgnored private lazy var eventPump = GatewayEventPump(gateway: gateway, conversations: conversations, sink: self)
     @ObservationIgnored private var scheduledActivityDue: ContinuousClock.Instant?
@@ -1259,9 +1258,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     func resolveSwitchHeader(threadID: String) async throws -> ConversationSwitchHeader? {
-        guard await gateway.supportsConversationSwitching else { return nil }
-        let header = try await gateway.resolveConversation(threadID: threadID)
-        guard acceptsWork, header.threadId == threadID else { return nil }
+        guard let header = try await gateway.resolveConversationIfSupported(threadID: threadID),
+              !Task.isCancelled, acceptsWork else { return nil }
         acceptSwitchHeader(header, authoritative: true)
         return switchDirectory.header(for: threadID)
     }
@@ -1273,11 +1271,9 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
 
     private func readSwitchHeader(threadID: String) {
         ownedTasks.start(.switchHeaderRead(threadID)) { [weak self] in
-            guard let self, await gateway.supportsConversationSwitching else { return }
+            guard let self else { return }
             do {
-                let header = try await gateway.resolveConversation(threadID: threadID)
-                guard !Task.isCancelled, acceptsWork, header.threadId == threadID else { return }
-                acceptSwitchHeader(header, authoritative: true)
+                _ = try await resolveSwitchHeader(threadID: threadID)
             } catch {
                 guard !Task.isCancelled else { return }
                 logger.notice("Could not reread conversation execution thread=\(threadID): \(error.localizedDescription)")
@@ -1724,8 +1720,6 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         case .antigravityStatus(let status):
             guard !replay else { return }
             adoptAntigravityStatus(status)
-        case .conversationSwitching(let supported):
-            supportsConversationSwitching = supported
         case .conversationChanged(let header):
             acceptSwitchHeader(header, authoritative: true)
         case .settings(let notification, _):
@@ -2221,8 +2215,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
                   let shown = screenShowing(threadID), let thread = shown.activeConversation else { return }
             let saved = await metadataService.metadata(for: threadID)
             guard acceptsWork, shown.activeSessionID == threadID else { return }
-            if supportsConversationSwitching {
-                if let header = switchDirectory.header(for: threadID) { shown.adoptSwitchHeader(header) }
+            if let header = switchDirectory.header(for: threadID) {
+                shown.adoptSwitchHeader(header)
             } else {
                 shown.restorePicker(from: thread, saved: saved)
             }

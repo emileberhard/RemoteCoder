@@ -11,6 +11,22 @@ struct ConversationSwitchingTests {
             + #""active":{"turnId":"turn-1","provider":"codex","model":"rcjob-mock"}}"#
     }
 
+    @Test(arguments: [false, true])
+    func coldOpenNegotiatesSwitchingBeforeTheEventPumpStarts(supported: Bool) async throws {
+        let socket = try DeviceToolSocketFixture(declarationReply: .accepted)
+        if supported { await socket.advertiseSwitching() }
+        await socket.setResult(try JSONDecoder().decode(JSONValue.self, from: Data(Self.header().utf8)),
+                               method: "conversation/resolve")
+        let port = try await socket.start()
+        let client = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
+            authToken: "fixture", hostLabel: "Fixture"), routes: nil)
+        defer { await client.retire(); await socket.stop() }
+        let resolved = try await client.resolveConversationIfSupported(threadID: "chat-1")
+        #expect(resolved?.selection.provider == (supported ? AgentProvider.claude : nil))
+        let requests = await socket.recordedRequests.filter { $0.method == "conversation/resolve" }
+        #expect(requests.count == (supported ? 1 : 0))
+    }
+
     @MainActor @Test func aSwitchedChatForksAtTurnsOnlyWhenTheGatewayAdvertisesFork() throws {
         let directory = ConversationSwitchDirectory()
         #expect(!directory.forksAtTurnBoundaries(threadID: "antigravity_chat"))

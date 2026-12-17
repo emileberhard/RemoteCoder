@@ -15,7 +15,6 @@ enum RoutedGatewayEvent: Sendable {
     case threadName(CodexAppServerV2.ThreadNameUpdatedNotification)
     case queueChanged(threadID: String)
     case conversationChanged(ConversationSwitchHeader)
-    case conversationSwitching(Bool)
     case warning(GatewayWarning)
     case providerHealth(ProviderHealth?)
     case antigravityStatus(AntigravityStatus)
@@ -37,7 +36,7 @@ enum RoutedGatewayEvent: Sendable {
         case .tokenUsage(_, let sequence), .historyInvalidated(_, _, let sequence),
              .archive(_, _, let sequence), .settings(_, let sequence), .threadChanged(_, let sequence): sequence
         case .turnEvent(let event): event.sequence
-        case .threadName, .queueChanged, .conversationChanged, .conversationSwitching, .marks, .favorites, .visualState, .preferences, .warning, .providerHealth, .antigravityStatus, .activity, .fleetLiveActivity: nil
+        case .threadName, .queueChanged, .conversationChanged, .marks, .favorites, .visualState, .preferences, .warning, .providerHealth, .antigravityStatus, .activity, .fleetLiveActivity: nil
         }
     }
 }
