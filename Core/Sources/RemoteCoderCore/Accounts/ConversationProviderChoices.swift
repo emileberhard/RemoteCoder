@@ -85,9 +85,14 @@ struct ConversationProviderChoices: Decodable, Equatable, Sendable {
 
     func options(for provider: AgentProvider) -> [RouteOption] { options[provider, default: []] }
 
-    func routeName(for threadID: String) -> String? {
-        guard case .select(let route)? = selection(for: threadID) else { return nil }
-        return options(for: threadID).first { $0.id == route }?.name ?? route
+    func routeName(for thread: ConversationHeader) -> String? {
+        if let switching = thread.switching, switching.switched {
+            return switching.selection.route.map { route in
+                options(for: switching.selection.provider).first { $0.id == route }?.name ?? route
+            }
+        }
+        guard case .select(let route)? = selection(for: thread.id) else { return nil }
+        return options(for: thread.id).first { $0.id == route }?.name ?? route
     }
 
     var editableBudgets: [RouteOption] {

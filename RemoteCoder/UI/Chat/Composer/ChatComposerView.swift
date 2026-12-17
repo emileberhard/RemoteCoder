@@ -209,6 +209,8 @@ struct ChatComposerView: View {
             }
             ConversationSettingsStatus(screen: screen, threadID: screen.activeSessionID)
                 .padding(.horizontal, 12)
+            LinkedAutomationsStatus(screen: screen)
+                .padding(.horizontal, 12)
             if let notice = screen.providerNotice {
                 ProviderWarningLabel(text: notice)
                     .scaledFont(.caption)

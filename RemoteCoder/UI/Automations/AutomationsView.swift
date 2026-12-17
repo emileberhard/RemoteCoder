@@ -47,6 +47,7 @@ struct AutomationsView: View {
         let item: AutomationSummary
         let link: AutomationChatLink
         let header: ConversationSwitchHeader
+        let others: [AutomationSummary]
     }
 
     private var surfaceVisible: Bool { settingsVisible && presented && !editorPresented }
@@ -124,9 +125,16 @@ struct AutomationsView: View {
         .confirmationDialog(adoption.map { "Run \($0.item.label) on \($0.header.selection.provider.settingsTitle) · \($0.header.selection.model)?" } ?? "",
                             isPresented: Binding(get: { adoption != nil }, set: { if !$0 { adoption = nil } }),
                             titleVisibility: .visible, presenting: adoption) { pending in
-            Button("Follow the chat’s model") { Task { await adopt(pending) } }
-        } message: { _ in
-            Text("Its own model choice is replaced, and later chat changes apply to it.")
+            Button("Follow the chat’s model") { Task { await adopt(pending, rules: [pending.item]) } }
+            if !pending.others.isEmpty {
+                Button("Make all \(pending.others.count + 1) follow") { Task { await adopt(pending, rules: [pending.item] + pending.others) } }
+            }
+        } message: { pending in
+            if pending.others.isEmpty {
+                Text("Its own model choice is replaced, and later chat changes apply to it.")
+            } else {
+                Text("Its own model choice is replaced, and later chat changes apply to it. \(pending.others.map(\.label).formatted()) also keep their own model for this chat.")
+            }
         }
         .sheet(isPresented: $editorPresented) {
             if let editor {
@@ -142,13 +150,16 @@ struct AutomationsView: View {
 
     private func prepareAdoption(_ item: AutomationSummary, link: AutomationChatLink) async {
         adoptionError = nil
-        do { adoption = ChatAdoption(item: item, link: link, header: try await workspace.resolveAutomationChat(link)) }
-        catch { adoptionError = error.localizedDescription }
+        do {
+            let header = try await workspace.resolveAutomationChat(host: link.gatewayHost, threadID: link.threadID)
+            let others = (inventory?.items ?? []).pinned(linkedTo: link).filter { $0.id != item.id }
+            adoption = ChatAdoption(item: item, link: link, header: header, others: others)
+        } catch { adoptionError = error.localizedDescription }
     }
 
-    private func adopt(_ pending: ChatAdoption) async {
-        let request = pending.link.adoption(of: pending.header, ruleID: pending.item.id, ruleRevision: pending.item.revision,
-                                            requestID: UUID().uuidString)
+    private func adopt(_ pending: ChatAdoption, rules: [AutomationSummary]) async {
+        guard let request = AutomationChatLink.adoption(of: pending.header, gatewayHost: pending.link.gatewayHost,
+                                                        rules: rules, requestID: UUID().uuidString) else { return }
         do { _ = try await authority.mutate(AutomationMutation(operation: .save, request: request)) }
         catch { adoptionError = error.localizedDescription }
     }

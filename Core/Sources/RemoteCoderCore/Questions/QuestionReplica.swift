@@ -10,6 +10,7 @@ final class QuestionReplica {
     @ObservationIgnored private let remote: any QuestionRemote
     @ObservationIgnored private let sessions: ConversationSessions
     @ObservationIgnored private let presentedPrompt: @MainActor (QuestionAddress) -> QuestionPrompt?
+    @ObservationIgnored private let asksQuestions: @MainActor (String) -> Bool
     @ObservationIgnored private var scopes: Set<String> = []
     @ObservationIgnored private var reader: QuestionReadCoordinator?
     @ObservationIgnored private var editors: [QuestionAddress: QuestionEditor] = [:]
@@ -17,10 +18,12 @@ final class QuestionReplica {
     @ObservationIgnored private let commands = OwnedTasks<Bool>()
 
     init(hostID: UUID, remote: any QuestionRemote, sessions: ConversationSessions,
+         asksQuestions: @escaping @MainActor (String) -> Bool,
          presentedPrompt: @escaping @MainActor (QuestionAddress) -> QuestionPrompt?) {
         self.hostID = hostID
         self.remote = remote
         self.sessions = sessions
+        self.asksQuestions = asksQuestions
         self.presentedPrompt = presentedPrompt
     }
 
@@ -120,7 +123,7 @@ final class QuestionReplica {
 
     private func questionReader() -> QuestionReadCoordinator {
         if let reader { return reader }
-        let reader = QuestionReadCoordinator(remote: remote, sessions: sessions) { [weak self] threadID, askTimes in
+        let reader = QuestionReadCoordinator(remote: remote, sessions: sessions, asksQuestions: asksQuestions) { [weak self] threadID, askTimes in
             guard let self, !self.isStopped, self.scopes.contains(threadID) else { return }
             self.record(threadID: threadID, askTimes: askTimes)
         }

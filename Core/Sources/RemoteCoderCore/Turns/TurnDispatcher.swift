@@ -339,7 +339,8 @@ final class TurnDispatcher {
                 try Task.checkCancellation()
                 guard !isClosed else { return }
                 let idle = activity.canConfirmInactivity(for: threadID, switched: host?.switchedConversation(threadID: threadID))
-                    && ConversationActivity(snapshot: activity).state(for: threadID) == .idle
+                    && ConversationActivity(snapshot: activity, harnesses: host?.switchedConversation(threadID: threadID)
+                        .map { [threadID: $0.coverageHarnesses] } ?? [:]).state(for: threadID) == .idle
                 await session.applyQueue(listing, read: read, threadIsIdle: idle)
             } catch is CancellationError {
             } catch {
@@ -637,21 +638,41 @@ final class TurnDispatcher {
         additionalContext: [String: CodexAppServerV2.AdditionalContextEntry]
     ) async throws -> ConversationInputReceipt {
         let inputID = submission.userMessageID.uuidString
-        var receipt = try await gateway.submitConversationInput(threadID: threadID, inputID: inputID,
-            input: submission.input, ifActive: ifActive, expectedRevision: expectedRevision,
-            expectedTurnID: expectedTurnID, additionalContext: additionalContext,
-            cyberAccessProgram: expectedTurnID == nil ? submission.settings.model.automaticCyberAccessProgram : nil)
-        var delay = Duration.milliseconds(500)
         let deadline = ContinuousClock.now + Self.receiptReadWindow
-        while receipt.outcome == .pending, ContinuousClock.now < deadline {
+        var receipt: ConversationInputReceipt?
+        var unresolved: (any Error)?
+        do {
+            receipt = try await gateway.submitConversationInput(threadID: threadID, inputID: inputID,
+                input: submission.input, ifActive: ifActive, expectedRevision: expectedRevision,
+                expectedTurnID: expectedTurnID, additionalContext: additionalContext,
+                cyberAccessProgram: expectedTurnID == nil ? submission.settings.model.automaticCyberAccessProgram : nil)
+        } catch {
+            guard case .uncertain = Self.inputDeliveryFailure(error) else { throw error }
+            logger.notice("switched input thread=\(threadID) input=\(inputID) submit unresolved: \(error.localizedDescription)")
+            unresolved = error
+        }
+        var delay = Duration.milliseconds(500)
+        while receipt?.outcome ?? .pending == .pending, ContinuousClock.now < deadline {
             try await Task.sleep(for: delay)
             try Task.checkCancellation()
             guard !isClosed else { throw CancellationError() }
-            receipt = try await gateway.readConversationInput(threadID: threadID, inputID: inputID)
             delay = min(delay * 2, .seconds(5))
+            do {
+                receipt = try await gateway.readConversationInput(threadID: threadID, inputID: inputID)
+            } catch {
+                logger.notice("switched input thread=\(threadID) input=\(inputID) read failed: \(error.localizedDescription)")
+                guard Self.readIsRetryable(error) else { break }
+            }
         }
+        guard let receipt else { throw unresolved ?? GatewayClient.ClientError.requestTimedOut(method: "conversation/input/read") }
         logger.notice("switched input thread=\(threadID) input=\(inputID) disposition=\(String(describing: receipt.disposition))")
         return receipt
+    }
+
+    private static func readIsRetryable(_ error: any Error) -> Bool {
+        if error is GatewayRPCFailure { return false }
+        if case GatewayClient.ClientError.serverError = error { return false }
+        return true
     }
 
     static let receiptReadWindow = Duration.seconds(120)

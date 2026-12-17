@@ -96,7 +96,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         case lifecycle, metadataStatus, metadataAction, inventoryRefresh, scheduledActivityRead
         case conversationActivity, historyAutoRefresh, historyInvalidation(String), warmConversations
         case routeMove, codexModelCacheLoad, codexModelRefresh, takeOver, marksSync, historyHeaderRecovery, historyRetry
-        case titleRegeneration(String), titleRename(String), createdThreadHistory(String)
+        case titleRegeneration(String), titleRename(String), createdThreadHistory(String), switchHeaderRead(String)
     }
     /// Turn dispatch is unstructured on purpose — a send must outlive the view
     /// that started it — so the model owns the handles and cancels them when its
@@ -258,6 +258,9 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
     @ObservationIgnored lazy var questions = QuestionReplica(
         hostID: hostID, remote: gateway, sessions: conversations,
+        asksQuestions: { [weak self] threadID in
+            self?.switchedConversation(threadID: threadID) != nil || AgentProvider.provider(forThreadID: threadID).asksAsyncQuestions
+        },
         presentedPrompt: { [weak self] address in self?.screens.lazy.compactMap { $0.questionPrompt(for: address) }.first })
 
     /// Off-main pre-parsed presentation per message; bubbles only display.
@@ -347,6 +350,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
 
     @ObservationIgnored var agentHosts: @MainActor () -> [ConversationAgentsHost] = { [] }
     @ObservationIgnored var agentCoverage: @MainActor () -> [ClusterCoverage] = { [] }
+    @ObservationIgnored var linkedAutomations: @MainActor (String) -> LinkedAutomations? = { _ in nil }
 
     func agentPlacementChanged() {
         let visible = isOnScreen ? Set(presentingScreens.compactMap { $0.conversationAgents?.id }) : []
@@ -1186,7 +1190,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     func supports(_ feature: AntigravityFeature, threadID: String) -> Bool {
-        if let header = switchDirectory.switchedHeader(for: threadID) {
+        if let header = switchDirectory.header(for: threadID) {
             let action: ConversationSwitchHeader.Action? = switch feature {
             case .titleRegeneration: .rename
             case .compaction: .compact
@@ -1196,7 +1200,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
             case .voice: .voice
             case .agents: nil
             }
-            if let action { return header.actions.contains(action) }
+            if let allowed = action.flatMap(header.allows) { return allowed }
         }
         return supports(feature, provider: AgentProvider.provider(forThreadID: threadID))
     }
@@ -1211,8 +1215,9 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     func supportsItemForks(threadID: String) -> Bool {
-        if let allowed = switchDirectory.header(for: threadID)?.allows(.fork), !allowed { return false }
-        switch AgentProvider.provider(forThreadID: threadID) {
+        let header = switchDirectory.header(for: threadID)
+        if header?.allows(.fork) == false { return false }
+        switch header.flatMap({ $0.switched ? $0.selection.provider : nil }) ?? AgentProvider.provider(forThreadID: threadID) {
         case .codex: return directories.information?.codexItemFork == true
         case .claude: return directories.information?.claudeItemFork == true
         case .antigravity: return false
@@ -1223,12 +1228,12 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         switchDirectory.switchedHeader(for: threadID)
     }
 
-    func acceptSwitchHeader(_ header: ConversationSwitchHeader) {
+    func acceptSwitchHeader(_ header: ConversationSwitchHeader, authoritative: Bool) {
         guard acceptsWork else { return }
         let replayedBefore = switchDirectory.replaysFromGatewayHistory(threadID: header.threadId)
-        guard switchDirectory.accept(header) else { return }
-        let observed = switchDirectory.gatewayObservedSwitchedThreads
-        Task { [conversations] in await conversations.setGatewayObservedThreads(observed) }
+        guard switchDirectory.accept(header, authoritative: authoritative) else { return }
+        let modes = switchDirectory.observationModes
+        Task { [conversations] in await conversations.setObservationModes(modes) }
         for screen in screens where screen.activeSessionID == header.threadId { screen.adoptSwitchHeader(header) }
         guard replayedBefore != (header.observationMode == .gateway) else { return }
         reconcileObservation()
@@ -1253,8 +1258,23 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         guard await gateway.supportsConversationSwitching else { return nil }
         let header = try await gateway.resolveConversation(threadID: threadID)
         guard acceptsWork, header.threadId == threadID else { return nil }
-        acceptSwitchHeader(header)
+        acceptSwitchHeader(header, authoritative: true)
         return switchDirectory.header(for: threadID)
+    }
+
+    private func rereadSwitchHeader(threadID: String) {
+        guard switchDirectory.switchedHeader(for: threadID) != nil else { return }
+        ownedTasks.start(.switchHeaderRead(threadID)) { [weak self] in
+            guard let self else { return }
+            do {
+                let header = try await gateway.resolveConversation(threadID: threadID)
+                guard !Task.isCancelled, acceptsWork, header.threadId == threadID else { return }
+                acceptSwitchHeader(header, authoritative: true)
+            } catch {
+                guard !Task.isCancelled else { return }
+                logger.notice("Could not reread conversation execution thread=\(threadID): \(error.localizedDescription)")
+            }
+        }
     }
 
     func queueSupport(threadID: String) async -> Bool? {
@@ -1431,7 +1451,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         let outcome = turns.apply(reported, observedAt: now)
         turnsChanged(outcome.change)
         let snapshot = outcome.snapshot
-        let activity = ConversationActivity(snapshot: snapshot)
+        let activity = ConversationActivity(snapshot: snapshot, harnesses: switchDirectory.switchedCoverageHarnesses)
         if conversationActivity != activity { conversationActivity = activity }
         turnStops.reopen(
             stillRunning: Set(snapshot.activeTurns.map { RunningTurn(threadID: $0.threadId, turnID: $0.turnId) }),
@@ -1699,7 +1719,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         case .conversationSwitching(let supported):
             supportsConversationSwitching = supported
         case .conversationChanged(let header):
-            acceptSwitchHeader(header)
+            acceptSwitchHeader(header, authoritative: true)
         case .settings(let notification, _):
             guard switchDirectory.switchedHeader(for: notification.threadId) == nil else { return }
             await metadataService.observeSettings(notification, observedAt: .now)
@@ -1813,6 +1833,10 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     private func applyTurnLifecycle(_ turnEvent: TurnScopedGatewayEvent, replay: Bool) async {
         guard acceptsCurrentGatewayDelivery else { return }
         applyTurnScopedGatewayEvent(turnEvent, replay: replay, feedback: feedbackForCurrentConversation())
+        switch turnEvent.note.server {
+        case .turnStarted, .turnCompleted: if !replay { rereadSwitchHeader(threadID: turnEvent.threadID) }
+        default: break
+        }
         if case .turnCompleted(let completion) = turnEvent.note.server, !turnEvent.threadID.hasPrefix("claude_"),
            let completedAt = completion.completedAt {
             await conversationList.recordTurnCompletion(threadID: turnEvent.threadID, completedAt: completedAt)

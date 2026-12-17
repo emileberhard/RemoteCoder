@@ -217,6 +217,32 @@ struct ConversationSettingsStatus: View {
     }
 }
 
+struct LinkedAutomationsStatus: View {
+    let screen: ChatScreenModel
+    @State private var confirming = false
+
+    var body: some View {
+        if let linked = screen.linkedAutomations {
+            HStack(spacing: 8) {
+                Label(linked.summary, systemImage: "clock.arrow.circlepath")
+                    .scaledFont(.caption)
+                    .foregroundStyle(.secondary)
+                if !linked.pinned.isEmpty {
+                    Button(linked.pinned.count == 1 ? "Make it follow" : "Make them follow") { confirming = true }
+                        .scaledFont(.caption)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .confirmationDialog("Make \(linked.pinned.map(\.label).formatted()) follow this chat’s model?",
+                                isPresented: $confirming, titleVisibility: .visible) {
+                Button("Follow the chat’s model") { Task { await screen.makeLinkedAutomationsFollow(linked) } }
+            } message: {
+                Text("Their own model choice is replaced, and later chat changes apply to them.")
+            }
+        }
+    }
+}
+
 /// Reads only metadata synchronization state, not the streaming transcript.
 struct ConversationMetadataStatus: View {
     let screen: ChatScreenModel

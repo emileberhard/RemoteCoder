@@ -258,7 +258,10 @@ final class GatewayEventPump {
 
     private func takeReplayAfter() async -> UInt64? {
         let floor = await gateway.takePendingReplayFloor()
-        return cursor.replayAfter(pendingReplayFloor: floor)
+        let after = cursor.replayAfter(pendingReplayFloor: floor)
+        let resume = after.flatMap { sequence in cursor.epoch.map { ContentSubscriptionResume(epoch: $0, afterSequence: sequence) } }
+        await gateway.resumeContentSubscriptions(resume)
+        return after
     }
 
     private func threadClosed(_ threadID: String, receipt: GatewayWireReceipt?) {

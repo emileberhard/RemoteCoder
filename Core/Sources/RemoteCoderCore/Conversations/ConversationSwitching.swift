@@ -118,7 +118,14 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
 
     var allowsSwitching: Bool { actions.contains(.switchModel) && switchDisabledReason == nil }
 
-    func allows(_ action: Action) -> Bool? { switched ? actions.contains(action) : nil }
+    func allows(_ action: Action) -> Bool? {
+        guard actions.contains(action) else { return false }
+        return switched ? true : nil
+    }
+
+    static let actionUnavailable = "Not available in this chat."
+
+    var coverageHarnesses: Set<AgentProvider> { Set([selection.provider] + (active.map { [$0.provider] } ?? [])) }
 
     var distinctActiveExecution: Execution? {
         guard let active, active.provider != selection.provider || active.model.map({ $0 != selection.model }) == true
@@ -146,9 +153,10 @@ final class ConversationSwitchDirectory {
     @ObservationIgnored private var recency: [String] = []
 
     @discardableResult
-    func accept(_ header: ConversationSwitchHeader) -> Bool {
+    func accept(_ header: ConversationSwitchHeader, authoritative: Bool) -> Bool {
         if let current = headers[header.threadId] {
-            guard header.revision >= current.revision, header != current else { return false }
+            let newer = authoritative ? header.revision >= current.revision : header.revision > current.revision
+            guard newer, header != current else { return false }
         }
         headers[header.threadId] = header
         recency.removeAll { $0 == header.threadId }
@@ -177,8 +185,19 @@ final class ConversationSwitchDirectory {
         return AgentProvider.provider(forThreadID: threadID).replaysFromGatewayHistory
     }
 
-    var gatewayObservedSwitchedThreads: Set<String> {
-        Set(headers.values.lazy.filter { $0.switched && $0.observationMode == .gateway }.map(\.threadId))
+    func coverageHarnesses(threadID: String) -> Set<AgentProvider> {
+        guard let header = switchedHeader(for: threadID) else { return [AgentProvider.provider(forThreadID: threadID)] }
+        return header.coverageHarnesses
+    }
+
+    var switchedCoverageHarnesses: [String: Set<AgentProvider>] {
+        Dictionary(uniqueKeysWithValues: headers.values.lazy.filter(\.switched).map { ($0.threadId, $0.coverageHarnesses) })
+    }
+
+    var switchedThreads: Set<String> { Set(headers.values.lazy.filter(\.switched).map(\.threadId)) }
+
+    var observationModes: [String: ConversationSwitchHeader.ObservationMode] {
+        headers.mapValues(\.observationMode)
     }
 }
 
@@ -294,6 +313,8 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
         case .delivered:
             guard let turnId, !turnId.isEmpty else { return .uncertain("The gateway delivered the message without naming its turn.") }
             return .steered(turnId)
+        case .unknown where reason == "inactiveUnknown":
+            return .uncertain("The chat stopped before confirming this message.")
         case .claimed, .sending, .unknown:
             return .pending
         case .wait:

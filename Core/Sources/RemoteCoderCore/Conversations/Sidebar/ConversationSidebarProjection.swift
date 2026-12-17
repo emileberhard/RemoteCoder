@@ -342,7 +342,7 @@ enum ConversationSidebarProjection {
                     isProbablyDone: !live.isLive && !isSettled && host.marks.isProbablyDone(thread),
                     needsInput: live.tier == .needsYou,
                     notifications: !host.marks.offersMute ? .unavailable : host.marks.isMuted(thread.id) ? .muted : .enabled,
-                    inferenceProvider: host.providers?.routeName(for: thread.id),
+                    inferenceProvider: host.providers?.routeName(for: thread),
                     canChooseInferenceProvider: host.providers?.offersChoice(for: thread) == true,
                     switchedProvider: thread.switching?.switched == true ? thread.agentProvider : nil
                 )

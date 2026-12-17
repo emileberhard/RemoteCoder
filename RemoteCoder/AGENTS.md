@@ -415,7 +415,10 @@ entrypoint linked above.
     connection unsupported until reconnect, preserving legacy content fanout.
     On a conversation-switching gateway the set also carries switched chats the
     gateway observes, of any thread prefix, and opts into public addressing
-    with `cursors: []`; older gateways still receive only Claude ids.
+    with `cursors`; older gateways still receive only Claude ids. After a
+    reconnect the first set carries the pump's replay position for every
+    resubscribed chat, and chats the reply marks `resyncRequired` reload
+    through the `historyGap` path.
     The compatibility register owns its removal condition. Stale results cannot
     acknowledge a different intent. The 64-thread/512-byte ID checks reject
     locally before sending, without truncation or blocking initialization/reads.
@@ -1447,19 +1450,30 @@ entrypoint linked above.
   (`ConversationSwitchHeader`, contract in `docs/model-switching.md`), owned per
   host by `ChatTargetModel.switchDirectory`. Rows, reads, `conversation/resolve`,
   saves and `conversation/changed` feed it; a lower revision never replaces a
-  higher one. The thread-id prefix decides only for chats without a header and
+  higher one, and only those authoritative sources replace an equal one, as
+  when a turn's execution changes. A switched chat's turn start and completion
+  reread it. The thread-id prefix decides only for chats without a header and
   for older gateways; never add a new prefix decision for an existing chat.
+  - Header actions gate fork, compaction, voice, queue, changes and rename
+    (`ConversationSwitchHeader.allows`): an unlisted action is refused with
+    `actionUnavailable`, a listed one on a switched chat is allowed, and an
+    unswitched chat leaves it to its harness. Activity, questions, route labels
+    and the desktop link read the header too.
   - The picker offers every harness when the header lists `switch`, marks
     choices that hand off with `arrow.triangle.swap`, shows
     `switchDisabledReason` and keeps a running turn's own model as
     "Running on …" beside the next choice. One pick saves through the revisioned
     `conversation/settings/update` form with a request id minted per pick; it
-    sends nothing, a conflict adopts the returned header, and header-managed
-    chats write no picker metadata and ignore native `thread/settings/updated`.
+    sends nothing, a lost acknowledgement resends the same request id, a
+    conflict adopts the returned header, and header-managed chats write no
+    picker metadata and ignore native `thread/settings/updated`. Voice Mode's
+    picker offers the same switch for harnesses that support voice. The
+    composer names automations linked to the chat and can adopt pinned ones.
   - A switched chat sends through `conversation/input/submit` with the user
     message id as `inputId` and never opens a native session itself. A pending
-    claim is read again by the same id, never resent; `missing` and unknown
-    dispositions hold the message as uncertain. Explicit steering names its exact
+    claim, or a submit whose acknowledgement was lost, is read again by the same
+    id, never resent; `missing`, `inactiveUnknown` and unknown dispositions hold
+    the message as uncertain. Explicit steering names its exact
     turn and never falls back to a start. `turn.rcSwitch` projects one
     `HarnessSwitchDivider` on that turn, live and from history.
 - Deep links: `remotecoder://chat/new` starts a new chat and focuses the

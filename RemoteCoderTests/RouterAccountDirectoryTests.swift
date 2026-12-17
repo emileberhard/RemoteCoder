@@ -241,8 +241,10 @@ struct RouterAccountDirectoryTests {
         await directory.refreshConversationProviders()
         let retained = try #require(directory.conversationProviders[host.id])
         #expect(retained.error == "Router unavailable")
-        #expect(retained.routeName(for: "claude_pinned") == "Stretch Copilot")
-        #expect(retained.routeName(for: "codex_pinned") == "ChatGPT subscription")
+        #expect(retained.selection(for: "claude_pinned") == .select("copilot"))
+        #expect(retained.options(for: .claude).map(\.name) == ["Stretch Copilot"])
+        #expect(retained.selection(for: "codex_pinned") == .select("chatgpt"))
+        #expect(retained.options(for: .codex).map(\.name) == ["ChatGPT subscription"])
         #expect(retained.selection(for: "claude_default") == .useDefault)
         #expect(retained.options(for: .antigravity).map(\.id) == ["subscription"])
     }

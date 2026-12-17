@@ -17,7 +17,7 @@ struct QuestionReadScopeTests {
         else { retained = nil }
         let remote = EvictedScopeQuestionRemote()
         var received: [String] = []
-        let reader = QuestionReadCoordinator(remote: remote, sessions: sessions) { thread, _ in received.append(thread) }
+        let reader = QuestionReadCoordinator(remote: remote, sessions: sessions, asksQuestions: { _ in true }) { thread, _ in received.append(thread) }
         reader.request(threadID: "evicted")
         await remote.waitForRead(after: 0)
         for index in 0..<32 { reader.request(threadID: "other-\(index)") }

@@ -32,10 +32,16 @@ struct ConversationSwitchingTests {
         #expect(header.distinctActiveExecution == .init(turnId: "turn-1", provider: .codex, model: "rcjob-mock"))
     }
 
-    @Test func anUnswitchedHeaderLeavesActionsToItsHarnessAndAThreadlessOneIsRejected() throws {
+    @Test func anUnswitchedHeaderLeavesListedActionsToItsHarnessAndAThreadlessOneIsRejected() throws {
         let ordinary = try decodeHeader(Self.header(switched: false))
-        #expect(ordinary.allows(.queue) == nil)
+        #expect(ordinary.allows(.steer) == nil)
+        #expect(ordinary.allows(.fork) == false)
+        #expect(ordinary.allows(.voice) == false)
         #expect(throws: DecodingError.self) { try decodeHeader(Self.header(threadID: "")) }
+    }
+
+    @Test func coverageNamesTheSelectedAndStillRunningHarnesses() throws {
+        #expect(try decodeHeader(Self.header()).coverageHarnesses == [.claude, .codex])
     }
 
     @Test func aSaveSendsTheCompleteChoiceWithExplicitNulls() throws {
@@ -78,18 +84,45 @@ struct ConversationSwitchingTests {
 
     @MainActor @Test func theDirectoryKeepsTheNewestRevisionAndOnlyFallsBackToThePrefixWithoutAHeader() throws {
         let directory = ConversationSwitchDirectory()
-        #expect(directory.accept(try decodeHeader(Self.header(revision: 5, provider: "claude", mode: "gateway"))))
-        #expect(!directory.accept(try decodeHeader(Self.header(revision: 4, provider: "codex", mode: "native"))))
+        #expect(directory.accept(try decodeHeader(Self.header(revision: 5, provider: "claude", mode: "gateway")), authoritative: false))
+        #expect(!directory.accept(try decodeHeader(Self.header(revision: 4, provider: "codex", mode: "native")), authoritative: true))
         #expect(directory.nextProvider(threadID: "chat-1") == .claude)
         #expect(directory.replaysFromGatewayHistory(threadID: "chat-1"))
-        #expect(directory.gatewayObservedSwitchedThreads == ["chat-1"])
+        #expect(directory.observationModes == ["chat-1": .gateway])
         #expect(directory.nextProvider(threadID: "claude_other") == .claude)
         #expect(directory.nextProvider(threadID: "other") == .codex)
         #expect(!directory.replaysFromGatewayHistory(threadID: "other"))
 
-        #expect(directory.accept(try decodeHeader(Self.header(revision: 6, provider: "codex", mode: "native"))))
+        #expect(directory.accept(try decodeHeader(Self.header(revision: 6, provider: "codex", mode: "native")), authoritative: false))
         #expect(directory.nextProvider(threadID: "chat-1") == .codex)
-        #expect(directory.gatewayObservedSwitchedThreads.isEmpty)
+        #expect(directory.observationModes == ["chat-1": .native])
+    }
+
+    @MainActor @Test func onlyAnAuthoritativeReadReplacesAnExecutionThatChangedWithoutARevision() throws {
+        let directory = ConversationSwitchDirectory()
+        let running = try decodeHeader(Self.header(revision: 5))
+        let settled = try decodeHeader(Self.header(revision: 5).replacingOccurrences(
+            of: #""active":{"turnId":"turn-1","provider":"codex","model":"rcjob-mock"}"#, with: #""active":null"#))
+        #expect(directory.accept(running, authoritative: false))
+        #expect(!directory.accept(settled, authoritative: false))
+        #expect(directory.header(for: "chat-1")?.active != nil)
+        #expect(directory.accept(settled, authoritative: true))
+        #expect(directory.header(for: "chat-1")?.active == nil)
+        #expect(!directory.accept(settled, authoritative: true))
+        #expect(directory.coverageHarnesses(threadID: "chat-1") == [.claude])
+    }
+
+    @Test func reconnectCursorsResumeEachChatAndTheGatewayNamesTheChatsToReload() throws {
+        let resume = ContentSubscriptionResume(epoch: "e1", afterSequence: 41)
+        #expect(resume.cursors(for: ["chat-b", "chat-a"]) == [
+            .object(["threadId": .string("chat-a"), "epoch": .string("e1"), "afterSequence": .number(41)]),
+            .object(["threadId": .string("chat-b"), "epoch": .string("e1"), "afterSequence": .number(41)]),
+        ])
+        let response = try JSONDecoder().decode(JSONValue.self, from: Data(#"""
+        {"subscriptions":[{"threadId":"chat-a","epoch":"e2","watermark":90,"resyncRequired":true},
+                          {"threadId":"chat-b","epoch":"e2","watermark":90,"resyncRequired":false}]}
+        """#.utf8))
+        #expect(ContentSubscriptionResume.resyncRequired(in: response) == ["chat-a"])
     }
 
     @Test(arguments: [
@@ -119,22 +152,46 @@ struct ConversationSwitchingTests {
         }
     }
 
-    private func receipt(_ disposition: String, turnID: String?) throws -> ConversationInputReceipt {
-        let turn = turnID.map { #","turnId":"\#($0)""# } ?? ""
-        return try JSONDecoder().decode(ConversationInputReceipt.self, from: Data(
-            #"{"threadId":"chat-1","inputId":"input-1","disposition":"\#(disposition)"\#(turn)}"#.utf8))
+    @Test func aSteerClaimedWithATurnIsStillPendingAndAnInactiveUnknownIsNeverResent() throws {
+        #expect(try receipt("claimed", turnID: "turn-2").outcome == .pending)
+        guard case .uncertain = try receipt("unknown", turnID: nil, reason: "inactiveUnknown").outcome else {
+            Issue.record("An inactive chat's unresolved input must not be resent"); return
+        }
     }
 
-    @Test func aChatLinkedRuleAdoptsTheChatAtItsCurrentRevisions() throws {
-        let link = try JSONDecoder().decode(AutomationChatLink.self, from: Data(
-            #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":false,"override":true}"#.utf8))
-        let header = try decodeHeader(Self.header(revision: 9))
-        let request = link.adoption(of: header, ruleID: "nightly", ruleRevision: 3, requestID: "adopt-1")
+    private func receipt(_ disposition: String, turnID: String?, reason: String? = nil) throws -> ConversationInputReceipt {
+        let turn = turnID.map { #","turnId":"\#($0)""# } ?? ""
+        let because = reason.map { #","reason":"\#($0)""# } ?? ""
+        return try JSONDecoder().decode(ConversationInputReceipt.self, from: Data(
+            #"{"threadId":"chat-1","inputId":"input-1","disposition":"\#(disposition)"\#(turn)\#(because)}"#.utf8))
+    }
+
+    private static let chat = #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":false,"override":true}"#
+
+    private func rule(_ id: String, revision: Int, chat: String = Self.chat) throws -> AutomationSummary {
+        try JSONDecoder().decode(AutomationSummary.self, from: Data(
+            #"{"id":"\#(id)","revision":\#(revision),"enabled":true,"chat":\#(chat)}"#.utf8))
+    }
+
+    @Test func aGroupAdoptionSendsTheWholeEnvelopeKeyedByThePrimaryRule() throws {
+        let link = try JSONDecoder().decode(AutomationChatLink.self, from: Data(Self.chat.utf8))
+        let rules = [try rule("nightly", revision: 3), try rule("weekly", revision: 7),
+                     try rule("other", revision: 1, chat: #"{"gateway_host":"host-b","thread_id":"chat-1","override":true}"#),
+                     try rule("follower", revision: 2, chat: #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":true}"#)]
+        let pinned = rules.pinned(linkedTo: link)
         #expect(link.overridesChat && !link.followsChat)
-        #expect(request.requestId == "adopt-1")
-        #expect(request.data == ["follow_chat": .object([
-            "thread_id": .string("chat-1"), "gateway_host": .string("host-a"),
-            "revision": .number(9), "rules": .object(["nightly": .number(3)])
-        ])])
+        #expect(pinned.map(\.id) == ["nightly", "weekly"])
+        let request = try #require(AutomationChatLink.adoption(of: try decodeHeader(Self.header(revision: 9)), gatewayHost: "host-a",
+                                                               rules: pinned, requestID: "adopt-1"))
+        let encoded = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(request))
+        #expect(encoded == .object([
+            "id": .string("nightly"), "expectedRevision": .number(3), "requestId": .string("adopt-1"),
+            "data": .object(["follow_chat": .object([
+                "thread_id": .string("chat-1"), "gateway_host": .string("host-a"), "revision": .number(9),
+                "rules": .object(["nightly": .number(3), "weekly": .number(7)])
+            ])])
+        ]))
+        #expect(AutomationChatLink.adoption(of: try decodeHeader(Self.header()), gatewayHost: "host-a", rules: [],
+                                            requestID: "adopt-2") == nil)
     }
 }

@@ -118,11 +118,22 @@ struct AutomationChatLink: Decodable, Equatable, Sendable {
         overridesChat = try values.decodeIfPresent(Bool.self, forKey: .overridesChat) ?? false
     }
 
-    func adoption(of header: ConversationSwitchHeader, ruleID: String, ruleRevision: Int, requestID: String) -> AutomationRequest {
-        AutomationRequest(data: ["follow_chat": .object([
+    func links(_ other: Self) -> Bool { gatewayHost == other.gatewayHost && threadID == other.threadID }
+
+    static func adoption(of header: ConversationSwitchHeader, gatewayHost: String, rules: [AutomationSummary],
+                         requestID: String) -> AutomationRequest? {
+        guard let primary = rules.first else { return nil }
+        let revisions = Dictionary(rules.map { ($0.id, JSONValue.number(Double($0.revision))) }) { first, _ in first }
+        return AutomationRequest(id: primary.id, data: ["follow_chat": .object([
             "thread_id": .string(header.threadId), "gateway_host": .string(gatewayHost),
-            "revision": .number(Double(header.revision)), "rules": .object([ruleID: .number(Double(ruleRevision))])
-        ])], requestId: requestID)
+            "revision": .number(Double(header.revision)), "rules": .object(revisions)
+        ])], requestId: requestID, expectedRevision: primary.revision)
+    }
+}
+
+extension [AutomationSummary] {
+    func pinned(linkedTo link: AutomationChatLink) -> [AutomationSummary] {
+        filter { $0.chat.map { $0.overridesChat && $0.links(link) } == true }
     }
 }
 

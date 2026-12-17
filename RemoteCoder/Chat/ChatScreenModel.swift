@@ -54,12 +54,18 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     }
     private var projectedForkBoundaries: [UUID: ForkBoundary] = [:]
     var forkBoundaries: [UUID: ForkBoundary] {
-        guard let activeSessionID, target.supportsItemForks(threadID: activeSessionID) else {
+        guard let activeSessionID else { return projectedForkBoundaries.filter { $0.value.isTurnEnd } }
+        guard target.supports(.fork, threadID: activeSessionID) else { return [:] }
+        guard target.supportsItemForks(threadID: activeSessionID) else {
             return projectedForkBoundaries.filter { $0.value.isTurnEnd }
         }
         return projectedForkBoundaries
     }
-    private(set) var editBases: [UUID: MessageEditBase] = [:]
+    private var projectedEditBases: [UUID: MessageEditBase] = [:]
+    var editBases: [UUID: MessageEditBase] {
+        guard let activeSessionID, !target.supports(.fork, threadID: activeSessionID) else { return projectedEditBases }
+        return projectedEditBases.filter { $0.value == .threadStart }
+    }
     var isComposerFocused = false
     private(set) var composerSends = 0
     @ObservationIgnored private var currentStreamItems: [ChatStreamItem] = []
@@ -369,7 +375,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         pendingTranscriptRequest = nil
         messages = []
         projectedForkBoundaries = [:]
-        editBases = [:]
+        projectedEditBases = [:]
         streamItems = []
         canPrefetchOlderHistory = false
         pendingQuestion = nil
@@ -390,7 +396,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         guard renderedMessages.hasOpeningRendered(presentation.messages) else { return }
         messages = presentation.messages
         projectedForkBoundaries = presentation.forkBoundaries
-        editBases = presentation.editBases
+        projectedEditBases = presentation.editBases
         streamItems = presentation.items
         visuals = presentation.visuals
         renderedMessages.ensureRendered(presentation.messages)
@@ -461,7 +467,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         showsRecentPresentation = false
         messages = snapshot.messages
         projectedForkBoundaries = snapshot.forkBoundaries
-        editBases = snapshot.editBases
+        projectedEditBases = snapshot.editBases
         streamItems = snapshot.items
         if visuals != snapshot.visuals {
             visuals = snapshot.visuals
@@ -982,7 +988,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
     var compactionUnavailableReason: String? {
         guard target.acceptsWork, acceptsConversationInput else { return "This conversation cannot accept commands." }
         guard let threadID = activeSessionID, selectedConversation != nil else { return "Open an existing conversation to compact its context." }
-        guard target.supports(.compaction, threadID: threadID) else { return "Compaction isn't available in \(currentAgentProvider.displayName) chats." }
+        guard target.supports(.compaction, threadID: threadID) else {
+            if target.switchDirectory.header(for: threadID)?.allows(.compact) == false { return ConversationSwitchHeader.actionUnavailable }
+            return "Compaction isn't available in \(currentAgentProvider.displayName) chats."
+        }
         guard loadingTranscriptID == nil, areConversationSettingsReady else { return "Wait for the conversation to finish loading." }
         guard compaction?.blocksSending != true else { return "Wait for compaction to finish or refresh its status." }
         guard composerAttachments.isEmpty, !isStagingFiles, composerDocument?.isPasting != true else { return "Remove attachments before compacting." }
@@ -1061,7 +1070,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                       currentConversationID == conversationID, activeSessionID == threadID,
                       compaction?.requestID == current.requestID, !ownedTasks.isRunning(.compaction) else { return }
                 exactTarget.applyActivity(snapshot, observedAt: observedAt)
-                let fresh = ConversationActivity(snapshot: snapshot)
+                let fresh = ConversationActivity(snapshot: snapshot, harnesses: exactTarget.switchDirectory.switchedCoverageHarnesses)
                 guard snapshot.canConfirmInactivity(for: threadID, switched: exactTarget.switchedConversation(threadID: threadID)),
                       fresh.state(for: threadID) == .idle,
                       fresh.dispatchBlock(for: threadID) == nil else { return }
@@ -1553,6 +1562,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     private func fork(threadID: String, through boundary: ForkBoundary?,
                       serviceTier: CodexAppServerV2.ServiceTierOverride?) async {
+        guard target.supports(.fork, threadID: threadID) else {
+            present(.conversation(ConversationSwitchHeader.actionUnavailable))
+            return
+        }
         let feedback = target.feedbackForCurrentConversation()
         do {
             let response = try await target.gatewayClient.forkThread(threadID: threadID, through: boundary, serviceTier: serviceTier)
@@ -2253,7 +2266,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
 
     private func restoreConversationSelection(_ thread: ConversationHeader, isCurrent: () -> Bool) async {
         if let cached = thread.switching {
-            target.acceptSwitchHeader(cached)
+            target.acceptSwitchHeader(cached, authoritative: false)
             adoptSwitchHeader(target.switchDirectory.header(for: thread.id) ?? cached)
         }
         do {
@@ -2330,6 +2343,15 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         return target.modelCatalog.pickerOptions(including: selection, threadModelProvider: activeModelProvider)
     }
 
+    func voicePickerModelOptions(for selection: ModelOption, threadID: String) -> [ModelOption] {
+        guard let header = target.switchDirectory.header(for: threadID) else {
+            return target.modelCatalog.pickerOptions(including: selection, threadModelProvider: activeModelProvider)
+        }
+        let options = header.allowsSwitching ? target.modelCatalog.switchOptions(including: selection)
+            : target.modelCatalog.pickerOptions(including: selection, threadModelProvider: activeModelProvider)
+        return options.filter { $0 == selection || target.supports(.voice, provider: $0.provider) }
+    }
+
     var modelSwitching: ModelSwitchingPresentation? {
         guard let threadID = activeSessionID, let header = target.switchDirectory.header(for: threadID) else { return nil }
         let running = header.distinctActiveExecution.map { active in
@@ -2340,6 +2362,23 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
         return ModelSwitchingPresentation(provider: header.selection.provider, route: header.selection.route,
                                           disabledReason: header.switchDisabledReason, runningModel: running)
+    }
+
+    var linkedAutomations: LinkedAutomations? {
+        guard let threadID = activeSessionID, target.switchDirectory.header(for: threadID) != nil else { return nil }
+        return target.linkedAutomations(threadID)
+    }
+
+    func makeLinkedAutomationsFollow(_ linked: LinkedAutomations) async {
+        guard let threadID = activeSessionID else { return }
+        do {
+            guard let header = try await target.resolveSwitchHeader(threadID: threadID), activeSessionID == threadID,
+                  let request = AutomationChatLink.adoption(of: header, gatewayHost: linked.link.gatewayHost,
+                                                            rules: linked.pinned, requestID: UUID().uuidString) else { return }
+            _ = try await linked.authority.mutate(AutomationMutation(operation: .save, request: request))
+        } catch {
+            present(.conversation(error.localizedDescription))
+        }
     }
 
     var providerNotice: String? {
@@ -2633,16 +2672,43 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         startSettingsUpdates()
     }
 
+    private func resolveSelectionSave(_ save: ConversationSelectionSave) async throws -> ConversationSelectionSaveResult {
+        var delay = Duration.seconds(1)
+        for attempt in 1...Self.selectionSaveAttempts {
+            do {
+                return try await target.gatewayClient.saveConversationSelection(save)
+            } catch where attempt < Self.selectionSaveAttempts && Self.leavesSaveUnresolved(error) {
+                logger.notice("Retrying selection save thread=\(save.threadId) request=\(save.requestId): \(error.localizedDescription)")
+                try await Task.sleep(for: delay)
+                guard target.acceptsWork else { throw CancellationError() }
+                delay *= 2
+            }
+        }
+        throw CancellationError()
+    }
+
+    private static let selectionSaveAttempts = 5
+
+    private static func leavesSaveUnresolved(_ error: any Error) -> Bool {
+        if error is URLError { return true }
+        return switch error {
+        case GatewayClient.ClientError.requestTimedOut, GatewayClient.ClientError.connectionClosed,
+             GatewayClient.ClientError.notConnected, GatewayClient.ClientError.gatewayRestarting,
+             GatewayClient.ClientError.gatewayNotReady, GatewayClient.ClientError.connectionFailed: true
+        default: false
+        }
+    }
+
     private func commitSelectionSave(_ save: ConversationSelectionSave, settings: ConversationSettingsUpdate) async throws {
         let threadID = save.threadId
-        let result = try await target.gatewayClient.saveConversationSelection(save)
+        let result = try await resolveSelectionSave(save)
         guard target.acceptsWork else { return }
         let superseded = pendingSelectionSaves[threadID]?.requestId != save.requestId
         if superseded, result.status == .saved, pendingSelectionSaves[threadID]?.expectedRevision == save.expectedRevision {
             pendingSelectionSaves[threadID]?.expectedRevision = result.conversation.revision
         }
         guard !superseded else {
-            target.acceptSwitchHeader(result.conversation)
+            target.acceptSwitchHeader(result.conversation, authoritative: true)
             return
         }
         pendingSelectionSaves[threadID] = nil
@@ -2654,7 +2720,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         case .conflict:
             settingsFeedback[threadID] = .failure("This chat’s model was changed elsewhere first.")
         }
-        target.acceptSwitchHeader(result.conversation)
+        target.acceptSwitchHeader(result.conversation, authoritative: true)
         if let header = target.switchDirectory.header(for: threadID) { adoptSwitchHeader(header) }
     }
 
@@ -2745,7 +2811,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let supportsVoice = resumableThreadID.map { target.supports(.voice, threadID: $0) }
             ?? target.supports(.voice, provider: model.provider)
         if !supportsVoice {
-            throw RealtimeVoiceConversationContextError.settingsRejected("Gemini Voice Mode is unavailable on this host")
+            let gated = resumableThreadID.flatMap { target.switchDirectory.header(for: $0)?.allows(.voice) } == false
+            throw RealtimeVoiceConversationContextError.settingsRejected(
+                gated ? ConversationSwitchHeader.actionUnavailable : "Gemini Voice Mode is unavailable on this host")
         }
         let cwd = workingDirectory?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !cwd.isEmpty else { throw AgentProviderError.workingDirectoryRequired(model.provider) }

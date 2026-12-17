@@ -9,6 +9,7 @@ struct ChatWindowCommandState: Equatable, Sendable {
     let hosts: [Host]
     let selectedHostID: UUID?
     let conversation: ConversationAddress?
+    let conversationLink: String?
     let isSidebarOpen: Bool
     let isInspectorOpen: Bool
     let isReviewingChanges: Bool
@@ -184,7 +185,7 @@ enum ChatCommand: String, CaseIterable, Hashable, Sendable {
         case .togglePin: actions?.isPinned == true ? "Unpin" : "Pin"
         case .rename: "Rename…"
         case .regenerateName: "Regenerate Name"
-        case .copyReference: actions?.conversation.map { $0.codexDesktopLink == nil } == true ? "Copy Thread ID" : "Copy Link"
+        case .copyReference: actions?.conversation != nil && actions?.conversationLink == nil ? "Copy Thread ID" : "Copy Link"
         case .showAgents: "Show Subagents"
         case .settle: actions?.isConversationSettled == true ? "Unsettle Conversation" : "Settle Conversation"
         case .markUnread: "Mark as Unread"
@@ -325,6 +326,10 @@ fileprivate struct ChatWindowActionContext {
     let toggleCommandPalette: (ChatWindowActions) -> Void
     weak var performer: ChatWindowActionPerformer?
 
+    private func desktopLink(_ address: ConversationAddress) -> String? {
+        address.codexDesktopLink(switched: screen.target.switchedConversation(threadID: address.threadID) != nil)
+    }
+
     var commandState: ChatWindowCommandState {
         let conversation = screen.openAddress
         let isPinned = conversation.map(workspace.isPinned) == true
@@ -356,6 +361,7 @@ fileprivate struct ChatWindowActionContext {
             hosts: workspace.settings.hosts.map { .init(id: $0.id, name: $0.displayName) },
             selectedHostID: workspace.selectedHostID,
             conversation: conversation,
+            conversationLink: conversation.flatMap(desktopLink),
             isSidebarOpen: isSidebarOpen,
             isInspectorOpen: isInspectorOpen,
             isReviewingChanges: isReviewingChanges,
@@ -414,7 +420,7 @@ fileprivate struct ChatWindowActionContext {
         case .regenerateName:
             if let address = screen.openAddress { regenerateName(address) }
         case .copyReference:
-            if let address = screen.openAddress { HapticService.shared.copy(address.codexDesktopLink ?? address.threadID) }
+            if let address = screen.openAddress { HapticService.shared.copy(desktopLink(address) ?? address.threadID) }
         case .showAgents:
             toggleAgents()
         case .returnToParent: returnToParent()

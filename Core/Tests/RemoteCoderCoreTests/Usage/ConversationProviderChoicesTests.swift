@@ -28,7 +28,7 @@ struct ConversationProviderChoicesTests {
         #expect(choices.editableBudgets.map(\.id) == ["future-route"])
         #expect(choices.editableBudgets.first?.budget?.limitUsd == 50)
         #expect(choices.editableBudgets.first?.budget?.usedUsd == nil)
-        #expect(choices.routeName(for: "antigravity_pinned") == "Future inference")
+        #expect(choices.routeName(for: .historyFixture(id: "antigravity_pinned")) == "Future inference")
         #expect(choices.selection(for: "antigravity_default") == .useDefault)
     }
 
@@ -53,8 +53,8 @@ struct ConversationProviderChoicesTests {
         #expect(outage.options(for: .codex).isEmpty)
         let retained = outage.preservingRouterChoices(from: previous)
         #expect(retained.error == "Router unavailable")
-        #expect(retained.routeName(for: "claude_pinned") == "Stretch Copilot")
-        #expect(retained.routeName(for: "codex_pinned") == "ChatGPT subscription")
+        #expect(retained.routeName(for: .historyFixture(id: "claude_pinned")) == "Stretch Copilot")
+        #expect(retained.routeName(for: .historyFixture(id: "codex_pinned")) == "ChatGPT subscription")
         #expect(retained.selection(for: "claude_default") == .useDefault)
         #expect(retained.selection(for: "antigravity_pinned") == .select("openrouter"))
         #expect(retained.options(for: .antigravity).map(\.id) == ["subscription"])

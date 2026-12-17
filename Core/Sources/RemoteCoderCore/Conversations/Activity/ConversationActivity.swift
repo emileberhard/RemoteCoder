@@ -6,6 +6,7 @@ struct ConversationActivity: Equatable {
     private struct Coverage: Equatable {
         let activeThreadIDs: Set<String>
         let external: External
+        let harnesses: [String: Set<AgentProvider>]
 
         func state(for sessionID: String) -> State {
             if activeThreadIDs.contains(sessionID) { return .working }
@@ -14,10 +15,12 @@ struct ConversationActivity: Equatable {
         }
 
         func coveredExternal(for sessionID: String) -> External? {
-            let covered = switch AgentProvider.provider(forThreadID: sessionID) {
-            case .codex: external.codexAvailable
-            case .claude: external.claudeAvailable
-            case .antigravity: external.antigravityAvailable
+            let covered = (harnesses[sessionID] ?? [AgentProvider.provider(forThreadID: sessionID)]).allSatisfy { harness in
+                switch harness {
+                case .codex: external.codexAvailable
+                case .claude: external.claudeAvailable
+                case .antigravity: external.antigravityAvailable
+                }
             }
             guard covered else { return nil }
             return external
@@ -37,7 +40,7 @@ struct ConversationActivity: Equatable {
     private let agentOwners: [String: String]
     private let agentOwnerStates: [String: State]
 
-    init(snapshot: CodexGatewayDaemon.ActiveTurnsResponse? = nil) {
+    init(snapshot: CodexGatewayDaemon.ActiveTurnsResponse? = nil, harnesses: [String: Set<AgentProvider>] = [:]) {
         let coverage = snapshot.map { snapshot in
             Coverage(activeThreadIDs: Set(snapshot.activeTurns.map(\.threadId)), external:
                 External(states: Dictionary(snapshot.externalActivity.sessions.map { ($0.threadId, $0.state) }, uniquingKeysWith: { first, _ in first }),
@@ -47,7 +50,8 @@ struct ConversationActivity: Equatable {
                              session.waitingSince.map { (session.threadId, $0) } }, uniquingKeysWith: max),
                          claudeAvailable: snapshot.externalActivity.claudeAvailable,
                          codexAvailable: snapshot.externalActivity.codexAvailable && snapshot.coverage.codex,
-                         antigravityAvailable: snapshot.coverage.covers(.antigravity)))
+                         antigravityAvailable: snapshot.coverage.covers(.antigravity)),
+                     harnesses: harnesses)
         }
         self.coverage = coverage
         agentOwners = snapshot?.agentOwners ?? [:]
