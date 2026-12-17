@@ -11,7 +11,6 @@ import {
   Split,
   Waypoints,
 } from "lucide-react";
-import { providerForThread } from "../../protocol/agent-provider";
 import type { ConversationActivityState } from "../../workspace/conversation-activity";
 import type { ConversationSidebarRow } from "../../workspace/conversation-sidebar-projection";
 import { ProviderMark } from "../design-system/provider-mark";
@@ -117,7 +116,7 @@ export function ConversationRow({
               {row.isProbablyDone && (
                 <CircleCheck size={12} className="probably-done" aria-label="Probably done" />
               )}
-              <ProviderMark provider={providerForThread(row.address.threadId)} />
+              <ProviderMark provider={row.provider} />
             </span>
           </span>
           <span className="history-row-top">

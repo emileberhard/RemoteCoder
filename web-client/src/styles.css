@@ -1185,13 +1185,31 @@ button.primary:hover:not(:disabled) {
   width: 100%;
 }
 .compaction-title > span:first-child,
-.compaction-title > span:last-child {
+.compaction-title > span:last-child,
+.harness-switch > span:first-child,
+.harness-switch > span:last-child {
   height: 1px;
   flex: 1;
   background: var(--line);
 }
-.compaction-title strong {
+.compaction-title strong,
+.harness-switch strong {
   font-weight: 500;
+}
+.harness-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.harness-switch .partial {
+  color: var(--danger);
+}
+.running-model {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
 }
 .compaction p {
   margin: 0;

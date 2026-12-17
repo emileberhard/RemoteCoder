@@ -30,6 +30,7 @@ import {
   questionEnvelope,
   string,
 } from "../protocol/boundary";
+import { allowsAction } from "../protocol/conversation-switching";
 import type { MarkdownBlocks } from "../rendering";
 import { type ResetOffer, type ResetRedemption, ResetRedemptions } from "./account-resets";
 import {
@@ -87,7 +88,13 @@ import { type FavoriteFolder, favoriteFolders } from "./favorite-folder";
 import { type ForegroundAlert, ForegroundAlerts } from "./foreground-alerts";
 import { GatewayIdentities } from "./gateway-identity";
 import { HostDirectories } from "./host-directories";
-import { HostServices, type HostState, type ModelChoice, type RpcFactory } from "./host-services";
+import {
+  HostServices,
+  type HostState,
+  type ModelChoice,
+  type RpcFactory,
+  threadProvider,
+} from "./host-services";
 import { KeyboardShortcuts, type ShortcutOverrides, type StoredShortcut } from "./keyboard-shortcuts";
 import { failure } from "./load-state";
 import { modelImpaired } from "./provider-health";
@@ -314,6 +321,7 @@ export class Workspace {
       () => this.accountUsageStore.selectedClaudeFamilies(),
       storage,
       () => this.publish(),
+      (address, header) => this.sessions.acceptSwitchHeader(this.hosts.get(address), header),
     );
     this.dispatcher = new TurnDispatcher(
       this.hosts,
@@ -1282,10 +1290,20 @@ export class Workspace {
     else this.publish();
   }
   readonly supports = (address: Address, feature: AntigravityFeature) =>
-    supportsFeature(this.hosts.get(address).antigravity, providerForThread(address.threadId), feature);
+    supportsFeature(
+      this.hosts.get(address).antigravity,
+      threadProvider(this.hosts.get(address), address.threadId),
+      feature,
+    );
+  readonly resolveSwitchHeader = (address: Address) =>
+    this.hosts.resolveSwitchHeader(this.hosts.get(address), address.threadId);
   readonly claudeQueue = (hostId: string) =>
     this.directoryOwners.get(hostId)?.directories.claudeQueue === true;
   readonly supportsItemForks = (address: Address) =>
+    allowsAction(
+      this.hosts.get(address).threads.find((thread) => thread.id === address.threadId)?.switching,
+      "fork",
+    ) !== false &&
     itemForkSupported(this.directoryOwners.get(address.hostId)?.directories.itemForks, address);
   readonly homePath = (hostId: string) => {
     const state = this.directoryOwners.get(hostId)?.directories.home;
@@ -1874,7 +1892,7 @@ export class Workspace {
       this.alerts.present(`question:${record.itemId}`, {
         address,
         outcome: "question",
-        title: `${providerNames[providerForThread(threadId)]} has a question`,
+        title: `${providerNames[threadProvider(host, threadId)]} has a question`,
         body: record.questions[0]?.title ?? "",
       });
   }
@@ -1900,7 +1918,7 @@ export class Workspace {
     const event = `turn:${identifier(turn.id)}`;
     const address = conversationAddress(host.target, threadId);
     if (!this.alerts.admits(event, address) || this.silencesAlert(host, address)) return;
-    const label = providerNames[providerForThread(threadId)];
+    const label = providerNames[threadProvider(host, threadId)];
     const preview = await this.lastReplyPreview(host, threadId).catch(() => undefined);
     const body = preview || (status === "completed" ? "Task finished." : `Turn ended: ${status}`);
     if (this.disposed || !this.hosts.present(host) || this.silencesAlert(host, address)) return;

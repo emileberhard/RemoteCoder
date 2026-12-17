@@ -30,7 +30,7 @@ All paths below are under `src/workspace/`.
 | `conversation-sidebar-navigation.ts` | Visible neighbors and circular question-first attention traversal | `ConversationSidebarNavigation` |
 | `conversation-header.ts` | Header decoding, native ancestry and drawer classification vocabulary | `ConversationHeader` |
 | `conversation-agent-classifier.ts` | Coalesced, host-scoped ancestry reads in batches of 200; warnings preserve unresolved entries | `GatewayHistoryService.classifyAgents` |
-| `conversation-sessions.ts` | Bounded session admission/eviction and serialized Claude subscription intent | Native `ConversationSessions`; unlike `RecentConversationCache`, retains owners rather than presentation copies |
+| `conversation-sessions.ts` | Bounded session admission/eviction, conversation header resolution and serialized gateway content subscription intent | Native `ConversationSessions`; unlike `RecentConversationCache`, retains owners rather than presentation copies |
 | `conversation-session.ts` | One transcript, bounded rows, rendering revisions, history/observation barriers, activity, questions and queue replicas | `ConversationSession`/`ConversationState`, `HistoryWindow`, `QuestionReplica` |
 | `composer-draft-store.ts` | Draft revisions, retention and browser persistence | `ComposerDraftStore` |
 | `drawer-undo.ts` | Single-use action undo and its five-second deadline | `DrawerUndo`; web owns the deadline with the action |
@@ -51,8 +51,42 @@ callbacks connect the owners. A native actor/threading model is not replicated
 on the browser's single event loop. Multiple browser windows or persistent
 offline transcript caching would require revisiting selection and retention.
 
-`src/protocol/agent-provider.ts` owns thread-provider classification;
-`codexDesktopLink` lives beside `Address` in `protocol/boundary.ts`.
+`src/protocol/agent-provider.ts` owns thread-provider classification for
+threads without a conversation header; `codexDesktopLink` lives beside
+`Address` in `protocol/boundary.ts`.
+
+## Conversation switching
+
+On a host whose `daemon/ready` reports `capabilities.conversationSwitching`,
+`src/protocol/conversation-switching.ts` decodes the gateway's conversation
+header, turn markers and input receipts, and the header is the only provider
+authority for its thread. `conversationHeader()` folds `thread.rcConversation`
+into `ConversationHeader.switching` and derives provider, model, effort and
+route from its selection; read a thread's provider through the header
+(`threadProvider`, `replaysFromGatewayHistory`, `forksAtTurnBoundaries`,
+`subscribesToGatewayContent`), never from its id prefix. Headers apply only
+when their revision is newer, through `HostServices.applySwitchHeader` and
+`ConversationSessions.acceptSwitchHeader`, which reload a session whose
+observation mode changed.
+
+- The picker lists every harness for a chat whose header allows `switch` and
+  saves through `conversation/settings/update` with `expectedRevision`. A save
+  sends nothing; a conflict adopts the returned header and restores the saved
+  selection.
+- A switched chat sends through `conversation/input/submit` with the user
+  message id as `inputId`: start uses `ifActive: "queue"`, an explicit steer
+  uses `ifActive: "steer"` with `expectedTurnId` and never becomes a start.
+  Pending receipts are read back by `conversation/input/read` within a bounded
+  window; `missing` and unknown outcomes stay uncertain and are never resent.
+  Explicit Queue keeps `thread/queue/*`.
+- Capable hosts take `conversation/subscriptions/set` with `cursors: []` for
+  every gateway-observed chat, not only Claude ids.
+- Switched chats show a transcript divider before each turn carrying
+  `rcSwitch`; partial or unavailable context coverage is called out.
+- An automation bound to a chat shows whether it follows or overrides the
+  chat's model. Adoption resolves the chat header and sends
+  `automations/set` with `data.follow_chat`; the editor hides provider, model
+  and effort for a follow-chat rule.
 
 ## Invariants
 

@@ -86,6 +86,12 @@ export function AutomationsSettings({ close }: { close(): void }) {
           )
         : [];
     },
+    async resolveChat(name, threadId) {
+      const match = automationExecutionHost(name, candidates);
+      const header = match && (await workspace.resolveSwitchHeader({ ...match.state.target, threadId }));
+      if (!header) throw new Error(`${name} can't share this chat's model with automations`);
+      return header;
+    },
     conversation(name, threadId) {
       const match = automationExecutionHost(name, candidates);
       return (

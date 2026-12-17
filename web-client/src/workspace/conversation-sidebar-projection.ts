@@ -1,6 +1,5 @@
 import { conversationAddress, type ExecutionTarget } from "../execution-context";
-import { providerForThread } from "../protocol/agent-provider";
-import { type Address, addressKey } from "../protocol/boundary";
+import { type Address, addressKey, type Provider } from "../protocol/boundary";
 import { type AntigravityStatus, supportsFeature } from "./antigravity-status";
 import type { Draft } from "./composer-draft-store";
 import type { ConversationActivityState } from "./conversation-activity";
@@ -73,6 +72,7 @@ export type ConversationSidebarRow = Readonly<{
   notifications: "unavailable" | "enabled" | "muted";
   inferenceProvider?: string;
   canChooseInferenceProvider: boolean;
+  provider: Provider;
 }>;
 export type ConversationSectionSummary = Readonly<{
   fold: "expanded" | "folded" | "searching";
@@ -176,6 +176,7 @@ function rank(thread: ConversationHeader, host: RankInput, now: number): Rank {
 function rowMarkState(
   marks: ConversationMarks | undefined,
   threadId: string,
+  provider: Provider,
   pin: boolean,
   settled: boolean,
   unread: boolean | null,
@@ -195,7 +196,7 @@ function rowMarkState(
     canRename: !!marks && (marks.schemaVersion >= 5 || pin),
     canRegenerateName:
       !!marks &&
-      supportsFeature(antigravity, providerForThread(threadId), "titleRegeneration") &&
+      supportsFeature(antigravity, provider, "titleRegeneration") &&
       (marks.schemaVersion >= 5 || !pin),
     isUnread: unread,
     settlement,
@@ -236,6 +237,7 @@ export function conversationRowMarkState(
     ...rowMarkState(
       host.marks,
       thread.id,
+      thread.provider,
       pin,
       !pin && held.isSettled,
       live.isUnread,
@@ -348,6 +350,7 @@ export function projectConversationSidebar(
       const markState = rowMarkState(
         marks,
         thread.id,
+        thread.provider,
         pin,
         settled,
         live.isUnread,
@@ -375,7 +378,9 @@ export function projectConversationSidebar(
         inferenceProvider: host.providers && conversationRouteName(host.providers, thread.id),
         canChooseInferenceProvider:
           host.providers !== undefined &&
+          !thread.switching?.switched &&
           offersConversationRoute(host.providers, thread.id, thread.modelProvider),
+        provider: thread.provider,
         isSelected,
         isLoading: host.loadingThreadId === thread.id,
         activity,

@@ -9,8 +9,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { providerTraits } from "../../../protocol/agent-provider";
 import { addressKey } from "../../../protocol/boundary";
+import { forksAtTurnBoundaries } from "../../../workspace/conversation-header";
 import type { Conversation, Row } from "../../../workspace/conversation-session";
 import {
   createReplyProjection,
@@ -32,6 +32,7 @@ import {
 import { compactionPhase } from "./compaction";
 import { FindBar } from "./find-bar";
 import { editBases } from "./fork-points";
+import { HarnessSwitchDivider } from "./harness-switch-divider";
 import { codeBlockAction, hostLink } from "./markdown-block";
 import { PhotoGallery } from "./photo-gallery";
 import { type GalleryStart, PhotoStrip } from "./photo-group";
@@ -364,10 +365,15 @@ export function Transcript({
       return turnId ? [[turnId, index] as const] : [];
     }),
   );
+  const firstSegment = new Map<string, number>();
+  segments.forEach((segment, index) => {
+    const turnId = segmentTurn(segment);
+    if (turnId && !firstSegment.has(turnId)) firstSegment.set(turnId, index);
+  });
   const questions = conversation.questions;
   const marks = workspace.conversationMarks(conversation.address)?.marks;
   const changeView = marks?.threads[conversation.address.threadId]?.changesView;
-  const traits = providerTraits(conversation.header.provider);
+  const forks = forksAtTurnBoundaries(conversation.header);
   const edits = editBases(conversation);
   const renderRow = (
     row: Row,
@@ -378,7 +384,7 @@ export function Transcript({
   ) => {
     const turnEnd =
       reply &&
-      traits.forksAtTurnBoundaries &&
+      forks &&
       !conversation.newer &&
       conversation.activeTurnId !== undefined &&
       row.entry.turnId !== conversation.activeTurnId;
@@ -402,7 +408,7 @@ export function Transcript({
           reply={turnEnd}
           countChanges={
             reply &&
-            traits.forksAtTurnBoundaries &&
+            forks &&
             workspace.supports(conversation.address, "changes") &&
             !conversation.newer &&
             conversation.activeTurnId !== undefined &&
@@ -419,7 +425,7 @@ export function Transcript({
           edit={edits.get(row.entry.item.id)}
           forkItem={
             !turnEnd &&
-            traits.forksAtTurnBoundaries &&
+            forks &&
             workspace.supportsItemForks(conversation.address) &&
             row.entry.isComplete === true &&
             row.entry.item.type === "agentMessage" &&
@@ -584,11 +590,16 @@ export function Transcript({
               const last = turnId && lastSegment.get(turnId) === index;
               const outcome = last ? outcomes.get(turnId) : undefined;
               const changeRow = last ? changeRows.get(turnId) : undefined;
+              const change =
+                turnId && firstSegment.get(turnId) === index ? conversation.switches.get(turnId) : undefined;
               const inline =
                 segment.kind === "row" &&
                 segment.row.entry.item.type === "agentMessage" &&
                 !segment.row.entry.item.questions;
               return [
+                ...(change && turnId
+                  ? [<HarnessSwitchDivider key={`switch-${turnId}`} change={change} />]
+                  : []),
                 segment.kind === "timeline" ? (
                   <div
                     key={segment.rows[0]?.entry.item.id ?? "live"}

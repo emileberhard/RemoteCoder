@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
+import { providerNames } from "../../protocol/agent-provider";
 import { array, identifier, object, string } from "../../protocol/boundary";
 import {
   automationValue,
@@ -130,6 +131,35 @@ export function AutomationsPanel({
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<string>();
   const [creating, setCreating] = useState(false);
+  const [adoptionError, setAdoptionError] = useState<string>();
+  const adoption = useMutation(transport, "automations:follow-chat");
+  async function followChat(item: { id: string; revision: number; name?: string }, chat: AutomationChat) {
+    setAdoptionError(undefined);
+    try {
+      const header = await execution.resolveChat(chat.gatewayHost, chat.threadId);
+      const target = `${providerNames[header.selection.provider]} · ${header.selection.model}`;
+      if (
+        !window.confirm(
+          `Run ${item.name || item.id} on ${target}? Its own model choice is replaced, and later chat changes apply to it.`,
+        )
+      )
+        return;
+      await adoption.run("automations/set", {
+        requestId: crypto.randomUUID(),
+        data: {
+          follow_chat: {
+            thread_id: header.threadId,
+            gateway_host: chat.gatewayHost,
+            revision: header.revision,
+            rules: { [item.id]: item.revision },
+          },
+        },
+      });
+      inventory.refresh();
+    } catch (error) {
+      setAdoptionError(failure(error));
+    }
+  }
   const inventory = useRead(
     `${transport.hostId}:automations:${filter}:${query}:${offset}`,
     async (signal) => {
@@ -164,6 +194,7 @@ export function AutomationsPanel({
               expired: item.expired === true,
               nextDue: optionalNumber(item.next_due),
               when: item.when,
+              chat: automationChat(item.chat),
             };
           }),
           (item) => item.id,
@@ -224,32 +255,52 @@ export function AutomationsPanel({
       </form>
       <ReadStatus {...inventory} />
       {inventory.value?.items.length === 0 && <p className="panel-muted">No automations match this view.</p>}
+      {adoptionError && (
+        <p className="panel-error" role="alert">
+          {adoptionError}
+        </p>
+      )}
       <div className="panel-list">
         {inventory.value?.items.map((item) => (
-          <button
-            type="button"
-            key={item.id}
-            className={`panel-row ${selected === item.id ? "selected" : ""}`}
-            onClick={() => {
-              setCreating(false);
-              setSelected(item.id);
-            }}
-          >
-            <strong>{item.name || item.id}</strong>
-            <span>
-              {item.archived
-                ? "Archived"
-                : item.expired
-                  ? "Expired"
-                  : item.completed
-                    ? "Completed"
-                    : item.enabled
-                      ? "Active"
-                      : "Paused"}{" "}
-              · Revision {item.revision}
-            </span>
-            {item.nextDue != null && <span>Next: {date(item.nextDue)}</span>}
-          </button>
+          <Fragment key={item.id}>
+            <button
+              type="button"
+              className={`panel-row ${selected === item.id ? "selected" : ""}`}
+              onClick={() => {
+                setCreating(false);
+                setSelected(item.id);
+              }}
+            >
+              <strong>{item.name || item.id}</strong>
+              <span>
+                {item.archived
+                  ? "Archived"
+                  : item.expired
+                    ? "Expired"
+                    : item.completed
+                      ? "Completed"
+                      : item.enabled
+                        ? "Active"
+                        : "Paused"}{" "}
+                · Revision {item.revision}
+              </span>
+              {item.chat?.overridesChat ? (
+                <span className="panel-error">Overrides the chat’s model</span>
+              ) : (
+                item.chat?.followsChat && <span>Follows the chat’s model</span>
+              )}
+              {item.nextDue != null && <span>Next: {date(item.nextDue)}</span>}
+            </button>
+            {item.chat?.overridesChat && (
+              <button
+                type="button"
+                disabled={!available || adoption.pending !== undefined}
+                onClick={() => item.chat && void followChat(item, item.chat)}
+              >
+                Follow the chat’s model
+              </button>
+            )}
+          </Fragment>
         ))}
       </div>
       <div className="panel-actions">
@@ -294,6 +345,22 @@ export function AutomationsPanel({
       )}
     </>
   );
+}
+type AutomationChat = Readonly<{
+  gatewayHost: string;
+  threadId: string;
+  followsChat: boolean;
+  overridesChat: boolean;
+}>;
+export function automationChat(value: unknown): AutomationChat | undefined {
+  if (value == null) return undefined;
+  const chat = object(value);
+  return {
+    gatewayHost: string(chat.gateway_host),
+    threadId: identifier(chat.thread_id),
+    followsChat: chat.follow_chat === true,
+    overridesChat: chat.override === true,
+  };
 }
 function AutomationDetail({
   transport,

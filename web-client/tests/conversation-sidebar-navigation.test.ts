@@ -36,6 +36,7 @@ function row(threadId: string, changes: Partial<ConversationSidebarRow> = {}): C
     canRegenerateName: true,
     notifications: "enabled",
     canChooseInferenceProvider: false,
+    provider: "codex",
     ...changes,
   };
 }

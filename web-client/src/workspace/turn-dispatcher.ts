@@ -4,7 +4,7 @@ import {
   requireCurrentEnrollment,
   sameBinding,
 } from "../execution-context";
-import { RpcError } from "../gateway";
+import { type Rpc, RpcError } from "../gateway";
 import { canonicalModelID } from "../preferences";
 import { providerForThread, providerNames, providerTraits } from "../protocol/agent-provider";
 import {
@@ -19,6 +19,7 @@ import {
   type QueuedSubmission,
   string,
 } from "../protocol/boundary";
+import { inputReceipt, receiptOutcome } from "../protocol/conversation-switching";
 import { supportsFeature } from "./antigravity-status";
 import { appendAttachedFiles } from "./attached-files";
 import {
@@ -44,7 +45,7 @@ import {
 import { conversationHeader } from "./conversation-header";
 import type { Conversation, Row } from "./conversation-session";
 import type { ConversationSessions } from "./conversation-sessions";
-import type { HostServices, HostState, ModelChoice } from "./host-services";
+import { type HostServices, type HostState, type ModelChoice, threadProvider } from "./host-services";
 import { encodeInlinePrompt } from "./inline-pasted-text";
 import { failure } from "./load-state";
 import { userInputText } from "./sent-prompt-recall";
@@ -76,6 +77,49 @@ export type SubmissionReceipt = {
 class DraftChangedBeforeSending extends Error {
   constructor() {
     super("The draft or model changed before sending. Send the updated draft when ready.");
+  }
+}
+
+class SubmissionRefused extends Error {
+  readonly conflict: boolean;
+  constructor(message: string, conflict: boolean) {
+    super(message);
+    this.conflict = conflict;
+  }
+}
+const receiptReadWindowMs = 120000;
+
+async function submitToSwitchedChat(
+  rpc: Rpc,
+  params: Record<string, unknown> & { threadId: string; inputId: string },
+  options: { beforeSend?: () => void; signal: AbortSignal },
+): Promise<{ turnId: string; conflict: boolean }> {
+  let receipt = inputReceipt(await rpc.call("conversation/input/submit", params, options));
+  let delay = 500;
+  const deadline = Date.now() + receiptReadWindowMs;
+  while (receiptOutcome(receipt).kind === "pending" && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    options.signal.throwIfAborted();
+    receipt = inputReceipt(
+      await rpc.call(
+        "conversation/input/read",
+        { threadId: params.threadId, inputId: params.inputId },
+        { signal: options.signal },
+      ),
+    );
+    delay = Math.min(delay * 2, 5000);
+  }
+  const outcome = receiptOutcome(receipt);
+  switch (outcome.kind) {
+    case "started":
+    case "steered":
+      return { turnId: outcome.turnId, conflict: false };
+    case "notSent":
+      throw new SubmissionRefused(outcome.reason, receipt.disposition === "conflict");
+    case "pending":
+      throw new Error("The gateway hasn't confirmed this message yet.");
+    case "uncertain":
+      throw new Error(outcome.reason);
   }
 }
 
@@ -290,8 +334,9 @@ export class TurnDispatcher {
     );
     if (!choice) throw new Error("Choose a model from the host catalog first");
     const fork = draft.forkPoint;
-    if (fork && providerForThread(fork.threadId) !== draft.provider) {
-      const name = providerNames[providerForThread(fork.threadId)];
+    const forkProvider = fork && threadProvider(host, fork.threadId);
+    if (forkProvider && forkProvider !== draft.provider) {
+      const name = providerNames[forkProvider];
       throw new Error(`This edit forks a ${name} conversation. Choose a ${name} model before sending.`);
     }
     await this.validateExecution(host);
@@ -589,7 +634,8 @@ export class TurnDispatcher {
     )
       throw new Error("This host's Gemini cannot take a message while it works. Wait for it or stop it.");
     if (!plain && host.connection) await host.connection.connect();
-    if (mode !== "queue" && current.resumeRequired) {
+    const switched = current.header.switching?.switched === true;
+    if (mode !== "queue" && current.resumeRequired && !switched) {
       await host.rpc.call(
         "thread/resume",
         { threadId: current.address.threadId, excludeTurns: true },
@@ -687,6 +733,23 @@ export class TurnDispatcher {
             dispatchOptions,
           ),
         );
+      else if (switched)
+        result = await submitToSwitchedChat(
+          host.rpc,
+          {
+            threadId: current.address.threadId,
+            inputId: clientId,
+            input,
+            ...(steerTurnId
+              ? { ifActive: "steer", expectedTurnId: steerTurnId }
+              : {
+                  ifActive: "queue",
+                  expectedRevision: current.header.switching?.revision,
+                  ...(executingChoice?.daybreakBlue ? { cyberAccessProgram: "daybreakBlue" } : {}),
+                }),
+          },
+          { ...dispatchOptions, signal: host.controller.signal },
+        );
       else if (steerTurnId)
         result = object(
           await host.rpc.call(
@@ -766,7 +829,13 @@ export class TurnDispatcher {
       this.drafts.persist();
     } catch (error) {
       if (accepted) throw error;
+      if (error instanceof SubmissionRefused && error.conflict)
+        void this.hosts
+          .resolveSwitchHeader(host, current.address.threadId)
+          .then((header) => header && this.sessions.acceptSwitchHeader(host, header))
+          .catch(() => undefined);
       if (
+        !switched &&
         steerTurnId &&
         stopTurnNotRunning(error) &&
         this.stopped.get(destinationKey)?.turnId !== steerTurnId
@@ -782,7 +851,9 @@ export class TurnDispatcher {
         submitted &&
         this.receipts.has(clientId) &&
         !canceledDraft &&
-        (mode === "queue" ? uncertainQueueChange(error) : !(error instanceof RpcError));
+        (mode === "queue"
+          ? uncertainQueueChange(error)
+          : !(error instanceof RpcError || error instanceof SubmissionRefused));
       if (!uncertain) {
         if (this.receipts.delete(clientId)) this.persistReceipts();
       }

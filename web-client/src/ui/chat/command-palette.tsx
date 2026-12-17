@@ -1,6 +1,5 @@
 import { Check, Folder, Search } from "lucide-react";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
-import { providerForThread } from "../../protocol/agent-provider";
 import { commandPaletteResults } from "../../workspace/command-palette-search";
 import { ProviderMark } from "../design-system/provider-mark";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
@@ -42,7 +41,7 @@ export function CommandPalette({ actions, close }: { actions: ChatWindowActions;
       const where = row.showsHostLabel ? `${row.workingDirectory} · ${row.hostName}` : row.workingDirectory;
       return {
         key: row.id,
-        icon: <ProviderMark provider={providerForThread(row.address.threadId)} />,
+        icon: <ProviderMark provider={row.provider} />,
         title: row.title,
         detail: where,
         subtitle: where,

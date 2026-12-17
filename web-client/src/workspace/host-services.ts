@@ -21,10 +21,16 @@ import {
   type Provider,
 } from "../protocol/boundary";
 import claudeCatalog from "../protocol/claude-models.json";
+import { type SwitchHeader, switchHeader } from "../protocol/conversation-switching";
 import { AccountUsageStore } from "./account-usage-store";
 import { type AntigravityStatus, antigravityStatus, replacesAntigravityStatus } from "./antigravity-status";
 import { ConversationAgentClassifier } from "./conversation-agent-classifier";
-import { type ConversationHeader, conversationHeader, retainHeaderKnowledge } from "./conversation-header";
+import {
+  type ConversationHeader,
+  conversationHeader,
+  retainHeaderKnowledge,
+  withSwitchHeader,
+} from "./conversation-header";
 import { type GatewayVersion, HostVersions } from "./host-versions";
 import { failure, type Load } from "./load-state";
 import { type ProviderHealth, providerHealth } from "./provider-health";
@@ -69,6 +75,7 @@ type HostContext = {
   catalogRefreshing: boolean;
   antigravity?: AntigravityStatus;
   conversationRoutes?: boolean;
+  conversationSwitching?: boolean;
   dictationAudioV1?: boolean;
   providerHealth?: ProviderHealth;
   version: Load<GatewayVersion>;
@@ -106,6 +113,9 @@ const historyMethods: Record<Provider, string> = {
   claude: "claude/thread/list",
   antigravity: "antigravity/thread/list",
 };
+export function threadProvider(host: HostState, threadId: string): Provider {
+  return host.threads.find((thread) => thread.id === threadId)?.provider ?? providerForThread(threadId);
+}
 export class HostServices {
   private readonly versions: HostVersions;
   readonly accountUsage: AccountUsageStore;
@@ -198,8 +208,26 @@ export class HostServices {
     context.antigravity = status;
     context.dictationAudioV1 = capabilities.dictationAudioV1 === true;
     context.conversationRoutes = capabilities.conversationRoutes === true;
+    context.conversationSwitching = capabilities.conversationSwitching === true;
     context.providerHealth = providerHealth(params.providers);
     if (gained && context.history !== "unread") void this.refresh(host.target);
+  }
+  applySwitchHeader(host: HostState, header: SwitchHeader) {
+    const context = this.mutable(host);
+    context.threads = host.threads.map((thread) =>
+      thread.id === header.threadId && (thread.switching?.revision ?? -1) < header.revision
+        ? withSwitchHeader(thread, header)
+        : thread,
+    );
+  }
+  async resolveSwitchHeader(host: HostState, threadId: string): Promise<SwitchHeader | undefined> {
+    if (!host.conversationSwitching) return undefined;
+    const header = switchHeader(
+      await host.rpc.call("conversation/resolve", { threadId }, { signal: host.controller.signal }),
+    );
+    if (!this.present(host) || header.threadId !== threadId) return undefined;
+    this.applySwitchHeader(host, header);
+    return header;
   }
   applyProviderHealth(host: HostState, params: Record<string, unknown>) {
     this.mutable(host).providerHealth = providerHealth(params.providers);

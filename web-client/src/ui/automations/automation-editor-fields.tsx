@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { SwitchHeader } from "../../protocol/conversation-switching";
 import type { ModelChoice } from "../../workspace/host-services";
 
 type Definition = Record<string, unknown>;
@@ -8,6 +9,7 @@ export type AutomationExecution = Readonly<{
   available(name: string): boolean;
   models(name: string, provider: string): readonly ModelChoice[];
   conversation(name: string, threadId: string): (() => void) | undefined;
+  resolveChat(name: string, threadId: string): Promise<SwitchHeader>;
 }>;
 
 const record = (value: unknown) =>
@@ -354,6 +356,7 @@ export function ActionFields({
   const agentField = (key: string, value: unknown) =>
     change({ ...definition, run: { ...run, agent: set(agent ?? {}, key, value) } });
   const host = text(agent?.gateway_host);
+  const followsChat = agent?.follow_chat === true;
   const provider = text(agent?.provider) || "codex";
   const models = execution.models(host, provider);
   const model = models.find((entry) => entry.id === agent?.model);
@@ -397,31 +400,33 @@ export function ActionFields({
       </label>
       {agent ? (
         <>
-          <label>
-            Provider
-            <select
-              value={provider}
-              onChange={(event) =>
-                change({
-                  ...definition,
-                  run: {
-                    ...run,
-                    agent: set({ ...agent, provider: event.target.value }, "account", undefined),
-                  },
-                })
-              }
-            >
-              <option value="codex">Codex</option>
-              <option value="claude">Claude</option>
-              {execution.models(host, "antigravity").length > 0 ? (
-                <option value="antigravity">Gemini</option>
-              ) : provider === "antigravity" ? (
-                <option value="antigravity">Gemini (saved, unavailable)</option>
-              ) : (
-                !["codex", "claude"].includes(provider) && <option value={provider}>{provider}</option>
-              )}
-            </select>
-          </label>
+          {!followsChat && (
+            <label>
+              Provider
+              <select
+                value={provider}
+                onChange={(event) =>
+                  change({
+                    ...definition,
+                    run: {
+                      ...run,
+                      agent: set({ ...agent, provider: event.target.value }, "account", undefined),
+                    },
+                  })
+                }
+              >
+                <option value="codex">Codex</option>
+                <option value="claude">Claude</option>
+                {execution.models(host, "antigravity").length > 0 ? (
+                  <option value="antigravity">Gemini</option>
+                ) : provider === "antigravity" ? (
+                  <option value="antigravity">Gemini (saved, unavailable)</option>
+                ) : (
+                  !["codex", "claude"].includes(provider) && <option value={provider}>{provider}</option>
+                )}
+              </select>
+            </label>
+          )}
           <label>
             Execution host
             <select value={host} onChange={(event) => agentField("gateway_host", event.target.value)}>
@@ -436,40 +441,49 @@ export function ActionFields({
               ))}
             </select>
           </label>
-          <label>
-            Model
-            <select
-              value={text(agent.model)}
-              onChange={(event) => agentField("model", event.target.value || undefined)}
-            >
-              <option value="">Service default</option>
-              {models.map((entry) => (
-                <option key={entry.id} value={entry.id}>
-                  {entry.modelProvider ? `${entry.name} · ${entry.modelProvider}` : entry.name}
-                </option>
-              ))}
-              {text(agent.model) && !model && (
-                <option value={text(agent.model)}>{`${text(agent.model)} (saved, unavailable)`}</option>
-              )}
-            </select>
-          </label>
-          <label>
-            Reasoning effort
-            <select
-              value={text(agent.effort)}
-              onChange={(event) => agentField("effort", event.target.value || undefined)}
-            >
-              <option value="">Service default</option>
-              {efforts.map((effort) => (
-                <option key={effort} value={effort}>
-                  {effort.charAt(0).toUpperCase() + effort.slice(1)}
-                </option>
-              ))}
-              {text(agent.effort) && !efforts.includes(text(agent.effort)) && (
-                <option value={text(agent.effort)}>{`${text(agent.effort)} (saved)`}</option>
-              )}
-            </select>
-          </label>
+          {followsChat ? (
+            <label>
+              Model
+              <output>Follows the chat</output>
+            </label>
+          ) : (
+            <>
+              <label>
+                Model
+                <select
+                  value={text(agent.model)}
+                  onChange={(event) => agentField("model", event.target.value || undefined)}
+                >
+                  <option value="">Service default</option>
+                  {models.map((entry) => (
+                    <option key={entry.id} value={entry.id}>
+                      {entry.modelProvider ? `${entry.name} · ${entry.modelProvider}` : entry.name}
+                    </option>
+                  ))}
+                  {text(agent.model) && !model && (
+                    <option value={text(agent.model)}>{`${text(agent.model)} (saved, unavailable)`}</option>
+                  )}
+                </select>
+              </label>
+              <label>
+                Reasoning effort
+                <select
+                  value={text(agent.effort)}
+                  onChange={(event) => agentField("effort", event.target.value || undefined)}
+                >
+                  <option value="">Service default</option>
+                  {efforts.map((effort) => (
+                    <option key={effort} value={effort}>
+                      {effort.charAt(0).toUpperCase() + effort.slice(1)}
+                    </option>
+                  ))}
+                  {text(agent.effort) && !efforts.includes(text(agent.effort)) && (
+                    <option value={text(agent.effort)}>{`${text(agent.effort)} (saved)`}</option>
+                  )}
+                </select>
+              </label>
+            </>
+          )}
           <label>
             Prompt
             <textarea

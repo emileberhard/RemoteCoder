@@ -23,9 +23,16 @@ import {
   shellEdits,
   string,
 } from "../protocol/boundary";
+import { type SwitchHeader, type TurnSwitch, turnSwitch } from "../protocol/conversation-switching";
 import type { MarkdownBlocks } from "../rendering";
 import { type ConversationTokenUsage, threadTokenUsage } from "./context-window-usage";
-import { type ConversationHeader, conversationHeader, retainHeaderKnowledge } from "./conversation-header";
+import {
+  type ConversationHeader,
+  conversationHeader,
+  replaysFromGatewayHistory,
+  retainHeaderKnowledge,
+  withSwitchHeader,
+} from "./conversation-header";
 import type { HostServices, HostState } from "./host-services";
 import { failure, type Load } from "./load-state";
 import type { SubmissionReceipt } from "./turn-dispatcher";
@@ -61,6 +68,7 @@ type ConversationState = {
   header: ConversationHeader;
   rows: Row[];
   turns: ReadonlyMap<string, TurnStatus>;
+  switches: ReadonlyMap<string, TurnSwitch>;
   status: "loading" | "ready" | "failed";
   error?: string;
   older: string | null;
@@ -131,6 +139,7 @@ export class ConversationSession {
       header,
       rows: [],
       turns: new Map(),
+      switches: new Map(),
       status: started ? "ready" : "loading",
       older: null,
       newer: null,
@@ -176,6 +185,12 @@ export class ConversationSession {
   }
   setError(error: string) {
     this.state.error = error;
+  }
+  applySwitchHeader(next: SwitchHeader) {
+    const header = this.state.header;
+    if ((header.switching?.revision ?? -1) >= next.revision) return false;
+    this.state.header = withSwitchHeader(header, next);
+    return replaysFromGatewayHistory(header) !== replaysFromGatewayHistory(this.state.header);
   }
   updateName(name: string | null) {
     this.nameRevision++;
@@ -245,8 +260,8 @@ export class ConversationSession {
         throw new DOMException("Canceled", "AbortError");
     };
     try {
-      const claude = current.header.provider === "claude";
-      const replays = providerTraits(current.header.provider).replaysFromGatewayHistory;
+      const claude = current.header.provider === "claude" && !current.header.switching?.switched;
+      const replays = replaysFromGatewayHistory(current.header);
       const captured = replays
         ? undefined
         : await host.rpc.capture(
@@ -819,11 +834,17 @@ export class ConversationSession {
     controller.signal.throwIfAborted();
     const older = optionalString(response.nextCursor);
     if (cursor && older === cursor) throw new Error("Turn history cursor did not advance");
-    const turns = array(response.data, 100).flatMap((value) => {
-      const turn = object(value);
+    const records = array(response.data, 100).map(object);
+    const turns = records.flatMap((turn) => {
       const status = terminalTurn(turn);
       return status ? [[identifier(turn.id), status] as const] : [];
     });
+    this.mergeSwitches(
+      records.flatMap((turn) => {
+        const change = turnSwitch(turn.rcSwitch);
+        return change ? [[identifier(turn.id), change] as const] : [];
+      }),
+    );
     return { turns, older };
   }
   private async coverTurns(values: Entry[], controller: AbortController) {
@@ -842,6 +863,19 @@ export class ConversationSession {
       this.mergeTurns(read.turns);
       for (const [turnId] of read.turns) missing.delete(turnId);
     }
+  }
+  private mergeSwitches(updates: readonly (readonly [string, TurnSwitch])[]) {
+    if (!updates.length) return;
+    const switches = new Map(this.state.switches);
+    for (const [turnId, change] of updates) {
+      switches.delete(turnId);
+      switches.set(turnId, change);
+    }
+    for (const turnId of switches.keys()) {
+      if (switches.size <= turnStatusLimit) break;
+      switches.delete(turnId);
+    }
+    this.state.switches = switches;
   }
   private mergeTurns(
     updates: readonly (readonly [string, Omit<TurnStatus, "observedLive"> & { observedLive?: boolean }])[],
@@ -1011,7 +1045,11 @@ export class ConversationSession {
       this.publish();
       return;
     }
-    if (notification.method === "thread/settings/updated" && conversation.header.provider === "codex") {
+    if (
+      notification.method === "thread/settings/updated" &&
+      conversation.header.provider === "codex" &&
+      !conversation.header.switching
+    ) {
       const settings = object(params.threadSettings);
       const header = conversation.header;
       conversation.header = {
@@ -1069,7 +1107,7 @@ export class ConversationSession {
     ) {
       const row = conversation.rows.find((row) => row.entry.item.id === params.itemId);
       if (!row || conversation.newer !== null) return;
-      if (providerTraits(conversation.header.provider).replaysFromGatewayHistory && !row.livePrefix) return;
+      if (replaysFromGatewayHistory(conversation.header) && !row.livePrefix) return;
       const value = row.entry.item;
       let updated: Item = value;
       if (value.type === "agentMessage" || value.type === "plan")
@@ -1090,6 +1128,8 @@ export class ConversationSession {
     } else if (notification.method === "turn/started") {
       this.hosts.beginActivityRead(host);
       conversation.activeTurnId = identifier(object(params.turn).id);
+      const change = turnSwitch(object(params.turn).rcSwitch);
+      if (change) this.mergeSwitches([[conversation.activeTurnId, change]]);
       if (conversation.turns.get(conversation.activeTurnId)?.status === "interrupted") {
         const turns = new Map(conversation.turns);
         turns.delete(conversation.activeTurnId);

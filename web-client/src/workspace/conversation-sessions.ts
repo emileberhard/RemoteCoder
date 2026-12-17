@@ -1,5 +1,4 @@
 import { conversationAddress, decodeAddress, type ExecutionTarget, sameBinding } from "../execution-context";
-import { providerForThread } from "../protocol/agent-provider";
 import {
   type Address,
   addressKey,
@@ -10,10 +9,15 @@ import {
   type Questions,
   string,
 } from "../protocol/boundary";
+import { type SwitchHeader, switchHeader } from "../protocol/conversation-switching";
 import type { MarkdownBlocks } from "../rendering";
-import { type ConversationHeader, conversationHeader } from "./conversation-header";
+import {
+  type ConversationHeader,
+  conversationHeader,
+  subscribesToGatewayContent,
+} from "./conversation-header";
 import { type Conversation, ConversationSession, type Renderer } from "./conversation-session";
-import type { HostServices, HostState } from "./host-services";
+import { type HostServices, type HostState, threadProvider } from "./host-services";
 import { failure } from "./load-state";
 import type { SubmissionReceipt } from "./turn-dispatcher";
 
@@ -132,7 +136,16 @@ export class ConversationSessions {
       }
       session = this.create(host, address, header, false);
     }
-    await session.load();
+    const cached = session.snapshot.header.switching;
+    await Promise.all([
+      session.load(),
+      this.hosts.resolveSwitchHeader(host, address.threadId).then(
+        (header) => header && this.acceptSwitchHeader(host, header),
+        (error: unknown) => {
+          if (!cached) throw error;
+        },
+      ),
+    ]);
   }
   evict(key: string) {
     const session = this.sessions.get(key);
@@ -140,7 +153,7 @@ export class ConversationSessions {
     const conversation = session.snapshot;
     session.dispose();
     this.sessions.delete(key);
-    if (conversation.header.provider === "claude") {
+    if (subscribesToGatewayContent(conversation.header)) {
       const host = this.hosts.get(conversation.address);
       void this.syncClaudeSubscriptions(host).catch((error) => {
         if (this.hosts.present(host)) {
@@ -164,7 +177,7 @@ export class ConversationSessions {
       [...this.snapshot.values()]
         .filter(
           (conversation) =>
-            sameBinding(conversation.address, host.target) && conversation.header.provider === "claude",
+            sameBinding(conversation.address, host.target) && subscribesToGatewayContent(conversation.header),
         )
         .map((conversation) => conversation.address.threadId)
         .sort(),
@@ -181,7 +194,9 @@ export class ConversationSessions {
         try {
           await host.rpc.call(
             "conversation/subscriptions/set",
-            { threadIds: JSON.parse(intent) },
+            host.conversationSwitching
+              ? { threadIds: JSON.parse(intent), cursors: [] }
+              : { threadIds: JSON.parse(intent) },
             { signal: host.controller.signal },
           );
           if (
@@ -239,6 +254,10 @@ export class ConversationSessions {
     }
     const session = threadId ? this.sessions.get(addressKey({ ...target, threadId })) : undefined;
     if (session && !sameBinding(session.snapshot.address, target)) return;
+    if (notification.method === "conversation/changed") {
+      void this.acceptSwitchHeader(host, switchHeader(params));
+      return;
+    }
     if (notification.method === "thread/name/updated") {
       const id = identifier(params.threadId);
       const name = params.threadName === null ? null : string(params.threadName);
@@ -253,12 +272,25 @@ export class ConversationSessions {
     }
     if (notification.method === "thread/started") {
       const record = object(params.thread);
-      this.hosts.recordThread(host, conversationHeader(record, providerForThread(identifier(record.id))));
+      this.hosts.recordThread(host, conversationHeader(record, threadProvider(host, identifier(record.id))));
       void this.hosts.refreshAgentClassifications(host);
       this.publish();
       return;
     }
     if (notification.method === "turn/completed") this.publish();
+  }
+  acceptSwitchHeader(host: HostState, header: SwitchHeader) {
+    this.hosts.applySwitchHeader(host, header);
+    const session = this.sessions.get(addressKey({ ...host.target, threadId: header.threadId }));
+    const reload =
+      session && sameBinding(session.snapshot.address, host.target) && session.applySwitchHeader(header)
+        ? session.load()
+        : undefined;
+    void this.syncClaudeSubscriptions(host).catch((error) => {
+      if (this.hosts.present(host)) this.hosts.setError(host, error);
+    });
+    this.publish();
+    return reload;
   }
   markdownReady(id: string, result: MarkdownBlocks) {
     const separator = id.indexOf("\u0000");

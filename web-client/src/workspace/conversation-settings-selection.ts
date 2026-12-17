@@ -2,6 +2,12 @@ import { type ExecutionTarget, persistentTargetKey, sameBinding, targetKey } fro
 import { canonicalModelID, clampedEffort, reasoningEffort, reasoningLevels } from "../preferences";
 import { antigravityModelPrefix } from "../protocol/agent-provider";
 import { type Address, addressKey, object, type Provider } from "../protocol/boundary";
+import {
+  allowsSwitching,
+  type SwitchHeader,
+  type SwitchSelection,
+  switchHeader,
+} from "../protocol/conversation-switching";
 import nativeModelDefaults from "../protocol/native-model-defaults.json";
 import {
   blank,
@@ -28,6 +34,7 @@ import type { SyncedPreferenceExchange } from "./synced-preference-exchange";
 
 type PickerSettings = Pick<Draft, "model" | "provider" | "effort" | "fast" | "serviceTier">;
 type PickerUpdate = {
+  requestId: string;
   choice: ModelChoice;
   requestedTier: string | null | undefined;
   settings: PickerSettings;
@@ -64,6 +71,7 @@ export class ConversationSettingsSelection {
     private readonly claudeFamilies: () => readonly string[] | undefined,
     private readonly storage: Storage | undefined,
     private readonly publish: () => void,
+    private readonly acceptSwitchHeader: (address: Address, header: SwitchHeader) => void,
   ) {}
   private readonly metadataOwners = new Map<string, ConversationMetadata>();
   private readonly feedback = new Map<string, SettingsFeedback>();
@@ -217,7 +225,8 @@ export class ConversationSettingsSelection {
     const saved = owner.saved(address.threadId);
     const useSaved =
       !header.model ||
-      (header.provider === "claude" &&
+      (!header.switching &&
+        header.provider === "claude" &&
         header.status?.type === "notLoaded" &&
         saved !== undefined &&
         saved.updatedAt > (header.updatedAt ?? 0));
@@ -590,8 +599,9 @@ export class ConversationSettingsSelection {
     record: () => void,
   ) {
     const conversation = this.current().conversation;
-    if (conversation && choice.provider !== conversation.header.provider)
-      throw new Error("Start a new conversation to change agent provider");
+    const switching = conversation?.header.switching;
+    if (conversation && choice.provider !== conversation.header.provider && !allowsSwitching(switching))
+      throw new Error(switching?.switchDisabledReason ?? "Start a new conversation to change agent provider");
     const next = {
       model: choice.id,
       provider: choice.provider,
@@ -631,6 +641,7 @@ export class ConversationSettingsSelection {
     await new Promise<void>((resolve, reject) => {
       owner.pending?.resolve();
       owner.pending = {
+        requestId: crypto.randomUUID(),
         choice,
         requestedTier: serviceTier,
         settings: next,
@@ -643,10 +654,17 @@ export class ConversationSettingsSelection {
   }
   private async flushPickerSettings(conversation: Conversation, sync: PickerSync) {
     sync.running = true;
+    let switching = conversation.header.switching;
     while (sync.pending) {
       const update = sync.pending;
       sync.pending = undefined;
       try {
+        if (switching) {
+          switching = await this.saveSelection(conversation, switching, update);
+          sync.confirmed = selectionSettings(switching.selection);
+          update.resolve();
+          continue;
+        }
         const result = object(
           await this.hosts.get(conversation.address).rpc.call(
             "conversation/settings/update",
@@ -716,8 +734,52 @@ export class ConversationSettingsSelection {
     }
     sync.running = false;
   }
+  private async saveSelection(conversation: Conversation, switching: SwitchHeader, update: PickerUpdate) {
+    const current = switching.selection;
+    const result = object(
+      await this.hosts.get(conversation.address).rpc.call(
+        "conversation/settings/update",
+        {
+          threadId: conversation.address.threadId,
+          requestId: update.requestId,
+          expectedRevision: switching.revision,
+          selection: {
+            provider: update.choice.provider,
+            model: update.settings.model,
+            effort: update.settings.effort || null,
+            route: update.choice.modelProvider ?? null,
+            serviceTier: update.serviceTier === undefined ? current.serviceTier : update.serviceTier,
+            summary: update.choice.provider === current.provider ? current.summary : null,
+          },
+        },
+        { timeout: 90000, signal: conversation.controller.signal },
+      ),
+    );
+    const saved = switchHeader(result.conversation);
+    if (saved.threadId !== conversation.address.threadId)
+      throw new Error("The gateway saved a different conversation");
+    this.acceptSwitchHeader(conversation.address, saved);
+    if (result.status === "conflict") {
+      this.drafts.update(selectionSettings(saved.selection), addressKey(conversation.address));
+      this.recordFeedback(conversation, {
+        kind: "deferred",
+        message: "This chat’s model was changed elsewhere first.",
+      });
+    } else if (result.status !== "saved") throw new Error("Conversation settings could not be saved");
+    else this.recordFeedback(conversation, undefined);
+    return saved;
+  }
 }
 
+function selectionSettings(selection: SwitchSelection): PickerSettings {
+  return {
+    model: selection.model,
+    provider: selection.provider,
+    effort: selection.effort ?? "",
+    serviceTier: selection.serviceTier,
+    fast: fastServiceTier(selection.serviceTier),
+  };
+}
 function isClaudeGemini(provider: Provider, model: string) {
   return provider === "claude" && model.split("/").at(-1)?.startsWith("gemini-") === true;
 }
