@@ -115,6 +115,24 @@ It then runs the actual configs worktree cleanup planner as a dry run, routing
 only its two gateway clients to the isolated candidate. The receipt requires
 known activity and no applied deletions; the planner keeps the real home context.
 
+## Large-history observer probe
+
+`just gateway-e2e-large-history-observer-isolated <candidate> <matched-runtime-package>`
+runs `probes/large-history-observer.mjs` against its own gateway, runtime and
+loopback Responses model. For a legacy and a paginated thread it builds more than
+32 MiB of synthetic history, measured through bounded item pages, and records how
+a full `thread/read` is refused. Each synthetic message is 256 KiB, so the
+50-item pages the conversation review reads over the shared control connection
+stay under the 32 MiB frame limit. It then holds a turn's model response,
+disconnects the owning client, waits for the observer's `observer_resume` journal
+record and releases a `publish_visual` call. It requires exactly one journal
+dispatch, one tool result in the model's final request, an exact `completed`
+turn, no remaining active turn and every observer resume response under
+256 KiB. The paginated thread must hold one canonical tool item; legacy history
+persists no dynamic tool items, so there the dispatch and model evidence carry
+the proof. The receipt holds identities, sizes and statuses only.
+Success removes the lab root; failure retains it as evidence.
+
 ## Fleet Live Activity probe
 
 `bun dev-tools/probes/fleet-live-activity.mjs <candidate> <matched-runtime-package>`

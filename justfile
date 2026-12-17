@@ -565,6 +565,10 @@ gateway-e2e-upload-live:
 gateway-e2e-files-live *args:
     ./dev-tools/rc-gateway e2e-files-live {{ args }}
 
+# Disconnect observation of a >32 MiB Codex history with one registry tool call.
+gateway-e2e-large-history-observer-isolated candidate package:
+    bun dev-tools/probes/large-history-observer.mjs "{{ candidate }}" "{{ package }}"
+
 # Delegated jobs against a built gateway and its matched runtime package.
 gateway-e2e-delegated-jobs-isolated candidate package:
     bun dev-tools/probes/delegated-jobs.mjs "{{ candidate }}" "{{ package }}"
