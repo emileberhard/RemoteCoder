@@ -289,7 +289,7 @@ impl ClaudeSupervisor {
                 runtime
                     .active_turn
                     .as_mut()
-                    .filter(|turn| turn.phase == TurnPhase::Running)
+                    .filter(|turn| turn.phase() == TurnPhase::Running)
                     .map(|turn| {
                         if turn.continues.is_none() {
                             turn.continues = item.interrupted_turn_id.clone();

@@ -319,11 +319,11 @@ fn is_fork_source(thread_id: &str) -> bool {
         .is_some_and(crate::ids::is_session_uuid)
 }
 
-fn with_fork_note<T>(
+fn with_fork_note<T, E>(
     home: &Path,
     thread: &str,
-    submit: impl FnOnce(Option<String>) -> std::io::Result<T>,
-) -> Result<std::io::Result<T>> {
+    submit: impl FnOnce(Option<String>) -> Result<T, E>,
+) -> Result<Result<T, E>> {
     private_state::transaction(
         &fork_note_path(home, thread),
         "Claude fork note has no parent directory",

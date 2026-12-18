@@ -357,11 +357,15 @@ impl RpcError {
         self.data.kind()
     }
 
-    pub(crate) fn proves_input_refusal(&self) -> bool {
-        let kind = match &self.data {
+    pub(crate) fn input_error_kind(&self) -> Option<&str> {
+        match &self.data {
             RpcData::Raw(data) => data["kind"].as_str(),
             _ => self.kind(),
-        };
+        }
+    }
+
+    pub(crate) fn proves_input_refusal(&self) -> bool {
+        let kind = self.input_error_kind();
         matches!(
             self.code,
             RpcCode::InvalidRequest

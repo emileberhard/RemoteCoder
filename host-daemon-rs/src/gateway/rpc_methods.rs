@@ -652,7 +652,7 @@ impl Gateway {
                 .claude_history
                 .read_thread_header(session.to_owned())
                 .await?;
-            if agent.has_pending_or_active_work(thread_id).await {
+            if agent.input_activity(thread_id).await != super::chats::Activity::Idle {
                 return Ok(Busy);
             }
             let selection = agent

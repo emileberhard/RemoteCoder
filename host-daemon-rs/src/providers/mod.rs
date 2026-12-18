@@ -1,5 +1,19 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InputActivity {
+    Idle,
+    Background,
+    Running(String),
+    Pending,
+}
+
+impl InputActivity {
+    pub(crate) fn accepts_start(&self) -> bool {
+        matches!(self, Self::Idle | Self::Background)
+    }
+}
+
 pub(crate) mod antigravity;
 pub(crate) mod child_env;
 pub mod claude;

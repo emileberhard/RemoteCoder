@@ -1640,6 +1640,10 @@ Claude. The `RC_CLAUDE_*` settings are in
     replaced instead. Model names in conversation
     settings, Claude start RPCs and voice start are bounded at 512 UTF-8 bytes by
     the wire model validator.
+  - Claude's native queue and switched chats share `input_activity`. A
+    background task alone leaves the same process open to input. It prevents
+    handoff, route changes and replacement. A steer must still own its exact
+    running turn when its writer slot is filled.
   - A runtime is idle only when it has no turn and no live background task.
     Background tasks are the shells, Monitor watches and subagents in the CLI's
     latest `system/background_tasks_changed` set, which the CLI emits whole on
@@ -2575,7 +2579,7 @@ gateway side keeps these invariants:
   `retryable` marks transient ones (draining, restart before send, member or
   route preparation, busy or capacity codes). Every other dispatch failure is
   `unknown`; reconciliation looks for the exact native input and, when the
-  member is idle without it, records `inactiveUnknown`, which
+  member can accept a new start without it, records `inactiveUnknown`, which
   releases ordering and never resends. Exhausted evidence reads leave a visible
   `inputHold` until a demand read or submit can determine inactivity or acceptance.
   Retire only unused secondary Codex members with no turn, coverage or unresolved

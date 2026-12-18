@@ -352,6 +352,13 @@ impl ClaudeSupervisor {
                 _ if matches!(origin, TurnOrigin::Compaction { .. }) => {
                     return Err(compaction_conflict());
                 }
+                Some(runtime) if !runtime.is_idle() || !runtime.input.unconsumed().is_empty() => {
+                    return Err(TurnStartError {
+                        data: None,
+                        code: RpcCode::ServerBusy,
+                        message: "Claude is still working and cannot change configuration".into(),
+                    });
+                }
                 Some(runtime) => {
                     let group = runtime.process_group_id;
                     runtimes.remove(&request.thread_id);
@@ -643,7 +650,7 @@ impl ClaudeSupervisor {
                     let wake = runtime
                         .running_turn_mut()
                         .filter(|active| active.agent_initiated)?;
-                    wake.phase = TurnPhase::Finishing;
+                    wake.set_phase(TurnPhase::Finishing);
                     wake.translator.end_live_state();
                     let mut completed = wake.translator.turn_completed("completed", None, None);
                     annotate_agent_initiated(&mut completed, None);
@@ -665,7 +672,7 @@ impl ClaudeSupervisor {
             {
                 Some(runtime)
                     if runtime.active_turn.as_ref().is_some_and(|active| {
-                        active.phase == TurnPhase::Finishing
+                        active.phase() == TurnPhase::Finishing
                             && active.translator.turn_id() == wake_turn_id
                     }) =>
                 {
@@ -776,16 +783,16 @@ impl ClaudeSupervisor {
         input: &ClaudeUserInput,
     ) -> Result<(), TurnControlError> {
         let lifecycle = self.lifecycles.lock(thread_id).await;
-        let (admitted, writer, process_group_id, policy) = {
-            let mut runtimes = self.runtimes.lock().await;
+        let (admitted, writer, process_group_id, policy, phase) = {
+            let runtimes = self.runtimes.lock().await;
             let admitted = self.admit_input(&runtimes)?;
-            let Some(runtime) = runtimes.get_mut(thread_id) else {
+            let Some(runtime) = runtimes.get(thread_id) else {
                 return Err(TurnControlError::NotRunning {
                     message: format!("thread {thread_id} has no running Claude process"),
                 });
             };
-            let Some(_active) = runtime
-                .running_turn_mut()
+            let Some(active) = runtime
+                .running_turn()
                 .filter(|active| active.translator.turn_id() == expected_turn_id)
             else {
                 return Err(TurnControlError::NotRunning {
@@ -797,6 +804,7 @@ impl ClaudeSupervisor {
                 runtime.input.clone(),
                 runtime.process_group_id,
                 runtime.launch.clone(),
+                Arc::downgrade(&active.phase),
             )
         };
 
@@ -804,7 +812,17 @@ impl ClaudeSupervisor {
         let delivered = match writer.reserve().await {
             Ok(slot) => {
                 let pending = self
-                    .submit_job_input(thread_id, &policy, slot, prepared)
+                    .submit_job_input(thread_id, &policy, prepared, move |prepared| {
+                        let ended = || TurnControlError::NotRunning {
+                            message: "Claude finished the reply before taking this steer".into(),
+                        };
+                        let phase = phase.upgrade().ok_or_else(ended)?;
+                        let phase = phase.lock().expect("Claude turn phase poisoned");
+                        if *phase != TurnPhase::Running {
+                            return Err(ended());
+                        }
+                        Ok(slot.send_input(prepared).map_err(TurnStartError::from)?)
+                    })
                     .await?;
                 drop(admitted);
                 drop(lifecycle);

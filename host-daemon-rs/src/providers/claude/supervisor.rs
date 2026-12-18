@@ -8,6 +8,7 @@
 
 use crate::agents::mcp::{McpTokenLease, McpTokens};
 use crate::observability::journal::Journal;
+use crate::providers::InputActivity;
 use crate::providers::claude::settings::ClaudeSettings;
 use crate::providers::claude::supervisor::input_writer::InputWriter;
 use crate::providers::claude::translate::TurnTranslator;
@@ -270,7 +271,7 @@ struct RuntimeTurn {
     awaiting_input: Option<String>,
     continues: Option<String>,
     compact_after_turn: bool,
-    phase: TurnPhase,
+    phase: Arc<StdMutex<TurnPhase>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -294,13 +295,21 @@ impl RuntimeTurn {
             awaiting_input,
             continues: None,
             compact_after_turn: false,
-            phase: TurnPhase::Running,
+            phase: Arc::new(StdMutex::new(TurnPhase::Running)),
         }
+    }
+
+    fn phase(&self) -> TurnPhase {
+        *self.phase.lock().expect("Claude turn phase poisoned")
+    }
+
+    fn set_phase(&mut self, phase: TurnPhase) {
+        *self.phase.lock().expect("Claude turn phase poisoned") = phase;
     }
 
     fn is_stopping(&self) -> bool {
         matches!(
-            self.phase,
+            self.phase(),
             TurnPhase::Stopping | TurnPhase::FinishingAfterStop
         )
     }
@@ -494,13 +503,13 @@ impl ClaudeRuntime {
     fn running_turn(&self) -> Option<&RuntimeTurn> {
         self.active_turn
             .as_ref()
-            .filter(|turn| turn.phase == TurnPhase::Running)
+            .filter(|turn| turn.phase() == TurnPhase::Running)
     }
 
     fn running_turn_mut(&mut self) -> Option<&mut RuntimeTurn> {
         self.active_turn
             .as_mut()
-            .filter(|turn| turn.phase == TurnPhase::Running)
+            .filter(|turn| turn.phase() == TurnPhase::Running)
     }
 }
 
@@ -646,26 +655,26 @@ impl ClaudeSupervisor {
 
     /// Exact per-thread admission. A warm idle runtime is
     /// harmless, while a reserved start, active turn, or background task is not.
-    pub(crate) async fn has_pending_or_active_work(&self, thread_id: &str) -> bool {
-        let starting = || {
-            self.starting
-                .lock()
-                .expect("Claude start reservations poisoned")
-                .contains(thread_id)
-        };
-        if starting() {
-            return true;
+    pub(crate) async fn input_activity(&self, thread_id: &str) -> InputActivity {
+        let runtimes = self.runtimes.lock().await;
+        let runtime = runtimes.get(thread_id);
+        if let Some(active) = runtime.and_then(|runtime| runtime.active_turn.as_ref()) {
+            return InputActivity::Running(active.translator.turn_id().to_owned());
         }
         if self
-            .runtimes
+            .starting
             .lock()
-            .await
-            .get(thread_id)
-            .is_some_and(|runtime| !runtime.is_idle() || !runtime.input.unconsumed().is_empty())
+            .expect("Claude start reservations poisoned")
+            .contains(thread_id)
+            || runtime.is_some_and(|runtime| !runtime.input.unconsumed().is_empty())
         {
-            return true;
+            return InputActivity::Pending;
         }
-        starting()
+        if runtime.is_some_and(|runtime| !runtime.background_tasks.is_empty()) {
+            InputActivity::Background
+        } else {
+            InputActivity::Idle
+        }
     }
 
     pub(crate) async fn lock_lifecycle(&self, thread_id: &str) -> tokio::sync::OwnedMutexGuard<()> {

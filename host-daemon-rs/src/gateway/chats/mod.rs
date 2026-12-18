@@ -55,11 +55,7 @@ impl Chats {
     }
 }
 
-pub(super) enum Activity {
-    Idle,
-    Running(String),
-    Pending,
-}
+pub(super) use crate::providers::InputActivity as Activity;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -193,14 +189,7 @@ impl Gateway {
                 let Some(agent) = self.claude_agent() else {
                     return Activity::Pending;
                 };
-                if let Some(turn) = agent.active_turn_id(&member.native).await {
-                    return Activity::Running(turn);
-                }
-                if agent.has_pending_or_active_work(&member.native).await {
-                    Activity::Pending
-                } else {
-                    Activity::Idle
-                }
+                agent.input_activity(&member.native).await
             }
             Harness::Antigravity => {
                 let Some(provider) = self.antigravity() else {
@@ -353,8 +342,8 @@ impl Gateway {
         for member in &members {
             match self.member_activity(member).await {
                 Activity::Running(turn) if running.is_none() => running = Some(turn),
-                Activity::Idle => {}
-                _ => return None,
+                Activity::Idle | Activity::Background => {}
+                Activity::Pending | Activity::Running(_) => return None,
             }
         }
         running
@@ -367,7 +356,7 @@ impl Gateway {
             match self.member_activity(member).await {
                 Activity::Running(_) => running.push(member.clone()),
                 Activity::Pending => return Ok(None),
-                Activity::Idle => {}
+                Activity::Idle | Activity::Background => {}
             }
         }
         if running.len() > 1 {

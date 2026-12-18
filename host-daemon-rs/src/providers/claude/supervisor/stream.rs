@@ -38,6 +38,9 @@ fn requests_context_compaction(notification: &Value) -> bool {
 impl RuntimeTurn {
     pub(super) fn translate_frame(&mut self, frame: &Value) -> Translated {
         let translated = self.translator.handle(frame);
+        if translated.result.is_some() && translated.capacity_error.is_none() {
+            self.set_phase(TurnPhase::Finishing);
+        }
         self.compact_after_turn |= translated
             .notifications
             .iter()
@@ -613,11 +616,12 @@ impl ClaudeSupervisor {
             let Some(active) = runtimes
                 .get_mut(thread_id)
                 .filter(|runtime| runtime.process_group_id == process_group_id)
-                .and_then(ClaudeRuntime::running_turn_mut)
+                .and_then(|runtime| runtime.active_turn.as_mut())
+                .filter(|turn| !turn.is_stopping())
             else {
                 return;
             };
-            active.phase = TurnPhase::Finishing;
+            active.set_phase(TurnPhase::Finishing);
             active.translator.end_live_state();
             let mut completed = active.translator.turn_completed(
                 &result.status,
@@ -638,7 +642,7 @@ impl ClaudeSupervisor {
                 .filter(|runtime| runtime.process_group_id == process_group_id)
                 .and_then(|runtime| {
                     let active = runtime.active_turn.take_if(|turn| {
-                        turn.phase == TurnPhase::Finishing && turn.translator.turn_id() == turn_id
+                        turn.phase() == TurnPhase::Finishing && turn.translator.turn_id() == turn_id
                     })?;
                     let reports = [active.translator.session_id(), result.session_id.as_deref()];
                     let mismatch = reports

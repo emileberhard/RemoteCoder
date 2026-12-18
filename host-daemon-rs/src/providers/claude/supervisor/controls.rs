@@ -87,7 +87,7 @@ impl ClaudeSupervisor {
         if !active.is(turn_id) {
             return Err(other_turn(turn_id, active.translator.turn_id()).into());
         }
-        active.phase = TurnPhase::Stopping;
+        active.set_phase(TurnPhase::Stopping);
         runtime.input.stop_inputs();
         runtime.lifecycle_generation = runtime.lifecycle_generation.wrapping_add(1);
         Ok(Some(group))

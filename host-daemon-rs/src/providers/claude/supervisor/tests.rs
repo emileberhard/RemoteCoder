@@ -756,9 +756,12 @@ async fn an_unconsumed_steer_keeps_the_chat_busy_between_results() {
         .await
         .unwrap();
     assert!(agent.active_turn_id("claude_a").await.is_none());
-    assert!(agent.has_pending_or_active_work("claude_a").await);
+    assert_eq!(
+        agent.input_activity("claude_a").await,
+        InputActivity::Pending
+    );
     assert_eq!(input.unconsumed().take(&["steer"]), ["steer"]);
-    assert!(!agent.has_pending_or_active_work("claude_a").await);
+    assert_eq!(agent.input_activity("claude_a").await, InputActivity::Idle);
     child.kill().await.unwrap();
 }
 
@@ -1287,8 +1290,11 @@ async fn a_pending_start_holds_its_thread_and_cancellation_releases_it() {
         }
     });
     waiting.await.unwrap();
-    assert!(agent.has_pending_or_active_work("claude_a").await);
-    assert!(!agent.has_pending_or_active_work("claude_b").await);
+    assert_eq!(
+        agent.input_activity("claude_a").await,
+        InputActivity::Pending
+    );
+    assert_eq!(agent.input_activity("claude_b").await, InputActivity::Idle);
     assert!(
         agent
             .reserve_start(&request("claude_a", false))
@@ -1303,7 +1309,7 @@ async fn a_pending_start_holds_its_thread_and_cancellation_releases_it() {
     );
     start.abort();
     let _ = start.await;
-    assert!(!agent.has_pending_or_active_work("claude_a").await);
+    assert_eq!(agent.input_activity("claude_a").await, InputActivity::Idle);
     assert!(
         agent
             .reserve_start(&request("claude_a", false))
@@ -1541,7 +1547,38 @@ async fn mark_finishing(agent: &ClaudeSupervisor) {
         .get_mut("claude_a")
         .and_then(|runtime| runtime.active_turn.as_mut())
         .expect("an active turn");
-    turn.phase = TurnPhase::Finishing;
+    turn.set_phase(TurnPhase::Finishing);
+}
+
+#[tokio::test]
+async fn steer_waiting_for_a_writer_slot_cannot_cross_turn_completion() {
+    let home = ClaudeSettings::isolated_for_test();
+    let (agent, _, mut child) = agent_with_indexed_active_turn(&home).await;
+    let input = agent.runtimes.lock().await["claude_a"].input.clone();
+    let mut held = Vec::new();
+    while let Ok(Ok(slot)) = tokio::time::timeout(Duration::from_millis(100), input.reserve()).await
+    {
+        held.push(slot);
+    }
+    let steer = tokio::spawn({
+        let agent = Arc::clone(&agent);
+        async move {
+            agent
+                .steer("claude_a", "indexed-turn", &ClaudeUserInput::text("late"))
+                .await
+        }
+    });
+    while agent.admitted_inputs.is_empty() {
+        tokio::task::yield_now().await;
+    }
+    mark_finishing(&agent).await;
+    drop(held);
+    assert!(matches!(
+        steer.await.unwrap(),
+        Err(TurnControlError::NotRunning { .. })
+    ));
+    assert!(input.unconsumed().is_empty());
+    child.kill().await.unwrap();
 }
 
 #[tokio::test]
@@ -1554,7 +1591,10 @@ async fn a_finishing_turn_stays_active_refuses_steering_and_holds_new_starts() {
         agent.active_turn_id("claude_a").await.as_deref(),
         Some("indexed-turn")
     );
-    assert!(agent.has_pending_or_active_work("claude_a").await);
+    assert_eq!(
+        agent.input_activity("claude_a").await,
+        InputActivity::Running("indexed-turn".into())
+    );
     let refused = agent
         .steer("claude_a", "indexed-turn", &ClaudeUserInput::text("late"))
         .await
@@ -2188,13 +2228,16 @@ async fn live_background_tasks_hold_the_runtime_past_the_idle_timeout() {
         agent.has_runtime("claude_a").await,
         "a runtime with live background tasks is not idle"
     );
-    assert!(agent.has_pending_or_active_work("claude_a").await);
+    assert_eq!(
+        agent.input_activity("claude_a").await,
+        InputActivity::Background
+    );
     assert!(!agent.release_idle_runtime("claude_a").await);
 
     agent
         .track_background_tasks("claude_a", pid, &tasks(&[]))
         .await;
-    assert!(!agent.has_pending_or_active_work("claude_a").await);
+    assert_eq!(agent.input_activity("claude_a").await, InputActivity::Idle);
     tokio::time::sleep(RUNTIME_IDLE_TIMEOUT + Duration::from_secs(1)).await;
     tokio::time::timeout(Duration::from_secs(30), async {
         while agent.has_runtime("claude_a").await {

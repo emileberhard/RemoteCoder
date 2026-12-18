@@ -230,6 +230,7 @@ fn delivery_message(disposition: Disposition, reason: &str) -> &'static str {
         "retryUnconfirmed" => {
             "The previous attempt couldn’t be verified. The gateway hasn’t retried it."
         }
+        "backgroundWork" => "Wait for Claude’s background work to finish before switching.",
         "busy" => "The chat was busy, so this message wasn’t sent.",
         "revisionChanged" => {
             "The model changed on another device. Check the selection before sending again."
@@ -533,10 +534,12 @@ impl Gateway {
         }
         let mut running = Vec::new();
         let mut pending = false;
+        let mut background = Vec::new();
         for member in &members {
             match self.member_activity(member).await {
                 Activity::Running(turn) => running.push((member.clone(), turn)),
                 Activity::Pending => pending = true,
+                Activity::Background => background.push(member),
                 Activity::Idle => {}
             }
         }
@@ -608,7 +611,9 @@ impl Gateway {
                 }
             };
         }
-        if request.expected_turn_id.is_some() {
+        if let Some(expected) = &request.expected_turn_id {
+            record.mode = Some(InputMode::Steer);
+            record.turn_id = Some(expected.clone());
             return self
                 .finish(record, Disposition::Skipped, "turnNotRunning".into())
                 .await;
@@ -624,6 +629,23 @@ impl Gateway {
                     .await;
             }
         };
+        if background
+            .iter()
+            .any(|member| Some(*member) != target.member.as_ref())
+        {
+            return match request.if_active {
+                IfActive::Skip => {
+                    self.finish(record, Disposition::Skipped, "backgroundWork".into())
+                        .await
+                }
+                IfActive::Queue | IfActive::Steer => Ok(Submission::done(transient(
+                    chat,
+                    &request,
+                    Disposition::Wait,
+                    "backgroundWork",
+                ))),
+            };
+        }
         record.provider = Some(target.harness);
         record.selection = target.selection.clone();
         if let Err(refusal) = check_start(&request, target.harness, &cwd) {
@@ -1776,7 +1798,7 @@ impl Gateway {
                 if !matches!(self.current_codex_turn(&native).await, Ok(None)) {
                     return Ok(false);
                 }
-            } else if !matches!(self.member_activity(&member).await, Activity::Idle) {
+            } else if !self.member_activity(&member).await.accepts_start() {
                 return Ok(false);
             }
             if harness == Harness::Codex && record.mode == Some(InputMode::Start) {
@@ -1918,6 +1940,9 @@ fn codex_failure(error: &anyhow::Error) -> Sent {
         return Sent::not_started(format!("notSent: {refused}"), true);
     }
     match crate::gateway::control::NativeRejection::refused_input(error) {
+        Some(rejection) if rejection.input_error_kind() == Some("turnNotRunning") => {
+            Sent::not_started("turnNotRunning", false)
+        }
         Some(rejection) => Sent::not_started(
             format!("nativeRejected: {}", rejection.message),
             transient_code(rejection.code),
@@ -1927,13 +1952,15 @@ fn codex_failure(error: &anyhow::Error) -> Sent {
 }
 
 fn provider_failure(error: &RpcError) -> Sent {
-    if error.proves_input_refusal() {
+    if !error.proves_input_refusal() {
+        Sent::Unknown(error.message.clone())
+    } else if error.input_error_kind() == Some("turnNotRunning") {
+        Sent::not_started("turnNotRunning", false)
+    } else {
         Sent::not_started(
             format!("providerRejected: {}", error.message),
             transient_code(error.code),
         )
-    } else {
-        Sent::Unknown(error.message.clone())
     }
 }
 
@@ -1960,6 +1987,16 @@ mod tests {
             legacy_selection: None,
         });
         request
+    }
+
+    #[test]
+    fn only_a_proven_ended_turn_is_a_late_steer_refusal() {
+        let mut error = RpcError::turn_not_running("ended", "thread", Some("turn"));
+        assert!(
+            matches!(provider_failure(&error), Sent::NotStarted { reason, retryable: false } if reason == "turnNotRunning")
+        );
+        error.code = RpcCode::Internal;
+        assert!(matches!(provider_failure(&error), Sent::Unknown(_)));
     }
 
     #[test]

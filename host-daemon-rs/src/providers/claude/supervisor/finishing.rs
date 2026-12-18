@@ -18,14 +18,14 @@ impl ClaudeRuntime {
         let active = self
             .active_turn
             .as_mut()
-            .filter(|turn| matches!(turn.phase, TurnPhase::Running | TurnPhase::Stopping))?;
-        let user_stop = active.phase == TurnPhase::Stopping;
+            .filter(|turn| matches!(turn.phase(), TurnPhase::Running | TurnPhase::Stopping))?;
+        let user_stop = active.phase() == TurnPhase::Stopping;
         let status = if user_stop { "interrupted" } else { status };
-        active.phase = if active.phase == TurnPhase::Stopping {
+        active.set_phase(if user_stop {
             TurnPhase::FinishingAfterStop
         } else {
             TurnPhase::Finishing
-        };
+        });
         active.translator.end_live_state();
         let message = if user_stop {
             None
@@ -57,7 +57,7 @@ impl ClaudeSupervisor {
                 .and_then(|runtime| runtime.active_turn.as_ref())
                 .is_some_and(|turn| {
                     matches!(
-                        turn.phase,
+                        turn.phase(),
                         TurnPhase::Finishing | TurnPhase::FinishingAfterStop
                     )
                 });

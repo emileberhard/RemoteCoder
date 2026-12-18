@@ -302,7 +302,7 @@ async fn a_refused_input_keeps_the_fork_note_for_the_next_admitted_input() {
     let store = Store::new(home.path().to_owned());
     assert!(
         store
-            .admit_input("claude_plain", None, Ok)
+            .admit_input("claude_plain", None, std::io::Result::Ok)
             .await
             .unwrap()
             .unwrap()
@@ -321,13 +321,13 @@ async fn a_refused_input_keeps_the_fork_note_for_the_next_admitted_input() {
         .unwrap();
     assert!(rejected.is_err());
     let admitted = store
-        .admit_input("claude_fork", None, Ok)
+        .admit_input("claude_fork", None, std::io::Result::Ok)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(admitted.as_deref(), Some("RemoteCoder note: fork facts."));
     let next = store
-        .admit_input("claude_fork", None, Ok)
+        .admit_input("claude_fork", None, std::io::Result::Ok)
         .await
         .unwrap()
         .unwrap();

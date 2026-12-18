@@ -937,29 +937,33 @@ impl ClaudeSupervisor {
             })
     }
 
-    pub(super) async fn submit_job_input(
+    pub(super) async fn submit_job_input<E: From<TurnStartError> + Send + 'static>(
         &self,
         thread: &str,
         policy: &LaunchPolicy,
-        slot: super::input_writer::InputSlot,
         prepared: Arc<super::input_writer::PreparedInput>,
-    ) -> Result<super::input_writer::PendingWrite, TurnStartError> {
+        send: impl FnOnce(
+            Arc<super::input_writer::PreparedInput>,
+        ) -> Result<super::input_writer::PendingWrite, E>
+        + Send
+        + 'static,
+    ) -> Result<super::input_writer::PendingWrite, E> {
         self.conversation_index
             .admit_input(thread, policy.job(), move |note| {
                 let prepared = if let Some(note) = note {
                     let mut input = prepared.input.clone();
                     input.append_note(&note);
-                    super::input_writer::InputWriter::prepare_input(&input)?
+                    super::input_writer::InputWriter::prepare_input(&input)
+                        .map_err(TurnStartError::from)?
                 } else {
                     prepared
                 };
-                slot.send_input(prepared)
+                send(prepared)
             })
             .await
             .map_err(|error| {
                 TurnStartError::internal(format!("Claude input admission failed: {error:#}"))
             })?
-            .map_err(TurnStartError::from)
     }
 
     pub(super) async fn observe_job_frame(

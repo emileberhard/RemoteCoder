@@ -211,7 +211,7 @@ impl ClaudeSupervisor {
     }
 
     pub(crate) async fn queue_ready(&self, thread_id: &str) -> Result<Option<QueuedMessage>> {
-        if !self.is_idle_for_queue(thread_id).await {
+        if !self.input_activity(thread_id).await.accepts_start() {
             return Ok(None);
         }
         self.unheld_head(thread_id).await
@@ -249,23 +249,6 @@ impl ClaudeSupervisor {
             })
     }
 
-    async fn is_idle_for_queue(&self, thread_id: &str) -> bool {
-        let starting = self
-            .starting
-            .lock()
-            .expect("Claude start reservations poisoned")
-            .contains(thread_id);
-        !starting
-            && self
-                .runtimes
-                .lock()
-                .await
-                .get(thread_id)
-                .is_none_or(|runtime| {
-                    runtime.active_turn.is_none() && runtime.input.unconsumed().is_empty()
-                })
-    }
-
     pub(crate) async fn start_next_queued(
         self: &Arc<Self>,
         thread_id: &str,
@@ -275,7 +258,7 @@ impl ClaudeSupervisor {
             return QueuedOutcome::Waiting;
         }
         let _lifecycle = self.lifecycles.lock(thread_id).await;
-        if !self.is_idle_for_queue(thread_id).await {
+        if !self.input_activity(thread_id).await.accepts_start() {
             return QueuedOutcome::Waiting;
         }
         let queue = match self.settle_starts(thread_id).await {
@@ -338,7 +321,7 @@ impl ClaudeSupervisor {
     ) -> Result<String, TurnStartError> {
         self.refuse_while_closing()?;
         let _lifecycle = self.lifecycles.lock(thread_id).await;
-        if !self.is_idle_for_queue(thread_id).await {
+        if !self.input_activity(thread_id).await.accepts_start() {
             return Err(TurnStartError::not_idle());
         }
         let queue = self

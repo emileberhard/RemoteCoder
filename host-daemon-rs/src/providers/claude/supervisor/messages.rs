@@ -685,8 +685,9 @@ impl ClaudeSupervisor {
         slot: super::input_writer::InputSlot,
         prepared: Arc<super::input_writer::PreparedInput>,
     ) -> Result<super::input_writer::PendingWrite, TurnStartError> {
+        let send = move |input| slot.send_input(input).map_err(TurnStartError::from);
         let TurnOrigin::Callback { stop_generation } = origin else {
-            return self.submit_job_input(thread, policy, slot, prepared).await;
+            return self.submit_job_input(thread, policy, prepared, send).await;
         };
         let input = prepared
             .input_id()
@@ -708,7 +709,7 @@ impl ClaudeSupervisor {
                     "Claude callback could not enter submission: {error:#}"
                 ))
             })?;
-        match self.submit_job_input(thread, policy, slot, prepared).await {
+        match self.submit_job_input(thread, policy, prepared, send).await {
             Ok(pending) => Ok(pending),
             Err(error) => {
                 let saved_thread = thread.to_owned();

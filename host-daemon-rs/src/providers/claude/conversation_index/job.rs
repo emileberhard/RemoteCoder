@@ -299,12 +299,12 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn admit_input<T: Send + 'static>(
+    pub(crate) async fn admit_input<T: Send + 'static, E: Send + 'static>(
         &self,
         thread: &str,
         handle: Option<&JobHandle>,
-        submit: impl FnOnce(Option<String>) -> std::io::Result<T> + Send + 'static,
-    ) -> Result<std::io::Result<T>> {
+        submit: impl FnOnce(Option<String>) -> Result<T, E> + Send + 'static,
+    ) -> Result<Result<T, E>> {
         let file = super::fork_note_path(&self.home, thread);
         let pending = match tokio::fs::symlink_metadata(file).await {
             Ok(_) => true,
