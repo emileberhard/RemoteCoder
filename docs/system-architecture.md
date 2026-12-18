@@ -2626,8 +2626,8 @@ socket alive and reconnecting in the background. See
 
 The iOS and web voice pickers read the same ordered IDs from `voice/listVoices`.
 The gateway fetches `GET /v1/live/voices` from its inference router at startup
-and every five minutes. It retains its last valid list and retries in 30 seconds
-on failure. Until the first refresh the list contains only Arbor. The router
+and every five minutes. It retains its last valid list on failure and retries
+once after 30 seconds before returning to that interval. Until the first refresh the list contains only Arbor. The router
 validates each call against its current catalog. A removed voice can therefore
 be rejected until the gateway catches up. No catalog fetch delays call startup.
 

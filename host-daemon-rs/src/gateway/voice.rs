@@ -61,16 +61,21 @@ impl Catalog {
         self: Arc<Self>,
         router: Arc<crate::providers::router::Router>,
     ) -> Result<()> {
+        let mut retry = Duration::from_secs(30);
+        let interval = Duration::from_secs(300);
         loop {
             let delay = match router
                 .live_voices()
                 .await
                 .and_then(|value| self.update(value))
             {
-                Ok(()) => Duration::from_secs(300),
+                Ok(()) => {
+                    retry = Duration::from_secs(30);
+                    interval
+                }
                 Err(error) => {
                     warn!(%error, "Live voice catalog refresh failed");
-                    Duration::from_secs(30)
+                    std::mem::replace(&mut retry, interval)
                 }
             };
             tokio::time::sleep(delay).await;
