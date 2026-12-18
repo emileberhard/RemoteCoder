@@ -10,7 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock};
-use tokio_rustls::rustls::{ClientConfig, crypto::ring, version::TLS13};
+use tokio_rustls::rustls::{ClientConfig, crypto::aws_lc_rs, version::TLS13};
 use tokio_tungstenite::{
     Connector, MaybeTlsStream, WebSocketStream,
     tungstenite::{Message, client::IntoClientRequest},
@@ -502,7 +502,7 @@ impl Link {
         let token = record.credential.as_ref().ok_or_else(|| {
             LinkError::local(ErrorClass::Refused, "member Join has not been accepted")
         })?;
-        let provider = Arc::new(ring::default_provider());
+        let provider = Arc::new(aws_lc_rs::default_provider());
         let config = ClientConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&TLS13])
             .map_err(|error| LinkError::local(ErrorClass::Refused, error))?
