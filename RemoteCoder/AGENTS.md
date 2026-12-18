@@ -675,6 +675,9 @@ entrypoint linked above.
   of user text, local submissions and ordinary turn starts. The wire key and
   provider envelope contract live in `docs/system-architecture.md`, *Steer and
   fork context notes*. Do not add viewport or reveal tracking for this capture.
+- On a definitive late-steer refusal, restore the captured composer fragment
+  and attachments to their original draft ahead of newer edits. Keep the failed
+  row until the draft is saved. Never start a turn from the refusal.
 - A steer appears once. A canonical `userMessage` names the send in
   `clientId` or `mergedClientIds`. A `turn/steer` response means that the
   gateway handed it to the active provider. Codex and Claude attach it after

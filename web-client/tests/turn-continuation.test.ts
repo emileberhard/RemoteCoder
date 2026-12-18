@@ -35,7 +35,7 @@ async function runningConversation() {
   return { ...result, state };
 }
 
-test("a steer rejected with turnNotRunning re-dispatches as turn/start once activity is idle", async () => {
+test("an expired steer stays editable once activity is idle and never starts a reply", async () => {
   const { workspace, harness, state } = await runningConversation();
   const previous = harness.handler;
   harness.handler = (method, params) => {
@@ -46,12 +46,11 @@ test("a steer rejected with turnNotRunning re-dispatches as turn/start once acti
     return previous?.(method, params);
   };
   workspace.updateDraft({ model: "test-model", text: "Just as it ended" });
-  await workspace.send();
-  const start = harness.calls.find((call) => call.method === "turn/start");
-  expect(start?.params.input).toMatchObject([{ text: "Just as it ended" }]);
-  expect(workspace.selectedConversation?.activeTurnId).toBe("running");
-  expect(workspace.selectedConversation?.rows.filter((row) => row.delivery)).toHaveLength(1);
-  expect(workspace.draft.text).toBe("");
+  await expect(workspace.send()).rejects.toThrow("no active turn to steer");
+  expect(harness.calls.map((call) => call.method)).not.toContain("turn/start");
+  expect(workspace.selectedConversation?.activeTurnId).toBeNull();
+  expect(workspace.selectedConversation?.rows.filter((row) => row.delivery)).toHaveLength(0);
+  expect(workspace.draft.text).toBe("Just as it ended");
 });
 
 test("a turnNotRunning steer fails when activity still reports the turn", async () => {

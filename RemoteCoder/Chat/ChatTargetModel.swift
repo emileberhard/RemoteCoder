@@ -2057,7 +2057,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         if switchDirectory.header(for: thread.id) == nil { readSwitchHeader(threadID: thread.id) }
     }
 
-    /// Retires exactly one gateway job: used by the stale-steer fallback and poll
+    /// Retires exactly one gateway job: used by stale-steer recovery and poll
     /// reconciliation, neither of which may erase a
     /// *different* turn's runtime authority. The active-turn entry is cleared
     /// only while it still is this job, and the turn is tombstoned so a replayed

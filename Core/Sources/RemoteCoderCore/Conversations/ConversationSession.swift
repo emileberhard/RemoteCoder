@@ -397,10 +397,12 @@ actor ConversationSession {
         await persistLocalChanges()
     }
 
-    func submissionFailed(_ messageID: UUID, failure: ConversationState.SubmissionFailure) async {
-        if let successor { await successor.submissionFailed(messageID, failure: failure); return }
+    @discardableResult
+    func submissionFailed(_ messageID: UUID, failure: ConversationState.SubmissionFailure) async -> Bool {
+        if let successor { return await successor.submissionFailed(messageID, failure: failure) }
         state.submissionFailed(messageID, failure: failure)
         await persistLocalChanges()
+        return state.submissions[messageID]?.status == .failed
     }
 
     func queueActionFailed(_ messageID: UUID, reason: String) async -> Bool {

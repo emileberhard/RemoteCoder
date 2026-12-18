@@ -145,6 +145,54 @@ struct StopContinuationTests {
         #expect((await fixture.session.snapshot()).messages.contains { $0.id == message.id })
     }
 
+    @Test(arguments: ["native", "skipped", "notStarted", "conflict", "unknown"])
+    func lateSteerKeepsBothDraftsAndNeverStartsAnotherReply(disposition: String) async throws {
+        let fixture = try await StopFixture.open()
+        if disposition != "native" {
+            fixture.switched = try JSONDecoder().decode(ConversationSwitchHeader.self, from: Data(
+                #"{"threadId":"thread","cwd":"/tmp","revision":4,"selection":{"provider":"claude","model":"sonnet","effort":"high","route":null,"serviceTier":null,"summary":null},"observationMode":"gateway","switched":true,"actions":["start","steer"]}"#.utf8))
+        }
+        func file(_ name: String) -> ComposerAttachment {
+            .file(ComposerFileAttachment(id: UUID(), name: name, byteCount: 64,
+                placement: .uploaded(UploadedFile(path: "/host/uploads/\(name)", bytes: 64, sha256: "ab"))))
+        }
+        let originals = [file("one.jpg"), file("two.jpg"), file("three.jpg")]
+        let newer = file("new.pdf")
+        let drafts = fixture.drafts
+        drafts.setText("Original", in: fixture.draft)
+        drafts.setAttachments(originals, in: fixture.draft)
+        let outgoing = try #require(drafts.beginSending(fixture.draft))
+        let message = try await fixture.submit("Original", steering: true)
+        drafts.submitted(outgoing, conversationID: fixture.conversationID)
+        fixture.steer(message, input: message.text, outgoing: outgoing)
+        let method = disposition == "native" ? "turn/steer" : "conversation/input/submit"
+        let request = try await fixture.socket.request(method)
+        #expect(request.params?.objectValue?["expectedTurnId"]?.stringValue == "turn")
+        drafts.setText("Newer", in: fixture.draft)
+        drafts.setAttachments([newer], in: fixture.draft)
+        await fixture.complete()
+        if disposition == "native" {
+            try await fixture.socket.turnEnded(request)
+        } else {
+            let reason = disposition == "unknown" ? "inactiveUnknown" : disposition == "conflict" ? "turnChanged" : "turnNotRunning"
+            try await fixture.socket.reply(request, result: .object([
+                "inputId": .string(message.id.uuidString), "threadId": .string("thread"),
+                "disposition": .string(disposition), "reason": .string(reason)
+            ]))
+        }
+        #expect(await waitUntil { !fixture.turns.isSteering(threadID: "thread") })
+        let uncertain = disposition == "unknown"
+        #expect((await fixture.session.snapshot()).messages.contains { $0.id == message.id } == uncertain)
+        let restored = ComposerDraftStore(directory: fixture.temporary.storage.root.appending(path: "drafts"))
+        #expect(await drafts.flush())
+        let draft = try #require(await restored.draft(for: .thread("thread")))
+        #expect(restored.document(for: draft).content.expandedText == (uncertain ? "Newer" : "Original\nNewer"))
+        #expect(draft.attachments == (uncertain ? [newer] : originals + [newer]))
+        #expect(await fixture.socket.count(method) == 1)
+        #expect(await fixture.socket.count("turn/start") == 0)
+        await fixture.close()
+    }
+
     @Test func lateSteerReceiptsMergeOnceAfterStopAndKeepOnlyAcceptedUntakenInput() async throws {
         let fixture = try await StopFixture.open()
         let original = try await fixture.submit("Original", steering: false)
@@ -384,6 +432,7 @@ final class StopFixture: TurnDispatchHost {
     let drafts: ComposerDraftStore
     let settings = TurnDispatcher.Settings(model: .unlisted(id: "gpt-6.1-sol", modelProvider: nil, reportedEffort: .medium, reportedSpeed: nil),
         reasoning: .automatic, serviceTier: nil, speedState: .selection(.standard), workingDirectory: "/tmp", selectionRevision: 0)
+    var switched: ConversationSwitchHeader?
     var selectionCurrent = false
     var claudeQueue: Bool? = false
     var antigravityFeatures: Set<AntigravityFeature> = []
@@ -430,9 +479,9 @@ final class StopFixture: TurnDispatchHost {
         return message
     }
 
-    func steer(_ message: ChatMessage, input: String) {
+    func steer(_ message: ChatMessage, input: String, outgoing: ComposerDraftStore.OutgoingMessage? = nil) {
         dispatcher.steer(.init(draft: draft, conversationID: conversationID, userMessageID: message.id, input: ConversationInput(input),
-            interactionMode: .text, settings: settings), activeTurn: .init(threadID: turn.threadID, turnID: turn.turnID, jobID: "thread|turn"), context: SteerContext.note(shownText: nil))
+            interactionMode: .text, settings: settings), outgoing: outgoing, activeTurn: .init(threadID: turn.threadID, turnID: turn.turnID, jobID: "thread|turn"), context: SteerContext.note(shownText: nil))
     }
 
     func stop() {
@@ -567,7 +616,7 @@ actor StopSocket {
                     waiter.2.finish()
                 }
                 switch request.method {
-                case "turn/interrupt", "turn/steer": break
+                case "turn/interrupt", "turn/steer", "conversation/input/submit": break
                 case "daemon/activeTurns":
                     try await reply(request, result: .object([
                         "epoch": .string("fixture"), "revision": .number(1), "activeTurns": .array([]),
@@ -653,6 +702,6 @@ actor StopSocket {
 }
 
 extension StopFixture {
-    func switchedConversation(threadID: String) -> ConversationSwitchHeader? { nil }
+    func switchedConversation(threadID: String) -> ConversationSwitchHeader? { switched }
     func switchSelectionConflicted(threadID: String) {}
 }

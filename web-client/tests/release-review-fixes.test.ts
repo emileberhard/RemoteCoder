@@ -74,7 +74,7 @@ test("continuing after Stop resends a discarded pin-only steer with its pins", a
   ]);
 });
 
-test("a late steer falls back to a turn only while the captured draft is unchanged", async () => {
+test("a rejected steer restores the original ahead of newer edits", async () => {
   const { workspace, harness, state } = await running();
   const previous = harness.handler;
   harness.handler = (method, params) => {
@@ -88,7 +88,7 @@ test("a late steer falls back to a turn only while the captured draft is unchang
   workspace.updateDraft({ model: "test-model", text: "Original steer" });
   await expect(workspace.send()).rejects.toThrow("no active turn to steer");
   expect(harness.calls.map((call) => call.method)).not.toContain("turn/start");
-  expect(workspace.draft.text).toBe("Newer edit");
+  expect(workspace.draft.text).toBe("Original steer\nNewer edit");
 });
 
 test("switching conversations while pins resolve the visual capability sends nothing", async () => {

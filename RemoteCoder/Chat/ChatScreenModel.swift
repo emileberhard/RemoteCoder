@@ -1180,7 +1180,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             draft: draft, conversationID: conversationID, userMessageID: userMessage.id, input: prepared.input,
             interactionMode: interactionMode, settings: settings)
         if let steering {
-            target.dispatcher.steer(submission, activeTurn: steering.turn, context: steering.context)
+            target.dispatcher.steer(submission, outgoing: outgoing, activeTurn: steering.turn, context: steering.context)
         } else {
             target.dispatcher.startTurn(submission, in: threadTarget)
         }

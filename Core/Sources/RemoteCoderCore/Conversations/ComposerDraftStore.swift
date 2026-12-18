@@ -505,6 +505,26 @@ final class ComposerDraftStore {
         restoreUnsent(in: message.draft)
     }
 
+    func restoreRejectedSteer(_ message: OutgoingMessage) async throws {
+        try requireActive()
+        let draft = message.draft
+        guard !draft.isDiscarded else { throw DraftSaveError(message: "The draft was discarded.") }
+        try await document(for: draft).apply(.restorePrefix(message.fragment)) {
+            guard !draft.isDiscarded else { return }
+            self.restoreAttachments(message.attachments, in: draft)
+        }
+        try requireActive()
+        guard !draft.isDiscarded, await flush() else {
+            throw DraftSaveError(message: errorMessage ?? "The draft could not be saved.")
+        }
+    }
+
+    private func restoreAttachments(_ attachments: [ComposerAttachment], in draft: ComposerDraft) {
+        let existing = Set(draft.attachments.map(\.id))
+        draft.attachments.insert(contentsOf: attachments.filter { !existing.contains($0.id) }, at: 0)
+        changed(draft)
+    }
+
     private func restoreUnsent(in draft: ComposerDraft) {
         guard let messages = outgoing[draft.id], messages.allSatisfy({ unsent.contains($0.id) }) else { return }
         let ids = Set(messages.map(\.id))
@@ -519,8 +539,7 @@ final class ComposerDraftStore {
             guard let self, let draft else { return }
             guard restored else { unsent.formUnion(ids); return }
             for message in messages { settle(message) }
-            draft.attachments = messages.flatMap(\.attachments) + draft.attachments
-            changed(draft)
+            restoreAttachments(messages.flatMap(\.attachments), in: draft)
             restoreUnsent(in: draft)
         }
     }

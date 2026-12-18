@@ -602,6 +602,62 @@ test("a selection save that loses its connection is resent with the same request
   expect(workspace.settingsFeedback).toBeUndefined();
 });
 
+for (const disposition of ["conflict", "skipped", "notStarted", "unknown", "wrongInput"]) {
+  test("switched steer settles by exact receipt without a resend: " + disposition, async () => {
+    const { workspace, harness } = await openSwitchedChat();
+    workspace.updateDraft({ text: "Begin" });
+    await workspace.send();
+    harness.calls = [];
+    const original = {
+      id: "image",
+      name: "photo.jpg",
+      path: "/uploads/photo.jpg",
+      bytes: 16,
+      type: "image/jpeg",
+      sha256: "hash",
+    };
+    const newer = { ...original, id: "new", name: "new.jpg", path: "/uploads/new.jpg" };
+    const previous = harness.handler;
+    harness.handler = (method, params) => {
+      if (method === "conversation/input/submit") {
+        workspace.updateDraft({
+          text: disposition === "skipped" ? "Original plus" : "Newer",
+          attachments: [newer],
+        });
+        return {
+          threadId: params.threadId,
+          inputId: disposition === "wrongInput" ? "other" : params.inputId,
+          disposition: disposition === "wrongInput" ? "skipped" : disposition,
+          reason:
+            disposition === "unknown"
+              ? "inactiveUnknown"
+              : disposition === "conflict"
+                ? "turnChanged"
+                : "turnNotRunning",
+        };
+      }
+      return previous?.(method, params);
+    };
+    workspace.updateDraft({ text: "Original", attachments: [original] });
+    await expect(workspace.send()).rejects.toThrow();
+    const submits = harness.calls.filter((call) =>
+      ["conversation/input/submit", "turn/start", "turn/steer"].includes(call.method),
+    );
+    expect(submits).toHaveLength(1);
+    expect(submits[0]?.params).toMatchObject({ ifActive: "steer", expectedTurnId: "turn-9" });
+    if (disposition === "unknown" || disposition === "wrongInput") {
+      expect(workspace.draft.uncertain).toBe(String(submits[0]?.params.inputId));
+      expect(workspace.draft.attachments).toEqual([newer]);
+      expect(workspace.draft.text).toBe("Newer");
+    } else {
+      expect(workspace.draft.uncertain).toBeUndefined();
+      expect(workspace.draft.text).toBe(disposition === "skipped" ? "Original plus" : "Original\nNewer");
+      expect(workspace.draft.attachments).toEqual([newer, original]);
+      expect(workspace.selectedConversation?.rows.some((row) => row.steer)).toBe(false);
+    }
+  });
+}
+
 test("a send whose acknowledgement is lost reads the same input back instead of resending", async () => {
   const { workspace, harness } = await openSwitchedChat();
   const previous = harness.handler;

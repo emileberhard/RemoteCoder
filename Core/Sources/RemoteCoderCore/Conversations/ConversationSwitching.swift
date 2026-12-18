@@ -323,6 +323,16 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
         case uncertain(String)
     }
 
+    func rejectsSteer(to expectedTurnID: String) -> Bool {
+        guard turnId == nil || turnId == expectedTurnID else { return false }
+        switch (disposition, reason) {
+        case (.skipped, "turnNotRunning"), (.notStarted, "turnNotRunning"), (.conflict, "turnChanged"):
+            return true
+        default:
+            return false
+        }
+    }
+
     var outcome: Outcome {
         switch disposition {
         case .accepted, .recovering:
@@ -339,6 +349,8 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
             return .pending
         case .wait where reason == "evidenceUnavailable":
             return .notSent(message ?? "An earlier message is still unconfirmed, so this one wasn't sent.")
+        case .wait where reason == "backgroundWork":
+            return .notSent(message ?? "Wait for Claude’s background work to finish before switching.")
         case .wait:
             return .notSent(message ?? "The chat was busy, so this message wasn't sent.")
         case .skipped, .blocked, .conflict, .notStarted:

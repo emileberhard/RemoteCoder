@@ -25,6 +25,7 @@ import {
   type InputReceipt,
   inputReceipt,
   receiptOutcome,
+  rejectsSteer,
 } from "../protocol/conversation-switching";
 import { supportsFeature } from "./antigravity-status";
 import { appendAttachedFiles } from "./attached-files";
@@ -87,11 +88,16 @@ class DraftChangedBeforeSending extends Error {
 }
 
 class SubmissionRefused extends Error {
-  readonly conflict: boolean;
-  constructor(message: string, conflict: boolean) {
+  readonly receipt: InputReceipt;
+  constructor(message: string, receipt: InputReceipt) {
     super(message);
-    this.conflict = conflict;
+    this.receipt = receipt;
   }
+}
+function rejectedNativeSteer(error: unknown, threadId: string, turnId: string) {
+  if (!(error instanceof RpcError) || !stopTurnNotRunning(error)) return false;
+  const data = object(error.data);
+  return data.threadId === threadId && (data.turnId == null || data.turnId === turnId);
 }
 const receiptReadWindowMs = 120000;
 
@@ -129,13 +135,19 @@ async function submitToSwitchedChat(
     }
   }
   if (!receipt) throw unresolved;
+  if (
+    receipt.threadId !== params.threadId ||
+    receipt.inputId !== params.inputId ||
+    (params.expectedTurnId && receipt.turnId && receipt.turnId !== params.expectedTurnId)
+  )
+    throw new Error("The gateway returned a receipt for another message or reply.");
   const outcome = receiptOutcome(receipt);
   switch (outcome.kind) {
     case "started":
     case "steered":
       return { turnId: outcome.turnId };
     case "notSent":
-      throw new SubmissionRefused(outcome.reason, receipt.disposition === "conflict");
+      throw new SubmissionRefused(outcome.reason, receipt);
     case "pending":
       throw new Error("The gateway hasn't confirmed this message yet.");
     case "uncertain":
@@ -595,6 +607,7 @@ export class TurnDispatcher {
     let conversation = this.current().conversation;
     if (this.current().selected && !conversation)
       throw new Error("Wait for the selected conversation header to load");
+    let steerTurnId = mode === "queue" ? null : conversation?.activeTurnId;
     await this.validateExecution(host);
 
     if (conversation && (conversation.newer || conversation.historyReloadRequired)) {
@@ -612,7 +625,8 @@ export class TurnDispatcher {
       if (conversation.activeTurnId === undefined)
         throw new Error("Turn status is unavailable. Refresh its authoritative status before sending.");
     }
-    if (conversation && conversation.activeTurnId === null && mode === "send")
+    if (steerTurnId === undefined && conversation) steerTurnId = conversation.activeTurnId;
+    if (conversation && conversation.activeTurnId === null && mode === "send" && !steerTurnId)
       await this.verifyDispatchAllowed(host, conversation.address);
     if (conversation && (conversation.status !== "ready" || conversation.controller !== readyController))
       throw new Error("The conversation refreshed while sending. Wait for it to finish and try again.");
@@ -680,10 +694,8 @@ export class TurnDispatcher {
     const display = userInputText(input);
     const uploaded = new Set(input.flatMap((part) => (part.type === "rcDictation" ? [part.uploadId] : [])));
     session.setSubmitting(true);
-    let steerFallback: { error: unknown; turnId: string; draftKey: string; revision: number } | undefined;
     let submitted = false;
     let accepted = false;
-    const steerTurnId = mode === "queue" ? null : current.activeTurnId;
     const optimistic: Entry = {
       turnId: steerTurnId ?? `submission-${clientId}`,
       item: {
@@ -850,22 +862,21 @@ export class TurnDispatcher {
       this.drafts.persist();
     } catch (error) {
       if (accepted) throw error;
-      if (error instanceof SubmissionRefused && error.conflict)
+      if (error instanceof SubmissionRefused && error.receipt.disposition === "conflict")
         void this.hosts
           .resolveSwitchHeader(host, current.address.threadId)
           .then((header) => header && this.sessions.acceptSwitchHeader(host, header))
           .catch(() => undefined);
-      if (
-        !switched &&
-        steerTurnId &&
-        stopTurnNotRunning(error) &&
-        this.stopped.get(destinationKey)?.turnId !== steerTurnId
-      ) {
-        this.receipts.delete(clientId);
-        this.persistReceipts();
-        session.removeSubmission(clientId);
-        steerFallback = { error, turnId: steerTurnId, draftKey, revision: draft.revision };
-        return;
+      if (submitted && steerTurnId && !override && this.receipts.has(clientId) && !this.actions.isRetired()) {
+        const late = switched
+          ? error instanceof SubmissionRefused && rejectsSteer(error.receipt)
+          : rejectedNativeSteer(error, current.address.threadId, steerTurnId);
+        if (late) {
+          delivery("failed", failure(error));
+          this.restoreSteer(current.address, clientId);
+          await this.readActivity(host);
+          throw error;
+        }
       }
       const canceledDraft = error instanceof DraftChangedBeforeSending;
       const uncertain =
@@ -890,7 +901,6 @@ export class TurnDispatcher {
     } finally {
       session.setSubmitting(false);
       this.publish();
-      if (steerFallback) await this.fallBackToTurn(host, current, steerFallback, mode, override);
     }
   }
   compaction(address: Address | undefined) {
@@ -1032,24 +1042,6 @@ export class TurnDispatcher {
     } finally {
       this.publish();
     }
-  }
-  private async fallBackToTurn(
-    host: HostState,
-    conversation: Conversation,
-    fallback: { error: unknown; turnId: string; draftKey: string; revision: number },
-    mode: "send" | "queue",
-    override: string | Draft | undefined,
-  ) {
-    await this.readActivity(host);
-    const latest = this.sessions.get(conversation.address)?.snapshot;
-    if (latest?.activeTurnId !== null || this.current().conversation !== latest) throw fallback.error;
-    if (
-      !override &&
-      (this.current().draftKey !== fallback.draftKey ||
-        this.drafts.snapshot.get(fallback.draftKey)?.revision !== fallback.revision)
-    )
-      throw fallback.error;
-    await this.dispatchSend(mode, override);
   }
   async startQueued(queuedSubmissionId: string) {
     const { host, conversation } = this.current();
@@ -1344,21 +1336,33 @@ export class TurnDispatcher {
       !conversation ||
       !sameBinding(conversation.address, address) ||
       !row?.steer ||
-      row.delivery !== "uncertain" ||
+      (row.delivery !== "uncertain" && row.delivery !== "failed") ||
       !receipt?.steer ||
       addressKey(receipt.address) !== key
     )
-      throw new Error("Only an unconfirmed steer in this conversation can be restored");
+      throw new Error("This steer is no longer available to restore.");
     const input = receipt.steer.input;
     const draft = this.drafts.snapshot.get(key) ?? blank(this.hosts.get(address).host);
-    const alreadyInDraft = draft.uncertain === clientId && draft.revision === receipt.destinationRevision;
+    const rejected = row.delivery === "failed";
+    const original = { text: input.text, pastes: input.pastes ?? [], dictationClips: input.dictationClips };
+    const current = { text: draft.text, pastes: draft.pastes ?? [], dictationClips: draft.dictationClips };
+    const alreadyInDraft = rejected
+      ? current.text.startsWith(original.text) &&
+        original.pastes.every((paste) =>
+          current.pastes.some((existing) => existing.id === paste.id && existing.text === paste.text),
+        )
+      : draft.uncertain === clientId && draft.revision === receipt.destinationRevision;
     const attachments = new Map(draft.attachments.map((attachment) => [attachment.id, attachment]));
     for (const attachment of input.attachments)
       if (!attachments.has(attachment.id)) attachments.set(attachment.id, attachment);
-    const current = { text: draft.text, pastes: draft.pastes ?? [], dictationClips: draft.dictationClips };
+    const [first, second] = rejected ? [original, current] : [current, original];
     const { text, pastes, dictationClips } = alreadyInDraft
       ? current
-      : appendSubmission(current, draftRuns(input.text, input.pastes ?? []), input.dictationClips ?? []);
+      : appendSubmission(first, draftRuns(second.text, second.pastes), second.dictationClips ?? []);
+    const visualPins = [...(input.visualPins ?? []), ...(draft.visualPins ?? [])].reduce<VisualPin[]>(
+      pinnedVisual,
+      [],
+    );
     if (text.length > maximumDraftTextLength)
       throw new Error("Restoring this steer would exceed the saved draft text capacity");
     const previousDrafts = this.drafts.snapshot;
@@ -1368,9 +1372,7 @@ export class TurnDispatcher {
         pastes,
         dictationClips,
         attachments: [...attachments.values()],
-        ...(!alreadyInDraft && input.visualPins?.length && !draft.visualPins?.length
-          ? { visualPins: input.visualPins }
-          : {}),
+        ...(visualPins.length ? { visualPins } : {}),
         ...(draft.uncertain === clientId ? { uncertain: undefined } : {}),
       },
       key,

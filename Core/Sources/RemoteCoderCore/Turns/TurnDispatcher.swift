@@ -248,7 +248,7 @@ final class TurnDispatcher {
         RunningTurn(threadID: turn.threadID, turnID: GatewayNotificationRouting.normalizeTurnID(turn.turnID))
     }
 
-    func steer(_ submission: Submission, activeTurn: TrackedTurn, context: String) {
+    func steer(_ submission: Submission, outgoing: ComposerDraftStore.OutgoingMessage?, activeTurn: TrackedTurn, context: String) {
         guard let host, !isClosed else { return }
         let key = Self.normalized(RunningTurn(threadID: activeTurn.threadID, turnID: activeTurn.turnID))
         let id = UUID()
@@ -265,32 +265,48 @@ final class TurnDispatcher {
                 continueStoppedTurn(key)
             }
             let session = await conversations.session(conversationID: submission.conversationID, threadID: activeTurn.threadID)
-            guard !stoppedAfterCompletion else {
-                await session.submissionFailed(submission.userMessageID, failure: .notDispatched)
-                return
+            @MainActor func recoverSteer() async {
+                feedback(.error)
+                if stoppedTurns[key] == nil, !isClosed {
+                    host.retireGatewayJob(threadID: activeTurn.threadID, turnID: activeTurn.turnID, jobID: activeTurn.jobID)
+                }
+                let messageID = submission.userMessageID
+                let reason = "The reply you were guiding ended, so this message wasn't sent."
+                guard await session.submissionFailed(messageID, failure: .rejected(reason)), let outgoing else { return }
+                do {
+                    try await drafts.restoreRejectedSteer(outgoing)
+                    try await session.removeNotSent(messageID)
+                } catch {
+                    host.presentFailure(error.localizedDescription, conversationID: submission.conversationID)
+                }
             }
+            guard !stoppedAfterCompletion else { await recoverSteer(); return }
+            let switched = host.switchedConversation(threadID: activeTurn.threadID) != nil
             do {
                 try Task.checkCancellation()
                 guard !isClosed else { throw CancellationError() }
                 var additionalContext = submission.interactionMode.additionalContext
                 additionalContext[SteerContext.additionalContextKey] = .init(kind: .application, value: context)
-                if host.switchedConversation(threadID: activeTurn.threadID) != nil {
+                if switched {
                     let receipt = try await submitToSwitchedChat(threadID: activeTurn.threadID, submission: submission,
                         ifActive: .steer, expectedRevision: nil, expectedTurnID: activeTurn.turnID,
                         additionalContext: additionalContext)
-                    await settle(receipt, submission: submission, session: session, registersTurn: false)
+                    if receipt.rejectsSteer(to: activeTurn.turnID) {
+                        await recoverSteer()
+                    } else {
+                        await settle(receipt, submission: submission, session: session, registersTurn: false)
+                    }
                     return
                 }
-                _ = try await gateway.steerTurn(threadID: activeTurn.threadID, expectedTurnID: activeTurn.turnID,
+                let turnID = try await gateway.steerTurn(threadID: activeTurn.threadID, expectedTurnID: activeTurn.turnID,
                     clientUserMessageID: submission.userMessageID.uuidString, input: submission.input,
                     additionalContext: additionalContext)
-                await session.accepted(submission.userMessageID, turnID: activeTurn.turnID)
+                guard turnID == activeTurn.turnID else { throw GatewayClient.ClientError.invalidMessage }
+                await session.accepted(submission.userMessageID, turnID: turnID)
             } catch {
-                if case .turnNotRunning = (error as? GatewayRPCFailure)?.kind,
-                   stoppedTurns[key] == nil, !isClosed, !Task.isCancelled,
-                   host.switchedConversation(threadID: activeTurn.threadID) == nil {
-                    host.retireGatewayJob(threadID: activeTurn.threadID, turnID: activeTurn.turnID, jobID: activeTurn.jobID)
-                    startTurn(submission, in: .existing(activeTurn.threadID))
+                if !switched, case let .turnNotRunning(threadID, turnID) = (error as? GatewayRPCFailure)?.kind,
+                   threadID == activeTurn.threadID, turnID == nil || turnID == activeTurn.turnID {
+                    await recoverSteer()
                 } else {
                     if !(error is CancellationError) { feedback(.error) }
                     let failure = Self.inputDeliveryFailure(error)
@@ -665,6 +681,9 @@ final class TurnDispatcher {
             }
         }
         guard let receipt else { throw unresolved ?? GatewayClient.ClientError.requestTimedOut(method: "conversation/input/read") }
+        if let expectedTurnID, let turnID = receipt.turnId, turnID != expectedTurnID {
+            throw GatewayClient.ClientError.invalidMessage
+        }
         logger.notice("switched input thread=\(threadID) input=\(inputID) disposition=\(String(describing: receipt.disposition))")
         return receipt
     }

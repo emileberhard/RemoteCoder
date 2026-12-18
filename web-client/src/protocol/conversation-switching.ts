@@ -213,6 +213,14 @@ export function inputReceipt(value: unknown): InputReceipt {
   };
 }
 
+export function rejectsSteer(receipt: InputReceipt) {
+  return (
+    (receipt.disposition === "conflict" && receipt.reason === "turnChanged") ||
+    ((receipt.disposition === "skipped" || receipt.disposition === "notStarted") &&
+      receipt.reason === "turnNotRunning")
+  );
+}
+
 const refusals: ReadonlyMap<string | null, string> = new Map([
   ["busy", "The chat was busy, so this message wasn't sent."],
   ["revisionChanged", "The chat's model changed, so this message wasn't sent."],
@@ -250,6 +258,8 @@ export function receiptOutcome(receipt: InputReceipt): ReceiptOutcome {
     case "sending":
       return { kind: "pending" };
     case "wait":
+      if (receipt.reason === "backgroundWork")
+        return notSent("Wait for Claude’s background work to finish before switching.");
       return notSent(
         receipt.reason === "evidenceUnavailable"
           ? "An earlier message is still unconfirmed, so this one wasn't sent."

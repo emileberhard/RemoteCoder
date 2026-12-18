@@ -139,6 +139,9 @@ through `ConversationSessions.rereadSwitchHeader`, where the latest read wins.
 - Receipts and drafts are persisted before dispatch. Lost acknowledgments are
   uncertain and never automatically retried. A steer acknowledgment proves
   admission; only its canonical client identity confirms consumption.
+  If that exact reply ended before admission, keep or restore the original
+  content and attachments alongside newer edits. Save before removing the
+  receipt and never convert the refusal into a turn start.
 - Acknowledgments clear only the captured draft revision. Existing conversation
   headers own their cwd; choosing another folder preserves the old draft.
 - Marks remain unknown until an acknowledged full read. Pending changes persist
