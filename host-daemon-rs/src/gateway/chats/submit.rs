@@ -16,6 +16,7 @@ use crate::gateway::{ClientTx, Gateway};
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
 
+pub(super) const BACKGROUND_WORK: &str = "backgroundWork";
 const FULL_ACCESS: &str = "full-access";
 pub(super) const READ_ONLY: &str = "read-only";
 const HANDOFF_PAGE: u32 = 100;
@@ -230,7 +231,7 @@ fn delivery_message(disposition: Disposition, reason: &str) -> &'static str {
         "retryUnconfirmed" => {
             "The previous attempt couldn’t be verified. The gateway hasn’t retried it."
         }
-        "backgroundWork" => "Wait for Claude’s background work to finish before switching.",
+        BACKGROUND_WORK => "Wait for Claude’s background work to finish before switching.",
         "busy" => "The chat was busy, so this message wasn’t sent.",
         "revisionChanged" => {
             "The model changed on another device. Check the selection before sending again."
@@ -635,14 +636,14 @@ impl Gateway {
         {
             return match request.if_active {
                 IfActive::Skip => {
-                    self.finish(record, Disposition::Skipped, "backgroundWork".into())
+                    self.finish(record, Disposition::Skipped, BACKGROUND_WORK.into())
                         .await
                 }
                 IfActive::Queue | IfActive::Steer => Ok(Submission::done(transient(
                     chat,
                     &request,
                     Disposition::Wait,
-                    "backgroundWork",
+                    BACKGROUND_WORK,
                 ))),
             };
         }
@@ -699,7 +700,9 @@ impl Gateway {
                         .await
                 }
             };
-            gateway.request_chat_drain(&chat);
+            if settled["reason"] != BACKGROUND_WORK {
+                gateway.request_chat_drain(&chat);
+            }
             let _ = sender.send(settled);
             Ok(())
         });
@@ -1364,7 +1367,7 @@ impl Gateway {
                             && error.proves_input_refusal()
                             && self.member_activity(member).await == Activity::Background =>
                     {
-                        Sent::not_started("backgroundWork", true)
+                        Sent::not_started(BACKGROUND_WORK, true)
                     }
                     Err(error) => provider_failure(&error),
                 }
@@ -1502,7 +1505,7 @@ impl Gateway {
                     if error.code == "conversation_busy"
                         && self.member_activity(member).await == Activity::Background =>
                 {
-                    return Err("backgroundWork".into());
+                    return Err(BACKGROUND_WORK.into());
                 }
                 Err(error) => return Err(format!("routeUnavailable: {}", error.message)),
             };

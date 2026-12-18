@@ -370,7 +370,7 @@ impl Gateway {
             .and_then(|value| Disposition::parse(value).ok());
         match disposition {
             None | Some(Disposition::Wait | Disposition::Claimed) => {}
-            Some(Disposition::NotStarted) if reply["reason"] == "backgroundWork" => {}
+            Some(Disposition::NotStarted) if reply["reason"] == super::submit::BACKGROUND_WORK => {}
             Some(Disposition::NotStarted) if reply["retryable"] == true => {
                 let id = id.to_owned();
                 let message = reply["message"]
