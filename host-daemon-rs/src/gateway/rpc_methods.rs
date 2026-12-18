@@ -1518,7 +1518,7 @@ impl Gateway {
         );
         let result = self
             .claude_history
-            .list_threads(query)
+            .list_threads(query, self.hidden_from_lists())
             .await
             .map_err(claude_history_error)
             .map(|mut result| {

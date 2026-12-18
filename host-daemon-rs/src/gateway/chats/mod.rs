@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -815,17 +815,58 @@ impl Gateway {
         }
     }
 
+    pub(super) fn hidden_from_lists(&self) -> impl Fn(&str) -> bool + Send + 'static {
+        let store = self.chats.store.clone();
+        move |thread| store.is_secondary_member(thread)
+    }
+
+    pub(super) async fn fill_codex_chat_list(
+        &self,
+        params: &Value,
+        result: &mut Value,
+    ) -> Result<bool> {
+        let hidden = self.hidden_from_lists();
+        let visible = |row: &Value| row["id"].as_str().is_none_or(|id| !hidden(id));
+        let Some(rows) = result.get_mut("data").and_then(Value::as_array_mut) else {
+            return Ok(false);
+        };
+        let requested = rows.len();
+        rows.retain(visible);
+        if rows.len() == requested {
+            return Ok(false);
+        }
+        let mut rows = std::mem::take(rows);
+        let mut cursor = result["nextCursor"].take();
+        while rows.len() < requested
+            && let Some(after) = cursor.as_str()
+        {
+            let mut params = params.as_object().cloned().unwrap_or_default();
+            params.insert("cursor".into(), json!(after));
+            params.insert("limit".into(), json!(requested - rows.len()));
+            let mut page = self
+                .call_control("thread/list", Value::Object(params))
+                .await?;
+            let more = page
+                .get_mut("data")
+                .and_then(Value::as_array_mut)
+                .map(std::mem::take)
+                .context("Codex thread list page has no data")?;
+            cursor = page["nextCursor"].take();
+            if more.is_empty() {
+                break;
+            }
+            rows.extend(more.into_iter().filter(visible));
+        }
+        result["data"] = Value::Array(rows);
+        result["nextCursor"] = cursor;
+        Ok(true)
+    }
+
     pub(super) async fn project_chat_list(&self, result: &mut Value) -> bool {
         let Some(rows) = result.get_mut("data").and_then(Value::as_array_mut) else {
             return false;
         };
-        let before = rows.len();
-        rows.retain(|row| {
-            row["id"]
-                .as_str()
-                .is_none_or(|id| !self.chats.store.is_secondary_member(id))
-        });
-        let mut changed = rows.len() != before;
+        let mut changed = false;
         for row in rows.iter_mut() {
             let Some(id) = row["id"].as_str().map(str::to_owned) else {
                 continue;

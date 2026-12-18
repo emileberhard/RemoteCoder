@@ -71,6 +71,7 @@ impl ThreadListQuery {
     pub(super) fn page<'a>(
         &self,
         headers: impl IntoIterator<Item = &'a Value>,
+        hidden: impl Fn(&str) -> bool,
     ) -> Result<Value, HistoryError> {
         let mut data = Vec::new();
         let mut has_more = false;
@@ -85,6 +86,7 @@ impl ThreadListQuery {
                 updated_at > anchor.updated_at
                     || (updated_at == anchor.updated_at && id <= anchor.thread_id.as_str())
             }) || !self.matches(header)
+                || hidden(id)
             {
                 continue;
             }
@@ -184,21 +186,43 @@ mod tests {
         ];
         let first = ThreadListQuery::new(1, None, Some(" ÅNGSTRÖM   repo "))
             .unwrap()
-            .page(&headers)
+            .page(&headers, |_| false)
             .unwrap();
         assert_eq!(first["data"][0]["id"], "claude_b");
         let cursor = first["nextCursor"].as_str().unwrap();
         let second = ThreadListQuery::new(1, Some(cursor), Some("ångström repo"))
             .unwrap()
-            .page(&headers)
+            .page(&headers, |_| false)
             .unwrap();
         assert_eq!(second["data"][0]["id"], "claude_c");
         assert!(second["nextCursor"].is_null());
         let absent = ThreadListQuery::new(10, None, Some("hidden"))
             .unwrap()
-            .page(&headers)
+            .page(&headers, |_| false)
             .unwrap();
         assert_eq!(absent["data"], json!([]));
         assert!(absent["nextCursor"].is_null());
+    }
+
+    #[test]
+    fn hidden_claude_rows_never_take_a_page_slot() {
+        let headers = vec![
+            json!({"id":"claude_hidden_newest","updatedAt":4}),
+            json!({"id":"claude_a","updatedAt":3}),
+            json!({"id":"claude_hidden_middle","updatedAt":2}),
+            json!({"id":"claude_b","updatedAt":1}),
+        ];
+        let hidden = |id: &str| id.starts_with("claude_hidden");
+        let first = ThreadListQuery::new(1, None, None)
+            .unwrap()
+            .page(&headers, hidden)
+            .unwrap();
+        assert_eq!(first["data"][0]["id"], "claude_a");
+        let second = ThreadListQuery::new(1, first["nextCursor"].as_str(), None)
+            .unwrap()
+            .page(&headers, hidden)
+            .unwrap();
+        assert_eq!(second["data"][0]["id"], "claude_b");
+        assert!(second["nextCursor"].is_null());
     }
 }

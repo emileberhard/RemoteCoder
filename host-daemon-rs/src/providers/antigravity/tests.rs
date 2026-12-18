@@ -1002,7 +1002,10 @@ async fn a_turn_streams_persists_and_resumes_its_native_session_after_restart() 
     let turns = read["thread"]["turns"].as_array().unwrap();
     assert_eq!(turns[0]["id"], turn);
     assert_eq!(turns[0]["items"][1]["text"], "pong");
-    let listed = harness.provider.list_threads(&Value::Null).unwrap();
+    let listed = harness
+        .provider
+        .list_threads(&Value::Null, |_| false)
+        .unwrap();
     assert_eq!(listed["data"][0]["id"], thread);
 
     let mut harness = harness.restart("normal").await;

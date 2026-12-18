@@ -932,7 +932,11 @@ impl Antigravity {
         Ok(())
     }
 
-    pub(crate) fn list_threads(&self, params: &Value) -> Result<Value, RpcError> {
+    pub(crate) fn list_threads(
+        &self,
+        params: &Value,
+        hidden: impl Fn(&str) -> bool,
+    ) -> Result<Value, RpcError> {
         #[derive(Default, Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -961,10 +965,11 @@ impl Antigravity {
             .headers()
             .into_iter()
             .filter(|header| {
-                after.as_ref().is_none_or(|after| {
-                    (header.updated_at, after.thread_id.as_str())
-                        < (after.updated_at, header.thread_id.as_str())
-                })
+                !hidden(&header.thread_id)
+                    && after.as_ref().is_none_or(|after| {
+                        (header.updated_at, after.thread_id.as_str())
+                            < (after.updated_at, header.thread_id.as_str())
+                    })
             })
             .collect();
         let has_more = headers.len() > limit;

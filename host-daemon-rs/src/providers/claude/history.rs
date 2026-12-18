@@ -107,9 +107,14 @@ impl ClaudeHistory {
         })?
     }
 
-    pub(crate) async fn list_threads(&self, query: ThreadListQuery) -> Result<Value, HistoryError> {
+    pub(crate) async fn list_threads(
+        &self,
+        query: ThreadListQuery,
+        hidden: impl Fn(&str) -> bool + Send + 'static,
+    ) -> Result<Value, HistoryError> {
         let headers = self.index.list(self.home.clone()).await?;
-        self.paginate(move || query.page(headers.iter())).await
+        self.paginate(move || query.page(headers.iter(), hidden))
+            .await
     }
 
     async fn paginate(
@@ -767,7 +772,7 @@ mod tests {
             format!(
                 "{:?}",
                 history
-                    .list_threads(ThreadListQuery::new(10, None, None).unwrap())
+                    .list_threads(ThreadListQuery::new(10, None, None).unwrap(), |_| false)
                     .await
                     .unwrap_err()
             ),
@@ -799,7 +804,7 @@ mod tests {
         );
         assert_eq!(
             history
-                .list_threads(ThreadListQuery::new(10, None, None).unwrap())
+                .list_threads(ThreadListQuery::new(10, None, None).unwrap(), |_| false)
                 .await
                 .unwrap()["data"]
                 .as_array()
@@ -826,7 +831,7 @@ mod tests {
         expected.as_object_mut().unwrap().remove("path");
         assert_eq!(aliased, expected);
         let page = history
-            .list_threads(ThreadListQuery::new(10, None, None).unwrap())
+            .list_threads(ThreadListQuery::new(10, None, None).unwrap(), |_| false)
             .await
             .unwrap();
         assert_eq!(page["data"].as_array().unwrap().len(), 1);

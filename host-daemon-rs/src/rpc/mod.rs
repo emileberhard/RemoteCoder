@@ -94,6 +94,7 @@ pub(crate) struct PendingRequest {
     pub(crate) thread_id: Option<String>,
     pub(crate) turn_id: Option<String>,
     pub(crate) last_item_id: Option<String>,
+    pub(crate) list_params: Option<Value>,
     pub(crate) playback: Option<crate::files::dictation_playback::Binding>,
     pub(crate) issued_at: Instant,
 }
@@ -112,6 +113,7 @@ impl PendingRequest {
             thread_id: text("threadId"),
             turn_id: text("expectedTurnId"),
             last_item_id: text("lastItemId"),
+            list_params: (method == "thread/list").then(|| params.cloned().unwrap_or_default()),
             playback: None,
             issued_at: Instant::now(),
         }

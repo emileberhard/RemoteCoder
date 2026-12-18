@@ -2600,6 +2600,11 @@ gateway side keeps these invariants:
   timeline. Bind the exact turn, claim and member coverage transactionally.
   Native members own turn contents, status, errors and times. Use native
   paging for a single member even after an effort or model change. Mark a confirmed gap separately from native status. An inconclusive scan fails the page.
+- **Lists.** A secondary member never appears in its provider's thread list
+  and never takes a page slot. The Claude and Gemini lists skip it before
+  paging. Codex pages natively, so the gateway removes it from the page and
+  tops the page up from the following ones over the control connection, within
+  3 s; a failed top-up fails that read instead of returning a short page.
 - **Observation.** Control-observed native notifications are projected once by
   `chat_view` onto the public ID, with `rcSwitch` on turns and secondary
   lifecycle events dropped. Only the current control connection owns live

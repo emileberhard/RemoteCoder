@@ -416,7 +416,7 @@ async fn antigravity_rpc(
                 .await
         }
         AntigravityMethod::ThreadList => {
-            let mut page = provider.list_threads(params)?;
+            let mut page = provider.list_threads(params, gateway.hidden_from_lists())?;
             Box::pin(gateway.project_chat_list(&mut page)).await;
             Ok(page)
         }

@@ -1399,10 +1399,23 @@ impl Gateway {
                             .as_mut()
                             .and_then(|message| message.get_mut("result"))
                     {
-                        if history_method == Some("thread/list") {
-                            reencode |= Box::pin(self.project_chat_list(result)).await;
-                        }
-                        match self.apply_parent_tags(result).await {
+                        let projected = Box::pin(async {
+                            let mut changed = false;
+                            if let Some(params) =
+                                request.as_ref().and_then(|r| r.list_params.as_ref())
+                            {
+                                changed |= tokio::time::timeout(
+                                    Duration::from_secs(3),
+                                    self.fill_codex_chat_list(params, result),
+                                )
+                                .await
+                                .context("Codex thread list top-up timed out")??;
+                                changed |= self.project_chat_list(result).await;
+                            }
+                            Ok::<_, anyhow::Error>(changed | self.apply_parent_tags(result).await?)
+                        })
+                        .await;
+                        match projected {
                             Ok(changed) => reencode |= changed,
                             Err(error) => {
                                 let error = RpcError::from(error);
