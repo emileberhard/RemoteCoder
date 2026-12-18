@@ -1928,6 +1928,10 @@ export class Workspace {
     session.removeSubmission(itemId);
     this.publish();
   }
+  canRestoreSteer(address: Address, clientId: string) {
+    const receipt = this.dispatcher.pendingReceipts.get(clientId);
+    return receipt?.steer && sameBinding(receipt.address, address);
+  }
   restoreSteer(address: Address, clientId: string) {
     this.dispatcher.restoreSteer(address, clientId);
   }

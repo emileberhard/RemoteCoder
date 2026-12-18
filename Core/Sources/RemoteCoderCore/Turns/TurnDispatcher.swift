@@ -265,13 +265,12 @@ final class TurnDispatcher {
                 continueStoppedTurn(key)
             }
             let session = await conversations.session(conversationID: submission.conversationID, threadID: activeTurn.threadID)
-            @MainActor func recoverSteer() async {
+            @MainActor func recoverSteer(_ reason: String, targetEnded: Bool) async {
                 feedback(.error)
-                if stoppedTurns[key] == nil, !isClosed {
+                if targetEnded, stoppedTurns[key] == nil, !isClosed {
                     host.retireGatewayJob(threadID: activeTurn.threadID, turnID: activeTurn.turnID, jobID: activeTurn.jobID)
                 }
                 let messageID = submission.userMessageID
-                let reason = "The reply you were guiding ended, so this message wasn't sent."
                 guard await session.submissionFailed(messageID, failure: .rejected(reason)), let outgoing else { return }
                 do {
                     try await drafts.restoreRejectedSteer(outgoing)
@@ -280,7 +279,11 @@ final class TurnDispatcher {
                     host.presentFailure(error.localizedDescription, conversationID: submission.conversationID)
                 }
             }
-            guard !stoppedAfterCompletion else { await recoverSteer(); return }
+            let ended = "The reply you were guiding ended, so this message wasn't sent."
+            guard !stoppedAfterCompletion else {
+                await recoverSteer(ended, targetEnded: true)
+                return
+            }
             let switched = host.switchedConversation(threadID: activeTurn.threadID) != nil
             do {
                 try Task.checkCancellation()
@@ -291,8 +294,9 @@ final class TurnDispatcher {
                     let receipt = try await submitToSwitchedChat(threadID: activeTurn.threadID, submission: submission,
                         ifActive: .steer, expectedRevision: nil, expectedTurnID: activeTurn.turnID,
                         additionalContext: additionalContext)
-                    if receipt.rejectsSteer(to: activeTurn.turnID) {
-                        await recoverSteer()
+                    if case .notSent(let reason) = receipt.outcome,
+                       receipt.steerTargetEnded || receipt.disposition == .wait {
+                        await recoverSteer(reason, targetEnded: receipt.steerTargetEnded)
                     } else {
                         await settle(receipt, submission: submission, session: session, registersTurn: false)
                     }
@@ -306,7 +310,7 @@ final class TurnDispatcher {
             } catch {
                 if !switched, case let .turnNotRunning(threadID, turnID) = (error as? GatewayRPCFailure)?.kind,
                    threadID == activeTurn.threadID, turnID == nil || turnID == activeTurn.turnID {
-                    await recoverSteer()
+                    await recoverSteer(ended, targetEnded: true)
                 } else {
                     if !(error is CancellationError) { feedback(.error) }
                     let failure = Self.inputDeliveryFailure(error)

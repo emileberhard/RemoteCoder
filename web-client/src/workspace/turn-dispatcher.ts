@@ -868,10 +868,11 @@ export class TurnDispatcher {
           .then((header) => header && this.sessions.acceptSwitchHeader(host, header))
           .catch(() => undefined);
       if (submitted && steerTurnId && !override && this.receipts.has(clientId) && !this.actions.isRetired()) {
-        const late = switched
-          ? error instanceof SubmissionRefused && rejectsSteer(error.receipt)
+        const refused = switched
+          ? error instanceof SubmissionRefused &&
+            (rejectsSteer(error.receipt) || error.receipt.disposition === "wait")
           : rejectedNativeSteer(error, current.address.threadId, steerTurnId);
-        if (late) {
+        if (refused) {
           delivery("failed", failure(error));
           this.restoreSteer(current.address, clientId);
           await this.readActivity(host);
@@ -1352,9 +1353,11 @@ export class TurnDispatcher {
           current.pastes.some((existing) => existing.id === paste.id && existing.text === paste.text),
         )
       : draft.uncertain === clientId && draft.revision === receipt.destinationRevision;
-    const attachments = new Map(draft.attachments.map((attachment) => [attachment.id, attachment]));
-    for (const attachment of input.attachments)
-      if (!attachments.has(attachment.id)) attachments.set(attachment.id, attachment);
+    const attachments = new Map(
+      (rejected ? input.attachments : draft.attachments).map((attachment) => [attachment.id, attachment]),
+    );
+    for (const attachment of rejected ? draft.attachments : input.attachments)
+      if (rejected || !attachments.has(attachment.id)) attachments.set(attachment.id, attachment);
     const [first, second] = rejected ? [original, current] : [current, original];
     const { text, pastes, dictationClips } = alreadyInDraft
       ? current

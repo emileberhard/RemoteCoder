@@ -602,7 +602,7 @@ test("a selection save that loses its connection is resent with the same request
   expect(workspace.settingsFeedback).toBeUndefined();
 });
 
-for (const disposition of ["conflict", "skipped", "notStarted", "unknown", "wrongInput"]) {
+for (const disposition of ["conflict", "skipped", "notStarted", "wait", "unknown", "wrongInput"]) {
   test("switched steer settles by exact receipt without a resend: " + disposition, async () => {
     const { workspace, harness } = await openSwitchedChat();
     workspace.updateDraft({ text: "Begin" });
@@ -629,11 +629,13 @@ for (const disposition of ["conflict", "skipped", "notStarted", "unknown", "wron
           inputId: disposition === "wrongInput" ? "other" : params.inputId,
           disposition: disposition === "wrongInput" ? "skipped" : disposition,
           reason:
-            disposition === "unknown"
-              ? "inactiveUnknown"
-              : disposition === "conflict"
-                ? "turnChanged"
-                : "turnNotRunning",
+            disposition === "wait"
+              ? "busy"
+              : disposition === "unknown"
+                ? "inactiveUnknown"
+                : disposition === "conflict"
+                  ? "turnChanged"
+                  : "turnNotRunning",
         };
       }
       return previous?.(method, params);
@@ -652,7 +654,7 @@ for (const disposition of ["conflict", "skipped", "notStarted", "unknown", "wron
     } else {
       expect(workspace.draft.uncertain).toBeUndefined();
       expect(workspace.draft.text).toBe(disposition === "skipped" ? "Original plus" : "Original\nNewer");
-      expect(workspace.draft.attachments).toEqual([newer, original]);
+      expect(workspace.draft.attachments).toEqual([original, newer]);
       expect(workspace.selectedConversation?.rows.some((row) => row.steer)).toBe(false);
     }
   });

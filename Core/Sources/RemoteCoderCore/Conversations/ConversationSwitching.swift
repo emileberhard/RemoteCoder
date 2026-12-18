@@ -323,8 +323,7 @@ struct ConversationInputReceipt: Decodable, Sendable, Equatable {
         case uncertain(String)
     }
 
-    func rejectsSteer(to expectedTurnID: String) -> Bool {
-        guard turnId == nil || turnId == expectedTurnID else { return false }
+    var steerTargetEnded: Bool {
         switch (disposition, reason) {
         case (.skipped, "turnNotRunning"), (.notStarted, "turnNotRunning"), (.conflict, "turnChanged"):
             return true

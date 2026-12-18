@@ -273,15 +273,17 @@ export const MessageRow = memo(function MessageRow({
                     ? "Not sent"
                     : "Unconfirmed"}
               {row.error && <span>{row.error}</span>}
-              {row.steer && row.delivery === "uncertain" && (
-                <button
-                  type="button"
-                  className="delivery-action"
-                  onClick={() => run(async () => workspace.restoreSteer(address, item.id))}
-                >
-                  Move to composer
-                </button>
-              )}
+              {row.steer &&
+                (row.delivery === "uncertain" ||
+                  (row.delivery === "failed" && workspace.canRestoreSteer(address, item.id))) && (
+                  <button
+                    type="button"
+                    className="delivery-action"
+                    onClick={() => run(async () => workspace.restoreSteer(address, item.id))}
+                  >
+                    Move to composer
+                  </button>
+                )}
             </div>
           )}
         </article>

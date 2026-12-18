@@ -145,7 +145,7 @@ struct StopContinuationTests {
         #expect((await fixture.session.snapshot()).messages.contains { $0.id == message.id })
     }
 
-    @Test(arguments: ["native", "skipped", "notStarted", "conflict", "unknown"])
+    @Test(arguments: ["native", "skipped", "notStarted", "conflict", "wait", "unknown", "wrongTurn"])
     func lateSteerKeepsBothDraftsAndNeverStartsAnotherReply(disposition: String) async throws {
         let fixture = try await StopFixture.open()
         if disposition != "native" {
@@ -174,14 +174,20 @@ struct StopContinuationTests {
         if disposition == "native" {
             try await fixture.socket.turnEnded(request)
         } else {
-            let reason = disposition == "unknown" ? "inactiveUnknown" : disposition == "conflict" ? "turnChanged" : "turnNotRunning"
+            let reason = switch disposition {
+            case "unknown": "inactiveUnknown"
+            case "conflict": "turnChanged"
+            case "wait": "busy"
+            default: "turnNotRunning"
+            }
             try await fixture.socket.reply(request, result: .object([
                 "inputId": .string(message.id.uuidString), "threadId": .string("thread"),
-                "disposition": .string(disposition), "reason": .string(reason)
+                "turnId": .string(disposition == "wrongTurn" ? "other" : "turn"),
+                "disposition": .string(disposition == "wrongTurn" ? "notStarted" : disposition), "reason": .string(reason)
             ]))
         }
         #expect(await waitUntil { !fixture.turns.isSteering(threadID: "thread") })
-        let uncertain = disposition == "unknown"
+        let uncertain = disposition == "unknown" || disposition == "wrongTurn"
         #expect((await fixture.session.snapshot()).messages.contains { $0.id == message.id } == uncertain)
         let restored = ComposerDraftStore(directory: fixture.temporary.storage.root.appending(path: "drafts"))
         #expect(await drafts.flush())
