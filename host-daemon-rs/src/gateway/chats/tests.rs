@@ -550,7 +550,7 @@ async fn a_codex_list_page_is_topped_up_past_hidden_members() {
     save(&gateway, 0, selection("gpt-a", "high")).await;
     add(&gateway, "hidden-a", Harness::Codex, "codex:openai").await;
     add(&gateway, "hidden-b", Harness::Codex, "codex:openai").await;
-    let params = json!({"limit":1,"sortKey":"updated_at"});
+    let params = json!({"limit":1,"sortKey":"updated_at","includeCompletionTimes":true});
     let mut untouched = json!({"data":[{"id":"visible"}],"nextCursor":"c1"});
     assert!(
         !gateway
@@ -565,7 +565,7 @@ async fn a_codex_list_page_is_topped_up_past_hidden_members() {
     let mut control = FakeControl::attach(&gateway, 4).await.requests;
     let answer = async {
         let mut asked = Vec::new();
-        for (row, next) in [("hidden-b", "c2"), ("visible", "c3")] {
+        for (row, next, completed) in [("hidden-b", "c2", 2), ("visible", "c3", 3)] {
             let request: Value = serde_json::from_str(&control.recv().await.unwrap()).unwrap();
             assert_eq!(request["method"], "thread/list");
             asked.push(request["params"].clone());
@@ -575,24 +575,42 @@ async fn a_codex_list_page_is_topped_up_past_hidden_members() {
                 .unwrap()
                 .remove(request["id"].as_str().unwrap())
                 .unwrap()
-                .send(Ok(json!({"data":[{"id":row}],"nextCursor":next})))
+                .send(Ok(json!({
+                    "data":[{"id":row}],
+                    "nextCursor":next,
+                    "completionTimes":{row:completed},
+                    "readStates":{row:{"revision":next}},
+                })))
                 .unwrap();
         }
         asked
     };
-    let mut page = json!({"data":[{"id":"hidden-a"}],"nextCursor":"c1"});
+    let mut page = json!({
+        "data":[{"id":"hidden-a"}],
+        "nextCursor":"c1",
+        "completionTimes":{"hidden-a":1},
+        "readStates":{"hidden-a":{"revision":"c1"}},
+    });
     let (filled, asked) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         tokio::join!(gateway.fill_codex_chat_list(&params, &mut page), answer)
     })
     .await
     .unwrap();
     assert!(filled.unwrap());
-    assert_eq!(page, json!({"data":[{"id":"visible"}],"nextCursor":"c3"}));
+    assert_eq!(
+        page,
+        json!({
+            "data":[{"id":"visible"}],
+            "nextCursor":"c3",
+            "completionTimes":{"visible":3},
+            "readStates":{"visible":{"revision":"c3"}},
+        })
+    );
     assert_eq!(
         asked,
         [
-            json!({"limit":1,"sortKey":"updated_at","cursor":"c1"}),
-            json!({"limit":1,"sortKey":"updated_at","cursor":"c2"}),
+            json!({"limit":1,"sortKey":"updated_at","includeCompletionTimes":true,"cursor":"c1"}),
+            json!({"limit":1,"sortKey":"updated_at","includeCompletionTimes":true,"cursor":"c2"}),
         ]
     );
 }

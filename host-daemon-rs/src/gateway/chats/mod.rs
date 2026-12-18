@@ -825,6 +825,7 @@ impl Gateway {
         params: &Value,
         result: &mut Value,
     ) -> Result<bool> {
+        const ROW_MAPS: [&str; 2] = ["completionTimes", "readStates"];
         let hidden = self.hidden_from_lists();
         let visible = |row: &Value| row["id"].as_str().is_none_or(|id| !hidden(id));
         let Some(rows) = result.get_mut("data").and_then(Value::as_array_mut) else {
@@ -856,6 +857,19 @@ impl Gateway {
                 break;
             }
             rows.extend(more.into_iter().filter(visible));
+            for key in ROW_MAPS {
+                if let (Some(known), Some(added)) = (
+                    result.get_mut(key).and_then(Value::as_object_mut),
+                    page.get_mut(key).and_then(Value::as_object_mut),
+                ) {
+                    known.append(added);
+                }
+            }
+        }
+        for key in ROW_MAPS {
+            if let Some(known) = result.get_mut(key).and_then(Value::as_object_mut) {
+                known.retain(|id, _| !hidden(id));
+            }
         }
         result["data"] = Value::Array(rows);
         result["nextCursor"] = cursor;

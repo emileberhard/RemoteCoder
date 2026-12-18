@@ -2604,7 +2604,9 @@ gateway side keeps these invariants:
   and never takes a page slot. The Claude and Gemini lists skip it before
   paging. Codex pages natively, so the gateway removes it from the page and
   tops the page up from the following ones over the control connection, within
-  3 s; a failed top-up fails that read instead of returning a short page.
+  3 s; a failed top-up fails that read instead of returning a short page. The
+  page's per-thread maps (`completionTimes`, `readStates`) cover exactly the
+  rows it returns.
 - **Observation.** Control-observed native notifications are projected once by
   `chat_view` onto the public ID, with `rcSwitch` on turns and secondary
   lifecycle events dropped. Only the current control connection owns live
