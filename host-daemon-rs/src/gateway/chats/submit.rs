@@ -1359,6 +1359,13 @@ impl Gateway {
                 };
                 match self.claude_turn_start(&params).await {
                     Ok(response) => accepted_turn(&response, "Claude"),
+                    Err(error)
+                        if error.code == RpcCode::ServerBusy
+                            && error.proves_input_refusal()
+                            && self.member_activity(member).await == Activity::Background =>
+                    {
+                        Sent::not_started("backgroundWork", true)
+                    }
                     Err(error) => provider_failure(&error),
                 }
             }
@@ -1487,9 +1494,18 @@ impl Gateway {
         if matches(&choices) {
             return Ok(());
         }
-        let applied = super::super::conversation_routes::set(self, &member.native, route.clone())
-            .await
-            .map_err(|error| format!("routeUnavailable: {}", error.message))?;
+        let applied =
+            match super::super::conversation_routes::set(self, &member.native, route.clone()).await
+            {
+                Ok(applied) => applied,
+                Err(error)
+                    if error.code == "conversation_busy"
+                        && self.member_activity(member).await == Activity::Background =>
+                {
+                    return Err("backgroundWork".into());
+                }
+                Err(error) => return Err(format!("routeUnavailable: {}", error.message)),
+            };
         if !matches(&applied) {
             return Err("routeUnavailable: The router did not confirm the requested route".into());
         }

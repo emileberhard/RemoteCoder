@@ -1671,6 +1671,36 @@ async fn a_finished_turn_is_indexed_before_it_stops_being_active() {
 }
 
 #[tokio::test]
+async fn a_result_closes_steering_but_interruption_still_records_completion() {
+    let home = ClaudeSettings::isolated_for_test();
+    let (agent, group, mut child) = agent_with_indexed_active_turn(&home).await;
+    {
+        let mut runtimes = agent.runtimes.lock().await;
+        let turn = runtimes
+            .get_mut("claude_a")
+            .unwrap()
+            .running_turn_mut()
+            .unwrap();
+        assert!(
+            turn.translate_frame(&json!({"type":"result","subtype":"success","session_id":"a"}))
+                .result
+                .is_some()
+        );
+    }
+    assert!(matches!(
+        agent
+            .steer("claude_a", "indexed-turn", &ClaudeUserInput::text("late"))
+            .await,
+        Err(TurnControlError::NotRunning { .. })
+    ));
+    agent
+        .fail_runtime("claude_a", group, "interrupted", None)
+        .await;
+    assert_eq!(indexed_status_once_inactive(&agent).await, "interrupted");
+    let _ = child.kill().await;
+}
+
+#[tokio::test]
 async fn a_failed_runtime_indexes_its_turn_before_it_is_removed() {
     let home = ClaudeSettings::isolated_for_test();
     let (agent, group, mut child) = agent_with_indexed_active_turn(&home).await;

@@ -672,7 +672,7 @@ impl ClaudeSupervisor {
             {
                 Some(runtime)
                     if runtime.active_turn.as_ref().is_some_and(|active| {
-                        active.phase() == TurnPhase::Finishing
+                        active.phase == TurnPhase::Finishing
                             && active.translator.turn_id() == wake_turn_id
                     }) =>
                 {
@@ -783,7 +783,7 @@ impl ClaudeSupervisor {
         input: &ClaudeUserInput,
     ) -> Result<(), TurnControlError> {
         let lifecycle = self.lifecycles.lock(thread_id).await;
-        let (admitted, writer, process_group_id, policy, phase) = {
+        let (admitted, writer, process_group_id, policy, steering_open) = {
             let runtimes = self.runtimes.lock().await;
             let admitted = self.admit_input(&runtimes)?;
             let Some(runtime) = runtimes.get(thread_id) else {
@@ -804,7 +804,7 @@ impl ClaudeSupervisor {
                 runtime.input.clone(),
                 runtime.process_group_id,
                 runtime.launch.clone(),
-                Arc::downgrade(&active.phase),
+                Arc::downgrade(&active.steering_open),
             )
         };
 
@@ -816,9 +816,9 @@ impl ClaudeSupervisor {
                         let ended = || TurnControlError::NotRunning {
                             message: "Claude finished the reply before taking this steer".into(),
                         };
-                        let phase = phase.upgrade().ok_or_else(ended)?;
-                        let phase = phase.lock().expect("Claude turn phase poisoned");
-                        if *phase != TurnPhase::Running {
+                        let gate = steering_open.upgrade().ok_or_else(ended)?;
+                        let open = gate.lock().expect("Claude steering gate poisoned");
+                        if !*open {
                             return Err(ended());
                         }
                         Ok(slot.send_input(prepared).map_err(TurnStartError::from)?)

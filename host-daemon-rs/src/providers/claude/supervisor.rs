@@ -271,7 +271,8 @@ struct RuntimeTurn {
     awaiting_input: Option<String>,
     continues: Option<String>,
     compact_after_turn: bool,
-    phase: Arc<StdMutex<TurnPhase>>,
+    phase: TurnPhase,
+    steering_open: Arc<StdMutex<bool>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -295,21 +296,26 @@ impl RuntimeTurn {
             awaiting_input,
             continues: None,
             compact_after_turn: false,
-            phase: Arc::new(StdMutex::new(TurnPhase::Running)),
+            phase: TurnPhase::Running,
+            steering_open: Arc::new(StdMutex::new(true)),
         }
     }
 
-    fn phase(&self) -> TurnPhase {
-        *self.phase.lock().expect("Claude turn phase poisoned")
+    fn close_steering(&self) {
+        *self
+            .steering_open
+            .lock()
+            .expect("Claude steering gate poisoned") = false;
     }
 
     fn set_phase(&mut self, phase: TurnPhase) {
-        *self.phase.lock().expect("Claude turn phase poisoned") = phase;
+        self.close_steering();
+        self.phase = phase;
     }
 
     fn is_stopping(&self) -> bool {
         matches!(
-            self.phase(),
+            self.phase,
             TurnPhase::Stopping | TurnPhase::FinishingAfterStop
         )
     }
@@ -503,13 +509,13 @@ impl ClaudeRuntime {
     fn running_turn(&self) -> Option<&RuntimeTurn> {
         self.active_turn
             .as_ref()
-            .filter(|turn| turn.phase() == TurnPhase::Running)
+            .filter(|turn| turn.phase == TurnPhase::Running)
     }
 
     fn running_turn_mut(&mut self) -> Option<&mut RuntimeTurn> {
         self.active_turn
             .as_mut()
-            .filter(|turn| turn.phase() == TurnPhase::Running)
+            .filter(|turn| turn.phase == TurnPhase::Running)
     }
 }
 
@@ -653,8 +659,6 @@ impl ClaudeSupervisor {
         self.runtimes.lock().await.contains_key(thread_id)
     }
 
-    /// Exact per-thread admission. A warm idle runtime is
-    /// harmless, while a reserved start, active turn, or background task is not.
     pub(crate) async fn input_activity(&self, thread_id: &str) -> InputActivity {
         let runtimes = self.runtimes.lock().await;
         let runtime = runtimes.get(thread_id);
