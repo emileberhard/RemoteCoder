@@ -26,7 +26,8 @@ function searchableText(row: Row): string | undefined {
   const item = row.entry.item;
   if (item.type === "agentMessage") return item.text;
   if (item.type !== "userMessage") return;
-  if (item.rcAgentInput) return agentText(item.rcAgentInput);
+  if (item.rcInput?.kind === "agent") return agentText(item.rcInput.agent);
+  if (item.rcInput && item.content[0]?.type === "text") return item.content[0].text;
   return item.content
     .flatMap((input) => {
       if (input.type !== "text") return [];

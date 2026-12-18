@@ -82,7 +82,7 @@ struct ConversationStateTests: ConversationHistoryFixtures {
     }
 
     @Test func agentInputPreservesPositionAndHumanSteering() throws {
-        let wire = #"{"type":"userMessage","id":"a","clientId":"delivery","content":[{"type":"text","text":"original","textElements":[]}],"rcAgentInput":{"kind":"message","sender":{"hostId":"00000000-0000-0000-0000-000000000001","threadId":"thread"},"body":"browser exited 0"}}"#
+        let wire = #"{"type":"userMessage","id":"a","clientId":"delivery","content":[{"type":"text","text":"original","textElements":[]}],"rcInput":{"kind":"agent","agent":{"kind":"message","sender":{"hostId":"00000000-0000-0000-0000-000000000001","threadId":"thread"},"body":"browser exited 0"}}}"#
         let item = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: Data(wire.utf8))
         let restored = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: JSONEncoder().encode(item))
         let unknown = wire.replacingOccurrences(of: #""kind":"message""#, with: #""kind":"future""#)
@@ -98,6 +98,21 @@ struct ConversationStateTests: ConversationHistoryFixtures {
         #expect(TranscriptSearch.matchingRowIDs("browser", in: rows) == [row.id])
         #expect(TranscriptSearch.matchingRowIDs("original", in: rows).isEmpty)
         #expect(rows.contains { if case .message(let message) = $0 { message.text == "mine" && message.wasSteered } else { false } })
+    }
+
+    @Test func unverifiedDocumentsRetainOriginalPromptActions() throws {
+        let raw = "<report>ready</report>"
+        let wire = #"{"type":"userMessage","id":"doc","content":[{"type":"text","text":"<report>ready</report>","textElements":[]}],"rcInput":{"kind":"xml","root":"report","preview":"ready","fields":[{"label":"Text","text":"ready"}]}}"#
+        let item = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: Data(wire.utf8))
+        let restored = try JSONDecoder().decode(CodexAppServerV2.ThreadItem.self, from: JSONEncoder().encode(item))
+        var state = ConversationState(conversationID: UUID(), threadID: "thread")
+        state.merge(.fixture(wire: entries([restored], turnID: "turn"), placement: .reset))
+        let rows = ConversationProjection.project(state).items
+        guard case .message(let message) = rows.first else { Issue.record("Lost prompt"); return }
+        guard case .xml(let name, _, _) = message.inputDocument else { Issue.record("Lost XML"); return }
+        #expect(name == "report")
+        #expect(message.restorableComposerContent?.expandedText == raw)
+        #expect(SentPromptRecall.lastPrompt(in: rows)?.expandedText == raw)
     }
 
     @Test func deliveryEvidenceRespectsTheLiveByteBudgetAndRetainsOneOversizedItem() throws {

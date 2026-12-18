@@ -79,6 +79,7 @@ impl Gateway {
             return ChatView::Drop;
         }
         let mut view = message.clone();
+        self.project_notification(&mut view).await;
         if let Some(params) = view["params"].as_object_mut() {
             params.remove("startedAtOrdinal");
         }

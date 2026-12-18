@@ -19,6 +19,7 @@ struct ChatMessage: Identifiable, Sendable, Equatable, Codable {
     var delivery: Delivery?
     var deliveryError: String?
     var isStreaming: Bool
+    var inputDocument: ProjectedInput.Document?
     var visualReplyPart: VisualReplyPart?
     var replyEdits: ReplyEdits?
     var canonicalTurnID: String?

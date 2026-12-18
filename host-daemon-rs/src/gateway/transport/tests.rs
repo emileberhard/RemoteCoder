@@ -1749,7 +1749,7 @@ async fn thread_reads_preserve_untagged_bytes_and_project_a_promoted_parent() {
     let client = super::super::tests::test_client(1, tx);
     let (upstream, mut forwarded) = mpsc::channel(4);
     let pending: PendingRequests = Arc::default();
-    for (id, thread) in [(1, native), (2, promoted)] {
+    for (id, thread) in [(1, native), (2, promoted), (3, native)] {
         let raw = json!({"id":id,"method":"thread/read","params":{"threadId":thread,"includeTurns":true}}).to_string();
         let DispatchPlan::Request(request) = DispatchPlan::parse(&raw) else {
             panic!("request")
@@ -1774,14 +1774,21 @@ async fn thread_reads_preserve_untagged_bytes_and_project_a_promoted_parent() {
             Some(UpstreamMessage::Text(_))
         ));
     }
-    assert_eq!(pending.lock().await.len(), 1);
+    assert_eq!(pending.lock().await.len(), 3);
     let original = |id, thread| {
         serde_json::to_string_pretty(&json!({"id":id,"result":{"thread":{
         "id":thread,"parentThreadId":native,"turns":[{"id":"native-turn","items":[{"type":"agentMessage","text":"Exact native text 👩🏽‍💻"}]}],
     }}})).unwrap()
     };
     let native_response = original(1, native);
-    let stream = buffered_codex_texts(vec![native_response.clone(), original(2, promoted)]).await;
+    let document = json!({"id":3,"result":{"thread":{"id":native,"parentThreadId":native,
+        "turns":[{"id":"native-turn","items":[{"type":"userMessage","content":[{"type":"text","text":"<report>Ready</report>"}]}]}]}}});
+    let stream = buffered_codex_texts(vec![
+        native_response.clone(),
+        original(2, promoted),
+        document.to_string(),
+    ])
+    .await;
     gateway
         .codex_to_client_loop(
             1,
@@ -1805,6 +1812,16 @@ async fn thread_reads_preserve_untagged_bytes_and_project_a_promoted_parent() {
     let response: Value = serde_json::from_str(&received).unwrap();
     assert_eq!(response["result"]["thread"]["parent"], Value::Null);
     assert_eq!(response["result"]["thread"]["parentThreadId"], Value::Null);
+    let ClientCommand::Text(received) = replies.recv().await.unwrap() else {
+        panic!("document response")
+    };
+    let response: Value = serde_json::from_str(&received).unwrap();
+    let thread = &response["result"]["thread"];
+    assert!(thread.get("parent").is_none());
+    assert_eq!(
+        thread["turns"][0]["items"][0]["rcInput"]["preview"],
+        "Ready"
+    );
     assert!(pending.lock().await.is_empty());
 }
 

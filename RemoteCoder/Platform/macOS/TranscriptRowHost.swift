@@ -79,7 +79,9 @@ final class TranscriptLogicalRow {
     init(inputs: TranscriptRowInputs, presentations: TranscriptRowPresentations, width: CGFloat, scale: CGFloat, htmlVisualTheme: HTMLVisualTheme?, htmlVisualSource: HTMLVisualSource?) {
         self.inputs = inputs
         presentation = TranscriptRowPresentation(store: presentations, rowID: inputs.row.id)
-        if let message = inputs.row.message {
+        if inputs.row.message?.inputDocument != nil {
+            height = 40 * scale
+        } else if let message = inputs.row.message {
             let charactersPerLine = max(24, width / (7 * scale))
             height = min(1_600 * scale, max(32 * scale,
                 ceil(CGFloat(message.text.utf8.count) / charactersPerLine) * 18 * scale + 16 * scale))

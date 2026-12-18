@@ -1091,37 +1091,7 @@ impl Gateway {
             }
         };
 
-        let correlated = if method == "thread/read" {
-            let indexed = async {
-                let Some(conversation) = object
-                    .get("params")
-                    .and_then(|params| params["threadId"].as_str())
-                    .and_then(|thread| self.agent_conversation(thread).ok())
-                else {
-                    return Ok(false);
-                };
-                self.jobs
-                    .store()
-                    .await?
-                    .has_thread_metadata(conversation)
-                    .await
-            }
-            .await;
-            match indexed {
-                Ok(true) => Some("thread/read"),
-                Ok(false) => None,
-                Err(error) => {
-                    self.send_error_to(out_tx, id.as_ref(), &RpcError::from(error))
-                        .await?;
-                    return Ok(());
-                }
-            }
-        } else if method == "thread/list" {
-            Some("thread/list")
-        } else {
-            correlated_method(Some(method.as_str()))
-        };
-        if let Some(method) = correlated
+        if let Some(method) = correlated_method(Some(method.as_str()))
             && let Some(id) = &id
         {
             let mut pending = pending_requests.lock().await;
@@ -1411,6 +1381,18 @@ impl Gateway {
                                 .await
                                 .context("Codex thread list top-up timed out")??;
                                 changed |= self.project_chat_list(result).await;
+                            } else if let Some(conversation) = request
+                                .as_ref()
+                                .and_then(|r| r.thread_id.as_deref())
+                                .and_then(|thread| self.agent_conversation(thread).ok())
+                                && !self
+                                    .jobs
+                                    .store()
+                                    .await?
+                                    .has_thread_metadata(conversation)
+                                    .await?
+                            {
+                                return Ok(false);
                             }
                             Ok::<_, anyhow::Error>(changed | self.apply_parent_tags(result).await?)
                         })

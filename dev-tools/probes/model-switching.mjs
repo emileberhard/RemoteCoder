@@ -298,10 +298,22 @@ async function codexOrigin() {
     assert.deepEqual([...routes.values()], ["subscription"]);
     assert(messages.some(body => body.includes("fromCodex") && body.includes("synthetic-from-Claude")));
     const back = await change(first, claude, "codex", "rcjob-mock");
+    const cursor = await subscribe(first, threadId);
+    const document = "<delivery><status>Ready</status></delivery>";
     const returned = await complete(first, {
-        threadId, inputId: crypto.randomUUID(), input: input("RCJOB_ECHO:back"),
+        threadId, inputId: crypto.randomUUID(), input: input(document),
         ifActive: "queue", expectedRevision: back.revision,
     });
+    const replay = await first.call("daemon/replayNotifications", cursor);
+    const history = await first.call("thread/items/list", { threadId, turnId: returned, limit: 20 });
+    const row = history.data.find(entry => entry.item.type === "userMessage").item;
+    assert.equal(row.content[0].text, document);
+    assert.equal(row.rcInput.kind, "xml");
+    assert.equal(row.rcInput.preview, "Ready");
+    for (const events of [first.events, second.events, replay.notifications.map(entry => entry.message)]) {
+        const input = events.find(e => e.method === "item/completed" && e.params?.item?.id === row.id);
+        assert.deepEqual(input?.params.item.rcInput, row.rcInput);
+    }
     for (const client of [first, second]) {
         for (const turnId of [accepted, returned]) {
             assert.deepEqual(lifecycle(client.events, threadId, turnId), ["turn/started", "turn/completed"]);
@@ -441,7 +453,8 @@ async function run() {
     const cursor = await subscribe(disconnected, threadId);
     disconnected.close();
     const inputId = crypto.randomUUID();
-    const wake = await complete(live, { threadId: alias, inputId, input: input("synthetic-self-wake"),
+    const automation = `<automation><name>Wake</name><run_id>${inputId}</run_id><task>synthetic-self-wake</task><summary>Scheduled</summary><event>{}</event></automation>\n`;
+    const wake = await complete(live, { threadId: alias, inputId, input: input(automation),
         automation: { id: "synthetic-wake", runId: inputId }, constraints: { access: "full-access", cwd: work }, ifActive: "queue" });
     assert.equal(model.requests.length, 1);
     assert(messages.some(body => body.includes("synthetic-self-wake") && body.includes("crossing")));
@@ -454,6 +467,15 @@ async function run() {
     assert.deepEqual(lifecycle(missed, threadId, wake), ["turn/started", "turn/completed"]);
     assert(!missed.some(event => event.method.endsWith("/delta")));
     checkItemEvents(missed, threadId, wake);
+    const history = await returning.call("thread/items/list", { threadId, turnId: wake, limit: 20 });
+    const row = history.data.find(entry => entry.item.type === "userMessage").item;
+    assert.equal(row.content[0].text, automation);
+    assert.equal(row.rcInput.kind, "automation");
+    assert.equal(row.rcInput.runs[0].summary, "Scheduled");
+    for (const events of [live.events, missed]) {
+        const input = events.find(e => e.method === "item/completed" && e.params?.item?.id === row.id);
+        assert.deepEqual(input?.params.item.rcInput, row.rcInput);
+    }
     const rows = await returning.call("thread/list", { limit: 50 });
     assert(!rows.data.some(row => row.id === alias || abandoned.has(row.id)), "A private destination leaked into history");
     const turns = await returning.call("thread/turns/list", { threadId, limit: 20, sortDirection: "asc" });

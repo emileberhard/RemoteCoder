@@ -1,5 +1,5 @@
 import { type ConversationAddress, conversationKey } from "../execution-context";
-import { type AgentInput, agentInput } from "./agent-input";
+import { type ProjectedInput, projectedInput } from "./agent-input";
 import { providerForThread } from "./agent-provider";
 import type { Model as CodexModel } from "./generated/v2/Model";
 import type { QueuedSubmission as CodexQueuedSubmission } from "./generated/v2/QueuedSubmission";
@@ -80,7 +80,7 @@ export function inputParts(value: unknown): InputPart[] {
 
 type UserMessage = Omit<Extract<ThreadItem, { type: "userMessage" }>, "content"> & {
   content: InputPart[];
-  rcAgentInput?: AgentInput;
+  rcInput?: ProjectedInput;
   rcDictationDelivery?: DictationDelivery[];
   mergedClientIds?: readonly string[];
 };
@@ -221,13 +221,14 @@ export function item(value: unknown): Item {
   if (!known.has(type)) return { type: "unknown", id, wireType: type, payload: record };
   if (["agentMessage", "plan"].includes(type)) string(record.text);
   if (type === "userMessage") {
-    inputParts(record.content);
-    dictationDeliveries(record.rcDictationDelivery);
-    if (record.rcAgentInput != null) {
+    const parts = inputParts(record.content);
+    const delivery = dictationDeliveries(record.rcDictationDelivery);
+    if (record.rcInput != null) {
       try {
-        agentInput(record.rcAgentInput);
+        if (parts.length !== 1 || parts[0]?.type !== "text" || delivery) throw new Error("Mixed input");
+        projectedInput(record.rcInput);
       } catch {
-        const { rcAgentInput: _, ...original } = record;
+        const { rcInput: _, ...original } = record;
         return original as Item;
       }
     }

@@ -3,6 +3,7 @@ import { array, object, string } from "../src/protocol/boundary";
 import { parseAgents } from "../src/ui/agents/agent-roster";
 import { automationValue } from "../src/ui/remote-operations";
 import { parseClaudeUsageDirectory, parseCodexUsageDirectory } from "../src/workspace/account-usage-store";
+import { conversationHeader, replaysFromGatewayHistory } from "../src/workspace/conversation-header";
 
 declare const WebSocket: {
   new (url: string, options: Bun.WebSocketOptions): globalThis.WebSocket;
@@ -130,7 +131,7 @@ for (const host of hosts) {
     const history = array(object(historyValue).data, 10).map(object);
     const claudeHistory = array(object(claudeHistoryValue).data, 10).map(object);
     let claudeRead: { historyEntries: number; tailItems?: number; checkpointStatus?: string } | undefined;
-    const claudeThread = claudeHistory[0];
+    const claudeThread = claudeHistory.find((row) => !conversationHeader(row, "claude").switching?.switched);
     if (claudeThread) {
       const threadId = string(claudeThread.id);
       if (!threadId.startsWith("claude_")) throw new Error("Claude history returned a noncanonical identity");
@@ -153,10 +154,22 @@ for (const host of hosts) {
     }
     let observationStatus: string | undefined;
     let tailItems: number | undefined;
+    const subscribeGateway = async (threadId: string): Promise<Record<string, unknown>> => {
+      const result = object(
+        await call("conversation/subscriptions/set", { threadIds: [threadId], cursors: [] }),
+      );
+      const cursor = object(array(result.subscriptions, 1)[0]);
+      if (cursor.threadId !== threadId || !Number.isSafeInteger(cursor.watermark))
+        throw new Error("Missing gateway subscription cursor");
+      return { status: "gateway" };
+    };
     const thread = history[0];
     let agents: number | undefined;
     if (thread) {
-      const observed = object(await call("thread/subscribe", { threadId: string(thread.id) }));
+      const header = conversationHeader(thread, "codex");
+      const observed = replaysFromGatewayHistory(header)
+        ? await subscribeGateway(header.id)
+        : object(await call("thread/subscribe", { threadId: header.id }));
       observationStatus = string(observed.status);
       if (observed.status === "subscribed") {
         const checkpoint = object(observed.checkpoint);

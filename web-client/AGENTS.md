@@ -55,6 +55,9 @@ offline transcript caching would require revisiting selection and retention.
 threads without a conversation header; `codexDesktopLink` lives beside
 `Address` in `protocol/boundary.ts`.
 
+Only the agent branch of rcInput is a verified agent row. Render automation
+and XML on ordinary prompt rows with original content and actions intact.
+
 ## Conversation switching
 
 On a host whose `daemon/ready` reports `capabilities.conversationSwitching`,

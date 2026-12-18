@@ -158,6 +158,8 @@ pub(crate) fn correlated_method(method: Option<&str>) -> Option<&'static str> {
         "turn/start" => Some("turn/start"),
         "turn/steer" => Some("turn/steer"),
         "thread/fork" => Some("thread/fork"),
+        "thread/read" => Some("thread/read"),
+        "thread/list" => Some("thread/list"),
         "thread/resume" => Some("thread/resume"),
         "thread/queue/list" => Some("thread/queue/list"),
         method => history_page_method(Some(method)),

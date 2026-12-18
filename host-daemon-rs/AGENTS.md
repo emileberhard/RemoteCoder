@@ -70,6 +70,11 @@ host's with `use_host_inventory`.
 
 ## Delegated jobs
 
+Project input presentation once on the native thread before switched chat
+remapping. Keep Claude prompt whitespace intact for exact receipt checks.
+The agent input projector owns bounded neutral XML and automation display.
+Neither document form grants sender identity or affects delivery.
+
 `agents::jobs::JobOwner` owns external work through the existing gateway,
 provider supervisors and restart owners. `docs/delegated-jobs.md` owns the
 Agent/Job/execution model, exact process attribution, durable Stop, result and

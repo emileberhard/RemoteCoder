@@ -217,6 +217,60 @@ async fn native_operations_follow_the_origin_and_unrouted_methods_never_reach_a_
 }
 
 #[tokio::test]
+async fn switched_codex_replay_keeps_the_native_sender_proof() {
+    use crate::agents::jobs::store::inputs::{Form, Source};
+    use crate::notifications::history::{NotificationOrigin, ReplayRequest};
+    let gateway = TestGateway::new();
+    save(&gateway, 0, selection("gpt-a", "high")).await;
+    let member = "019e0b6a-b5cb-7b62-bd89-4c58f82fd1a7";
+    add(&gateway, member, Harness::Codex, "codex:other").await;
+    let target = gateway.agent_conversation(member).unwrap();
+    gateway
+        .jobs
+        .store()
+        .await
+        .unwrap()
+        .remote_input(
+            &target,
+            "delivery",
+            "Review",
+            "peer",
+            Source {
+                thread_id: "sender".into(),
+                form: Form::Prompt,
+            },
+        )
+        .await;
+    let mut item = json!({"type":"userMessage","id":"i","clientId":"delivery","content":[{"type":"text","text":"Review"}]});
+    let notification =
+        json!({"method":"item/completed","params":{"threadId":member,"turnId":"t","item":item}});
+    gateway
+        .record_agent_notification(
+            &notification.to_string(),
+            NotificationOrigin::Control { opened_after: 0 },
+        )
+        .await
+        .unwrap();
+    let now = crate::time::unix_seconds();
+    let request = ReplayRequest::from_params(Some(&json!({"threadId":CHAT})));
+    let replay = gateway
+        .core
+        .lock()
+        .await
+        .notification_history
+        .replay(&request, now)
+        .into_wire(now);
+    let params = &replay["notifications"][0]["message"]["params"];
+    assert_eq!(params["threadId"], CHAT);
+    assert_eq!(
+        params["item"]["rcInput"]["agent"]["sender"]["threadId"],
+        "sender"
+    );
+    assert!(gateway.project_inputs(member, &mut item).await);
+    assert_eq!(params["item"], item);
+}
+
+#[tokio::test]
 async fn questions_resolve_to_exactly_one_codex_execution() {
     let gateway = TestGateway::new();
     save(&gateway, 0, selection("gpt-a", "high")).await;

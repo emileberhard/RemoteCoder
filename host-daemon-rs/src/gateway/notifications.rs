@@ -196,7 +196,6 @@ impl Gateway {
     pub(crate) async fn ingest_agent_notification(self: &Arc<Self>, mut message: Value) {
         let during_voice = self.received_completion_during_voice(&message);
         self.forward_voice_agent_notification(&message).await;
-        self.project_notification(&mut message).await;
         match Box::pin(self.chat_view(&message)).await {
             super::chats::ChatView::Native => {}
             super::chats::ChatView::Drop => {
@@ -209,6 +208,7 @@ impl Gateway {
                 return;
             }
         }
+        self.project_notification(&mut message).await;
         let frame = match ClientFrame::prepare(&mut message, self.tool_media.as_ref()).await {
             Ok(frame) => frame,
             Err(error) => {

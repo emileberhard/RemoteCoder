@@ -6316,6 +6316,15 @@ details.automation-group {
   margin: 0;
 }
 
+.user-row:has(> .agent-input) {
+  padding-left: 0;
+}
+.agent-input > div + div {
+  margin-top: 8px;
+}
+.agent-input > div > small {
+  color: var(--muted);
+}
 .agent-input {
   margin-inline-start: auto;
   max-width: calc(100% - 24px);
@@ -6351,6 +6360,11 @@ details.automation-group {
 }
 .agent-input > summary span {
   opacity: 0.78;
+}
+.agent-input[open] > summary strong {
+  white-space: normal;
+  max-width: none;
+  flex-shrink: 1;
 }
 .agent-input[open] > summary span {
   display: none;

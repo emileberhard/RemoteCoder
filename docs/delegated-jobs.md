@@ -693,8 +693,27 @@ removal acknowledgement. Other credential failures never complete removal.
 
 ## Transcript attribution
 
-The gateway adds optional `rcAgentInput` on canonical `userMessage` items for
-clients. The receiving provider home, thread, client ID and SHA-256 of the full
+The gateway adds optional `rcInput` to single-text userMessage items.
+It projects the native item before remapping a switched chat, recording replay or
+publishing to clients. Reads use the same projector. It removes provider claims
+and keeps the original text. Unrecognized or missing presentation falls back to
+the original message. Older clients may show raw text until updated.
+
+- `{kind:"agent",agent}` is verified. Only these rows have a sender and
+  stay out of human editing, recall and change anchors.
+- `{kind:"automation",runs}` presents the name, runId, summary, task and event
+  of each run in provider order inside one item. The optional producer summary
+  is display data. Without one use the event type and time, then the task.
+  Merged documents must cover the whole input and match the provider send count.
+- `{kind:"xml",root,preview,fields}` presents a complete XML document as literal
+  labeled values. Both document forms retain ordinary prompt actions and
+  establish no sender, outcome, permissions or routing. Voice, questions,
+  composer markers, attachments and mixed prose keep their existing handling.
+  Document parsing excludes DTDs and is bounded to 128 KiB, 2,048 nodes,
+  32 levels, 24 displayed fields or 32 runs. When a history page exceeds its
+  response budget, remove document presentations before verified agent rows.
+
+The agent payload uses the following evidence. The receiving provider home, thread, client ID and SHA-256 of the full
 input must match JobStore evidence. Plain prompts use the admission caller.
 Message receipts and job obligations supply immutable envelope hashes, including
 after payload cleanup. The sender is the bound conversation, never a title,
@@ -708,7 +727,7 @@ contain no body, grant no permissions and do not establish delivery. A missing
 binding, ambiguous sender, attachment, unknown envelope or insufficient space
 leaves ordinary client behavior intact. Existing peers retain their protocol.
 
-Every variant carries sender {hostId, threadId}. Messages and notices have body.
+Every verified agent variant carries sender {hostId, threadId}. Messages and notices have body.
 Completions carry outcome (completed, failed with reason, stopped with effects)
 and result (available with text and truncated, unavailable with reason or expired).
 Use the installed agent command's help for current invocation and retry rules.

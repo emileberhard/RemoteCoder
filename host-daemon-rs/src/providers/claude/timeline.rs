@@ -223,11 +223,11 @@ pub(crate) fn queued_user_prompt(record: &Value) -> Option<(String, &str)> {
 pub(crate) fn user_prompt_text(content: Option<&Value>) -> Option<String> {
     let text = match content? {
         Value::String(text) => {
-            let trimmed = crate::prompt_summary::without_remote_coder_note(text).trim();
-            if trimmed.is_empty() {
+            let text = crate::prompt_summary::without_remote_coder_note(text);
+            if text.trim().is_empty() {
                 return None;
             }
-            trimmed.to_string()
+            text.to_string()
         }
         Value::Array(parts) => {
             if parts
@@ -244,8 +244,7 @@ pub(crate) fn user_prompt_text(content: Option<&Value>) -> Option<String> {
                 .filter(|text| !text.trim().is_empty())
                 .collect::<Vec<_>>()
                 .join("\n");
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
+            if text.is_empty() {
                 // An attachment with no caption is still a user message; dropping it
                 // left the turn looking like it began with no prompt at all.
                 let has_image = parts
@@ -256,14 +255,14 @@ pub(crate) fn user_prompt_text(content: Option<&Value>) -> Option<String> {
                 }
                 return None;
             }
-            trimmed.to_string()
+            text
         }
         _ => return None,
     };
-    if is_abort_marker(&text) {
+    if is_abort_marker(text.trim_start()) {
         return None;
     }
-    Some(crate::voice::handoff::delegation_display_text(&text).unwrap_or(text))
+    Some(crate::voice::handoff::delegation_display_text(text.trim()).unwrap_or(text))
 }
 
 /// Claude Code writes `[Request interrupted by user...]` into the session file

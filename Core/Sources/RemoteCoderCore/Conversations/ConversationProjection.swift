@@ -378,7 +378,7 @@ enum ConversationProjection {
 
         for (index, id) in ids.enumerated() {
             guard let record = turn.items[id] else { continue }
-            if case .userMessage(_, let content, _, _, _, let input?) = record.value,
+            if case .userMessage(_, let content, _, _, _, .agent(let input)?) = record.value,
                content.count == 1, case .text(let original, _) = content.first {
                 flush(before: record.date, terminal: false)
                 hasInput = true
@@ -672,10 +672,11 @@ enum ConversationProjection {
         let questionReplies: [QuestionReply]?
         let visualContexts: [VisualContext]
         let inline: InlineMessageContent?
+        var document: ProjectedInput.Document?
         var playbackIDs: [String]?
         let dictationDelivery: [DictationDelivery]?
         switch record.value {
-        case .userMessage(_, let content, let clientId, let merged, let delivery, _):
+        case .userMessage(_, let content, let clientId, let merged, let delivery, let projection):
             if delivery?.isEmpty == false {
                 var seen = Set<String>()
                 let ids = ((merged ?? []) + [clientId].compactMap { $0 }).filter {
@@ -691,7 +692,15 @@ enum ConversationProjection {
             dictationDelivery = (record.localMessage?.dictationDelivery ?? []) + canonical
             role = .user
             clientID = clientId.flatMap(UUID.init(uuidString:))
-            if let local = record.localMessage, !local.text.isEmpty || !local.attachments.isEmpty {
+            if case .document(let input) = projection, case .text(let original, _) = content.first,
+               record.localMessage?.attachments.isEmpty != false, record.localMessage?.inlineContent == nil {
+                document = input
+                text = original
+                attachments = []
+                inline = nil
+                questionReplies = nil
+                visualContexts = []
+            } else if let local = record.localMessage, !local.text.isEmpty || !local.attachments.isEmpty {
                 text = local.text
                 let needsCanonicalImages = local.attachments.contains { if case .canonicalImage = $0.content { true } else { false } }
                 let canonical = needsCanonicalImages ? userContent(content, id: record.value.id, parsesVoice: false, cache: &userContents).attachments.filter {
@@ -729,7 +738,7 @@ enum ConversationProjection {
         let roleKey = role == .user ? "user" : "assistant"
         let id = record.localMessage?.id ?? clientID ?? ChatMessage.deterministicID(
             for: "thread:\(threadID)|turn:\(GatewayNotificationRouting.normalizeTurnID(turnID))|item:\(record.value.id)|role:\(roleKey)")
-        return ChatMessage(id: id, role: role, text: text, attachments: attachments, inlineContent: inline,
+        var message = ChatMessage(id: id, role: role, text: text, attachments: attachments, inlineContent: inline,
                            date: record.localMessage?.date ?? record.date ?? .distantPast,
                            wasSteered: role == .user && (record.locallySteered ?? record.localMessage?.wasSteered ?? wasSteered),
                            canonicalTurnID: ConversationState.isLocalTurnID(turnID) ? nil : turnID,
@@ -739,5 +748,7 @@ enum ConversationProjection {
                            dictationDelivery: dictationDelivery?.isEmpty == false ? dictationDelivery : nil,
                            dictationClientIDs: playbackIDs,
                            isStreaming: role == .codex && !record.completed)
+        message.inputDocument = document
+        return message
     }
 }

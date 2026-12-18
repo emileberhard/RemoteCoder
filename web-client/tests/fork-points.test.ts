@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { item } from "../src/protocol/boundary";
 import { editBases } from "../src/ui/chat/transcript/fork-points";
 import type { Conversation, Row, TurnStatus } from "../src/workspace/conversation-session";
 
@@ -74,4 +75,30 @@ test("unsent, image, file and Gemini messages are not editable", () => {
     ).size,
   ).toBe(0);
   expect(editBases(conversation([user("first", "t1")], { provider: "antigravity" })).size).toBe(0);
+});
+
+test("document presentation preserves editing, only verified agents lose prompt actions", () => {
+  const text = "<report>ready</report>";
+  const editable = (rcInput: unknown) => {
+    const row = user("doc", "t1", text);
+    const parsed = item({ ...row.entry.item, rcInput });
+    const views = editBases(conversation([{ ...row, entry: { ...row.entry, item: parsed } }]));
+    return [parsed.type === "userMessage" && parsed.rcInput?.kind, views.get("doc")?.text];
+  };
+  expect(
+    editable({ kind: "xml", root: "report", preview: "ready", fields: [{ label: "Text", text: "ready" }] }),
+  ).toEqual(["xml", text]);
+  expect(
+    editable({
+      kind: "automation",
+      runs: [{ name: "watch", runId: "id", summary: "Passed", task: "Check", event: "{}" }],
+    }),
+  ).toEqual(["automation", text]);
+  expect(
+    editable({
+      kind: "agent",
+      agent: { kind: "message", body: "ready", sender: { hostId: "host", threadId: "thread" } },
+    }),
+  ).toEqual(["agent", undefined]);
+  expect(editable({ kind: "agent", agent: { kind: "message", body: "ready" } })).toEqual([undefined, text]);
 });

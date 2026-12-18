@@ -71,7 +71,7 @@ function reply(turnId: string, rows: Row[], interrupted: boolean, incomplete: bo
     captured = entry.rcShellEdits ?? captured;
     const item = entry.item;
     date = entry.completedAtMs ?? entry.startedAtMs ?? date;
-    if (item.type === "userMessage" && !title)
+    if (item.type === "userMessage" && item.rcInput?.kind !== "agent" && !title)
       title = item.content
         .flatMap((input) => (input.type === "text" ? [userMessageText(input.text).body] : []))
         .join(" ")

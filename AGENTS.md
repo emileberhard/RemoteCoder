@@ -486,7 +486,7 @@ These hold across the app and the gateway. Each is detailed in the area files.
   model, from any provider, MCP or built-in, appears in the transcript as
   `imageView` or the tool item's `rcMedia` (`wire/tool_media.rs`, each
   provider's translator).
-- **Agent inputs.** Only the gateway attributes canonical inputs through `rcAgentInput`. Keep provider text intact and agent rows separate from human prompts on every client. See [Transcript attribution](docs/delegated-jobs.md#transcript-attribution).
+- **Agent inputs.** Only the gateway adds `rcInput` to canonical inputs. Verify agent identity against original native bytes before chat remapping. Keep provider text intact. Only proven agents lose human prompt actions. Automation and XML displays carry no sender authority. See [Transcript attribution](docs/delegated-jobs.md#transcript-attribution).
 - **A switched chat has one public address.** Follow the
   [model switching protocol](docs/model-switching.md). Resolve new work and
   self-wakes at the gateway before routing. Save the choice once for the next

@@ -577,7 +577,7 @@ function replySummary(files: ChangeFile[], complete: boolean) {
 
 function promptMessage(row: Row) {
   const item = row.entry.item;
-  if (item.type !== "userMessage" || item.rcAgentInput || row.steer) return [];
+  if (item.type !== "userMessage" || item.rcInput?.kind === "agent" || row.steer) return [];
   const text = item.content
     .map((input) => {
       if (input.type !== "text") return "";

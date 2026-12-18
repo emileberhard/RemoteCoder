@@ -492,7 +492,7 @@ impl Gateway {
                 .as_array()
                 .context("review items unavailable")?;
             for entry in entries {
-                if entry["item"].get("rcAgentInput").is_some() {
+                if entry["item"]["rcInput"]["kind"] == "agent" {
                     continue;
                 }
                 if entry["item"]["type"] == "userMessage" {

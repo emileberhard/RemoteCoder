@@ -55,17 +55,21 @@ private extension ChatBubble {
     var messageView: some View {
         switch message.role {
         case .user:
-            HStack {
-                Spacer(minLength: 48)
-                messageContent
-                    .padding(14)
-                    .themedSurface(cornerRadius: 18, fill: .tinted)
-                    .contentShape(RoundedRectangle(cornerRadius: 18))
-            }
-            .task(id: message.delivery == .sending) {
-                guard message.delivery == .sending, !revealsSending else { return }
-                try? await Task.sleep(for: Self.sendingRevealDelay)
-                if !Task.isCancelled { revealsSending = true }
+            if let document = message.inputDocument {
+                InputDocumentView(document: document, original: message.text)
+            } else {
+                HStack {
+                    Spacer(minLength: 48)
+                    messageContent
+                        .padding(14)
+                        .themedSurface(cornerRadius: 18, fill: .tinted)
+                        .contentShape(RoundedRectangle(cornerRadius: 18))
+                }
+                .task(id: message.delivery == .sending) {
+                    guard message.delivery == .sending, !revealsSending else { return }
+                    try? await Task.sleep(for: Self.sendingRevealDelay)
+                    if !Task.isCancelled { revealsSending = true }
+                }
             }
         case .codex:
             messageContent

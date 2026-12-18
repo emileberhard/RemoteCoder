@@ -40,7 +40,7 @@ import { timelineEvent } from "../transcript/timeline-event";
 import { TimelineEventRow } from "../transcript/timeline-event-row";
 import type { PlacedVisual } from "../transcript/timeline-segments";
 import { exportVisual, useOpenVisual, VisualCaption } from "../visual/visual-viewer";
-import { AgentInputRow } from "./agent-input-row";
+import { InputRow } from "./agent-input-row";
 import { CopyButton } from "./copy-button";
 import { Diff } from "./diff";
 import { ForkReply } from "./fork-reply";
@@ -136,10 +136,9 @@ export const MessageRow = memo(function MessageRow({
   );
   if (visual) return displayVisual(visual);
   if (item.type === "userMessage") {
-    if (item.rcAgentInput)
-      return (
-        <AgentInputRow input={item.rcAgentInput} address={address} original={userInputText(item.content)} />
-      );
+    const projection = item.rcInput;
+    if (projection?.kind === "agent")
+      return <InputRow input={projection} address={address} original={userInputText(item.content)} />;
     const mixed = item.content.some((input) => input.type === "rcDictation");
     const display = mixed
       ? [
@@ -147,9 +146,13 @@ export const MessageRow = memo(function MessageRow({
           ...item.content.filter((input) => input.type !== "text" && input.type !== "rcDictation"),
         ]
       : item.content;
-    const copyText = display
-      .flatMap((input) => (input.type === "text" ? [userMessageCopyText(userMessageText(input.text))] : []))
-      .join("\n\n");
+    const copyText = projection
+      ? userInputText(item.content)
+      : display
+          .flatMap((input) =>
+            input.type === "text" ? [userMessageCopyText(userMessageText(input.text))] : [],
+          )
+          .join("\n\n");
     const editAsFork = edit ? () => workspace.editAsFork(address, edit.text, edit.lastTurnId) : undefined;
     const settled = row.delivery === undefined || row.delivery === "admitted";
     const dictationDelivery = displayDeliveries(
@@ -161,7 +164,9 @@ export const MessageRow = memo(function MessageRow({
       clientIds.length > 0 &&
       Boolean(mixed || row.dictationRefs?.length || item.rcDictationDelivery?.length);
     const plain =
-      display.length === 1 && display[0]?.type === "text" ? userMessageText(display[0].text) : undefined;
+      !projection && display.length === 1 && display[0]?.type === "text"
+        ? userMessageText(display[0].text)
+        : undefined;
     const standaloneTranscript =
       plain?.body &&
       !plain.inline &&
@@ -171,73 +176,79 @@ export const MessageRow = memo(function MessageRow({
       !plain.questionReplies
         ? plain.body
         : undefined;
-    const content = adjacentRuns(
-      display.map((input, index) => ({ input, index })),
-      ({ input }) => isSentPhoto(input),
-    ).map((run) => {
-      const parts = run.items.map(({ input, index }) =>
-        input.type === "text" ? (
-          <UserText key={`part:${index}`} text={input.text} hostId={hostId} cwd={cwd} />
-        ) : input.type === "localImage" ||
-          input.type === "localAudio" ||
-          input.type === "mention" ||
-          input.type === "skill" ? (
-          <HostAttachment key={`part:${index}`} path={input.path} hostId={hostId} cwd={cwd} />
-        ) : input.type === "image" && "url" in input && inlineImage.test(input.url) ? (
-          <InlineImage key={`part:${index}`} src={input.url} name="Attachment" />
-        ) : (
-          <span className="attachment-link" key={`part:${index}`}>
-            <File size={15} />
-            {input.type}
-          </span>
-        ),
-      );
-      return run.matches && run.items.length > 1 ? (
-        <div className="sent-photos" key={`photos:${run.items[0]?.index}`}>
-          {parts}
-        </div>
-      ) : (
-        parts
-      );
-    });
+    const content = projection
+      ? null
+      : adjacentRuns(
+          display.map((input, index) => ({ input, index })),
+          ({ input }) => isSentPhoto(input),
+        ).map((run) => {
+          const parts = run.items.map(({ input, index }) =>
+            input.type === "text" ? (
+              <UserText key={`part:${index}`} text={input.text} hostId={hostId} cwd={cwd} />
+            ) : input.type === "localImage" ||
+              input.type === "localAudio" ||
+              input.type === "mention" ||
+              input.type === "skill" ? (
+              <HostAttachment key={`part:${index}`} path={input.path} hostId={hostId} cwd={cwd} />
+            ) : input.type === "image" && "url" in input && inlineImage.test(input.url) ? (
+              <InlineImage key={`part:${index}`} src={input.url} name="Attachment" />
+            ) : (
+              <span className="attachment-link" key={`part:${index}`}>
+                <File size={15} />
+                {input.type}
+              </span>
+            ),
+          );
+          return run.matches && run.items.length > 1 ? (
+            <div className="sent-photos" key={`photos:${run.items[0]?.index}`}>
+              {parts}
+            </div>
+          ) : (
+            parts
+          );
+        });
     return (
       <>
         <article className="user-row" {...menuTriggers}>
-          <div className="user-bubble">
-            {playable ? (
-              <SentRecordings
-                key={JSON.stringify([
-                  addressKey(address),
-                  address.enrollment?.generation,
-                  clientIds,
-                  row.dictationRefs,
-                ])}
-                address={address}
-                clientIds={clientIds}
-                standaloneTranscript={standaloneTranscript}
-              >
-                {content}
-              </SentRecordings>
-            ) : (
-              content
-            )}
-            {dictationDelivery.map((delivery) => {
-              const label = delivery.mode === "text" ? "Sent as text" : "Dictation audio";
-              const title =
-                dictationDelivery.length > 1 ? `Dictation ${delivery.ordinal + 1} · ${label}` : label;
-              return (
-                <button
-                  key={delivery.ordinal}
-                  type="button"
-                  className="attachment-link"
-                  onClick={() => setDeliveryDetail(delivery)}
+          {projection ? (
+            <InputRow input={projection} address={address} original={copyText} />
+          ) : (
+            <div className="user-bubble">
+              {playable ? (
+                <SentRecordings
+                  key={JSON.stringify([
+                    addressKey(address),
+                    address.enrollment?.generation,
+                    clientIds,
+                    row.dictationRefs,
+                  ])}
+                  address={address}
+                  clientIds={clientIds}
+                  standaloneTranscript={standaloneTranscript}
                 >
-                  {delivery.mode !== "text" && <AudioLines size={14} aria-hidden="true" />}
-                  {title}
-                </button>
-              );
-            })}
-          </div>
+                  {content}
+                </SentRecordings>
+              ) : (
+                content
+              )}
+              {dictationDelivery.map((delivery) => {
+                const label = delivery.mode === "text" ? "Sent as text" : "Dictation audio";
+                const title =
+                  dictationDelivery.length > 1 ? `Dictation ${delivery.ordinal + 1} · ${label}` : label;
+                return (
+                  <button
+                    key={delivery.ordinal}
+                    type="button"
+                    className="attachment-link"
+                    onClick={() => setDeliveryDetail(delivery)}
+                  >
+                    {delivery.mode !== "text" && <AudioLines size={14} aria-hidden="true" />}
+                    {title}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {settled && (copyText.trim() || editAsFork) && (
             <div className="message-actions">
               {copyText.trim() && <CopyButton label="Copy message" text={copyText} />}

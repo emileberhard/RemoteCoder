@@ -34,10 +34,13 @@ test("agent rows search only their delivered body and leave pasted XML intact", 
   const delivered = {
     ...pasted,
     id: "delivery",
-    rcAgentInput: {
-      kind: "message",
-      sender: { hostId: "host", threadId: "thread" },
-      body: "Browser exited 0",
+    rcInput: {
+      kind: "agent",
+      agent: {
+        kind: "message",
+        sender: { hostId: "host", threadId: "thread" },
+        body: "Browser exited 0",
+      },
     },
   };
   const items = [row(delivered), row(pasted)];
