@@ -269,6 +269,41 @@ also selects Codex. A raw Claude session UUID never substitutes for its canonica
 thread ID. Cross-host operations use the exact owning member and its pinned
 cluster link; lookup failures never guess a host or fall back to an SSH send.
 
+## Detached command waits
+
+In a top-level gateway chat, `agent wait -- just test` returns a wait ID and
+log path immediately. End the turn to resume on completion. Inspect this
+chat with `agent waits`. Stop or `agent waits --cancel ID` suppresses a pending
+wake. Neither kills the detached command nor retracts a submitted input.
+A delegated job must keep its turn open. A read-only turn cannot arm a wake.
+
+The CLI detaches a runner in its own session. While its caller is live the
+local coordination socket proves the runner's ancestry. JobStore binds its
+PID and birth, the host incarnation, native owner and public chat before
+launch. The runner inherits the tool environment and directory, closes tool
+streams and publishes one create-only result. The gateway never runs commands
+or persists their arguments. Retaining a general caller handle would extend
+its authority and leave completions during downtime unreported.
+
+JobOwner checks on startup and every two seconds while armed. It checks
+runner identity before reading the bounded result. A missing runner without a
+result wakes the caller with an unknown outcome so it can check the original work.
+The gateway alone freezes a message
+and submits it with a reserved `wait:` ID through the conversation input ledger.
+The ledger resolves the current member and reconciles ambiguous custody on
+the same input. Only proven retryable non-starts can take a new attempt.
+Accepted means the provider took custody. It does not prove a model read it.
+Transient conflicts and proven turn-end races retry with backoff. Ownership
+changes, refusals and unconfirmed delivery at the 24-hour deadline surface
+through agent result attention.
+
+Each host retains at most 256 records with 64 outstanding at once. Logs keep
+the first and last 512 KiB of combined output inside the job store budget.
+Settled directories expire after 48 hours once the runner is gone, or oldest
+first under pressure. Older gateways
+ignore waits. Resolve pending waits before rolling back or upgrade again
+before their deadline. Never relaunch work based on missing notification alone.
+
 ## Caller authority and read-only work
 
 Caller capture checks kernel PID/birth ancestry against actual provider-owned
@@ -295,8 +330,8 @@ namespaced by its actual store root. It verifies the kernel peer and current
 provider process, then resolves the conversation's current job from the Agent
 record. Jobs and native continuations share that endpoint; finishing a job does
 not remove a conversation's tool route. Self reads, parent messaging, title
-changes and reads of the caller's own message receipts are the only operations.
-A process with no registered job is refused.
+changes and reads of the caller's own message receipts require a registered job.
+Caller capture and top-level command waits use independent caller proof.
 
 Older provider environments retain a per-job socket path. Only ENOENT for the
 recognized old path can try the canonical local scoped listener, carrying the

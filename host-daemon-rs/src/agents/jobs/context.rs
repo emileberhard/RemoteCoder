@@ -63,6 +63,6 @@ impl Contexts {
             "invalid captured caller identity"
         );
         self.0.lock().await.iter().find(|saved| saved.id == id).map(|saved| saved.caller.clone())
-            .context("caller context is no longer retained; capture it again from the originating agent before detaching")
+            .context("caller context is no longer retained; capture it again from the originating agent or use agent wait -- COMMAND for detached work")
     }
 }

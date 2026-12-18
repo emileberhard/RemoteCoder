@@ -8,6 +8,7 @@ pub(crate) mod agent_jobs_codex;
 mod agent_jobs_native;
 mod agent_messages;
 mod agent_routes;
+mod agent_waits;
 mod antigravity;
 mod chats;
 mod cluster;

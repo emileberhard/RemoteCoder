@@ -94,7 +94,7 @@ pub(crate) struct ProcessIdentity {
     pub executable: PathBuf,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ProcessInstance {
     pub pid: i32,
     pub birth: ProcessBirth,

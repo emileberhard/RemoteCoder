@@ -292,6 +292,39 @@ impl JobStore {
         }
     }
 
+    pub(crate) async fn wait_input(
+        &self,
+        target: ConversationIdentity,
+        record: &crate::chats::InputRecord,
+        text: &str,
+    ) -> Result<()> {
+        let binding = Binding {
+            target,
+            input: record.native_client_id(),
+            proof: Proof {
+                host: None,
+                source: Source {
+                    thread_id: record.chat.clone(),
+                    form: Form::Message,
+                },
+                digest: fingerprint(text.as_bytes()),
+                bytes: Some(text.len()),
+            },
+        };
+        let id = record.input_id.clone();
+        self.access(move |inner| {
+            ensure!(
+                inner
+                    .waits
+                    .get(&id)
+                    .is_some_and(|wait| matches!(wait.wake, super::waits::Wake::Pending { .. })),
+                "wake cancelled"
+            );
+            inner.remember(binding)
+        })
+        .await
+    }
+
     pub(crate) async fn remote_input(
         &self,
         target: &ConversationIdentity,

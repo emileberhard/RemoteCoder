@@ -1983,7 +1983,10 @@ impl Gateway {
             })
             .await;
         match stopped {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.stop_waits(thread_id).await;
+                Ok(())
+            }
             Err(TurnControlError::NotRunning { message }) => Err(RpcError::turn_not_running(
                 message,
                 thread_id,

@@ -207,10 +207,9 @@ impl Gateway {
                         "Gemini is unavailable",
                     )
                 })?;
-                provider
-                    .interrupt(&member.native, turn)
-                    .await
-                    .map(|()| json!({}))
+                provider.interrupt(&member.native, turn).await?;
+                self.stop_waits(&member.native).await;
+                Ok(json!({}))
             }
         }
     }

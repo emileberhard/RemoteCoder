@@ -24,7 +24,9 @@ impl<'a> CodexStop<'a> {
         interrupt: Value,
     ) -> RpcResult {
         self.confirm_running(thread, turn).await?;
-        self.run_accepted(thread, interrupt).await
+        let result = self.run_accepted(thread, interrupt).await;
+        self.gateway.stop_waits(thread).await;
+        result
     }
 
     pub(in crate::gateway) async fn run_accepted(

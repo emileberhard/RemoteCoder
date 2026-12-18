@@ -57,7 +57,7 @@ impl DeliverySchedule {
     }
 }
 
-fn interval(age: Duration) -> Duration {
+pub(super) fn interval(age: Duration) -> Duration {
     (age / 8).clamp(MIN_INTERVAL, MAX_INTERVAL)
 }
 

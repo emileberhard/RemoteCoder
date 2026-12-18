@@ -529,10 +529,9 @@ async fn antigravity_rpc(
                     "threadId and turnId are required",
                 ));
             }
-            provider
-                .interrupt(thread_id, turn_id)
-                .await
-                .map(|()| json!({}))
+            provider.interrupt(thread_id, turn_id).await?;
+            gateway.stop_waits(thread_id).await;
+            Ok(json!({}))
         }
     }
 }

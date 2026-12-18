@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkWaits } from "./durable-waits.mjs";
 import { Database } from "bun:sqlite";
 import { mkdir, realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
@@ -517,6 +518,7 @@ try {
     await lab.start();
     await run();
     await codexOrigin();
+    await checkWaits({ lab, binary, observer, model, change, messages });
 } catch (error) {
     console.error(String(error.stack ?? error).replaceAll(lab.token, "[redacted]"), lab.root);
     process.exitCode = 1;

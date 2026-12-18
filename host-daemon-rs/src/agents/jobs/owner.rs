@@ -12,6 +12,7 @@ use crate::wire::agent_jobs::*;
 pub(crate) struct JobOwner {
     pub(crate) contexts: super::context::Contexts,
     pub(crate) native_routes: super::routes::NativeRoutes,
+    pub(crate) wait_changed: tokio::sync::Notify,
     pub(crate) operations: RwLock<()>,
     pub(crate) tasks: crate::tasks::owned_tasks::OwnedTasks,
     pub(super) scopes: super::routes::ScopedEndpoints,
@@ -29,6 +30,7 @@ impl JobOwner {
         Self {
             contexts: Default::default(),
             native_routes: Default::default(),
+            wait_changed: Default::default(),
             operations: Default::default(),
             tasks: Default::default(),
             scopes: Default::default(),
@@ -48,6 +50,10 @@ impl JobOwner {
         }
         self.store().await?;
         self.ensure_endpoint().await
+    }
+
+    pub(crate) fn initialized_store(&self) -> Option<&JobStore> {
+        self.store.get()
     }
 
     pub(crate) async fn store(&self) -> Result<&JobStore> {

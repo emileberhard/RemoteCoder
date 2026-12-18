@@ -111,29 +111,11 @@ impl Gateway {
         let Some(Attention::Pending { reason }) = &job.attention else {
             return Ok(());
         };
-        let identity = self.host_identity().await?;
         let thread = job
             .execution
             .conversation()
             .map(|conversation| conversation.thread_id.as_str());
-        let payload = json!({"ownerHostId":identity.host_id,"jobId":id,"reason":reason,"eventID":format!("{}:{}:result-attention",identity.host_id,id.as_str()),"source":"agentResult","sessionID":thread,"createdAtUnixSeconds":crate::time::unix_seconds()});
-        self.broadcast_json_or_drop(
-            &json!({"method":"agent/jobs/attention","params":payload}),
-            crate::observability::journal::Source::Gateway,
-        )?;
-        self.journal
-            .runtime("agent_result_attention", payload.clone());
-        if self.apns.check_alert_registration("alert").await.is_ok() {
-            self.apns
-                .send_task_completion(
-                    &format!("job:{}", id.as_str()),
-                    "Agent result needs attention",
-                    None,
-                    reason,
-                    &payload,
-                )
-                .await;
-        }
+        self.surface_result(id.as_str(), thread, reason).await?;
         store
             .attention(
                 id.clone(),
@@ -143,6 +125,34 @@ impl Gateway {
                 crate::time::unix_millis(),
             )
             .await?;
+        Ok(())
+    }
+
+    pub(in crate::gateway) async fn surface_result(
+        &self,
+        id: &str,
+        thread: Option<&str>,
+        reason: &str,
+    ) -> Result<()> {
+        let identity = self.host_identity().await?;
+        let payload = json!({"ownerHostId":identity.host_id,"jobId":id,"reason":reason,"eventID":format!("{}:{}:result-attention",identity.host_id,id),"source":"agentResult","sessionID":thread,"createdAtUnixSeconds":crate::time::unix_seconds()});
+        self.broadcast_json_or_drop(
+            &json!({"method":"agent/jobs/attention","params":payload}),
+            crate::observability::journal::Source::Gateway,
+        )?;
+        self.journal
+            .runtime("agent_result_attention", payload.clone());
+        if self.apns.check_alert_registration("alert").await.is_ok() {
+            self.apns
+                .send_task_completion(
+                    &format!("job:{}", id),
+                    "Agent result needs attention",
+                    None,
+                    reason,
+                    &payload,
+                )
+                .await;
+        }
         Ok(())
     }
 }

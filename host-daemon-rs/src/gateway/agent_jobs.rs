@@ -590,6 +590,15 @@ impl Gateway {
             context_id: context.context_id.clone(),
         };
         let view = self.job_context_view(caller.clone()).await?;
+        if matches!(
+            request,
+            ScopedRequest::RegisterWait { .. } | ScopedRequest::Waits { .. }
+        ) {
+            return self
+                .wait_rpc(peer, view.conversation, request)
+                .await
+                .map_err(RpcError::from);
+        }
         if view.job_id.is_none() && !matches!(&request, ScopedRequest::Capture {}) {
             return Err(RpcError::new(
                 RpcCode::InvalidRequest,
@@ -601,6 +610,7 @@ impl Gateway {
                 RpcCode::InvalidParams,
                 "nested scoped migration is not permitted",
             )),
+            ScopedRequest::RegisterWait { .. } | ScopedRequest::Waits { .. } => unreachable!(),
             ScopedRequest::Capture {} => Ok(json!(context)),
             ScopedRequest::ReadSelf {} => Ok(json!(view)),
             ScopedRequest::ReadMessage { delivery_id } => {

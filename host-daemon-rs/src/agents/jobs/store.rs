@@ -3,6 +3,7 @@ mod execution;
 mod indexes;
 pub(crate) mod inputs;
 pub(crate) mod messages;
+pub(crate) mod waits;
 
 #[cfg(test)]
 mod cluster_tests;
@@ -32,6 +33,7 @@ pub(crate) struct JobStore {
 }
 
 struct Inner {
+    waits: BTreeMap<String, waits::WaitRecord>,
     inputs: inputs::Inputs,
     root: PathBuf,
     _lease: File,
@@ -60,8 +62,8 @@ impl JobStore {
             private_state::ensure_private_directory(&root)?;
             let lease = crate::storage::lock_file::open(&root.join("owner.lock"))?;
             lease.try_lock().context("another process owns the delegated-job store")?;
-            let mut inner = Inner { inputs:Default::default(),root, _lease: lease, indexes: indexes::Indexes::default(), jobs: HashMap::new(), agents: HashMap::new(), parents:Default::default(), uncertainties: Vec::new(), messages: BTreeMap::new(), intents: BTreeMap::new(), fences: BTreeMap::new() };
-            for name in ["jobs", "agents", "evidence", "uncertainties", "messages", "remote-intents", "cancel-fences"] {
+            let mut inner = Inner { waits: Default::default(), inputs:Default::default(),root, _lease: lease, indexes: indexes::Indexes::default(), jobs: HashMap::new(), agents: HashMap::new(), parents:Default::default(), uncertainties: Vec::new(), messages: BTreeMap::new(), intents: BTreeMap::new(), fences: BTreeMap::new() };
+            for name in ["waits", "jobs", "agents", "evidence", "uncertainties", "messages", "remote-intents", "cancel-fences"] {
                 private_state::ensure_private_directory(&inner.root.join(name))?;
             }
             File::open(&inner.root)?.sync_all()?;
@@ -94,6 +96,7 @@ impl JobStore {
                 inner.uncertainties.push(evidence);
             }
             inner.load_messages()?;
+            inner.load_waits()?;
             if let Err(error)=inner.load_inputs(){tracing::warn!(%error,"unable to load agent input evidence")}
             inner.load_cluster()?;
             inner.validate_slots()?;
@@ -919,7 +922,7 @@ impl Inner {
     }
 
     fn accounted_bytes(&self) -> Result<u64> {
-        let mut accounted = tree_bytes(&self.root)?;
+        let mut accounted = tree_bytes(&self.root)? + self.wait_reservations();
         for job in self.jobs.values().filter(|job| live_reservation(job)) {
             let job_bytes = std::fs::metadata(self.job_path(&job.job_id))?.len();
             let evidence = self.root.join("evidence").join(job.job_id.as_str());
@@ -935,7 +938,7 @@ impl Inner {
         Ok(accounted)
     }
 
-    fn reclaim(&mut self, now: i64, incoming: u64) -> Result<()> {
+    fn reclaim(&mut self, now: i64, incoming: u64) -> Result<u64> {
         self.reclaim_messages(now)?;
         let mut candidates: Vec<_> = self
             .jobs
@@ -944,7 +947,7 @@ impl Inner {
             .map(|job| (job.updated_at_ms, job.job_id.clone()))
             .collect();
         candidates.sort();
-        let mut accounted = self.accounted_bytes()?;
+        let mut accounted = self.reclaim_waits(self.accounted_bytes()?, incoming)?;
         for (at, id) in candidates {
             if now.saturating_sub(at) < RETENTION_MS
                 && accounted + incoming + MUTATION_RESERVE <= MAX_STORE_BYTES
@@ -987,7 +990,7 @@ impl Inner {
             let after = std::fs::metadata(self.job_path(&id))?.len();
             accounted = (accounted + after).saturating_sub(before);
         }
-        Ok(())
+        Ok(accounted)
     }
 }
 

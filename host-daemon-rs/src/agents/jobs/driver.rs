@@ -14,6 +14,7 @@ impl JobOwner {
             return Ok(());
         }
         let gateway = self.gateway()?;
+        gateway.start_wait_driver()?;
         let mut changes = self.changes();
         let mut provider_changes = gateway
             .job_claude()

@@ -357,6 +357,19 @@ enum Sent {
 }
 
 impl Sent {
+    fn steer_result(self, producer: &str, request: &SubmitRequest) -> Self {
+        match self {
+            Sent::NotStarted { reason, .. }
+                if reason == "turnNotRunning"
+                    && request.expected_turn_id.is_none()
+                    && producer == crate::gateway::agent_waits::PRODUCER =>
+            {
+                Sent::not_started(reason, true)
+            }
+            other => other,
+        }
+    }
+
     fn not_started(reason: impl Into<String>, retryable: bool) -> Self {
         Self::NotStarted {
             reason: reason.into(),
@@ -374,6 +387,12 @@ impl Gateway {
         let request: SubmitRequest =
             serde_json::from_value(params).map_err(|error| invalid(error.to_string()))?;
         request.validate()?;
+        if request
+            .input_id
+            .starts_with(crate::agents::jobs::store::waits::PREFIX)
+        {
+            return Err(invalid("command wait IDs are reserved for the runtime"));
+        }
         if request.automation.is_some() && !matches!(client.grant, Grant::Operator) {
             return Err(invalid(
                 "automation attribution requires the operator credential",
@@ -895,6 +914,17 @@ impl Gateway {
                 )
                 .await;
         }
+        if let Err(error) = self.attribute_wait(&record, &member.native, request).await {
+            return self
+                .settle(
+                    record,
+                    Disposition::NotStarted,
+                    Some(error.to_string()),
+                    None,
+                    true,
+                )
+                .await;
+        }
         record.disposition = Disposition::Sending;
         if let Err(error) = self.chats.store.update_input(&record).await {
             tracing::warn!(%error, chat = %record.chat, "chat steer could not record its send attempt");
@@ -949,6 +979,7 @@ impl Gateway {
                 }
             }
         };
+        let sent = sent.steer_result(&record.producer, request);
         self.settle_sent(record, sent).await
     }
 
@@ -1043,6 +1074,17 @@ impl Gateway {
         }
         record.coverage =
             switched.then(|| note.as_ref().map_or(Coverage::Native, |note| note.coverage));
+        if let Err(error) = self.attribute_wait(&record, &member.native, request).await {
+            return self
+                .settle(
+                    record,
+                    Disposition::NotStarted,
+                    Some(error.to_string()),
+                    None,
+                    true,
+                )
+                .await;
+        }
         record.disposition = Disposition::Sending;
         if let Err(error) = self.chats.store.update_input(&record).await {
             tracing::warn!(%error, %chat, "chat input could not record its send attempt");
@@ -2014,8 +2056,36 @@ mod tests {
         assert!(
             matches!(provider_failure(&error), Sent::NotStarted { reason, retryable: false } if reason == "turnNotRunning")
         );
+        let mut request = SubmitRequest::new("thread", "wait:1", json!([]), IfActive::Steer);
+        let producer = crate::gateway::agent_waits::PRODUCER;
+        assert!(matches!(
+            provider_failure(&error).steer_result(producer, &request),
+            Sent::NotStarted {
+                retryable: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            provider_failure(&error).steer_result("operator", &request),
+            Sent::NotStarted {
+                retryable: false,
+                ..
+            }
+        ));
+        request.expected_turn_id = Some("turn".into());
+        assert!(matches!(
+            provider_failure(&error).steer_result(producer, &request),
+            Sent::NotStarted {
+                retryable: false,
+                ..
+            }
+        ));
         error.code = RpcCode::Internal;
-        assert!(matches!(provider_failure(&error), Sent::Unknown(_)));
+        request.expected_turn_id = None;
+        assert!(matches!(
+            provider_failure(&error).steer_result(producer, &request),
+            Sent::Unknown(_)
+        ));
     }
 
     #[test]

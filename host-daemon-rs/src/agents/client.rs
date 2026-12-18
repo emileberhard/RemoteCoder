@@ -4,6 +4,7 @@ mod models;
 pub(crate) mod native_parent;
 pub(crate) mod sessions;
 mod transport;
+mod waits;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,25 @@ const SERVICE_TIERS: [&str; 4] = ["standard", "fast", "flex", "ultrafast"];
 
 #[derive(Clone, Debug, Subcommand)]
 pub(crate) enum AgentCommand {
+    #[command(
+        about = "Start a command and return immediately. End your turn to resume on completion"
+    )]
+    Wait {
+        #[arg(last = true, required = true)]
+        command: Vec<std::ffi::OsString>,
+    },
+    #[command(hide = true)]
+    WaitRunner {
+        #[arg(last = true, required = true)]
+        command: Vec<std::ffi::OsString>,
+    },
+    #[command(
+        about = "Inspect this chat's detached commands or cancel a wake without killing the command"
+    )]
+    Waits {
+        #[arg(long)]
+        cancel: Option<String>,
+    },
     #[command(
         about = "Manage gateway membership and inspect available hosts",
         after_help = "  agent cluster --help"
@@ -1158,6 +1178,11 @@ async fn collect_items(
 }
 
 async fn execute(mut command: AgentCommand, env_file: Option<&Path>) -> Result<Value> {
+    match command {
+        AgentCommand::Wait { command } => return waits::launch(command),
+        AgentCommand::Waits { cancel } => return scoped(ScopedRequest::Waits { cancel }).await,
+        _ => {}
+    }
     if matches!(&command, AgentCommand::NativeParent) {
         if std::env::var_os(SCOPED_SOCKET_ENV).is_some() {
             let view: ContextView =
@@ -1424,8 +1449,11 @@ async fn execute(mut command: AgentCommand, env_file: Option<&Path>) -> Result<V
         }
         AgentCommand::Capture => Ok(serde_json::to_value(capture(&endpoint).await?)?),
         AgentCommand::Items { target, .. } => items(&endpoint, &target).await,
-        AgentCommand::NativeParent => {
-            unreachable!("native holder was handled before operator credential loading")
+        AgentCommand::Wait { .. }
+        | AgentCommand::WaitRunner { .. }
+        | AgentCommand::Waits { .. }
+        | AgentCommand::NativeParent => {
+            unreachable!("local command handled before operator credential loading")
         }
     }
 }
@@ -1516,6 +1544,10 @@ fn message_exit(result: &Value) -> i32 {
 }
 
 pub(crate) async fn run(command: AgentCommand, json: bool, env_file: Option<&Path>) -> Result<i32> {
+    if let AgentCommand::WaitRunner { command } = command {
+        waits::run(command).await?;
+        return Ok(0);
+    }
     let format_only = matches!(&command, AgentCommand::Message(arguments) if arguments.format_only);
     let is_message = matches!(&command, AgentCommand::Message(arguments) if !arguments.target.starts_with("automation:"));
     let human_list = matches!(&command, AgentCommand::List(arguments) if !json && !arguments.automations && !arguments.target.as_deref().is_some_and(|target| target.starts_with("automation:")));

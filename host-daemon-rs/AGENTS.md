@@ -81,6 +81,11 @@ Agent/Job/execution model, exact process attribution, durable Stop, result and
 delivery invariants. The installed binary's `agent` subcommand is the client;
 no launcher process, second ancestry registry or runtime legacy reader exists.
 Native terminal Claude holders own only their process-lifetime inbox route.
+For detached commands the CLI runner owns execution and its create-only result.
+Only JobOwner arms a wait for a live proven caller and reconciles the frozen
+self-wake through the chat input ledger. Keep Stop separate from process
+control. See [Detached command waits](../docs/delegated-jobs.md#detached-command-waits).
+
 Scoped caller coordination belongs to the gateway lifetime, namespaced by its
 job-store root; it proves the actual provider process and resolves the current
 job from the conversation. Finishing a job must not remove that shared route.

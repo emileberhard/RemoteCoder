@@ -278,6 +278,12 @@ pub(crate) struct SetTitleParams {
     deny_unknown_fields
 )]
 pub(crate) enum ScopedRequest {
+    RegisterWait {
+        label: String,
+    },
+    Waits {
+        cancel: Option<String>,
+    },
     GitChange {
         directory: std::path::PathBuf,
         checkout: bool,

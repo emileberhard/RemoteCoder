@@ -47,8 +47,11 @@ impl Gateway {
         }
         if request
             .delivery_id
-            .split_once(':')
-            .is_some_and(|(prefix, _)| JobId::try_from(prefix.to_owned()).is_ok())
+            .starts_with(crate::agents::jobs::store::waits::PREFIX)
+            || request
+                .delivery_id
+                .split_once(':')
+                .is_some_and(|(prefix, _)| JobId::try_from(prefix.to_owned()).is_ok())
         {
             return Err(RpcError::new(
                 RpcCode::InvalidParams,
