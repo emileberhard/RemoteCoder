@@ -2624,6 +2624,13 @@ gateway owns bounded operations, not audio or settings. The role keeps its
 socket alive and reconnecting in the background. See
 [Browser dictation](browser-dictation.md) for the wire contract and lifecycle.
 
+The iOS and web voice pickers read the same ordered IDs from `voice/listVoices`.
+The gateway fetches `GET /v1/live/voices` from its inference router at startup
+and every five minutes. It retains its last valid list and retries in 30 seconds
+on failure. Until the first refresh the list contains only Arbor. The router
+validates each call against its current catalog. A removed voice can therefore
+be rejected until the gateway catches up. No catalog fetch delays call startup.
+
 RemoteCoder Voice Mode sends authenticated signaling/control metadata through
 the gateway while WebRTC audio flows directly between the phone and OpenAI's
 Live service. The gateway creates `gpt-live-1.1` on the configured inference

@@ -352,6 +352,7 @@ pub(crate) struct Gateway {
     antigravity_setup_failure: std::sync::OnceLock<String>,
     claude_notification_task: Mutex<Option<JoinHandle<()>>>,
     voice: VoiceCoordinator,
+    voice_catalog: Arc<voice::Catalog>,
     live: std::sync::Mutex<Option<live::Handle>>,
     mcp_tokens: McpTokens,
     navigation: Arc<NavigationManager>,
@@ -596,6 +597,7 @@ impl Gateway {
             antigravity_setup_failure: std::sync::OnceLock::new(),
             claude_notification_task: Mutex::new(None),
             voice: VoiceCoordinator::default(),
+            voice_catalog: Arc::default(),
             live: Default::default(),
             mcp_tokens: McpTokens::new(),
             navigation,
@@ -729,6 +731,16 @@ impl Gateway {
         };
         *self.apns_completion_task.lock().await = Some(completion_task);
 
+        if let Some(router) = self
+            .inference_router
+            .get()
+            .filter(|router| router.configured())
+        {
+            self.voice_tasks.spawn(
+                "Live voice catalog",
+                Arc::clone(&self.voice_catalog).run(Arc::clone(router)),
+            );
+        }
         self.start_live_activity().await;
         self.start_pending_rename_drain();
 

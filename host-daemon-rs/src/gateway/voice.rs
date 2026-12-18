@@ -21,6 +21,63 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
 
+const DEFAULT_VOICE: &str = "arbor";
+
+pub(super) struct Catalog(std::sync::Mutex<RealtimeVoiceListResponse>);
+
+impl Default for Catalog {
+    fn default() -> Self {
+        Self(std::sync::Mutex::new(RealtimeVoiceListResponse {
+            voices: vec![DEFAULT_VOICE.into()],
+        }))
+    }
+}
+
+impl Catalog {
+    fn snapshot(&self) -> RealtimeVoiceListResponse {
+        self.0.lock().expect("voice catalog poisoned").clone()
+    }
+
+    fn update(&self, value: Value) -> Result<()> {
+        let catalog: RealtimeVoiceListResponse = serde_json::from_value(value)?;
+        let mut ids = std::collections::HashSet::new();
+        ensure!(
+            catalog.voices.first().map(String::as_str) == Some(DEFAULT_VOICE)
+                && catalog.voices.len() <= 128
+                && catalog.voices.iter().all(|id| {
+                    (1..=64).contains(&id.len())
+                        && id.bytes().all(|b| {
+                            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+                        })
+                        && ids.insert(id)
+                }),
+            "Invalid Live voice catalog"
+        );
+        *self.0.lock().expect("voice catalog poisoned") = catalog;
+        Ok(())
+    }
+
+    pub(super) async fn run(
+        self: Arc<Self>,
+        router: Arc<crate::providers::router::Router>,
+    ) -> Result<()> {
+        loop {
+            let delay = match router
+                .live_voices()
+                .await
+                .and_then(|value| self.update(value))
+            {
+                Ok(()) => Duration::from_secs(300),
+                Err(error) => {
+                    warn!(%error, "Live voice catalog refresh failed");
+                    Duration::from_secs(30)
+                }
+            };
+            tokio::time::sleep(delay).await;
+        }
+    }
+}
+
 impl Gateway {
     pub(super) async fn handle_voice_rpc(
         self: &Arc<Self>,
@@ -102,16 +159,10 @@ impl Gateway {
                 })
                 .map_err(anyhow::Error::from)?)
             }
-            "voice/listVoices" => Ok(serde_json::to_value(RealtimeVoiceListResponse {
-                voices: [
-                    "arbor", "aube", "breeze", "bubbie", "cove", "ember", "juniper", "leher",
-                    "maple", "sol", "sonna", "spruce", "tinta", "vale", "viola",
-                ]
-                .into_iter()
-                .map(String::from)
-                .collect(),
-            })
-            .map_err(anyhow::Error::from)?),
+            "voice/listVoices" => {
+                Ok(serde_json::to_value(self.voice_catalog.snapshot())
+                    .map_err(anyhow::Error::from)?)
+            }
             _ => Err(RpcError::new(
                 RpcCode::MethodNotFound,
                 format!("unsupported voice method: {method}"),
@@ -222,7 +273,7 @@ impl Gateway {
                 initial_items.pop().context("missing call brief")?.text
             }
         };
-        let voice = voice.as_deref().unwrap_or("arbor");
+        let voice = voice.as_deref().unwrap_or(DEFAULT_VOICE);
         ensure!(
             self.clients.contains_key(&client_id),
             "voice client disconnected during session startup"
@@ -562,5 +613,43 @@ impl Gateway {
         self.spawn_voice_finalize(realtime_thread_id);
         stop_result?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestGateway;
+
+    #[tokio::test]
+    async fn voice_picker_reads_only_the_last_valid_catalog() {
+        let gateway = TestGateway::new();
+        let list = || gateway.voice_rpc(1, "voice/listVoices", json!({}));
+        assert_eq!(list().await.unwrap(), json!({"voices":["arbor"]}));
+        let valid = json!({"voices":["arbor","vale","avani"]});
+        gateway.voice_catalog.update(valid.clone()).unwrap();
+        for voices in [
+            json!([]),
+            json!(["vale", "arbor"]),
+            json!(["arbor", ""]),
+            json!(["arbor", "vale", "vale"]),
+            json!(
+                (0..129)
+                    .map(|i| if i == 0 {
+                        "arbor".to_owned()
+                    } else {
+                        format!("voice{i}")
+                    })
+                    .collect::<Vec<_>>()
+            ),
+        ] {
+            assert!(
+                gateway
+                    .voice_catalog
+                    .update(json!({"voices":voices}))
+                    .is_err()
+            );
+            assert_eq!(list().await.unwrap(), valid);
+        }
     }
 }

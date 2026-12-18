@@ -259,6 +259,11 @@ impl Router {
         self.response(self.client.get(self.config()?.accounts_url.join(path)?))
             .await
     }
+    pub(crate) async fn live_voices(&self) -> Result<Value> {
+        self.response(self.client.get(self.config()?.url.join("v1/live/voices")?))
+            .await
+    }
+
     pub(crate) async fn anthropic_models(&self, after: Option<&str>) -> Result<Value> {
         let mut request = self
             .client

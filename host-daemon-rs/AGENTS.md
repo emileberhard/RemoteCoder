@@ -2777,6 +2777,10 @@ gateway side keeps these invariants:
 The iOS side is in `RemoteCoder/AGENTS.md`; both paths are in
 `docs/system-architecture.md`, *Voice paths*.
 
+- Both clients call `voice/listVoices` during startup. Answer from memory only.
+  The gateway's voice task refreshes the authenticated router catalog on its
+  own schedule. The router owns discovery, speech verification, ordering and
+  admission. Preserve the Arbor default and the saved IDs across refreshes.
 - `gateway/live.rs` creates GPT Live 1.1 WebRTC sessions using the inference
   router and keeps the key on the server. Phone and carrier own media. Only
   the gateway attaches with turn events and writes commands. Wait for the
