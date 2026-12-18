@@ -62,6 +62,12 @@ use crate::push::PushService;
 
 const JOURNAL_DRAIN_DEADLINE: Duration = Duration::from_secs(2);
 
+fn install_tls_provider() -> Result<()> {
+    tokio_rustls::rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("a process-level TLS crypto provider is already installed"))
+}
+
 fn main() -> Result<()> {
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(changes::capture::hook::ARGUMENT))
@@ -69,6 +75,7 @@ fn main() -> Result<()> {
         changes::capture::hook::invoke();
         return Ok(());
     }
+    install_tls_provider()?;
     // Parse args before tracing init so we can optionally bootstrap logging from the env-file.
     let args = Args::parse();
     if args.version {
@@ -623,4 +630,16 @@ async fn serve_http(
         error!("http server exited with error: {err:?}");
     }
     server_res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::install_tls_provider;
+
+    #[test]
+    fn startup_installs_the_aws_lc_provider_as_the_process_default() {
+        install_tls_provider().unwrap();
+        assert!(tokio_rustls::rustls::crypto::CryptoProvider::get_default().is_some());
+        assert!(install_tls_provider().is_err());
+    }
 }
