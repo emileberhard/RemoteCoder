@@ -6,10 +6,10 @@ func waitUntil(
     timeout: Duration = .seconds(5),
     _ condition: @MainActor () async throws -> Bool
 ) async rethrows -> Bool {
-    let deadline = ContinuousClock.now.advanced(by: timeout)
-    while ContinuousClock.now < deadline {
+    let interval = Duration.milliseconds(10)
+    for _ in 0..<Int(timeout / interval) {
         if try await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(10))
+        try? await Task.sleep(for: interval)
     }
     return try await condition()
 }
