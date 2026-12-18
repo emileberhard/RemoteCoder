@@ -64,7 +64,9 @@ real home writes into live state. `ClaudeSettings` deliberately has no
 keep the returned owner alive for the test's scope. Only the ignored live
 router probes may name the live Claude home, and they do so explicitly.
 Use `test_support::TestGateway` for gateway fixtures; its clones retain that
-owner until the last fixture is dropped.
+owner until the last fixture is dropped. Fixture gateways see a fixed process
+inventory without external sessions; a test of discovery itself opts into the
+host's with `use_host_inventory`.
 
 ## Delegated jobs
 

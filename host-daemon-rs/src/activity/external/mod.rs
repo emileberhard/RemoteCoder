@@ -255,9 +255,28 @@ pub(crate) struct ExternalActivity {
     claude_inventory: Arc<Mutex<ClaudeInventory>>,
     claude_transcripts: Arc<Mutex<TranscriptCache>>,
     codex_transcripts: Arc<Mutex<TranscriptCache>>,
+    #[cfg(test)]
+    fixture: std::sync::Mutex<Option<Snapshot>>,
 }
 
 impl ExternalActivity {
+    #[cfg(test)]
+    pub(crate) fn fixture_without_sessions() -> Self {
+        Self {
+            fixture: std::sync::Mutex::new(Some(Snapshot {
+                sessions: Vec::new(),
+                claude_available: true,
+                codex_available: true,
+            })),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_host_inventory(&self) {
+        *self.fixture.lock().expect("inventory fixture poisoned") = None;
+    }
+
     pub(crate) async fn snapshot(
         &self,
         settings: &ClaudeSettings,
@@ -277,6 +296,17 @@ impl ExternalActivity {
         codex_home: PathBuf,
         managed_pid: Option<ManagedCodex>,
     ) -> Snapshot {
+        #[cfg(test)]
+        {
+            let fixture = self
+                .fixture
+                .lock()
+                .expect("inventory fixture poisoned")
+                .clone();
+            if let Some(snapshot) = fixture {
+                return snapshot;
+            }
+        }
         let mut cache = self.cache.lock().await;
         if let Some((at, snapshot)) = cache.as_ref()
             && at.elapsed() < Duration::from_secs(1)

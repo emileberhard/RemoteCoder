@@ -972,6 +972,8 @@ mod startup_tests {
                 external_auth: None,
                 external_providers: None,
                 conversation_search_provider: None,
+                external_activity:
+                    crate::activity::external::ExternalActivity::fixture_without_sessions(),
             },
             probe.service.clone(),
         )

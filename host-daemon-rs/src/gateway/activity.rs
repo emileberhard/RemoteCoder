@@ -811,6 +811,7 @@ mod tests {
                 configured,
                 settings,
             );
+            gateway.external_activity.use_host_inventory();
             let refresh_gateway = gateway.clone();
             let refresh =
                 tokio::spawn(async move { refresh_gateway.refresh_activity_discovery().await });
@@ -882,6 +883,7 @@ mod tests {
                 configured,
                 settings,
             );
+            gateway.external_activity.use_host_inventory();
             gateway.claude_recovery_ready.store(true, Ordering::Release);
             gateway.start_activity_publisher().await;
             assert!(gateway.clients.is_empty());

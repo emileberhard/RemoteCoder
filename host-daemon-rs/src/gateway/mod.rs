@@ -282,6 +282,7 @@ struct GatewayConstruction {
     external_auth: Option<external_auth::ExternalAuth>,
     external_providers: Option<Arc<ExternalProviders>>,
     conversation_search_provider: Option<Arc<crate::sessions::meaning::Provider>>,
+    external_activity: crate::activity::external::ExternalActivity,
 }
 
 mod account_context;
@@ -418,6 +419,8 @@ impl Gateway {
                 external_auth: None,
                 external_providers: None,
                 conversation_search_provider: None,
+                external_activity:
+                    crate::activity::external::ExternalActivity::fixture_without_sessions(),
             },
             apns,
         )
@@ -455,6 +458,7 @@ impl Gateway {
                 external_auth,
                 external_providers,
                 conversation_search_provider,
+                external_activity: crate::activity::external::ExternalActivity::default(),
             },
             apns,
         )
@@ -476,6 +480,7 @@ impl Gateway {
             external_auth,
             external_providers,
             conversation_search_provider,
+            external_activity,
         } = configuration;
         claude_settings.external_providers = external_providers.clone();
         let chats = chats::Chats::new(turn_state_path.as_deref().and_then(Path::parent));
@@ -573,7 +578,7 @@ impl Gateway {
                     .map(|path| path.join("questions")),
                 gateway.clone(),
             ),
-            external_activity: crate::activity::external::ExternalActivity::default(),
+            external_activity,
             activity: activity::ActivityPublisher::default(),
             claude_auth: Arc::new(ClaudeAuth::new(claude_settings.clone())),
             claude_history: crate::providers::claude::history::ClaudeHistory::new(
