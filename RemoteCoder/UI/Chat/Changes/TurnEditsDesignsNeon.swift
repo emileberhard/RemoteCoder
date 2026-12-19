@@ -238,7 +238,6 @@ private struct FootprintCard: View {
             }
         }
         .appContentSurface(.standard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .padding(.top, 10)
     }
 
     private var selectedBucket: DerivedTurn.AreaBucket? {
@@ -681,7 +680,6 @@ private struct TurnStamp: View {
         .overlay {
             Capsule().strokeBorder(Color.appHairline, lineWidth: 0.6)
         }
-        .padding(.top, 8)
     }
 }
 
