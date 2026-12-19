@@ -327,7 +327,8 @@ struct TurnEditsScenarioView<Edits: View>: View {
     var body: some View {
         PreviewMessage(user: turn.request)
         PreviewThought(seconds: turn.thoughtSeconds)
-        PreviewMessage(reply: turn.reply) { edits }
+        PreviewMessage(reply: turn.reply)
+        edits
     }
 }
 
