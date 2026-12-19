@@ -879,9 +879,9 @@ private extension ChatScreenPreviewPills {
     }
 }
 
-#Preview("2 · Large turn at rest") {
-    ChatScreenPreview(pills: .ledger(.large)) {
-        TurnEditsScenarioView(TurnEditsScenario.large) { EmptyView() }
+#Preview("2 · Small turn at rest") {
+    ChatScreenPreview(pills: .ledger(.small)) {
+        TurnEditsScenarioView(TurnEditsScenario.small) { EmptyView() }
     }
 }
 
@@ -891,9 +891,9 @@ private extension ChatScreenPreviewPills {
     }
 }
 
-#Preview("2 · Small turn, file expanded") {
-    ChatScreenPreview(pills: .ledger(.small, open: true, expanded: "ComposerMetrics.swift")) {
-        TurnEditsScenarioView(TurnEditsScenario.small) { EmptyView() }
+#Preview("2 · Large turn, file expanded") {
+    ChatScreenPreview(pills: .ledger(.large, open: true, expanded: "GatewayMethods.swift")) {
+        TurnEditsScenarioView(TurnEditsScenario.large) { EmptyView() }
     }
 }
 
