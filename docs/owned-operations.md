@@ -673,7 +673,10 @@ rather than walking the cache again with
 stamped on entry and exit, including no-op package reuse. Reclaimed physical space is a separate
 before/after observation. Protected or unknown overflow prints a warning and
 never blocks a build. The existing 15 GiB free-space floor remains the only disk
-rejection threshold. Inventory and reclamation each have a separate 20-second
+rejection threshold. Below it, direct app builds try the cache owner's expired
+mirror pass once under the nonblocking maintenance lease. The same 48-hour
+hold and source, lease and open-file checks apply. Admission remeasures free
+space even when retirement was deferred. Inventory and reclamation each have a separate 20-second
 budget, starting after maintenance-lock acquisition, so waiting for another
 owner cannot consume inventory's turn and inventory cannot consume reclamation's
 turn. A skipped reclamation check reports `reclamation-deadline`; incomplete inventory preserves unknown

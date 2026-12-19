@@ -288,6 +288,7 @@ class CodexPackageReuseTests(unittest.TestCase):
                     return_value={"source": "exact", "profile": "release"},
                 ),
                 patch.object(module, "build_capacity", return_value=nullcontext(0)),
+                patch.object(module, "require_build_space"),
                 patch.object(
                     module,
                     "output",
@@ -350,6 +351,7 @@ class CodexPackageReuseTests(unittest.TestCase):
                 patch.object(module, "cache_root", return_value=root),
                 patch.object(module, "build_inputs", return_value={"source": "exact"}),
                 patch.object(module, "build_capacity", return_value=nullcontext(0)),
+                patch.object(module, "require_build_space"),
                 patch.object(
                     module,
                     "output",

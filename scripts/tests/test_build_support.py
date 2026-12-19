@@ -354,7 +354,10 @@ if mode == 'child': time.sleep(600)
             return subprocess.Popen(
                 [
                     sys.executable,
-                    str(SCRIPTS / "build_support.py"),
+                    "-c",
+                    "import sys; sys.path.insert(0,sys.argv.pop(1)); import build_support as b; "
+                    "b.require_build_space = lambda path: None; sys.exit(b.main())",
+                    str(SCRIPTS),
                     "--lease",
                     str(root / "build.lock"),
                     "--",

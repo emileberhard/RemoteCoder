@@ -1378,6 +1378,62 @@ class CacheAdmissionTests(unittest.TestCase):
                     prune_caches(root, self.policy(), "", ""), {"runs": []}
                 )
 
+    def test_direct_release_rechecks_free_space_after_expiring_only_idle_mirrors(self):
+        import hashlib
+        import socket
+        from types import SimpleNamespace
+
+        from build_cache import record_mirror_source, try_lease
+        from build_support import require_build_space
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            release = root / "release"
+            release.mkdir()
+            receipt = root / "runs/old/receipt.json"
+            receipt.parent.mkdir(parents=True)
+            receipt.write_text('{"exitCode":0}')
+            host, source = socket.gethostname(), str(root / "removed")
+            identity = hashlib.sha256((host + ":" + source).encode()).hexdigest()[:16]
+            old = time.time() - 3 * 86400
+            entry = self.entry(root, "derived-app", old, tree=identity)
+            record_mirror_source(
+                root, {"worktreeId": identity, "sourceHost": host, "sourceRoot": source}
+            )
+            mirror = root / "worktrees" / identity
+            for path in (mirror, receipt.parent):
+                os.utime(path, (old, old))
+            low = SimpleNamespace(free=15 * 1024**3 - 1)
+            enough = SimpleNamespace(free=15 * 1024**3)
+            with (
+                patch("build_support.cache_root", return_value=root),
+                patch("build_cache.load_policy", return_value=self.policy()) as policy,
+                patch("build_cache._open_file_snapshot", return_value=([], None)) as opened,
+                patch("shutil.disk_usage", return_value=enough) as usage,
+            ):
+                require_build_space(release)
+                usage.return_value = low
+                with self.assertRaisesRegex(ValueError, "15 GiB"):
+                    require_build_space(root)
+                policy.assert_not_called()
+                for lock in (root / "leases/maintenance.lock", entry.leases[0]):
+                    with try_lease(lock), self.assertRaisesRegex(ValueError, "15 GiB"):
+                        require_build_space(release)
+                    self.assertTrue(entry.path.exists())
+                opened.return_value = ([str(entry.path).casefold()], None)
+                with self.assertRaisesRegex(ValueError, "15 GiB"):
+                    require_build_space(release)
+                self.assertTrue(entry.path.exists())
+                opened.return_value = ([], None)
+                usage.side_effect = lambda _: low if entry.path.exists() else enough
+                require_build_space(release)
+                self.assertFalse(entry.path.exists())
+                self.assertTrue((mirror / "source.json").exists())
+                self.assertTrue(receipt.exists())
+                usage.side_effect = None
+                with self.assertRaisesRegex(ValueError, "15 GiB"):
+                    require_build_space(release)
+
     def test_removed_source_retires_newest_cache_below_budget(self):
         import hashlib
         import socket

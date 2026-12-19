@@ -1855,6 +1855,20 @@ def _prune_removed_mirrors(
     return result
 
 
+def expire_release_mirrors(root: Path) -> dict:
+    with try_lease(root / "leases/maintenance.lock") as maintenance:
+        if maintenance is None:
+            return {"retentionDeferred": "maintenance-lease-contended"}
+        policy = load_policy()
+        if not policy.eviction_enabled:
+            return {"retentionDeferred": "eviction-disabled"}
+        result = _prune_removed_mirrors(root, policy, "", preview=False)
+        return {
+            "expired": len(result["mirrors"]),
+            "failures": result.get("evictionFailures", []),
+        }
+
+
 def prune_caches(
     root: Path, policy: CachePolicy, worktree: str, run: str, *, preview: bool = False
 ) -> dict:

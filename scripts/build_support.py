@@ -166,6 +166,17 @@ MAX_MEASUREMENT_SECONDS = 1800
 
 def require_build_space(path: Path):
     free = shutil.disk_usage(path).free
+    if free < MIN_BUILD_FREE_BYTES and path == cache_root() / "release" and not path.is_symlink():
+        from build_cache import expire_release_mirrors
+
+        result = expire_release_mirrors(path.parent)
+        before = free
+        free = shutil.disk_usage(path).free
+        print(
+            f"Release space: {before / 1024**3:.1f} -> {free / 1024**3:.1f} GiB free; "
+            f"mirror expiry: {json.dumps(result)}",
+            file=sys.stderr,
+        )
     if free < MIN_BUILD_FREE_BYTES:
         raise ValueError(
             f"Build volume has {free / 1024**3:.1f} GiB free; at least 15 GiB is required. Preserve active caches and reclaim owned artifacts before retrying."
