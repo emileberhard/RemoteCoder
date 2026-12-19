@@ -407,23 +407,22 @@ private struct DeckCard: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 10) {
-                KindBadge(kind: file.kind)
-                    .padding(.top, 1)
-                VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    KindBadge(kind: file.kind)
                     Text(file.name)
                         .scaledFont(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Text(file.folder)
-                        .scaledFont(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
+                    Spacer(minLength: 6)
+                    DiffCounts(additions: file.additions, deletions: file.deletions)
+                        .scaledFont(.footnote.weight(.semibold))
+                        .fixedSize()
                 }
-                .layoutPriority(1)
-                Spacer(minLength: 6)
-                DiffCounts(additions: file.additions, deletions: file.deletions)
-                    .scaledFont(.footnote.weight(.semibold))
-                    .fixedSize()
+                Text(file.folder)
+                    .scaledFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -498,20 +497,20 @@ private struct DeckSheet: View {
 
     private var pager: some View {
         GeometryReader { proxy in
-            let peek: CGFloat = 8
+            let peek: CGFloat = 16
             let gap: CGFloat = 8
             let width = proxy.size.width - 2 * (peek + gap)
             HStack(alignment: .top, spacing: gap) {
                 card(current - 1)
                     .frame(width: width, height: proxy.size.height)
                     .scaleEffect(0.94, anchor: .trailing)
-                    .opacity(0.55)
+                    .opacity(0.8)
                 card(current)
                     .frame(width: width, height: proxy.size.height)
                 card(current + 1)
                     .frame(width: width, height: proxy.size.height)
                     .scaleEffect(0.94, anchor: .leading)
-                    .opacity(0.55)
+                    .opacity(0.8)
             }
             .offset(x: peek + gap - (width + gap))
         }
@@ -608,7 +607,7 @@ private struct DeckScreen: View {
                 .padding(.bottom, 34)
                 .background(Color.appSecondarySystemBackground,
                             in: UnevenRoundedRectangle(topLeadingRadius: 38, topTrailingRadius: 38, style: .continuous))
-                .padding(.top, 46)
+                .padding(.top, 56)
                 .ignoresSafeArea()
         }
     }
