@@ -17,8 +17,11 @@ or unfinished job, or an unavailable lookup cannot skip a check.
 
 Hosted CI creates an iPhone 17 Pro on iOS 27.0, builds both iOS test schemes
 with the same ad hoc signing settings, and verifies the app and extensions
-before boot. After `simctl bootstatus -b`, Xcode runs the selected tests
-directly from the generated app test manifest. The build-only path keeps
+before boot. Xcode resolves the created device by UUID and owns boot and
+execution in one invocation from the generated app test manifest. On three hosted
+runs a separate boot succeeded but Xcode could no longer discover the
+UUID. The private gate also defers boot until test execution, keeping the
+simulator out of the compile and tooling steps. The build-only path keeps
 the generic simulator destination and needs no running simulator.
 
 A tag starts two public workflows.
@@ -26,7 +29,9 @@ A tag starts two public workflows.
 concurrency group, so a newer tag's handoff never queues behind an earlier
 release's store track; the private workflow serializes delivery and re-admits
 the tag. `Release` admits
-the exact green main commit before exposing signing credentials, reserves
+the exact green main commit before exposing signing credentials. Admission
+has a 90-minute bound covering runner queueing and the longest CI job
+(60 minutes). A failed CI verdict or newer tag ends the wait early. It reserves
 one ASC build number shared by both platforms and persists
 one reservation artifact per run. Archives, verified exports and signed entitlement
 checks run on hosted macOS. This keeps public repositories free of personal
@@ -133,6 +138,4 @@ Each attempt passed 69 of 70 tests; the first history fixture reported localhost
 WebSocket timeouts. The cause is not established. The same seven history tests
 and two jump-control tests passed on the existing iPhone 17 Pro / iOS 27.0
 worker, so hosted CI creates that exact baseline instead of adopting the image's
-precreated device profile. The first hosted setup also omitted the old worker's
-explicit boot/readiness wait and relied on Xcode to start the simulator; CI now
-uses the existing worker's sequence.
+precreated device profile. CI keeps that exact device profile while Xcode starts it.
