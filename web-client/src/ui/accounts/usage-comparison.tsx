@@ -104,8 +104,9 @@ export function UsageComparison({ usage }: { usage: Comparison }) {
     ...table.map((column) => column.title),
   ].join("\n");
   const [stackedLayout, setStackedLayout] = useState<string>();
-  const stacked = stackedLayout === layout;
+  const stacked = stackedLayout === layout || usage.accounts.some((account) => account.notice);
   useEffect(() => {
+    if (stacked) return;
     const element = grid.current;
     if (!element) return;
     const measure = () => {
@@ -115,7 +116,7 @@ export function UsageComparison({ usage }: { usage: Comparison }) {
     observer.observe(element);
     measure();
     return () => observer.disconnect();
-  }, [layout]);
+  }, [layout, stacked]);
   const exhausted = (usage.models ?? [])
     .filter((choice) => choice.automatic === undefined)
     .sort((a, b) => (a.model < b.model ? -1 : a.model > b.model ? 1 : 0));
@@ -128,6 +129,7 @@ export function UsageComparison({ usage }: { usage: Comparison }) {
               <AccountName account={account} />
             </strong>
             <Status usage={usage} account={account} />
+            {account.notice && <small className="subtle">{account.notice}</small>}
             {table.map((column) => (
               <div key={column.title} className="usage-comparison-line">
                 <span className="subtle">{column.title}</span>

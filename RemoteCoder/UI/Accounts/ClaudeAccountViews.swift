@@ -118,7 +118,7 @@ struct ClaudeUsageDetailsView: View {
                       directory.state.choice == .automatic || directory.state.choice == .route("anthropic"),
                       list.models != nil {
                 UsageComparison(accounts: list.accounts.map { account in
-                    UsageComparison.Account(account, marks: list.automaticMarks(for: account.id))
+                    SubscriptionUsage(account, marks: list.automaticMarks(for: account.id))
                 })
                 ForEach((list.models ?? []).filter { $0.automatic == nil }.sorted { $0.model < $1.model }, id: \.model) { choice in
                     Text(exhaustionNotice(choice))

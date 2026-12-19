@@ -24,6 +24,48 @@ final class AccountDirectory {
         var sample: ProviderAccountSnapshot
     }
 
+    struct CodexAccounts {
+        let hosted: [AccountGroup]
+        let additional: [ClaudeRouterAccount]
+        let automaticID: String?
+
+        var isEmpty: Bool { hosted.isEmpty && additional.isEmpty }
+
+        func isAutomatic(_ group: AccountGroup) -> Bool {
+            automaticID != nil && group.sample.identity?.workspace == automaticID
+        }
+
+        func selected(on hostID: UUID?) -> SubscriptionUsage? {
+            if let group = hosted.first(where: { isAutomatic($0) }) {
+                return subscription(group)
+            }
+            if let account = additional.first(where: { $0.id == automaticID }) {
+                return subscription(account)
+            }
+            return hosted.first { $0.hosts.contains { $0.host.id == hostID } }.map { subscription($0) }
+        }
+
+        var comparison: [SubscriptionUsage] {
+            hosted.map { subscription($0) } + additional.map { subscription($0) }
+        }
+
+        private func subscription(_ group: AccountGroup) -> SubscriptionUsage {
+            SubscriptionUsage(group, automatic: isAutomatic(group))
+        }
+
+        private func subscription(_ account: ClaudeRouterAccount) -> SubscriptionUsage {
+            SubscriptionUsage(account, marks: account.id == automaticID ? ["Automatic"] : [])
+        }
+    }
+
+    var codexAccounts: CodexAccounts {
+        let hosted = groups.filter { $0.provider == .codex }
+        let workspaces = Set(hosted.compactMap { $0.sample.identity?.workspace })
+        let list = router.state.list
+        let additional = (list?.codexAccounts ?? []).filter { !workspaces.contains($0.id) }
+        return CodexAccounts(hosted: hosted, additional: additional, automaticID: list?.codexAutomatic)
+    }
+
     private(set) var hosts: [HostAccounts] = []
     private var hostGroups: [AccountGroup] = []
     var groups: [AccountGroup] {

@@ -96,17 +96,27 @@ private struct RouterAccountsFixture: View {
 }
 
 private struct CodexPopoverFixture: View {
-    let directory: RouterAccountDirectory
+    let directory: AccountDirectory
+
+    init(route: String) {
+        directory = AccountDirectory(defaults: .standard,
+            storage: HostStorage(root: .temporaryDirectory.appending(path: "codex-usage-preview")),
+            beginBackgroundExecution: { _ in {} }, routes: { _ in nil }, isConnected: { _ in false })
+        var list = RouterAccountFixture.list(route: "subscription", codexRoute: route)
+        list.codexAutomatic = "second"
+        list.codexAccounts = ["first", "second"].map { id in
+            ClaudeRouterAccount(id: id, label: "\(id)-subscription@example.com", plan: "pro", shared: false,
+                credential: .ready, availability: id == "first" ? .exhausted : .available, availableAt: nil,
+                windows: [.init(id: "weekly", label: "Week", durationMinutes: 10080, usedPercent: id == "first" ? 100 : 45,
+                    resetsAt: RouterAccountFixture.now + 86_400, model: nil)], observedAt: RouterAccountFixture.now)
+        }
+        do { try directory.router.showPreview(list) }
+        catch { preconditionFailure("Invalid Codex preview: \(error)") }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("GitHub Copilot", systemImage: "person.2").scaledFont(.headline)
-            CodexRoutePicker(router: directory).padding(.vertical, 4)
-            UsageDetailsContent(rows: directory.copilot?.usageRows(now: .now) ?? [], notice: directory.copilot?.notice, isLoading: false)
-        }
-        .padding([.horizontal, .bottom], 16)
-        .padding(.top, 6)
-        .frame(width: 280)
+        CodexUsageDetailsView(usage: CodexUsage(directory: directory, hostID: nil), router: directory.router,
+                              providerReason: nil, onShowAllAccounts: {})
     }
 }
 
@@ -157,7 +167,7 @@ private struct PreviewFrame<Content: View>: View {
 
 #Preview("Codex on Copilot") {
     PreviewFrame {
-        CodexPopoverFixture(directory: RouterAccountFixture.directory(route: "subscription", codexRoute: "copilot"))
+        CodexPopoverFixture(route: "copilot")
     }
 }
 
@@ -216,4 +226,12 @@ private struct PreviewFrame<Content: View>: View {
     .preferredColorScheme(.dark)
 }
 
+#Preview("Codex subscriptions") {
+    PreviewFrame { CodexPopoverFixture(route: "chatgpt") }
+}
+
+#Preview("Codex subscriptions · Large text") {
+    PreviewFrame { CodexPopoverFixture(route: "chatgpt") }
+        .dynamicTypeSize(.accessibility1)
+}
 #endif

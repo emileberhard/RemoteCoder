@@ -3906,6 +3906,12 @@ details.automation-group {
   font-weight: 600;
   text-align: left;
 }
+.usage-account > span,
+.usage-comparison-account .usage-comparison-name {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .usage-row {
   display: flex;
   flex-direction: column;
@@ -5096,9 +5102,6 @@ details.automation-group {
 }
 .usage-comparison-grid > .usage-comparison-row > * {
   white-space: nowrap;
-}
-.usage-comparison-account .usage-comparison-name {
-  overflow-wrap: anywhere;
 }
 .usage-comparison-marks {
   padding: 2px 5px;

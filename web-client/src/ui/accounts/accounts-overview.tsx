@@ -20,7 +20,7 @@ import { IconButton } from "../design-system/icon-button";
 import { Menu, MenuItem } from "../design-system/menu";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 import { AccountResetOffers, OrphanedAccountResets } from "./account-resets";
-import { remainingColor, UsageDetailsContent } from "./usage-details";
+import { CodexRoutePicker, remainingColor, UsageDetailsContent } from "./usage-details";
 
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const availabilityFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -251,31 +251,7 @@ export function AccountsOverview() {
             <h3>Codex</h3>
             <small className="subtle">Remaining</small>
           </div>
-          {claude.codexRoutes.length > 1 && (
-            <label className="account-route">
-              <span>Codex runs on</span>
-              <select
-                className="settings-select"
-                value={claude.codexRoute ?? ""}
-                disabled={!claude.canSelect}
-                onChange={(event) =>
-                  run(() => workspace.selectAccountRoute({ provider: "codex", route: event.target.value }))
-                }
-              >
-                {claude.codexRoute === undefined && <option value="" disabled />}
-                {claude.codexRoutes.map((route) => (
-                  <option key={route} value={route}>
-                    {routeName(route, "codex")}
-                  </option>
-                ))}
-                {claude.codexRoute !== undefined && !claude.codexRoutes.includes(claude.codexRoute) && (
-                  <option value={claude.codexRoute} disabled>
-                    {routeName(claude.codexRoute, "codex")}
-                  </option>
-                )}
-              </select>
-            </label>
-          )}
+          <CodexRoutePicker />
           {codex.accounts.map((account) => (
             <CodexAccount key={account.id} account={account} automatic={account.id === codex.automatic} />
           ))}

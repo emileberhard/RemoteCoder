@@ -74,30 +74,25 @@ struct UsageRingButton: View {
     let diameter: CGFloat
 
     var body: some View {
-        let hosted = workspace.automaticCodexAccount
-        let account = hosted ?? workspace.codexAccount
-        let router = workspace.accountDirectory.router
-        let route = router.state.codexRoute
-        let copilot = route == "copilot" ? router.copilot : nil
-        let external = route.flatMap { ($0 == "subscription" || $0 == "chatgpt") ? nil : router.routeName($0, provider: .codex) }
-        let automatic = hosted == nil ? router.state.list?.automaticCodexAccount : nil
-        let rows = external == nil ? automatic?.usageRows(now: .now) ?? account?.sample.usageRows ?? [] : copilot?.usageRows(now: .now, failed: router.error != nil) ?? []
+        let directory = workspace.accountDirectory
+        let usage = CodexUsage(directory: directory, hostID: workspace.selectedHostID)
+        let status = workspace.providerStatus(of: .codex)
         UsageRingButtonShell(
             workspace: workspace,
-            mark: copilot == nil ? .provider(.codex) : .copilot,
-            rows: rows,
-            status: workspace.providerStatus(of: .codex),
+            mark: usage.isCopilot ? .copilot : .provider(.codex),
+            rows: usage.rows,
+            status: status,
             diameter: diameter,
             tooltip: "Show Codex usage",
-            accessibilityLabel: "Codex usage, \(external ?? automatic?.label ?? account?.title ?? "no account selected")",
+            accessibilityLabel: "Codex usage, \(usage.title ?? "no account selected")",
             accessibilityIdentifier: "usage-codex",
             refreshTrigger: .showingUsage,
             refresh: {
-                if copilot != nil { await router.refresh(.claude) }
-                else { await workspace.accountDirectory.refreshCodex(interactive: true) }
+                if usage.isCopilot { await directory.router.refresh(.claude) }
+                else { await directory.refreshCodex(interactive: true) }
             }
         ) { onShowAllAccounts in
-            UsageDetailsView(workspace: workspace, onShowAllAccounts: onShowAllAccounts)
+            CodexUsageDetailsView(usage: usage, router: directory.router, providerReason: status?.reason, onShowAllAccounts: onShowAllAccounts)
         }
     }
 }
@@ -352,49 +347,74 @@ struct UsagePopover<Content: View>: View {
     }
 }
 
-struct UsageDetailsView: View {
-    var workspace: ChatWorkspaceModel
+struct CodexUsage {
+    let title: String?
+    let rows: [CodexUsageLimitRow]
+    let notice: String?
+    let isLoading: Bool
+    let isCopilot: Bool
+    let selected: SubscriptionUsage?
+    let accounts: AccountDirectory.CodexAccounts?
+
+    @MainActor init(directory: AccountDirectory, hostID: UUID?) {
+        let router = directory.router
+        let route = router.state.codexRoute
+        isCopilot = route == "copilot"
+        if let route, route != "subscription", route != "chatgpt" {
+            let copilot = isCopilot ? router.copilot : nil
+            title = router.routeName(route, provider: .codex)
+            rows = copilot?.usageRows(now: .now, failed: router.error != nil) ?? []
+            notice = copilot?.notice
+            isLoading = router.isRefreshing
+            selected = nil
+            accounts = nil
+        } else {
+            let inventory = directory.codexAccounts
+            selected = inventory.selected(on: hostID)
+            title = selected?.title
+            rows = selected?.rows ?? []
+            notice = selected?.notice
+            isLoading = router.isRefreshing || directory.hosts.contains(where: \.isRefreshing)
+            accounts = inventory
+        }
+    }
+}
+
+struct CodexUsageDetailsView: View {
+    let usage: CodexUsage
+    let router: RouterAccountDirectory
+    let providerReason: String?
     let onShowAllAccounts: () -> Void
-    private var router: RouterAccountDirectory { workspace.accountDirectory.router }
 
     var body: some View {
-        let hosted = workspace.automaticCodexAccount
-        let account = hosted ?? workspace.codexAccount
-        let route = router.state.codexRoute
-        let copilot = route == "copilot" ? router.copilot : nil
-        let external = route.flatMap { ($0 == "subscription" || $0 == "chatgpt") ? nil : router.routeName($0, provider: .codex) }
-        let automatic = hosted == nil ? router.state.list?.automaticCodexAccount : nil
-        return UsagePopover {
+        UsagePopover {
             Button(action: onShowAllAccounts) {
-                Label(external ?? automatic?.label ?? account?.title ?? "Codex", systemImage: "person.2")
+                Label(usage.title ?? "Codex", systemImage: "person.2")
                     .scaledFont(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .buttonStyle(.plain)
             if router.state.codexRoutes.count > 1 {
                 CodexRoutePicker(router: router).padding(.vertical, 4)
-                if let error = router.error {
-                    Text(error).scaledFont(.footnote).foregroundStyle(.secondary)
+            }
+            if let error = router.error {
+                Text(error).scaledFont(.footnote).foregroundStyle(.secondary)
+            }
+            if let providerReason {
+                ProviderWarningLabel(text: providerReason).scaledFont(.footnote)
+            }
+            if let selected = usage.selected {
+                AccountResetCount(resets: selected.resets, isStale: selected.resetsStale)
+            }
+            if let accounts = usage.accounts, accounts.hosted.count + accounts.additional.count > 1 {
+                ForEach(usage.rows) { row in
+                    if let reset = row.resetText {
+                        Text("\(row.title) · \(reset)").scaledFont(.caption).foregroundStyle(.secondary)
+                    }
                 }
-            }
-            if let reason = workspace.providerStatus(of: .codex)?.reason {
-                ProviderWarningLabel(text: reason).scaledFont(.footnote)
-            }
-            if let copilot {
-                UsageDetailsContent(rows: copilot.usageRows(now: .now, failed: router.error != nil), notice: router.error ?? copilot.notice, isLoading: router.isRefreshing)
-            } else if external != nil {
-                UsageDetailsContent(rows: [], notice: "Usage unavailable", isLoading: router.isRefreshing)
-            } else if let automatic {
-                AccountResetCount(resets: automatic.resets, isStale: automatic.resets?.isStale(now: .now) != false)
-                UsageDetailsContent(rows: automatic.usageRows(now: .now),
-                    notice: router.error.map { usageFailure($0, observedAt: automatic.observedAt) } ?? automatic.notice,
-                    isLoading: router.isRefreshing)
+                UsageComparison(accounts: accounts.comparison)
             } else {
-                AccountResetCount(resets: account?.sample.resets, isStale: account?.sample.stale ?? false)
-                UsageDetailsContent(
-                    rows: account?.sample.usageRows ?? [],
-                    notice: account?.sample.usageNotice,
-                    isLoading: router.isRefreshing || workspace.accountDirectory.hosts.contains(where: \.isRefreshing)
-                )
+                UsageDetailsContent(rows: usage.rows, notice: usage.notice, isLoading: usage.isLoading)
             }
         }
     }

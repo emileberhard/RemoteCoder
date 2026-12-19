@@ -20,7 +20,9 @@ struct AccountIsolationTests {
             .init(schemaVersion: 2, accounts: [current, retired], refreshing: false), hostID: fixture.mini.id)
         await fixture.workspace.accountDirectory.restore()
         #expect(fixture.workspace.models.count == fixture.workspace.settings.hosts.count)
-        let group = try #require(fixture.workspace.codexAccount)
+        let accounts = fixture.workspace.accountDirectory.codexAccounts
+        let group = try #require(accounts.hosted.first)
+        #expect(accounts.selected(on: fixture.mini.id)?.id == group.id)
         #expect(group.hosts.count == 1)
         #expect(group.sample.id == "default-codex")
         #expect(group.sample.windows.first?.usedPercent == 41)

@@ -269,9 +269,18 @@ test("the Codex ring follows the router's automatic subscription", async () => {
     () => {},
     async (path) =>
       path.includes("claude/accounts")
-        ? router({ codexAccounts: router().accounts, codexAutomatic: automatic })
+        ? router({
+            codexAccounts: router().accounts.map((entry) => ({
+              ...entry,
+              windows: [window(10080, entry.id === "first" ? 100 : 45)],
+            })),
+            codexAutomatic: automatic,
+          })
         : directory(
-            account({ identity: { key: "work", workspace: "first", email: "primary@example.test" } }),
+            account({
+              identity: { key: "work", workspace: "first", email: "primary@example.test" },
+              windows: [window(10080, 100)],
+            }),
           ),
   );
   await store.refresh("codex");
@@ -279,12 +288,23 @@ test("the Codex ring follows the router's automatic subscription", async () => {
   const unhosted = store.snapshot(now, { hostId: "mini" }).codex;
   expect(unhosted.account?.title).toBe("second");
   expect(unhosted.automatic).toBe(unhosted.accounts[1]?.id);
-  expect(unhosted.weekly?.remainingPercent).toBe(58);
+  expect(unhosted.weekly?.remainingPercent).toBe(55);
+  expect(unhosted.accounts.map((account) => account.rows.map((row) => row.remainingPercent))).toEqual([
+    [0],
+    [55],
+  ]);
+  expect(unhosted.accounts.map((account) => automaticMarks(unhosted, account.id))).toEqual([
+    [],
+    ["Automatic"],
+  ]);
+  expect(unhosted.accounts[1]?.redeemable).toBe(false);
   automatic = "first";
   await store.refresh("claude", false);
   const hosted = store.snapshot(now + 1, { hostId: "mini" }).codex;
   expect(hosted.account?.title).toBe("primary@example.test");
   expect(hosted.automatic).toBe(hosted.accounts[0]?.id);
+  expect(hosted.weekly?.remainingPercent).toBe(0);
+  expect(hosted.accounts.map((account) => automaticMarks(hosted, account.id))).toEqual([["Automatic"], []]);
   automatic = "missing";
   await store.refresh("claude", false);
   expect(store.snapshot(now + 2, { hostId: "mini" }).claude.error).toContain("unavailable account");

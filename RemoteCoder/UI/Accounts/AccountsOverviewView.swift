@@ -23,13 +23,6 @@ struct AccountsOverviewView: View {
     @State private var geminiRead = 0
     private var names: AccountNameStore { workspace.accountDirectory.names }
     private var router: RouterAccountDirectory { workspace.accountDirectory.router }
-    private var codexGroups: [AccountDirectory.AccountGroup] {
-        workspace.accountDirectory.groups.filter { $0.provider == .codex }
-    }
-    private var otherCodexAccounts: [ClaudeRouterAccount] {
-        let workspaces = Set(codexGroups.compactMap { $0.sample.identity?.workspace })
-        return (router.state.list?.codexAccounts ?? []).filter { !workspaces.contains($0.id) }
-    }
     private var geminiDefault: (host: UUID, choices: ConversationProviderChoices)? {
         guard let host = workspace.selectedHostID, let choices = router.conversationProviders[host],
               choices.geminiRoute != nil else { return nil }
@@ -43,6 +36,7 @@ struct AccountsOverviewView: View {
     }
 
     var body: some View {
+        let codex = workspace.accountDirectory.codexAccounts
         List {
             if !router.accounts.isEmpty {
                 Section("Claude") {
@@ -75,18 +69,18 @@ struct AccountsOverviewView: View {
             if let error = router.error {
                 Section { Text(error).scaledFont(.footnote).foregroundStyle(.secondary) }
             }
-            if let error = router.state.list?.codexInventoryError, codexGroups.isEmpty && otherCodexAccounts.isEmpty {
+            if let error = router.state.list?.codexInventoryError, codex.isEmpty {
                 Section { Text(error).scaledFont(.footnote).foregroundStyle(.secondary) }
             }
-            if !codexGroups.isEmpty || !otherCodexAccounts.isEmpty {
+            if !codex.isEmpty {
                 Section {
                     if router.state.codexRoutes.count > 1 {
                         CodexRoutePicker(router: router)
                     }
-                    ForEach(codexGroups) { group in
+                    ForEach(codex.hosted) { group in
                         AccountSummaryRow(
                             group: group,
-                            isAutomatic: router.state.list?.codexAutomatic.map { $0 == group.sample.identity?.workspace } ?? false,
+                            isAutomatic: codex.isAutomatic(group),
                             onDetails: { detailAccountID = group.id }
                         )
                         .contextMenu {
@@ -98,10 +92,10 @@ struct AccountsOverviewView: View {
                             }
                         }
                     }
-                    ForEach(otherCodexAccounts) { account in
+                    ForEach(codex.additional) { account in
                         VStack(alignment: .leading, spacing: 10) {
                             Text(account.label).scaledFont(.subheadline.weight(.semibold))
-                            Text(accountCaption(plan: account.planTitle, isAutomatic: account.id == router.state.list?.codexAutomatic))
+                            Text(accountCaption(plan: account.planTitle, isAutomatic: account.id == codex.automaticID))
                                 .scaledFont(.caption).foregroundStyle(.secondary)
                             UsageDetailsContent(rows: account.usageRows(now: .now),
                                 notice: router.error.map { usageFailure($0, observedAt: account.observedAt) } ?? account.notice,
@@ -137,7 +131,7 @@ struct AccountsOverviewView: View {
             OrphanedAccountResetsView(redemptions: router.resetRedemptions,
                 accountIDs: Set(router.accounts.map(\.id)),
                 onRetry: { id in Task { await router.retryReset(accountID: id) } })
-            if codexGroups.isEmpty, otherCodexAccounts.isEmpty, router.accounts.isEmpty, gemini.isEmpty {
+            if codex.isEmpty, router.accounts.isEmpty, gemini.isEmpty {
                 Section {
                     if workspace.accountDirectory.hosts.contains(where: \.isRefreshing) {
                         ProgressView("Loading accounts…")

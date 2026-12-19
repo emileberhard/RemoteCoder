@@ -1,4 +1,5 @@
 import type { UsageRow } from "../../workspace/account-usage-store";
+import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 
 const kindOrder: Record<UsageRow["kind"], number> = { fiveHour: 0, weekly: 1, other: 2 };
 const resetFormat = new Intl.DateTimeFormat(undefined, {
@@ -68,5 +69,37 @@ export function UsageDetailsContent({
         );
       })}
     </>
+  );
+}
+
+export function CodexRoutePicker() {
+  const workspace = useWorkspace();
+  const run = useRun();
+  const { claude } = useSnapshot().accountUsage;
+  if (claude.codexRoutes.length < 2) return null;
+  return (
+    <label className="account-route">
+      <span>Codex runs on</span>
+      <select
+        className="settings-select"
+        value={claude.codexRoute ?? ""}
+        disabled={!claude.canSelect}
+        onChange={(event) =>
+          run(() => workspace.selectAccountRoute({ provider: "codex", route: event.target.value }))
+        }
+      >
+        {claude.codexRoute === undefined && <option value="" disabled />}
+        {claude.codexRoutes.map((route) => (
+          <option key={route} value={route}>
+            {workspace.accountRouteName(route, "codex")}
+          </option>
+        ))}
+        {claude.codexRoute !== undefined && !claude.codexRoutes.includes(claude.codexRoute) && (
+          <option value={claude.codexRoute} disabled>
+            {workspace.accountRouteName(claude.codexRoute, "codex")}
+          </option>
+        )}
+      </select>
+    </label>
   );
 }

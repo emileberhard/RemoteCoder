@@ -56,10 +56,11 @@ struct RouterAccountDirectoryTests {
         await gateway.serveAccounts(hostInventory)
         await directory.refreshCodex(interactive: false)
         var inventory = list(selected: "one")
+        inventory.codexAutomatic = "two"
         inventory.codexAccounts = ["one", "two"].map { id in
             ClaudeRouterAccount(id: id, label: id, plan: "pro", shared: false, credential: .ready,
                 availability: .available, availableAt: nil, windows: [.init(id: "weekly", label: "Week",
-                    durationMinutes: 10080, usedPercent: 12, resetsAt: nil, model: nil)], observedAt: Date.now.timeIntervalSince1970)
+                    durationMinutes: 10080, usedPercent: id == "one" ? 100 : 45, resetsAt: nil, model: nil)], observedAt: Date.now.timeIntervalSince1970)
         }
         await gateway.setClaudeAccounts(inventory, selection: nil, failsSelection: false)
         await directory.refreshCodex(interactive: true)
@@ -67,13 +68,27 @@ struct RouterAccountDirectoryTests {
         #expect(group.hosts.map(\.host.id) == [host.id])
         #expect(group.sample.identity == identity)
         #expect(group.sample.plan == "pro")
-        #expect(group.sample.windows.first?.usedPercent == 12)
+        #expect(group.sample.windows.first?.usedPercent == 100)
         #expect(!group.sample.stale)
         #expect(directory.router.state.list?.codexAccounts?.last?.plan == "pro")
+        let usage = CodexUsage(directory: directory, hostID: host.id)
+        let accounts = try #require(usage.accounts)
+        #expect(accounts.hosted.count == 1)
+        #expect(accounts.additional.map(\.id) == ["two"])
+        #expect(accounts.comparison.map(\.title) == ["one@example.test", "two"])
+        #expect(accounts.comparison.map { $0.rows.map(\.remainingPercent) } == [[0], [55]])
+        #expect(accounts.comparison.map(\.marks) == [[], ["Automatic"]])
+        #expect(usage.title == "two")
+        #expect(usage.rows.first?.remainingPercent == 55)
+        inventory.codexAutomatic = "one"
         inventory.codexAccounts?[0].usageError = "Check failed"
         await gateway.setClaudeAccounts(inventory, selection: nil, failsSelection: false)
         await directory.refresh(interactive: true)
         #expect(directory.groups.first?.sample.usageNotice?.hasPrefix("Check failed") == true)
+        let switched = CodexUsage(directory: directory, hostID: host.id)
+        #expect(switched.title == "one@example.test")
+        #expect(switched.rows.first?.isStale == true)
+        #expect(switched.accounts?.comparison.map(\.marks) == [["Automatic"], []])
         let requests = await gateway.routerHTTPRequests
         #expect(requests.map(\.path) == ["/claude/accounts/refresh", "/claude/accounts/refresh"])
         let scopes = try requests.map { try JSONDecoder().decode([String: String].self, from: $0.body)["scope"] }
@@ -84,7 +99,7 @@ struct RouterAccountDirectoryTests {
         await directory.refresh(interactive: true)
         #expect(directory.router.state.automatic == "two")
         #expect(directory.router.state.list?.codexAccounts?.last?.usageError == partial.codexInventoryError)
-        #expect(directory.groups.first?.sample.windows.first?.usedPercent == 12)
+        #expect(directory.groups.first?.sample.windows.first?.usedPercent == 100)
         #expect(directory.groups.first?.sample.stale == true)
     }
 

@@ -2,7 +2,7 @@ import { AlertTriangle, ChevronsUpDown, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { providerNames } from "../../protocol/agent-provider";
 import type { Provider } from "../../protocol/boundary";
-import type { AccountUsageSnapshot, ProviderUsage, UsageRow } from "../../workspace/account-usage-store";
+import type { ProviderUsage, UsageRow } from "../../workspace/account-usage-store";
 import { providerReason } from "../../workspace/provider-health";
 import { type ClaudeChoice, copilotMenuTitle } from "../../workspace/router-routes";
 import { useAnchoredPopover } from "../design-system/anchored-popover";
@@ -11,7 +11,7 @@ import { ProviderMark } from "../design-system/provider-mark";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 import { AccountResetCount } from "./account-resets";
 import { UsageComparison } from "./usage-comparison";
-import { remainingColor, UsageDetailsContent } from "./usage-details";
+import { CodexRoutePicker, remainingColor, resetText, UsageDetailsContent } from "./usage-details";
 
 type Hsb = readonly [hue: number, saturation: number, brightness: number];
 const lime: Hsb = [80, 0.85, 0.92];
@@ -106,6 +106,8 @@ function UsageDetails({
   showAccounts(): void;
 }) {
   const account = usage.account;
+  const now = new Date();
+  const compare = provider === "codex" && usage.accounts.length > 1;
   return (
     <div className="usage-details">
       {header ?? (
@@ -119,11 +121,27 @@ function UsageDetails({
           <Users size={14} />
         </button>
       )}
+      {provider === "codex" && <CodexRoutePicker />}
       {usage.error && <p className="error">{usage.error}</p>}
-      {content ?? (
-        <UsageDetailsContent rows={account?.rows ?? []} notice={account?.notice} loading={usage.loading} />
-      )}
       {!content && provider !== "antigravity" && <AccountResetCount resets={account?.resets} />}
+      {content ??
+        (compare ? (
+          <>
+            {account?.rows.map((row) => {
+              const reset = resetText(row.resetsAt, now);
+              return (
+                reset && (
+                  <small className="subtle" key={row.id}>
+                    {row.title} · {reset}
+                  </small>
+                )
+              );
+            })}
+            <UsageComparison usage={usage} />
+          </>
+        ) : (
+          <UsageDetailsContent rows={account?.rows ?? []} notice={account?.notice} loading={usage.loading} />
+        ))}
     </div>
   );
 }
@@ -140,8 +158,12 @@ function UsageRingButton({
   const workspace = useWorkspace();
   const run = useRun();
   const { id, trigger, surface } = useAnchoredPopover("center");
-  const { claude } = useSnapshot().accountUsage;
-  const onCopilot = provider === "codex" && claude.codexRoute === "copilot";
+  const { codexRoute } = useSnapshot().accountUsage.claude;
+  const onCopilot = provider === "codex" && codexRoute === "copilot";
+  const openAccounts = () => {
+    surface.current?.hidePopover();
+    showAccounts();
+  };
   const name = onCopilot ? "Copilot" : providerNames[provider];
   const brokenReason = providerReason(workspace.selectedHost?.providerHealth?.get(provider));
   const refresh = () =>
@@ -178,44 +200,17 @@ function UsageRingButton({
       >
         {brokenReason && <p className="provider-health-reason">{brokenReason}</p>}
         {provider === "claude" ? (
-          <ClaudeUsageDetails
-            usage={workspace.accountUsage.claude}
-            showAccounts={() => {
-              surface.current?.hidePopover();
-              showAccounts();
-            }}
-          />
+          <ClaudeUsageDetails showAccounts={openAccounts} />
         ) : (
-          <UsageDetails
-            content={
-              onCopilot ? (
-                <UsageDetailsContent
-                  rows={claude.copilot?.rows ?? []}
-                  notice={claude.error ?? claude.copilot?.notice}
-                  loading={claude.loading}
-                />
-              ) : undefined
-            }
-            provider={provider}
-            usage={usage}
-            showAccounts={() => {
-              surface.current?.hidePopover();
-              showAccounts();
-            }}
-          />
+          <UsageDetails provider={provider} usage={usage} showAccounts={openAccounts} />
         )}
       </div>
     </>
   );
 }
 
-function ClaudeUsageDetails({
-  usage,
-  showAccounts,
-}: {
-  usage: AccountUsageSnapshot["claude"];
-  showAccounts(): void;
-}) {
+function ClaudeUsageDetails({ showAccounts }: { showAccounts(): void }) {
+  const usage = useSnapshot().accountUsage.claude;
   const workspace = useWorkspace();
   const run = useRun();
   const routeName = (id: string) => workspace.accountRouteName(id, "claude");
@@ -308,14 +303,25 @@ function ClaudeUsageDetails({
 export function UsageRingsControl({ showAccounts }: { showAccounts(): void }) {
   const { accountUsage, geminiUsage } = useSnapshot();
   const { codex, claude } = accountUsage;
-  const codexRing =
-    claude.codexRoute === "copilot"
+  const workspace = useWorkspace();
+  const route = claude.codexRoute;
+  const copilot = route === "copilot" ? claude.copilot : undefined;
+  const codexRing: ProviderUsage =
+    route && route !== "subscription" && route !== "chatgpt"
       ? {
-          ...codex,
+          provider: "codex",
+          status: claude.status,
+          loading: claude.loading,
+          accounts: [],
           error: claude.error,
-          account: { id: "copilot", title: "Copilot", rows: claude.copilot?.rows ?? [], targets: [] },
-          weekly: claude.copilot?.rows[0],
-          innerRing: undefined,
+          account: {
+            id: route,
+            title: workspace.accountRouteName(route, "codex"),
+            rows: copilot?.rows ?? [],
+            notice: copilot?.notice,
+            targets: [],
+          },
+          weekly: copilot?.rows[0],
         }
       : codex;
   return (

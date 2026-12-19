@@ -177,7 +177,13 @@ the directory mapping. An absent `models` key stays absent (unknown); an empty
 array means no scoped choices. A null family choice means no account can serve
 that family, with its earliest return time when known.
 
-With Automatic and multiple accounts, known model choices show every account
+The Codex subscription popover and Claude Automatic share one comparison
+layout. With multiple Codex subscriptions the ring keeps the selected login’s
+weekly allowance. The comparison uses the same workspace grouping and names as
+Accounts, with missing windows shown as dashes. A single login keeps its gauges.
+External routes keep their own budgets or unavailable status.
+
+With Claude Automatic and multiple accounts, known model choices show every account
 in the popover with remaining 5-hour, Week and model-family columns. Missing
 windows show an em dash, announced as "Not reported"; low and stale values keep
 the existing usage styling. Rows stack at accessibility sizes or when the grid

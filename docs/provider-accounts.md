@@ -16,9 +16,10 @@ and Claude subscriptions from llm-router, deduplicated by router account ID
 across hosts. The optional `codexAccounts` array on the router directory adds
 usage for logins with no matching host workspace. Those rows are read-only.
 llm-router chooses the login for each Codex conversation and reports the one
-new conversations get as `codexAutomatic`. The Codex ring and its popover show
-that login's usage, and the overview marks it **Automatic**, whichever login
-the host's runtime signed in with. Reset actions stay with the active host's
+new conversations get as `codexAutomatic`. The Codex ring follows that login. On a subscription route with multiple
+accounts the popover compares every subscription in the overview, including
+router-only logins, and keeps the selected login’s reset information under its
+name. The overview and comparison mark the router’s choice **Automatic**. Reset actions stay with the active host's
 own login. Older routers and gateways omit `codexAutomatic`, and the ring then
 shows the active host's login.
 The newest successful router list replaces every Claude account
