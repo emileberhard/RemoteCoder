@@ -163,9 +163,8 @@ private struct WindowRoot: View {
                 HTMLVisualFixture()
             } else if ProcessInfo.processInfo.arguments.contains("-mermaid-preview-fixture") {
                 MermaidPreviewFixture()
-            } else if let state = ComposerPreviewState.visualLaunchState,
-                      let defaults = UserDefaults(suiteName: "RemoteCoder.VisualDevicePreview") {
-                ChatComposerPreview(state: state, defaults: defaults)
+            } else if let state = PreviewVisualRows.Mode.launchState {
+                ChatScreenPreview(pills: .none) { PreviewVisualRows(state) }
             } else {
                 ChatRootView(workspace: app.workspace)
             }

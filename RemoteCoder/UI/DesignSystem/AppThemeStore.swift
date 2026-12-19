@@ -32,6 +32,12 @@ final class AppThemeStore {
         appliedThemeID = AppThemeStorage.loadSelectedThemeID()
     }
 
+    #if DEBUG
+    init(previewing id: AppThemeID) {
+        appliedThemeID = id
+    }
+    #endif
+
     func reload() {
         apply(AppThemeStorage.loadSelectedThemeID())
     }

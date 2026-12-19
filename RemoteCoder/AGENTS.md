@@ -82,6 +82,14 @@ holds the detailed history, recovery, voice and persistence contracts.
   thumbnail and keeps animating.
 - Controlled UI previews follow the fixture rules in
   [`docs/performance-replay.md`](../docs/performance-replay.md#controlled-ui-previews).
+- Show proposed or changed UI in context. Renders, mockups and design
+  variants put the component inside `ChatScreenPreview`
+  (`UI/Chat/ChatScreenPreview.swift`), which surrounds it with the real header,
+  transcript layout, status pills and composer and a realistic mock
+  conversation, unless the user asks for the component alone; a component in a
+  vacuum is hard to judge. Write one `#Preview` per variant, as the harness's
+  own previews do, and render the file with `just ui-previews <file>`. Screens
+  outside the chat use their own real container the same way.
 - The Mac interface zoom is `InterfaceZoom`: View → Actual Size (⌘0), Zoom In
   (⌘+ and ⌘= through `AppKeyMonitor`, preserving the active layout’s Shift
   translation) and Zoom Out (⌘−), 80–200 %, persisted

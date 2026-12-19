@@ -200,35 +200,53 @@ final class RenderedMessageStore {
             guard !input.isEmpty else { continue }
             let rendered = await renderer(input)
             guard !retired, !Task.isCancelled else { return }
-            let span = PerfBuild.span("render.publish"); defer { span.end() }
-            let now = CACurrentMediaTime()
-            for (id, message) in rendered {
-                guard let request = requested[id], request.text == message.sourceText,
-                      request.inline == message.inline?.source,
-                      request.isStreaming == message.isStreaming else { continue }
-                let entry = self.entry(id)
-                retainedTranscripts?.prepareRenderChange(id, in: ObjectIdentifier(self))
-                let bytes = message.sourceBytes
-                sourceBytes += bytes - entry.sourceBytes
-                entry.sourceBytes = bytes
-                #if RC_PERF_HARNESS
-                PerfBuild.count("renderPublish")
-                #endif
-                let previous = entry.rendered
-                let published = message.publishing(after: previous, at: now)
-                entry.replace(with: published)
-                #if os(iOS)
-                if message.isStreaming || previous?.isStreaming == true {
-                    wordHaptics[id, default: StreamingWordHaptics()].update(begins: published.reveal.hapticBegins)
-                } else {
-                    wordHaptics[id] = nil
-                }
-                #endif
-                requested.removeValue(forKey: id)
-            }
-            evictIfNeeded()
-            for waiter in waiters.values { waiter.yield() }
+            publish(rendered)
         }
+    }
+
+    #if DEBUG
+    func renderNow(_ messages: [ChatMessage]) {
+        guard !retired else { return }
+        var highlighting = SyntaxHighlightCache()
+        let rendered = messages.map { message in
+            requested[message.id] = Request(text: message.text, inline: message.inlineContent, isStreaming: message.isStreaming)
+            return (message.id, RenderedMessage.render(text: message.text, inline: message.inlineContent,
+                                                       isStreaming: message.isStreaming, previous: entries[message.id]?.rendered,
+                                                       highlighting: &highlighting))
+        }
+        publish(rendered)
+    }
+    #endif
+
+    private func publish(_ rendered: [(UUID, RenderedMessage)]) {
+        let span = PerfBuild.span("render.publish"); defer { span.end() }
+        let now = CACurrentMediaTime()
+        for (id, message) in rendered {
+            guard let request = requested[id], request.text == message.sourceText,
+                  request.inline == message.inline?.source,
+                  request.isStreaming == message.isStreaming else { continue }
+            let entry = self.entry(id)
+            retainedTranscripts?.prepareRenderChange(id, in: ObjectIdentifier(self))
+            let bytes = message.sourceBytes
+            sourceBytes += bytes - entry.sourceBytes
+            entry.sourceBytes = bytes
+            #if RC_PERF_HARNESS
+            PerfBuild.count("renderPublish")
+            #endif
+            let previous = entry.rendered
+            let published = message.publishing(after: previous, at: now)
+            entry.replace(with: published)
+            #if os(iOS)
+            if message.isStreaming || previous?.isStreaming == true {
+                wordHaptics[id, default: StreamingWordHaptics()].update(begins: published.reveal.hapticBegins)
+            } else {
+                wordHaptics[id] = nil
+            }
+            #endif
+            requested.removeValue(forKey: id)
+        }
+        evictIfNeeded()
+        for waiter in waiters.values { waiter.yield() }
     }
 
     private func evictIfNeeded() {
