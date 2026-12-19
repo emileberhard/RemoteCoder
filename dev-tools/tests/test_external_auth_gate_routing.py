@@ -63,8 +63,6 @@ elif name == "ssh":
             print(json.dumps({{"requestedHost":"workstation", "packageSHA256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}))
 elif name == "uuidgen":
     print("fixture-stage")
-elif name == "hostname":
-    print("gate-test-host")
 elif name == "rsync" and "scripts/build_support.py" in args:
     stage = Path(os.environ["GATE_TEST_STAGE"])
     for source in args[1:-1]:
@@ -77,7 +75,10 @@ elif name == "rsync" and "scripts/build_support.py" in args:
     sys.exit(result.returncode)
 """
     stub = stub.replace('if name == "ssh":', 'if name in ("ssh", "zsh"):')
-    for command in ("ssh", "zsh", "rsync", "uuidgen", "hostname"):
+    hostname = bin_dir / "hostname"
+    hostname.write_text("#!/bin/sh\necho gate-test-host\n")
+    hostname.chmod(0o755)
+    for command in ("ssh", "zsh", "rsync", "uuidgen"):
         path = bin_dir / command
         path.write_text(stub)
         path.chmod(0o755)
