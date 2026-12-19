@@ -153,7 +153,6 @@ private struct AstraMap: View {
                         detail(areas[selected])
                     }
                 }
-                .padding(.top, selected == nil ? 22 : 14)
                 .padding(.bottom, selected == nil ? 12 : -26)
             }
         }
@@ -238,7 +237,6 @@ private struct AstraScrubber: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .appGlass(in: .rect(cornerRadius: 28))
-                    .padding(.top, 14)
                     .padding(.bottom, -32)
                 } else {
                     StatusPill(action: {}) {
@@ -250,7 +248,6 @@ private struct AstraScrubber: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 12)
                     .padding(.bottom, -32)
                 }
             }
@@ -344,7 +341,6 @@ private struct AstraDeck: View {
                             .frame(height: 38)
                             .background(.tint.opacity(0.13), in: .capsule)
                     }
-                    .padding(.top, 14)
                     .padding(.bottom, -26)
                     .padding(.horizontal, 4)
                 }
