@@ -30,8 +30,8 @@ struct ChatScreenPreview<Transcript: View>: View {
     private let composer: ChatScreenPreviewComposer
     private let pills: ChatScreenPreviewPills
     private let transcript: Transcript
-    private let preferences: ModelPickerPreferences
-    private let context: ChatScreenPreviewContext
+    @State private var preferences: ModelPickerPreferences
+    @State private var context: ChatScreenPreviewContext
     @State private var theme: AppThemeStore
     @State private var presentations = ComposerPresentations()
     @State private var changes = ChangeReviewFixture.client().map {
@@ -59,7 +59,7 @@ struct ChatScreenPreview<Transcript: View>: View {
         HostPreferences.setRemoteHomePath(PreviewFixtures.homePath, hostID: host.id, defaults: defaults)
         let storage = URL.temporaryDirectory.appending(path: "RemoteCoderChatScreenPreview/\(host.id.uuidString)")
         let preferences = ModelPickerPreferences(defaults: defaults)
-        self.preferences = preferences
+        _preferences = State(initialValue: preferences)
         #if os(iOS)
         let backgroundExecution = UIKitBackgroundExecution()
         #else
@@ -79,7 +79,7 @@ struct ChatScreenPreview<Transcript: View>: View {
         screen.selectModel(PreviewFixtures.model, for: nil)
         screen.selectReasoning(.effort(.high), for: nil)
         screen.selectSpeed(.standard, for: nil)
-        context = ChatScreenPreviewContext(screen: screen, visualDocuments: visualServices.documents)
+        _context = State(initialValue: ChatScreenPreviewContext(screen: screen, visualDocuments: visualServices.documents))
         _theme = State(initialValue: AppThemeStore(previewing: theme))
     }
 
@@ -98,9 +98,12 @@ struct ChatScreenPreview<Transcript: View>: View {
             .modifier(TranscriptColumn())
             .padding(.top, 12)
         }
-        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(.bottom, for: .alignment)
         .scrollEdgeEffectStyle(.soft, for: .all)
-        .onTapGesture { focused = false }
+        .scrollDismissesKeyboard(.interactively)
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { focused = false }, including: .all)
         .overlay(alignment: .bottom) { statusPills }
         .tint(theme.theme.colors.accentTint)
         #if os(iOS)

@@ -25,13 +25,15 @@ struct PreviewVisualRows: View {
 
     var body: some View {
         if let screen = context?.screen {
-            ForEach(rows, id: \.rowID) { row in
-                VisualTranscriptRow(row: row)
-                    .environment(\.transcriptRowVisibility, TranscriptRowVisibility(rowID: row.rowID, visibility: visibility))
-                    .modifier(MessageActionStrip(controls: MessageActionControls(
-                        target: MessageActionTarget(message: ChatMessage(role: .codex, text: ""), fragmentIDs: []),
-                        visual: row, renderedMessages: screen.target.renderedMessages,
-                        actions: MessageActions(fork: { _ in }, edit: nil, count: nil, selectText: nil))))
+            VStack(alignment: .leading, spacing: TranscriptLayout.spacing + 2 * TranscriptLayout.rowInset) {
+                ForEach(rows, id: \.rowID) { row in
+                    VisualTranscriptRow(row: row)
+                        .environment(\.transcriptRowVisibility, TranscriptRowVisibility(rowID: row.rowID, visibility: visibility))
+                        .modifier(MessageActionStrip(controls: MessageActionControls(
+                            target: MessageActionTarget(message: ChatMessage(role: .codex, text: ""), fragmentIDs: []),
+                            visual: row, renderedMessages: screen.target.renderedMessages,
+                            actions: MessageActions(fork: { _ in }, edit: nil, count: nil, selectText: nil))))
+                }
             }
             .task {
                 guard let documents = context?.visualDocuments else { return }
