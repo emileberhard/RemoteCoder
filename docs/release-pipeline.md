@@ -17,10 +17,13 @@ or unfinished job, or an unavailable lookup cannot skip a check.
 
 Hosted CI creates an iPhone 17 Pro on iOS 27.0, builds both iOS test schemes
 with the same ad hoc signing settings, and verifies the app and extensions
-before boot. Xcode resolves the created device by UUID and owns boot and
-execution in one invocation from the generated app test manifest. On three hosted
-runs a separate boot succeeded but Xcode could no longer discover the
-UUID. The private build host boots the simulator and waits for readiness
+before boot. Both hosts wait for simulator readiness before running the
+generated test manifest on the exact UUID. Letting Xcode boot the hosted
+simulator during test execution stalled on the device service. Destination
+discovery gets 120 seconds because hosted Xcode sometimes listed only
+placeholders after boot. Hosted execution has a 20-minute step limit so a
+stalled run can report failure and upload diagnostics within the job budget.
+The private build host boots the simulator and waits for readiness
 before launching its concurrent lanes. Deferring first boot until test execution
 there failed to launch the app under concurrent load. The build-only path keeps
 the generic simulator destination and needs no running simulator.

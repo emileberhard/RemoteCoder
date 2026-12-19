@@ -364,7 +364,7 @@ ios-simulator-run-local *test_ids:
         exit 1
     fi
     command=(./scripts/run-logged ios-simulator-tests python3 scripts/hosted-tests.py xcodebuild
-        -xctestrun "${runs[0]}" -destination "$destination" -collect-test-diagnostics never test-without-building)
+        -xctestrun "${runs[0]}" -destination "$destination" -destination-timeout 120 -collect-test-diagnostics never test-without-building)
     for test_id in "$@"; do
         [[ -z "$test_id" ]] || command+=("-only-testing:$test_id")
     done

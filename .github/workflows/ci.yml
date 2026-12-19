@@ -262,7 +262,11 @@ jobs:
           echo "RC_IOS_SIMULATOR=$device" >> "$GITHUB_ENV"
           echo "Created the iPhone 17 Pro / iOS 27.0 baseline: $device"
       - run: just verify-simulator-build-local
+      - name: Boot the verified test destination
+        timeout-minutes: 5
+        run: xcrun simctl bootstatus "$RC_IOS_SIMULATOR" -b
       - run: just verify-simulator-local
+        timeout-minutes: 20
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
