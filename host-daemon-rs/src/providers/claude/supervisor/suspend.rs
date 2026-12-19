@@ -324,6 +324,12 @@ mod tests {
         assert!(stub.controls().is_empty(), "{:?}", stub.controls());
         let completion = suspend_test_support::completion(&mut events).await;
         assert_eq!(completion["params"]["turn"]["status"], "interrupted");
+        let interrupted = agent
+            .turn_record(suspend_test_support::THREAD, &turn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(interrupted.recovery.is_none());
         assert!(!agent.has_runtime(suspend_test_support::THREAD).await);
         assert!(agent.process_registry.lock().unwrap().groups.is_empty());
         let history = fs::read_to_string(history).unwrap();

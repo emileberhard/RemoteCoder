@@ -3161,6 +3161,16 @@ async fn rename_review_an_unanswered_live_rename_does_not_block_user_stop() {
         crate::test_support::claude_event(notifications.recv().await.unwrap())["method"],
         "turn/completed"
     );
+    let turn = agent
+        .turn_record(thread, "stopped-turn")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(turn.status, "interrupted");
+    assert!(matches!(
+        turn.recovery,
+        Some(crate::providers::claude::conversation_index::TurnRecovery::Ended)
+    ));
     assert!(reaper.await.unwrap().is_ok());
 }
 

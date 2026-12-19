@@ -811,8 +811,23 @@ impl ClaudeSupervisor {
         self.publish(recorded).await;
     }
 
-    async fn record(&self, mut notification: Value) -> RecordedNotification {
-        let persistence_warning = match self.conversation_index.record(&mut notification).await {
+    async fn record(&self, notification: Value) -> RecordedNotification {
+        self.record_turn_event(notification, false).await
+    }
+
+    async fn record_turn_event(
+        &self,
+        mut notification: Value,
+        user_stop: bool,
+    ) -> RecordedNotification {
+        let persisted = if user_stop {
+            self.conversation_index
+                .record_stopped_turn(&mut notification)
+                .await
+        } else {
+            self.conversation_index.record(&mut notification).await
+        };
+        let persistence_warning = match persisted {
             Ok(()) => None,
             Err(error) => {
                 error!(%error, "Claude conversation identity persistence failed");

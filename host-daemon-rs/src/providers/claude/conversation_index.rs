@@ -821,6 +821,19 @@ impl Store {
     }
 
     pub(crate) async fn record(&self, notification: &mut Value) -> Result<()> {
+        self.record_with_recovery(notification, None).await
+    }
+
+    pub(super) async fn record_stopped_turn(&self, notification: &mut Value) -> Result<()> {
+        self.record_with_recovery(notification, Some(TurnRecovery::Ended))
+            .await
+    }
+
+    async fn record_with_recovery(
+        &self,
+        notification: &mut Value,
+        recovery: Option<TurnRecovery>,
+    ) -> Result<()> {
         let method = notification
             .get("method")
             .and_then(Value::as_str)
@@ -845,7 +858,7 @@ impl Store {
         let thread = self.thread(thread_id).await.lock_owned().await;
         let observed = params.clone();
         let position = under_guards(thread, move |cached| {
-            record_locked(&file, cached, &method, &observed)
+            record_locked(&file, cached, &method, &observed, recovery)
         })
         .await??;
         if let Some((ordinal, started_at)) = position {
@@ -861,6 +874,7 @@ fn record_locked(
     cached: &mut ThreadGuard,
     method: &str,
     params: &serde_json::Map<String, Value>,
+    recovery: Option<TurnRecovery>,
 ) -> Result<Option<(i64, i64)>> {
     if cached.is_none() {
         let index = read_path(file)?;
@@ -941,7 +955,8 @@ fn record_locked(
                 .unwrap_or("inProgress")
                 .to_string(),
             error: TerminalError::from_wire(turn.get("error")),
-            recovery: index.turns.get(id).and_then(|turn| turn.recovery.clone()),
+            recovery: recovery
+                .or_else(|| index.turns.get(id).and_then(|turn| turn.recovery.clone())),
         })
     };
     let position = match &record {

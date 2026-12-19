@@ -7,6 +7,7 @@ use serde_json::Value;
 struct PendingStop {
     completed: Value,
     message: Option<String>,
+    user_stop: bool,
 }
 
 impl ClaudeRuntime {
@@ -40,7 +41,11 @@ impl ClaudeRuntime {
         if active.agent_initiated {
             annotate_agent_initiated(&mut completed, None);
         }
-        Some(PendingStop { completed, message })
+        Some(PendingStop {
+            completed,
+            message,
+            user_stop,
+        })
     }
 }
 
@@ -88,7 +93,9 @@ impl ClaudeSupervisor {
             }
         };
         let stopped = StoppedTurn {
-            completed: self.record(pending.completed).await,
+            completed: self
+                .record_turn_event(pending.completed, pending.user_stop)
+                .await,
             message: pending.message,
         };
         let removed = {
