@@ -18,7 +18,7 @@ private enum ReplyEditsMock {
         turn.order = ids
         turn.terminal = true
         turn.terminalStatus = .completed
-        return ReplyEdits(threadID: "thread", turnID: id, ids: ids, prompt: "Share the usage popover", incomplete: incomplete)
+        return ReplyEdits(threadID: "thread", turn: turn, ids: ids, prompt: "Share the usage popover", incomplete: incomplete)
     }
 
     static let large: ReplyEdits? = {
