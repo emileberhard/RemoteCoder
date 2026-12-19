@@ -14,7 +14,6 @@ private struct EditedFile: Identifiable {
     var name: String { (path as NSString).lastPathComponent }
     var folder: String { (path as NSString).deletingLastPathComponent }
     var area: String { path.split(separator: "/").first.map(String.init) ?? path }
-    var lines: Int { additions + deletions }
 }
 
 private struct FileGroup: Identifiable {
@@ -24,7 +23,6 @@ private struct FileGroup: Identifiable {
     var id: String { name }
     var additions: Int { files.reduce(0) { $0 + $1.additions } }
     var deletions: Int { files.reduce(0) { $0 + $1.deletions } }
-    var lines: Int { additions + deletions }
 }
 
 private struct EditedTurn {
@@ -32,32 +30,24 @@ private struct EditedTurn {
 
     var additions: Int { files.reduce(0) { $0 + $1.additions } }
     var deletions: Int { files.reduce(0) { $0 + $1.deletions } }
-    var areas: [FileGroup] { groups(by: \.area) }
-    var largestFile: Int { files.map(\.lines).max() ?? 1 }
+    var mostAdded: Int { max(files.map(\.additions).max() ?? 0, 1) }
+    var mostDeleted: Int { files.map(\.deletions).max() ?? 0 }
 
-    func file(named name: String) -> EditedFile {
-        guard let file = files.first(where: { $0.name == name }) else {
-            preconditionFailure("The scenario has no file named \(name)")
-        }
-        return file
-    }
-
-    func area(_ name: String) -> FileGroup {
-        guard let area = areas.first(where: { $0.name == name }) else {
-            preconditionFailure("The scenario has no area named \(name)")
-        }
-        return area
-    }
-
-    private func groups(by key: (EditedFile) -> String) -> [FileGroup] {
+    var areas: [FileGroup] {
         var order: [String] = []
         var members: [String: [EditedFile]] = [:]
         for file in files {
-            let name = key(file)
-            if members[name] == nil { order.append(name) }
-            members[name, default: []].append(file)
+            if members[file.area] == nil { order.append(file.area) }
+            members[file.area, default: []].append(file)
         }
         return order.map { FileGroup(name: $0, files: members[$0] ?? []) }
+    }
+
+    func index(of name: String) -> Int {
+        guard let index = files.firstIndex(where: { $0.name == name }) else {
+            preconditionFailure("The scenario has no file named \(name)")
+        }
+        return index
     }
 
     init(_ turn: TurnEditsScenarioTurn) {
@@ -102,607 +92,155 @@ private struct EditedTurn {
     static let small = EditedTurn(TurnEditsScenario.small)
 }
 
-private enum DiffSplit {
-    static func style(additions: Int, deletions: Int, opacity: Double) -> LinearGradient {
-        let total = max(additions + deletions, 1)
-        let split = Double(additions) / Double(total)
-        let added = DiffPalette.added.opacity(opacity)
-        let removed = DiffPalette.removed.opacity(opacity)
-        return LinearGradient(stops: [
-            .init(color: added, location: 0), .init(color: added, location: split),
-            .init(color: removed, location: split), .init(color: removed, location: 1),
-        ], startPoint: .leading, endPoint: .trailing)
-    }
-}
-
 private struct KindBadge: View {
     let kind: EditedFile.Kind
 
     var body: some View {
-        let (letter, color): (String, Color) = switch kind {
-        case .added: ("A", DiffPalette.added)
-        case .deleted: ("D", DiffPalette.removed)
-        case .modified: ("M", .blue)
-        }
         Text(letter)
             .scaledFont(.caption2.weight(.bold).monospaced())
-            .foregroundStyle(color)
-            .scaledFrame(width: 18, height: 18)
-            .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-            .accessibilityHidden(true)
-    }
-}
-
-private struct DiffBlock: View {
-    let file: EditedFile
-
-    var body: some View {
-        let digits = String(file.rows.compactMap { $0.newNumber ?? $0.oldNumber }.max() ?? 0).count
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(file.rows) { row in
-                switch row.kind {
-                case .gap(let hidden, let section):
-                    GapRow(hidden: hidden, section: section)
-                case .line(let kind):
-                    DiffLineView(row: row, kind: kind, gutterDigits: digits)
-                }
-            }
-        }
-    }
-}
-
-private struct GapRow: View {
-    let hidden: Int?
-    let section: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "ellipsis")
-                .scaledFont(TypeMetrics.symbol(11, weight: .semibold))
-            if let hidden {
-                Text(hidden == 1 ? "1 unchanged line" : "\(hidden) unchanged lines")
-            }
-            if !section.isEmpty {
-                Text(section).fontDesign(.monospaced).lineLimit(1)
-            }
-        }
-        .scaledFont(.caption)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(.secondary.opacity(0.06))
-    }
-}
-
-private struct FileTitle: View {
-    let file: EditedFile
-    var showsFolder = true
-
-    var body: some View {
-        HStack(spacing: 8) {
-            KindBadge(kind: file.kind)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(file.name)
-                    .scaledFont(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                if showsFolder {
-                    Text(file.folder)
-                        .scaledFont(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                }
-            }
-            Spacer(minLength: 6)
-            DiffCounts(additions: file.additions, deletions: file.deletions)
-                .scaledFont(.footnote.weight(.medium))
-        }
-    }
-}
-
-private struct TreemapWeight: LayoutValueKey {
-    static let defaultValue: Double = 1
-}
-
-private struct TreemapLayout: Layout {
-    enum Arrangement { case rows, squares }
-
-    var arrangement = Arrangement.rows
-    var spacing: CGFloat = 2
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 320, height: 120))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let outer = bounds.insetBy(dx: -spacing / 2, dy: -spacing / 2)
-        let weights = subviews.map { $0[TreemapWeight.self] }
-        let rects = switch arrangement {
-        case .rows: Self.strips(weights, in: outer)
-        case .squares: Self.squarify(weights, in: outer)
-        }
-        for (subview, rect) in zip(subviews, rects) {
-            let tile = rect.insetBy(dx: spacing / 2, dy: spacing / 2)
-            subview.place(at: tile.origin, proposal: ProposedViewSize(width: max(tile.width, 0), height: max(tile.height, 0)))
-        }
-    }
-
-    static func squarify(_ weights: [Double], in rect: CGRect) -> [CGRect] {
-        let total = weights.reduce(0, +)
-        var result = [CGRect](repeating: .zero, count: weights.count)
-        guard total > 0, rect.width > 0, rect.height > 0 else { return result }
-        let scale = Double(rect.width * rect.height) / total
-        let areas = weights.map { $0 * scale }
-        var remaining = rect
-        var row: [Int] = []
-
-        func worst(_ row: [Int], side: Double) -> Double {
-            let sum = row.reduce(0) { $0 + areas[$1] }
-            let largest = row.map { areas[$0] }.max() ?? 0
-            let smallest = row.map { areas[$0] }.min() ?? 0
-            guard sum > 0, smallest > 0 else { return .infinity }
-            return max(side * side * largest / (sum * sum), (sum * sum) / (side * side * smallest))
-        }
-
-        func place(_ row: [Int]) {
-            let sum = row.reduce(0) { $0 + areas[$1] }
-            if remaining.width >= remaining.height {
-                let width = CGFloat(sum / Double(remaining.height))
-                var y = remaining.minY
-                for index in row {
-                    let height = CGFloat(areas[index] / Double(width))
-                    result[index] = CGRect(x: remaining.minX, y: y, width: width, height: height)
-                    y += height
-                }
-                remaining = CGRect(x: remaining.minX + width, y: remaining.minY, width: remaining.width - width,
-                                   height: remaining.height)
-            } else {
-                let height = CGFloat(sum / Double(remaining.width))
-                var x = remaining.minX
-                for index in row {
-                    let width = CGFloat(areas[index] / Double(height))
-                    result[index] = CGRect(x: x, y: remaining.minY, width: width, height: height)
-                    x += width
-                }
-                remaining = CGRect(x: remaining.minX, y: remaining.minY + height, width: remaining.width,
-                                   height: remaining.height - height)
-            }
-        }
-
-        let order = areas.indices.sorted { areas[$0] > areas[$1] }
-        var next = 0
-        while next < order.count {
-            let side = Double(min(remaining.width, remaining.height))
-            let candidate = row + [order[next]]
-            if row.isEmpty || worst(candidate, side: side) <= worst(row, side: side) {
-                row = candidate
-                next += 1
-            } else {
-                place(row)
-                row = []
-            }
-        }
-        if !row.isEmpty { place(row) }
-        return result
-    }
-
-    static func strips(_ weights: [Double], in rect: CGRect) -> [CGRect] {
-        let total = weights.reduce(0, +)
-        var result = [CGRect](repeating: .zero, count: weights.count)
-        guard total > 0, rect.width > 0, rect.height > 0 else { return result }
-        let width = Double(rect.width)
-        let scale = width * Double(rect.height) / total
-        let areas = weights.map { $0 * scale }
-
-        func aspect(_ row: [Int]) -> Double {
-            let height = row.reduce(0) { $0 + areas[$1] } / width
-            guard height > 0 else { return .infinity }
-            let ratios = row.map { index -> Double in
-                let tile = areas[index] / height
-                return tile > 0 ? max(tile / height, height / tile) : .infinity
-            }
-            return ratios.reduce(0, +) / Double(ratios.count)
-        }
-
-        var rows: [[Int]] = []
-        var row: [Int] = []
-        for index in areas.indices.sorted(by: { areas[$0] > areas[$1] }) {
-            if row.isEmpty || aspect(row + [index]) <= aspect(row) {
-                row.append(index)
-            } else {
-                rows.append(row)
-                row = [index]
-            }
-        }
-        if !row.isEmpty { rows.append(row) }
-
-        var y = Double(rect.minY)
-        for row in rows {
-            let height = row.reduce(0) { $0 + areas[$1] } / width
-            var x = Double(rect.minX)
-            for index in row {
-                let tile = areas[index] / height
-                result[index] = CGRect(x: x, y: y, width: tile, height: height)
-                x += tile
-            }
-            y += height
-        }
-        return result
-    }
-}
-
-private struct ProportionalRow: Layout {
-    var spacing: CGFloat = 2
-    var minimum: CGFloat = 4
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 320, height: 8))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let weights = subviews.map { $0[TreemapWeight.self] }
-        let total = max(weights.reduce(0, +), 1)
-        let free = bounds.width - spacing * CGFloat(max(subviews.count - 1, 0)) - minimum * CGFloat(subviews.count)
-        var x = bounds.minX
-        for (subview, weight) in zip(subviews, weights) {
-            let width = minimum + max(free, 0) * CGFloat(weight / total)
-            subview.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height))
-            x += width + spacing
-        }
-    }
-}
-
-private struct ChangeMap: View {
-    let turn: EditedTurn
-    var area: String?
-    var opened: String?
-
-    private var groupsAreas: Bool { area == nil && turn.files.count > 3 && turn.areas.count > 1 }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            header
-            if let area { breadcrumb(turn.area(area)) }
-            map
-                .frame(height: mapHeight)
-            if let opened { peek(turn.file(named: opened)) }
-        }
-        .padding(12)
-        .appContentSurface(.standard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    }
-
-    private var mapHeight: CGFloat {
-        if groupsAreas { return 168 }
-        if area != nil { return 150 }
-        return 72
-    }
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            DiffCounts(additions: turn.additions, deletions: turn.deletions)
-                .scaledFont(.headline)
-            FileCount(files: turn.files.count)
-                .scaledFont(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 6)
-            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                .scaledFont(TypeMetrics.symbol(13, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .scaledFrame(width: 32, height: 28)
-                .accessibilityLabel("Review all changes")
-        }
-    }
-
-    private func breadcrumb(_ group: FileGroup) -> some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 3) {
-                Image(systemName: "chevron.left").scaledFont(.caption.weight(.semibold))
-                Text("All")
-            }
-            .foregroundStyle(.tint)
-            Text("/").foregroundStyle(.tertiary)
-            Text(group.name).fontWeight(.semibold)
-            FileCount(files: group.files.count).foregroundStyle(.secondary)
-            Spacer(minLength: 4)
-            DiffCounts(additions: group.additions, deletions: group.deletions)
-        }
-        .scaledFont(.footnote)
-    }
-
-    @ViewBuilder private var map: some View {
-        if groupsAreas {
-            TreemapLayout(spacing: 4) {
-                ForEach(turn.areas) { group in
-                    areaTile(group).layoutValue(key: TreemapWeight.self, value: Double(group.lines))
-                }
-            }
-        } else {
-            let files = area.map { turn.area($0).files } ?? turn.files
-            TreemapLayout(spacing: 3) {
-                ForEach(files) { file in
-                    fileTile(file).layoutValue(key: TreemapWeight.self, value: Double(file.lines))
-                }
-            }
-        }
-    }
-
-    private func areaTile(_ group: FileGroup) -> some View {
-        TreemapLayout(arrangement: .squares, spacing: 1.5) {
-            ForEach(group.files) { file in
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(DiffSplit.style(additions: file.additions, deletions: file.deletions, opacity: 0.26))
-                    .layoutValue(key: TreemapWeight.self, value: Double(file.lines))
-            }
-        }
-        .padding(2)
-        .overlay(alignment: .topLeading) {
-            TileLabel(name: group.name, additions: group.additions, deletions: group.deletions, plated: true)
-                .padding(4)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .background(Color.appSubtleFill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-    }
-
-    private func fileTile(_ file: EditedFile) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
-        return shape
-            .fill(DiffSplit.style(additions: file.additions, deletions: file.deletions, opacity: 0.24))
-            .overlay(alignment: .topLeading) {
-                TileLabel(name: file.name, additions: file.additions, deletions: file.deletions, plated: false)
-                    .padding(3)
-            }
-            .clipShape(shape)
-            .overlay {
-                if opened == file.name { shape.strokeBorder(Color.primary, lineWidth: 2) }
-            }
-    }
-
-    private func peek(_ file: EditedFile) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            FileTitle(file: file)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-            DiffBlock(file: file)
-        }
-        .background(Color.appSystemBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-}
-
-private struct TileLabel: View {
-    let name: String
-    let additions: Int
-    let deletions: Int
-    let plated: Bool
-
-    var body: some View {
-        ViewThatFits {
-            labeled(lines: 1)
-            labeled(lines: 2)
-            labeled(lines: 3)
-            plate { title(lines: 1, font: .caption2) }
-            plate { title(lines: 2, font: .caption2) }
-            Color.clear.frame(width: 0, height: 0)
-        }
-    }
-
-    private func labeled(lines: Int) -> some View {
-        plate {
-            VStack(alignment: .leading, spacing: 1) {
-                title(lines: lines, font: .caption)
-                DiffCounts(additions: additions, deletions: deletions).scaledFont(.caption2.weight(.medium))
-            }
-        }
-    }
-
-    private func title(lines: Int, font: Font) -> some View {
-        Text(Self.wrapped(name, lines: lines)).scaledFont(font.weight(.semibold))
-    }
-
-    private func plate(@ViewBuilder _ content: () -> some View) -> some View {
-        content()
-            .padding(.horizontal, plated ? 6 : 3)
-            .padding(.vertical, plated ? 4 : 2)
-            .background(plated ? Color.appSystemBackground.opacity(0.85) : .clear,
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-    }
-
-    static func wrapped(_ name: String, lines: Int) -> String {
-        var tokens: [String] = []
-        var current = ""
-        var previous: Character?
-        for character in name {
-            let boundary = (character.isUppercase && previous?.isLowercase == true) || previous == "-" || previous == "_"
-            if boundary, !current.isEmpty {
-                tokens.append(current)
-                current = ""
-            }
-            current.append(character)
-            previous = character
-        }
-        if !current.isEmpty { tokens.append(current) }
-        return balanced(tokens[...], into: min(lines, tokens.count)).joined(separator: "\n")
-    }
-
-    private static func balanced(_ tokens: ArraySlice<String>, into lines: Int) -> [String] {
-        guard lines > 1, tokens.count > 1 else { return [tokens.joined()] }
-        var best = [tokens.joined()]
-        var score = Int.max
-        for cut in (tokens.startIndex + 1)...(tokens.endIndex - lines + 1) {
-            let head = tokens[tokens.startIndex..<cut].joined()
-            let tail = balanced(tokens[cut...], into: lines - 1)
-            let longest = max(head.count, tail.map(\.count).max() ?? 0)
-            if longest < score {
-                score = longest
-                best = [head] + tail
-            }
-        }
-        return best
-    }
-}
-
-private struct LedgerBar: View {
-    let turn: EditedTurn
-    var isOpen = false
-    var expanded: String?
-
-    var body: some View {
-        StatusPill(action: {}) {
-            HStack(spacing: 6) {
-                FileCount(files: turn.files.count).foregroundStyle(.secondary)
-                DiffCounts(additions: turn.additions, deletions: turn.deletions)
-                Image(systemName: "chevron.up")
-                    .scaledFont(.caption2.weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(isOpen ? 180 : 0))
-            }
-            .monospacedDigit()
-        }
-        .frame(maxWidth: .infinity)
-        .overlay(alignment: .top) {
-            Color.clear
-                .frame(height: 0)
-                .overlay(alignment: .bottom) {
-                    if isOpen {
-                        LedgerPanel(turn: turn, expanded: expanded)
-                            .padding(.horizontal, 12)
-                            .padding(.bottom, -2)
-                    }
-                }
-        }
-    }
-}
-
-private struct LedgerPanel: View {
-    let turn: EditedTurn
-    let expanded: String?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(turn.areas) { group in
-                        section(group)
-                    }
-                }
-                .padding(.bottom, 8)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: 420)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .appGlass(in: .rect(cornerRadius: 22, style: .continuous))
-        .frame(maxWidth: 420)
-    }
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            DiffCounts(additions: turn.additions, deletions: turn.deletions)
-                .scaledFont(.headline)
-            FileCount(files: turn.files.count)
-                .scaledFont(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 6)
-            Text("Review")
-                .scaledFont(.footnote.weight(.semibold))
-                .foregroundStyle(.tint)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(.tint.opacity(0.14), in: .capsule)
-        }
-        .padding(.leading, 16)
-        .padding(.trailing, 10)
-        .padding(.vertical, 10)
-    }
-
-    private func section(_ group: FileGroup) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "folder")
-                    .scaledFont(TypeMetrics.symbol(11, weight: .semibold))
-                Text(group.name)
-                    .scaledFont(.footnote.weight(.semibold))
-                Spacer(minLength: 4)
-                DiffCounts(additions: group.additions, deletions: group.deletions)
-                    .scaledFont(.caption)
-            }
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 4)
-            ForEach(group.files) { file in
-                row(file)
-                if expanded == file.name {
-                    DiffBlock(file: file)
-                        .background(Color.appSystemBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .padding(.horizontal, 10)
-                        .padding(.bottom, 6)
-                }
-            }
+            .scaledFrame(width: 18, height: 18)
+            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
+            .accessibilityLabel(label)
+    }
+
+    private var letter: String {
+        switch kind {
+        case .added: "A"
+        case .modified: "M"
+        case .deleted: "D"
         }
     }
 
-    private func row(_ file: EditedFile) -> some View {
-        return HStack(spacing: 8) {
-            KindBadge(kind: file.kind)
-            Text(file.name)
-                .lineLimit(1)
-                .scaledFont(.footnote)
-            Spacer(minLength: 6)
-            StatBar(file: file, largest: turn.largestFile)
-            DiffCounts(additions: file.additions, deletions: file.deletions)
-                .scaledFont(.caption)
-                .frame(width: 58, alignment: .trailing)
-            DisclosureChevron(isExpanded: expanded == file.name)
-                .foregroundStyle(.tertiary)
+    private var label: String {
+        switch kind {
+        case .added: "New file"
+        case .modified: "Edited"
+        case .deleted: "Deleted"
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 36)
     }
 }
 
-private struct StatBar: View {
-    let file: EditedFile
-    let largest: Int
-    private let width: CGFloat = 40
+private struct StartsArea: LayoutValueKey {
+    static let defaultValue = false
+}
 
-    var body: some View {
-        let scale = width / CGFloat(max(largest, 1))
-        HStack(spacing: 1) {
-            if file.additions > 0 {
-                Capsule().fill(DiffPalette.added).frame(width: max(CGFloat(file.additions) * scale, 3))
-            }
-            if file.deletions > 0 {
-                Capsule().fill(DiffPalette.removed).frame(width: max(CGFloat(file.deletions) * scale, 3))
-            }
+private struct ColumnsLayout: Layout {
+    var spacing: CGFloat = 3
+    var areaSpacing: CGFloat = 10
+    var widest: CGFloat = 26
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let height = subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+        return CGSize(width: proposal.width ?? 300, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let breaks = subviews.dropFirst().count { $0[StartsArea.self] }
+        let gaps = CGFloat(max(subviews.count - 1 - breaks, 0)) * spacing + CGFloat(breaks) * areaSpacing
+        let width = min((bounds.width - gaps) / CGFloat(max(subviews.count, 1)), widest)
+        var x = bounds.minX
+        for (index, subview) in subviews.enumerated() {
+            if index > 0 { x += subview[StartsArea.self] ? areaSpacing : spacing }
+            subview.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width
         }
-        .frame(width: width, height: 6, alignment: .leading)
-        .accessibilityHidden(true)
     }
 }
 
-private struct FileStrip: View {
+private struct ColumnChart: View {
     let turn: EditedTurn
     var current: Int?
+    var rise: CGFloat = 30
 
     var body: some View {
-        ProportionalRow(spacing: 2, minimum: 4) {
+        let fall = turn.mostDeleted == 0 ? 0 : max(rise * CGFloat(turn.mostDeleted) / CGFloat(turn.mostAdded), 6)
+        ColumnsLayout {
             ForEach(Array(turn.files.enumerated()), id: \.element.id) { index, file in
-                Capsule()
-                    .fill(DiffSplit.style(additions: file.additions, deletions: file.deletions, opacity: 0.9))
-                    .opacity(current.map { index <= $0 ? 1 : 0.3 } ?? 1)
-                    .overlay {
-                        if current == index { Capsule().strokeBorder(Color.primary, lineWidth: 1.5).padding(-2) }
+                column(file, fall: fall)
+                    .background {
+                        if index == current {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(.tint.opacity(0.22))
+                                .padding(.horizontal, -3)
+                                .padding(.vertical, -5)
+                        }
                     }
-                    .layoutValue(key: TreemapWeight.self, value: Double(file.lines))
+                    .layoutValue(key: StartsArea.self, value: index > 0 && turn.files[index - 1].area != file.area)
             }
         }
-        .frame(height: 8)
+        .frame(height: rise + 1 + fall)
+        .background(alignment: .top) {
+            Rectangle().fill(Color.primary.opacity(0.18)).frame(height: 1).offset(y: rise)
+        }
         .accessibilityHidden(true)
+    }
+
+    private func column(_ file: EditedFile, fall: CGFloat) -> some View {
+        VStack(spacing: 1) {
+            bar(DiffPalette.added, lines: file.additions, room: rise, edge: .bottom)
+            if fall > 0 { bar(DiffPalette.removed, lines: file.deletions, room: fall, edge: .top) }
+        }
+    }
+
+    private func bar(_ color: Color, lines: Int, room: CGFloat, edge: Alignment) -> some View {
+        let height = lines == 0 ? 0 : max(rise * CGFloat(lines) / CGFloat(turn.mostAdded), 3)
+        return color
+            .frame(height: min(height, room))
+            .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+            .frame(height: room, alignment: edge)
+    }
+}
+
+private struct SplitBar: View {
+    let file: EditedFile
+    let turn: EditedTurn
+    var reach: CGFloat = 48
+
+    var body: some View {
+        let unit = reach / CGFloat(turn.mostAdded)
+        HStack(spacing: 1) {
+            bar(DiffPalette.removed, width: CGFloat(file.deletions) * unit)
+                .frame(width: CGFloat(turn.mostDeleted) * unit, alignment: .trailing)
+            Rectangle().fill(Color.primary.opacity(0.2)).frame(width: 1, height: 14)
+            bar(DiffPalette.added, width: CGFloat(file.additions) * unit)
+                .frame(width: reach, alignment: .leading)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func bar(_ color: Color, width: CGFloat) -> some View {
+        color
+            .frame(width: width == 0 ? 0 : max(width, 3), height: 8)
+            .clipShape(RoundedRectangle(cornerRadius: 2, style: .continuous))
+    }
+}
+
+private struct FileLine: View {
+    let file: EditedFile
+    let turn: EditedTurn
+    var isCurrent = false
+    var height: CGFloat = 30
+
+    var body: some View {
+        HStack(spacing: 10) {
+            SplitBar(file: file, turn: turn)
+            KindBadge(kind: file.kind)
+            Text(file.name)
+                .scaledFont(.footnote.weight(isCurrent ? .semibold : .regular))
+                .lineLimit(1)
+                .layoutPriority(1)
+            Spacer(minLength: 6)
+            DiffCounts(additions: file.additions, deletions: file.deletions)
+                .scaledFont(.caption.weight(.medium))
+        }
+        .padding(.horizontal, 10)
+        .frame(height: height)
+        .background {
+            if isCurrent {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.tint.opacity(0.16))
+            }
+        }
     }
 }
 
@@ -723,17 +261,20 @@ private struct DeckToken: View {
                     .scaledFont(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            FileStrip(turn: turn)
-            Text(kinds)
-                .scaledFont(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+            if turn.files.count > 3 {
+                ColumnChart(turn: turn)
+                Text(kinds)
+                    .scaledFont(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(turn.files) { FileLine(file: $0, turn: turn).padding(.horizontal, -10) }
+                }
+            }
         }
         .padding(14)
         .background(Color.appSystemBackground, in: shape)
         .overlay { shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.6) }
-        .background(alignment: .bottom) { edge(inset: 10, drop: 7, shape: shape) }
-        .background(alignment: .bottom) { edge(inset: 20, drop: 14, shape: shape) }
-        .padding(.bottom, 14)
     }
 
     private var kinds: String {
@@ -743,39 +284,193 @@ private struct DeckToken: View {
             return count > 0 ? "\(count) \(word)" : nil
         }.joined(separator: " · ")
     }
+}
 
-    private func edge(inset: CGFloat, drop: CGFloat, shape: RoundedRectangle) -> some View {
-        shape
-            .fill(Color.appSystemBackground.mix(with: .primary, by: 0.06))
-            .overlay { shape.strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.6) }
-            .frame(height: 40)
-            .padding(.horizontal, inset)
-            .offset(y: drop)
+private struct CodeView: View {
+    let file: EditedFile
+    private let rowHeight: CGFloat = 19
+    private let characterWidth: CGFloat = 7.23
+
+    var body: some View {
+        let digits = String(file.rows.compactMap { $0.newNumber ?? $0.oldNumber }.max() ?? 0).count
+        let lines = file.rows.filter(isLine)
+        let dedent = lines.filter { !$0.plain.trimmingCharacters(in: .whitespaces).isEmpty }.map(\.indent).min() ?? 0
+        let longest = lines.map { CGFloat($0.indent - dedent + $0.text.characters.count) }.max() ?? 0
+        GeometryReader { proxy in
+            let gutter = CGFloat(digits) * characterWidth + (file.kind == .modified ? 26 : 18)
+            let viewport = proxy.size.width - gutter
+            HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .trailing, spacing: 0) {
+                    ForEach(file.rows) { gutterCell($0) }
+                }
+                .frame(width: gutter)
+                ScrollView(.horizontal) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(file.rows) { codeCell($0, dedent: dedent, viewport: viewport) }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                .scrollIndicators(.hidden)
+                .mask {
+                    HStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: longest * characterWidth + 22 > viewport ? 22 : 0)
+                    }
+                }
+            }
+        }
+        .frame(height: CGFloat(file.rows.count) * rowHeight)
+        .scaledFont(.system(size: 12, design: .monospaced))
+    }
+
+    private func isLine(_ row: DiffRow) -> Bool {
+        if case .line = row.kind { return true }
+        return false
+    }
+
+    private func gutterTint(_ kind: DiffLine.Kind) -> Color {
+        switch file.kind {
+        case .added: DiffPalette.line(.addition)
+        case .deleted: DiffPalette.line(.deletion)
+        case .modified: DiffPalette.gutter(kind)
+        }
+    }
+
+    @ViewBuilder private func gutterCell(_ row: DiffRow) -> some View {
+        switch row.kind {
+        case .gap:
+            Image(systemName: "ellipsis")
+                .scaledFont(TypeMetrics.symbol(11, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
+                .background(Color.primary.opacity(0.04))
+        case .line(let kind):
+            HStack(spacing: 4) {
+                Text((kind == .deletion ? row.oldNumber : row.newNumber).map(String.init) ?? "")
+                    .foregroundStyle(.tertiary)
+                if file.kind == .modified {
+                    Text(marker(kind))
+                        .foregroundStyle(kind == .addition ? DiffPalette.added : kind == .deletion ? DiffPalette.removed : .clear)
+                }
+            }
+            .lineLimit(1)
+            .padding(.trailing, 6)
+            .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight, alignment: .trailing)
+            .background(gutterTint(kind))
+        }
+    }
+
+    @ViewBuilder private func codeCell(_ row: DiffRow, dedent: Int, viewport: CGFloat) -> some View {
+        Group {
+            switch row.kind {
+            case .gap(let hidden, _):
+                Text(hidden.map { $0 == 1 ? "1 unchanged line" : "\($0) unchanged lines" } ?? "Unchanged lines")
+                    .foregroundStyle(.secondary)
+            case .line:
+                Text(indented(row, by: max(row.indent - dedent, 0)))
+                    .opacity(file.kind == .deleted ? 0.55 : 1)
+            }
+        }
+        .lineLimit(1)
+        .padding(.leading, 8)
+        .padding(.trailing, 14)
+        .frame(minWidth: viewport, maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight, alignment: .leading)
+        .background(background(row))
+    }
+
+    private func background(_ row: DiffRow) -> Color {
+        switch row.kind {
+        case .gap: Color.primary.opacity(0.04)
+        case .line(let kind): file.kind == .modified ? DiffPalette.line(kind) : .clear
+        }
+    }
+
+    private func indented(_ row: DiffRow, by spaces: Int) -> AttributedString {
+        var text = AttributedString(String(repeating: " ", count: spaces))
+        text.append(row.text)
+        return text
+    }
+
+    private func marker(_ kind: DiffLine.Kind) -> String {
+        switch kind {
+        case .addition: "+"
+        case .deletion: "−"
+        case .context: " "
+        }
     }
 }
 
-private struct DeckSurface: View {
-    let turn: EditedTurn
-    let current: Int
+private struct DeckCard: View {
+    let file: EditedFile
 
     var body: some View {
-        VStack(spacing: 14) {
-            topBar
-            FileStrip(turn: turn, current: current)
-                .padding(.horizontal, 24)
-            GeometryReader { proxy in
-                let width = proxy.size.width - 48
-                HStack(alignment: .top, spacing: 12) {
-                    card(current - 1).frame(width: width).scaleEffect(0.94, anchor: .trailing).opacity(0.7)
-                    card(current).frame(width: width)
-                    card(current + 1).frame(width: width).scaleEffect(0.94, anchor: .leading).opacity(0.7)
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 10) {
+                KindBadge(kind: file.kind)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(file.name)
+                        .scaledFont(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Text(file.folder)
+                        .scaledFont(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .offset(x: 24 - (width + 12))
+                .layoutPriority(1)
+                Spacer(minLength: 6)
+                DiffCounts(additions: file.additions, deletions: file.deletions)
+                    .scaledFont(.footnote.weight(.semibold))
+                    .fixedSize()
             }
-            bottomBar
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            Divider()
+            ScrollView {
+                CodeView(file: file)
+                    .padding(.vertical, 6)
+            }
+            .scrollIndicators(.hidden)
         }
-        .padding(.top, 8)
-        .background { Color.appSecondarySystemBackground.ignoresSafeArea() }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color.appSystemBackground)
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.6) }
+    }
+}
+
+private struct DeckSheet: View {
+    let turn: EditedTurn
+    let current: Int
+    let showsOverview: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Capsule()
+                .fill(.tertiary)
+                .frame(width: 36, height: 5)
+                .padding(.top, 7)
+                .padding(.bottom, 4)
+            topBar
+                .padding(.horizontal, 14)
+            if showsOverview {
+                overview
+                    .padding(.top, 12)
+                    .padding(.horizontal, 14)
+            } else {
+                ColumnChart(turn: turn, current: current, rise: 26)
+                    .padding(.horizontal, 26)
+                    .padding(.top, 14)
+                pager
+                    .padding(.top, 16)
+                bottomBar
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private var topBar: some View {
@@ -783,38 +478,48 @@ private struct DeckSurface: View {
             GlassCircleButton(systemImage: "xmark", feedback: nil) {}
             Spacer()
             VStack(spacing: 2) {
-                Text("\(current + 1) of \(turn.files.count)")
-                    .scaledFont(.subheadline.weight(.semibold))
-                DiffCounts(additions: turn.additions, deletions: turn.deletions)
-                    .scaledFont(.caption.weight(.medium))
+                HStack(spacing: 6) {
+                    DiffCounts(additions: turn.additions, deletions: turn.deletions)
+                        .scaledFont(.headline)
+                    FileCount(files: turn.files.count)
+                        .scaledFont(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                if !showsOverview {
+                    Text("File \(current + 1) of \(turn.files.count)")
+                        .scaledFont(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer()
-            GlassCircleButton(systemImage: "square.grid.2x2", feedback: nil) {}
+            GlassCircleButton(systemImage: showsOverview ? "rectangle.stack" : "list.bullet", feedback: nil) {}
         }
-        .padding(.horizontal, 16)
+    }
+
+    private var pager: some View {
+        GeometryReader { proxy in
+            let peek: CGFloat = 8
+            let gap: CGFloat = 8
+            let width = proxy.size.width - 2 * (peek + gap)
+            HStack(alignment: .top, spacing: gap) {
+                card(current - 1)
+                    .frame(width: width, height: proxy.size.height)
+                    .scaleEffect(0.94, anchor: .trailing)
+                    .opacity(0.55)
+                card(current)
+                    .frame(width: width, height: proxy.size.height)
+                card(current + 1)
+                    .frame(width: width, height: proxy.size.height)
+                    .scaleEffect(0.94, anchor: .leading)
+                    .opacity(0.55)
+            }
+            .offset(x: peek + gap - (width + gap))
+        }
     }
 
     @ViewBuilder private func card(_ index: Int) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         if turn.files.indices.contains(index) {
-            let file = turn.files[index]
-            VStack(alignment: .leading, spacing: 0) {
-                FileTitle(file: file)
-                    .padding(.horizontal, 14)
-                    .padding(.top, 14)
-                    .padding(.bottom, 10)
-                Divider()
-                ScrollView {
-                    DiffBlock(file: file)
-                        .padding(.vertical, 6)
-                }
-                .scrollIndicators(.hidden)
-            }
-            .frame(maxHeight: .infinity, alignment: .top)
-            .background(Color.appSystemBackground)
-            .clipShape(shape)
-            .overlay { shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.6) }
-            .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
+            DeckCard(file: turn.files[index])
         } else {
             Color.clear
         }
@@ -834,80 +539,98 @@ private struct DeckSurface: View {
             Spacer(minLength: 0)
             GlassCircleButton(systemImage: "chevron.right", feedback: nil) {}
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 4)
+    }
+
+    private var overview: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(turn.areas) { area in
+                HStack(spacing: 8) {
+                    Image(systemName: "folder")
+                        .scaledFont(TypeMetrics.symbol(12, weight: .semibold))
+                    Text(area.name)
+                        .scaledFont(.footnote.weight(.semibold))
+                    FileCount(files: area.files.count)
+                        .scaledFont(.caption)
+                    Spacer(minLength: 6)
+                    DiffCounts(additions: area.additions, deletions: area.deletions)
+                        .scaledFont(.caption.weight(.medium))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.top, area.id == turn.areas.first?.id ? 2 : 10)
+                .padding(.bottom, 2)
+                ForEach(area.files) { file in
+                    FileLine(file: file, turn: turn, isCurrent: file.id == turn.files[current].id, height: 26)
+                }
+            }
+        }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 4)
+        .background(Color.appSystemBackground, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
 
-private struct DeckPreview: View {
+private struct DeckScreen: View {
+    enum Detent { case medium, large }
+
     let turn: EditedTurn
     let current: Int
+    let detent: Detent
     @State private var theme = AppThemeStore(previewing: .caribbeanSunset)
 
     var body: some View {
-        DeckSurface(turn: turn, current: current)
-            .tint(theme.theme.colors.accentTint)
-            .environment(theme)
+        ChatScreenPreview(pills: .none) {
+            TurnEditsScenarioView(TurnEditsScenario.large) { DeckToken(turn: turn) }
+        }
+        .overlay {
+            if detent == .large { Color.black.opacity(0.28).ignoresSafeArea() }
+        }
+        .overlay(alignment: .bottom) {
+            sheet
+                .tint(theme.theme.colors.accentTint)
+                .environment(theme)
+        }
     }
-}
 
-private extension ChatScreenPreviewPills {
-    static func ledger(_ turn: EditedTurn, open: Bool = false, expanded: String? = nil) -> ChatScreenPreviewPills {
-        ChatScreenPreviewPills(bar: { AnyView(LedgerBar(turn: turn, isOpen: open, expanded: expanded)) })
+    @ViewBuilder private var sheet: some View {
+        switch detent {
+        case .medium:
+            let shape = RoundedRectangle(cornerRadius: 40, style: .continuous)
+            DeckSheet(turn: turn, current: current, showsOverview: false)
+                .frame(height: 470)
+                .clipShape(shape)
+                .appGlass(in: shape)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
+                .ignoresSafeArea(edges: .bottom)
+        case .large:
+            DeckSheet(turn: turn, current: current, showsOverview: true)
+                .padding(.bottom, 34)
+                .background(Color.appSecondarySystemBackground,
+                            in: UnevenRoundedRectangle(topLeadingRadius: 38, topTrailingRadius: 38, style: .continuous))
+                .padding(.top, 46)
+                .ignoresSafeArea()
+        }
     }
 }
 
 #Preview("1 · Large turn at rest") {
     ChatScreenPreview(pills: .none) {
-        TurnEditsScenarioView(TurnEditsScenario.large) { ChangeMap(turn: .large) }
-    }
-}
-
-#Preview("1 · Large turn, folder and file opened") {
-    ChatScreenPreview(pills: .none) {
-        TurnEditsScenarioView(TurnEditsScenario.large) {
-            ChangeMap(turn: .large, area: "Core", opened: "GatewayMethods.swift")
-        }
-    }
-}
-
-#Preview("1 · Small turn, file opened") {
-    ChatScreenPreview(pills: .none) {
-        TurnEditsScenarioView(TurnEditsScenario.small) { ChangeMap(turn: .small, opened: "ComposerMetrics.swift") }
-    }
-}
-
-#Preview("2 · Small turn at rest") {
-    ChatScreenPreview(pills: .ledger(.small)) {
-        TurnEditsScenarioView(TurnEditsScenario.small) { EmptyView() }
-    }
-}
-
-#Preview("2 · Large turn, panel open") {
-    ChatScreenPreview(pills: .ledger(.large, open: true)) {
-        TurnEditsScenarioView(TurnEditsScenario.large) { EmptyView() }
-    }
-}
-
-#Preview("2 · Large turn, file expanded") {
-    ChatScreenPreview(pills: .ledger(.large, open: true, expanded: "GatewayMethods.swift")) {
-        TurnEditsScenarioView(TurnEditsScenario.large) { EmptyView() }
-    }
-}
-
-#Preview("3 · Large turn at rest") {
-    ChatScreenPreview(pills: .none) {
         TurnEditsScenarioView(TurnEditsScenario.large) { DeckToken(turn: .large) }
     }
 }
 
-#Preview("3 · Large turn, deck open") {
-    DeckPreview(turn: .large, current: 1)
-}
-
-#Preview("3 · Small turn at rest") {
+#Preview("2 · Small turn at rest") {
     ChatScreenPreview(pills: .none) {
         TurnEditsScenarioView(TurnEditsScenario.small) { DeckToken(turn: .small) }
     }
+}
+
+#Preview("3 · Large turn · overview") {
+    DeckScreen(turn: .large, current: EditedTurn.large.index(of: "GatewayMethods.swift"), detent: .large)
+}
+
+#Preview("4 · Large turn · file diff") {
+    DeckScreen(turn: .large, current: EditedTurn.large.index(of: "GatewayMethods.swift"), detent: .medium)
 }
 #endif

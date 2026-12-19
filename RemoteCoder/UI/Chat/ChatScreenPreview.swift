@@ -9,7 +9,6 @@ struct ChatScreenPreviewPills {
     var changes: ChangesPillContent?
     var agents: ConversationAgentRoster?
     var visuals = VisualCatalog.empty
-    var bar: (@MainActor @Sendable () -> AnyView)?
 
     static let none = ChatScreenPreviewPills()
     static let sample = ChatScreenPreviewPills(
@@ -162,7 +161,6 @@ struct ChatScreenPreview<Transcript: View>: View {
                 VisualsPill(catalog: pills.visuals, isExpanded: false, action: {})
                     .layoutPriority(1)
             }
-            if let bar = pills.bar { bar() }
         }
         .frame(maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { pillsHeight = $0 }
