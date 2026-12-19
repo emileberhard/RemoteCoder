@@ -89,6 +89,11 @@ pins (numbered parts they pointed at: a label and a CSS selector), errors (uncau
 errors on their device) and state (revision and file path). "Pin 1" in their text is
 pins[0]. Pins refer to the block's version, which can be older than your latest. Fix reported errors by publishing the same title.
 
+## Audio playback
+For Web Audio players, run `if (navigator.audioSession) navigator.audioSession.type = "playback"`
+in the play handler before creating or resuming the audio context. In iPhone Silent Mode
+the playhead can otherwise advance without sound. Restore the previous type when playback stops.
+
 ## Images, libraries and the network
 Use absolute local image paths in <img src>; publishing embeds and downscales them (HEIC
 included). A visual is at most 2 MiB after embedding. https loads work, including
