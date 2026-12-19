@@ -20,8 +20,9 @@ with the same ad hoc signing settings, and verifies the app and extensions
 before boot. Xcode resolves the created device by UUID and owns boot and
 execution in one invocation from the generated app test manifest. On three hosted
 runs a separate boot succeeded but Xcode could no longer discover the
-UUID. The private gate also defers boot until test execution, keeping the
-simulator out of the compile and tooling steps. The build-only path keeps
+UUID. The private build host boots the simulator and waits for readiness
+before launching its concurrent lanes. Deferring first boot until test execution
+there failed to launch the app under concurrent load. The build-only path keeps
 the generic simulator destination and needs no running simulator.
 
 A tag starts two public workflows.

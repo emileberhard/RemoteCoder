@@ -663,6 +663,12 @@ def worker(run: Path) -> dict:
                     environment["RC_IOS_SIMULATOR"] = (
                         name if manifest["kind"] == "ios-ui-test" else simulator
                     )
+                    subprocess.run(
+                        ["xcrun", "simctl", "bootstatus", simulator, "-b"],
+                        env=environment,
+                        check=True,
+                        stdout=subprocess.DEVNULL,
+                    )
             commands_started = time.time()
             xcode_warnings = []
             verified_products = []
