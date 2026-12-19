@@ -23,13 +23,24 @@ struct State {
 pub(super) struct Headers {
     state: Mutex<State>,
     readers: Arc<Semaphore>,
+    snapshot: Option<PathBuf>,
 }
 
+#[cfg(test)]
 impl Default for Headers {
     fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl Headers {
+    pub(super) fn new(state: Option<&std::path::Path>) -> Self {
         Self {
             state: Mutex::new(State::default()),
             readers: Arc::new(Semaphore::new(32)),
+            snapshot: state
+                .filter(|_| cfg!(target_os = "macos"))
+                .map(|root| root.join("claude-headers.cache")),
         }
     }
 }
@@ -114,8 +125,18 @@ impl Headers {
     }
 
     pub(super) async fn list(self: &Arc<Self>, home: PathBuf) -> Result<Arc<Vec<Value>>> {
-        self.scan(move |index| index.list_threads(&home, usize::MAX))
-            .await
+        let snapshot = self.snapshot.clone();
+        self.scan(move |index| {
+            if let Some(path) = &snapshot {
+                index.restore_once(path);
+            }
+            let threads = index.list_threads(&home, usize::MAX)?;
+            if let Some(path) = &snapshot {
+                index.save_if_changed(path);
+            }
+            Ok(threads)
+        })
+        .await
     }
 
     async fn scan(
@@ -177,6 +198,7 @@ impl Scan {
                 if state.generation == self.generation {
                     state.index = index;
                 } else if !state.discard_scan {
+                    state.index.last_snapshot = index.last_snapshot;
                     let changed = std::mem::take(&mut state.changed);
                     let removed: Vec<_> = state
                         .index
@@ -237,6 +259,40 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn restart_reuses_only_unchanged_files_and_recovers_from_snapshot_damage() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().to_path_buf();
+        let start = || Arc::new(Headers::new(Some(&path)));
+        let record = message("user", "2026-09-20T10:00:00Z");
+        session(&path, "unchanged", std::slice::from_ref(&record));
+        let removed = session(&path, "removed", std::slice::from_ref(&record));
+        session(&path, "changed", std::slice::from_ref(&record));
+        let first = start();
+        assert_eq!(first.list(path.clone()).await.unwrap().len(), 3);
+        std::fs::remove_file(removed).unwrap();
+        session(&path, "changed", &[message("user", "2026-09-21T10:00:00Z")]);
+        let second = start();
+        let page = second.list(path.clone()).await.unwrap();
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0]["id"], "claude_changed");
+        assert_eq!(page[1]["id"], "claude_unchanged");
+        assert!(page[0]["updatedAt"].as_i64() > page[1]["updatedAt"].as_i64());
+        assert_eq!(second.state.lock().unwrap().index.header_scans, 1);
+
+        let file = second.snapshot.as_ref().unwrap();
+        let mut bytes = std::fs::read(file).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(file, bytes).unwrap();
+        let third = start();
+        assert_eq!(third.list(path.clone()).await.unwrap(), page);
+        assert_eq!(third.state.lock().unwrap().index.header_scans, 2);
+        let fourth = start();
+        assert_eq!(fourth.list(path.clone()).await.unwrap(), page);
+        assert_eq!(fourth.state.lock().unwrap().index.header_scans, 0);
+    }
+
     #[tokio::test]
     async fn header_cache_evicts_by_bytes_and_serves_oversized_headers_without_retaining_them() {
         let home = tempfile::tempdir().unwrap();
@@ -247,14 +303,14 @@ mod tests {
                 id,
                 &[
                     message("user", "2026-09-20T10:00:00Z"),
-                    json!({"type":"custom-title", "customTitle":id.repeat(400_000)}),
+                    json!({"type":"custom-title", "customTitle":id.repeat(MAX_HEADER_CACHE_BYTES / 48)}),
                 ],
             );
             let header = index
                 .read(home.path().to_path_buf(), id.into())
                 .await
                 .unwrap();
-            assert_eq!(header["name"], id.repeat(400_000));
+            assert_eq!(header["name"], id.repeat(MAX_HEADER_CACHE_BYTES / 48));
             assert!(index.state.lock().unwrap().index.cache_bytes <= MAX_HEADER_CACHE_BYTES);
         }
         assert!(
@@ -271,13 +327,13 @@ mod tests {
             .read(home.path().to_path_buf(), "first".into())
             .await
             .unwrap();
-        assert_eq!(reread["name"], "first".repeat(400_000));
+        assert_eq!(reread["name"], "first".repeat(MAX_HEADER_CACHE_BYTES / 48));
         session(
             home.path(),
             "oversized",
             &[
                 message("user", "2026-09-20T10:00:00Z"),
-                json!({"type":"custom-title", "customTitle":"x".repeat(MAX_HEADER_CACHE_BYTES)}),
+                json!({"type":"custom-title", "customTitle":"x".repeat(MAX_HEADER_CACHE_BYTES / 4)}),
             ],
         );
         assert_eq!(
@@ -288,7 +344,7 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .len(),
-            MAX_HEADER_CACHE_BYTES
+            MAX_HEADER_CACHE_BYTES / 4
         );
         assert!(
             !index

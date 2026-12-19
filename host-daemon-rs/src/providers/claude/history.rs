@@ -27,6 +27,7 @@ use crate::time::parse_rfc3339_seconds;
 
 mod list;
 mod reads;
+mod snapshot;
 pub(crate) use list::ThreadListQuery;
 
 /// One provider-owned projection shared by list/read/resume. Filesystem dates
@@ -39,10 +40,10 @@ pub(crate) struct ClaudeHistory {
 }
 
 impl ClaudeHistory {
-    pub fn new(home: PathBuf, projections: Arc<ProjectionCache>) -> Self {
+    pub fn new(home: PathBuf, projections: Arc<ProjectionCache>, state: Option<&Path>) -> Self {
         Self {
             home,
-            index: Arc::new(reads::Headers::default()),
+            index: Arc::new(reads::Headers::new(state)),
             projections,
             pagination: Arc::new(tokio::sync::Semaphore::new(4)),
         }
@@ -149,8 +150,8 @@ impl ClaudeHistory {
     }
 }
 
-const MAX_HEADER_CACHE_BYTES: usize = 16 << 20;
-const MAX_HEADER_CACHE_ENTRIES: usize = 4_096;
+const MAX_HEADER_CACHE_BYTES: usize = 32 << 20;
+const MAX_HEADER_CACHE_ENTRIES: usize = 8_192;
 
 struct CachedHeader {
     revision: FileRevision,
@@ -164,6 +165,7 @@ pub(crate) struct HistoryIndex {
     entries: IndexMap<PathBuf, Arc<CachedHeader>>,
     cache_bytes: usize,
     header_scans: u64,
+    last_snapshot: Option<(std::time::Instant, u64, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -343,6 +345,31 @@ impl HistoryIndex {
             .then(|| Ok(Indexed::Cached(entry.header.clone())))
     }
 
+    fn cache_header(
+        &mut self,
+        path: &Path,
+        revision: FileRevision,
+        header: Option<Value>,
+        admission: CacheAdmission,
+    ) {
+        let bytes = header
+            .as_ref()
+            .map_or(0, |header| header.to_string().len())
+            .saturating_mul(4)
+            .saturating_add(path.as_os_str().len())
+            .saturating_add(1_024);
+        self.store(
+            path.to_path_buf(),
+            Some(Arc::new(CachedHeader {
+                revision,
+                sampled: tokio::time::Instant::now(),
+                header,
+                bytes,
+            })),
+            admission,
+        );
+    }
+
     fn admit(&mut self, path: &Path, indexed: Indexed, admission: CacheAdmission) -> Option<Value> {
         match indexed {
             Indexed::Missing => {
@@ -362,22 +389,7 @@ impl HistoryIndex {
             } => {
                 self.header_scans = self.header_scans.wrapping_add(1);
                 if unchanged {
-                    let bytes = header
-                        .as_ref()
-                        .map_or(0, |header| header.to_string().len())
-                        .saturating_mul(4)
-                        .saturating_add(path.as_os_str().len())
-                        .saturating_add(1_024);
-                    self.store(
-                        path.to_path_buf(),
-                        Some(Arc::new(CachedHeader {
-                            revision,
-                            sampled: tokio::time::Instant::now(),
-                            header: header.clone(),
-                            bytes,
-                        })),
-                        admission,
-                    );
+                    self.cache_header(path, revision, header.clone(), admission);
                 } else {
                     // A writer advanced during this bounded read. The next request must
                     // scan it again rather than reuse this complete-record prefix.
@@ -713,6 +725,7 @@ mod tests {
         let history = Arc::new(ClaudeHistory::new(
             home.path().into(),
             Arc::new(ProjectionCache::new(32 << 20)),
+            None,
         ));
         let mut releases = Vec::new();
         for _ in 0..4 {
@@ -758,8 +771,11 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let id = "11111111-2222-4333-8444-555555555555";
         let original = session(home.path(), id, &[message("user", "2026-09-20T10:00:00Z")]);
-        let history =
-            ClaudeHistory::new(home.path().into(), Arc::new(ProjectionCache::new(32 << 20)));
+        let history = ClaudeHistory::new(
+            home.path().into(),
+            Arc::new(ProjectionCache::new(32 << 20)),
+            None,
+        );
         history.read_thread_header(id.into()).await.unwrap();
         let other = home.path().join("projects/other");
         fs::create_dir_all(&other).unwrap();
@@ -820,8 +836,11 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let id = "11111111-2222-4333-8444-555555555555";
         let original = session(home.path(), id, &[message("user", "2026-09-20T10:00:00Z")]);
-        let history =
-            ClaudeHistory::new(home.path().into(), Arc::new(ProjectionCache::new(32 << 20)));
+        let history = ClaudeHistory::new(
+            home.path().into(),
+            Arc::new(ProjectionCache::new(32 << 20)),
+            None,
+        );
         let mut expected = history.read_thread_header(id.into()).await.unwrap();
         let other = home.path().join("projects/alias");
         fs::create_dir_all(&other).unwrap();

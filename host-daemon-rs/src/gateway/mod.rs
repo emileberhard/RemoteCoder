@@ -586,6 +586,7 @@ impl Gateway {
             claude_history: crate::providers::claude::history::ClaudeHistory::new(
                 claude_settings.claude_home.clone(),
                 claude_projections,
+                turn_state_path.as_deref().and_then(Path::parent),
             ),
             claude_settings,
             claude_auth_task: Mutex::new(None),

@@ -908,9 +908,11 @@ Provider failures must leave any retained reading visibly stale.
   page budget.
 - The header index behind that list re-parses only session files whose
   identity, size, mtime or ctime changed, spread over half the host's cores.
-  It lives in memory, so the first list after a restart parses every session
-  file; keep that scan parallel, because a serial one passed the deploy
-  probe's 12-second read deadline once the Mini held 17 GB of sessions.
+  On macOS the first list seeds the same bounded index from a disposable
+  private snapshot. Every hit still requires the live file revision, including
+  device and inode. Bump the snapshot format when header interpretation changes.
+  Linux's one-second freshness bound precludes restoring sampled revisions.
+  Keep the parallel cold path for missing or damaged snapshots.
 - `src/providers/claude/projection.rs` owns those pages. It scans the session file once
   into a projection of byte spans plus index identity and materializes only the
   page's records with positioned reads, so a page never re-parses the session.

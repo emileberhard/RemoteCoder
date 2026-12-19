@@ -3312,6 +3312,7 @@ async fn live_rename_reaches_unstarted_running_and_idle_sessions() -> anyhow::Re
             Arc::new(crate::providers::claude::projection::ProjectionCache::new(
                 crate::providers::claude::projection::PROJECTION_CACHE_BUDGET_BYTES,
             )),
+            None,
         )
         .read_thread_header(session_uuid.clone())
         .await?;
