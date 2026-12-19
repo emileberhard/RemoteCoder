@@ -370,7 +370,6 @@ private struct ChangeMap: View {
         }
         .padding(12)
         .appContentSurface(.standard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .padding(.top, 10)
     }
 
     private var mapHeight: CGFloat {
@@ -735,7 +734,6 @@ private struct DeckToken: View {
         .background(alignment: .bottom) { edge(inset: 10, drop: 7, shape: shape) }
         .background(alignment: .bottom) { edge(inset: 20, drop: 14, shape: shape) }
         .padding(.bottom, 14)
-        .padding(.top, 10)
     }
 
     private var kinds: String {
