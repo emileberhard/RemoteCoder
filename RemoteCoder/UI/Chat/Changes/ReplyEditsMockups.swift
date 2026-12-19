@@ -62,7 +62,7 @@ private struct MockReply<Edits: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(text).scaledFont(.body)
+            Text(text).scaledFont(.body).fixedSize(horizontal: false, vertical: true)
             edits
         }
     }
