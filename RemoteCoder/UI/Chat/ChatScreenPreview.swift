@@ -26,12 +26,10 @@ extension EnvironmentValues {
 }
 
 @MainActor
-struct ChatScreenPreview<Transcript: View, StatusBar: View>: View {
+struct ChatScreenPreview<Transcript: View>: View {
     private let composer: ChatScreenPreviewComposer
     private let pills: ChatScreenPreviewPills
     private let transcript: Transcript
-    private let statusBar: StatusBar
-    private let usesCustomStatusBar: Bool
     @State private var preferences: ModelPickerPreferences
     @State private var context: ChatScreenPreviewContext
     @State private var theme: AppThemeStore
@@ -49,26 +47,10 @@ struct ChatScreenPreview<Transcript: View, StatusBar: View>: View {
     @Namespace private var namespace
 
     init(composer: ChatScreenPreviewComposer = .folded, pills: ChatScreenPreviewPills = .sample,
-         theme: AppThemeID = .caribbeanSunset, @ViewBuilder transcript: () -> Transcript) where StatusBar == EmptyView {
-        self.init(composer: composer, pills: pills, theme: theme, usesCustomStatusBar: false,
-                  transcript: transcript, statusBar: { EmptyView() })
-    }
-
-    init(composer: ChatScreenPreviewComposer = .folded, pills: ChatScreenPreviewPills = .sample,
-         theme: AppThemeID = .caribbeanSunset, @ViewBuilder transcript: () -> Transcript,
-         @ViewBuilder statusBar: () -> StatusBar) {
-        self.init(composer: composer, pills: pills, theme: theme, usesCustomStatusBar: true,
-                  transcript: transcript, statusBar: statusBar)
-    }
-
-    private init(composer: ChatScreenPreviewComposer, pills: ChatScreenPreviewPills, theme: AppThemeID,
-                 usesCustomStatusBar: Bool, @ViewBuilder transcript: () -> Transcript,
-                 @ViewBuilder statusBar: () -> StatusBar) {
+         theme: AppThemeID = .caribbeanSunset, @ViewBuilder transcript: () -> Transcript) {
         self.composer = composer
         self.pills = pills
         self.transcript = transcript()
-        self.statusBar = statusBar()
-        self.usesCustomStatusBar = usesCustomStatusBar
         guard let defaults = UserDefaults(suiteName: "RemoteCoder.ChatScreenPreview") else {
             preconditionFailure("The chat screen preview needs its own defaults suite")
         }
@@ -166,24 +148,18 @@ struct ChatScreenPreview<Transcript: View, StatusBar: View>: View {
         .padding(.bottom, 6)
     }
 
-    @ViewBuilder private var statusPills: some View {
-        Group {
-            if usesCustomStatusBar {
-                statusBar
-            } else {
-                HStack(spacing: 8) {
-                    if let content = pills.changes, let changes {
-                        ChangesPill(changes: changes, content: content, action: {})
-                    }
-                    if let agents = pills.agents {
-                        SubagentsPill(roster: agents, isExpanded: false, action: {})
-                            .layoutPriority(1)
-                    }
-                    if !pills.visuals.visuals.isEmpty {
-                        VisualsPill(catalog: pills.visuals, isExpanded: false, action: {})
-                            .layoutPriority(1)
-                    }
-                }
+    private var statusPills: some View {
+        HStack(spacing: 8) {
+            if let content = pills.changes, let changes {
+                ChangesPill(changes: changes, content: content, action: {})
+            }
+            if let agents = pills.agents {
+                SubagentsPill(roster: agents, isExpanded: false, action: {})
+                    .layoutPriority(1)
+            }
+            if !pills.visuals.visuals.isEmpty {
+                VisualsPill(catalog: pills.visuals, isExpanded: false, action: {})
+                    .layoutPriority(1)
             }
         }
         .frame(maxWidth: .infinity)
@@ -220,7 +196,7 @@ struct ChatScreenPreview<Transcript: View, StatusBar: View>: View {
 
 @MainActor private let previewVoiceCalls = VoiceCallCenter()
 
-extension ChatScreenPreview where Transcript == ChatScreenPreviewSample, StatusBar == EmptyView {
+extension ChatScreenPreview where Transcript == ChatScreenPreviewSample {
     init(composer: ChatScreenPreviewComposer = .folded, pills: ChatScreenPreviewPills = .sample,
          theme: AppThemeID = .caribbeanSunset) {
         self.init(composer: composer, pills: pills, theme: theme) { ChatScreenPreviewSample() }
