@@ -30,6 +30,11 @@ private enum ReplyEditsMock {
                                agents: PreviewFixtures.roster(count: 1, working: false))
     }
 
+    static var smallPills: ChatScreenPreviewPills {
+        ChatScreenPreviewPills(changes: PreviewFixtures.retryEdits.map { ChangesPillContent(view: .lastTurn, count: .known($0.totals)) },
+                               agents: PreviewFixtures.roster(count: 1, working: false))
+    }
+
     static func relative(_ path: String) -> String {
         let root = PreviewFixtures.workingDirectory + "/"
         return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path
@@ -53,14 +58,28 @@ private enum ReplyEditsMock {
 }
 
 private struct ReplyEditsScene<Edits: View>: View {
+    var endsSmall = false
     @ViewBuilder let edits: (ReplyEdits) -> Edits
 
     var body: some View {
+        if endsSmall {
+            large
+            small
+        } else {
+            small
+            large
+        }
+    }
+
+    @ViewBuilder private var small: some View {
         PreviewMessage(user: "Uploads give up after one failure on a flaky network. Can they back off and retry?")
         PreviewThought(seconds: 41)
         PreviewMessage(reply: "Uploads now retry three times with a growing delay, and the new test covers a third consecutive failure.") {
             if let small = PreviewFixtures.retryEdits { edits(small) }
         }
+    }
+
+    @ViewBuilder private var large: some View {
         PreviewMessage(user: "Share the usage popover between iPhone, Mac and web, then ship it.")
         PreviewThought(seconds: 69)
         PreviewMessage(reply: """
@@ -94,7 +113,7 @@ private struct ChatGPTCard: View {
     var peeks = false
 
     private var title: String { edits.totals.files == 1 ? "1 file changed" : "\(edits.totals.files) files changed" }
-    private var peekPath: String? { peeks && edits.paths.count <= 3 ? edits.files.first?.path : nil }
+    private var peekPath: String? { peeks ? edits.files.first?.path : nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -461,5 +480,32 @@ private struct FileChips: View {
 
 #Preview("F · File chips") {
     ChatScreenPreview(pills: ReplyEditsMock.pills) { ReplyEditsScene { FileChips(edits: $0) } }
+}
+#Preview("A1 · Today, collapsed · 2 files") {
+    ChatScreenPreview(pills: ReplyEditsMock.smallPills) { ReplyEditsScene(endsSmall: true) { ReplyEditsView(edits: $0) } }
+}
+
+#Preview("A2 · Today, expanded · 2 files") {
+    ChatScreenPreview(pills: ReplyEditsMock.smallPills) { ReplyEditsScene(endsSmall: true) { TodayExpanded(edits: $0) } }
+}
+
+#Preview("B · ChatGPT turn card · 2 files") {
+    ChatScreenPreview(pills: ReplyEditsMock.smallPills) { ReplyEditsScene(endsSmall: true) { ChatGPTCard(edits: $0) } }
+}
+
+#Preview("C · ChatGPT card + inline peek · 2 files") {
+    ChatScreenPreview(pills: ReplyEditsMock.smallPills) { ReplyEditsScene(endsSmall: true) { ChatGPTCard(edits: $0, peeks: true) } }
+}
+
+#Preview("D · Change card, grouped by folder · 2 files") {
+    ChatScreenPreview(pills: ReplyEditsMock.smallPills) { ReplyEditsScene(endsSmall: true) { ChangeCard(edits: $0) } }
+}
+
+#Preview("E · Code first · 2 files") {
+    ChatScreenPreview(pills: ReplyEditsMock.smallPills) { ReplyEditsScene(endsSmall: true) { CodeFirst(edits: $0) } }
+}
+
+#Preview("F · File chips · 2 files") {
+    ChatScreenPreview(pills: ReplyEditsMock.smallPills) { ReplyEditsScene(endsSmall: true) { FileChips(edits: $0) } }
 }
 #endif
