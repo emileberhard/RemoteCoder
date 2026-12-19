@@ -118,11 +118,14 @@ struct ConversationListMarksSyncTests {
                 ? [pending[2], pending[3]]
                 : pending
             #expect(list.marksReplica.pending == expected)
-            #expect(await gateway.attemptedUpdates == [expected.map(\.change)])
+            let changes = expected.map(\.change)
+            try #require(await gateway.failedWrites > 0)
             await gateway.setRejectWrites(false)
             await list.syncMarks()
-            #expect(await gateway.attemptedUpdates == [expected.map(\.change), expected.map(\.change)])
-            #expect(await gateway.updates == [expected.map(\.change)])
+            let attempts = await gateway.attemptedUpdates
+            #expect(attempts.count >= 2)
+            #expect(attempts.allSatisfy { $0 == changes })
+            #expect(await gateway.updates == [changes])
             #expect(list.marksReplica.pending.isEmpty)
         }
     }

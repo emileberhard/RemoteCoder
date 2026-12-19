@@ -1,5 +1,6 @@
 #!/bin/zsh
 set -euo pipefail
+trap 'print -u2 -r -- "Gateway launcher fixture failed at line $LINENO"' ZERR
 
 readonly repo_root="${0:A:h:h:h}"
 mkdir -p "${repo_root}/host-daemon-rs/target"
@@ -28,17 +29,30 @@ chmod 755 "${install_dir}/launch-codex-gateway" "${install_dir}/remote-coder-cod
 [[ "$(<"${ssl_cert_file}")" == "${SSL_CERT_FILE}" ]]
 [[ -f "${launch_state}/last-started-at" ]]
 
-print -r -- "planned-generation" >"${launch_state}/planned-handoff"
-print -r -- "$(( $(date +%s) + 1 ))" >"${launch_state}/last-started-at"
-SECONDS=0
-RC_CODEX_GATEWAY_RESTART_BACKOFF_SECONDS=5 "${install_dir}/launch-codex-gateway"
-(( SECONDS < 2 ))
-[[ ! -e "${launch_state}/planned-handoff" ]]
+mkdir "${scratch}/clock"
+cat >"${scratch}/clock/date" <<'EOF'
+#!/bin/zsh
+[[ "$*" == "+%s" ]] || exit 1
+print 100
+EOF
+cat >"${scratch}/clock/sleep" <<'EOF'
+#!/bin/zsh
+print -r -- "$*" >>"${0:h}/delays"
+EOF
+chmod 755 "${scratch}/clock/"{date,sleep}
+relaunch() {
+  PATH="${scratch}/clock:${PATH}" RC_CODEX_GATEWAY_RESTART_BACKOFF_SECONDS=5 "${install_dir}/launch-codex-gateway"
+}
 
-print -r -- "$(( $(date +%s) + 1 ))" >"${launch_state}/last-started-at"
-SECONDS=0
-RC_CODEX_GATEWAY_RESTART_BACKOFF_SECONDS=1 "${install_dir}/launch-codex-gateway"
-(( SECONDS >= 1 ))
+print -r -- "planned-generation" >"${launch_state}/planned-handoff"
+print 98 >"${launch_state}/last-started-at"
+relaunch
+[[ ! -e "${scratch}/clock/delays" && ! -e "${launch_state}/planned-handoff" ]]
+[[ "$(<"${launch_state}/last-started-at")" == 100 ]]
+
+print 98 >"${launch_state}/last-started-at"
+relaunch
+[[ "$(<"${scratch}/clock/delays")" == 3 ]]
 
 readonly lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 readonly fixture_identifier="com.remote-coder.launcher-fixture.$(uuidgen)"

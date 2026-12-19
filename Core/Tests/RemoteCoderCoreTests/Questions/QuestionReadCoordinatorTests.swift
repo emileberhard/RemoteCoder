@@ -1,10 +1,11 @@
 import Foundation
+import Observation
 import Testing
 @testable import RemoteCoderCore
 
 @MainActor
 struct QuestionReadCoordinatorTests {
-    @Test(arguments: [(Int64?.some(1_000), [Int64(1_000)]), (nil, [])])
+    @Test(.timeLimit(.minutes(1)), arguments: [(Int64?.some(1_000), [Int64(1_000)]), (nil, [])])
     func questionAttentionDoesNotRequireAnUnopenedTranscriptAndRetainedQuestionsStayCurrent(
         askedAtMs: Int64?, expectedAskTimes: [Int64]
     ) async throws {
@@ -17,7 +18,9 @@ struct QuestionReadCoordinatorTests {
         replica.requestScopes(["retained", "unopened"])
         await remote.waitForRead()
         await remote.completeWithPendingQuestions(askedAtMs: askedAtMs)
-        #expect(await waitUntil { replica.pendingAskTimesByThreadID == ["retained": expectedAskTimes, "unopened": expectedAskTimes] })
+        let updates = Observations { replica.pendingAskTimesByThreadID }
+        let published = await updates.first { @Sendable in $0.count == 2 }
+        #expect(published == ["retained": expectedAskTimes, "unopened": expectedAskTimes])
         #expect(await registry.openThreadIDs() == ["retained"])
         let current = await retained.snapshot()
         #expect(current.questionCoverage == .ready)
@@ -54,7 +57,7 @@ struct QuestionReadCoordinatorTests {
         await stopped?.value
     }
 
-    @Test(arguments: [false, true])
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
     func bindingASessionLoadsItsQuestionsWithoutRefreshingOtherScopes(attentionReadFinished: Bool) async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
@@ -65,7 +68,9 @@ struct QuestionReadCoordinatorTests {
         await remote.waitForRead()
         if attentionReadFinished {
             await remote.completeWithPendingQuestions(askedAtMs: 1_000)
-            #expect(await waitUntil { replica.pendingAskTimesByThreadID.count == 2 })
+            let updates = Observations { replica.pendingAskTimesByThreadID }
+            let published = await updates.first { @Sendable in $0.count == 2 }
+            try #require(published == ["selected": [1_000], "other": [1_000]])
         }
         #expect(await registry.openThreadIDs().isEmpty)
 

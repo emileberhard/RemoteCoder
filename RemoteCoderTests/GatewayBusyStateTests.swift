@@ -210,7 +210,7 @@ struct GatewayBusyStateTests {
              "ephemeral":false,"turns":[]}
             """#.utf8))))
         workspace.selectConversation(at: .init(hostID: fixture.mini.id, threadID: Self.claudeThread))
-        Task { await chat.target.prepareIfNeeded() }
+        await chat.target.prepareIfNeeded()
         try #require(await waitUntil { chat.canSteerCurrentConversation })
         #expect(chat.target.historyBusySessionIDs.contains(Self.claudeThread))
 

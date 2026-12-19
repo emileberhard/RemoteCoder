@@ -51,6 +51,10 @@ struct TranscriptScrollRenderingTests {
         let scroll = try await waitForScroll(in: controller.view)
         let reader = ChatStreamItem.message(messages[9]).id
         fixture.request = TranscriptRowRequest(rowID: reader, anchor: .top, motion: .instant)
+        try #require(await waitUntil {
+            fixture.readingPosition.capture(scope: fixture.readingScope)
+            return fixture.readingPosition.anchor?.rowID == reader
+        })
         try await settle(scroll)
         fixture.readingPosition.capture(scope: fixture.readingScope)
         let before = try #require(fixture.readingPosition.anchor)
@@ -61,6 +65,7 @@ struct TranscriptScrollRenderingTests {
         try #require(distanceToEnd > 50)
         publication.placement = .earlier
         fixture.items[3] = .visual(publication)
+        try #require(await waitUntil { scroll.contentSize.height < height - 50 })
         try await settle(scroll)
         fixture.readingPosition.capture(scope: fixture.readingScope)
         let after = try #require(fixture.readingPosition.anchor)

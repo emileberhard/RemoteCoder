@@ -350,23 +350,24 @@ subprocess.Popen([sys.executable, '-c', descendant, str(root / 'descendant.pid')
 while not root.joinpath('descendant.pid').exists(): time.sleep(0.01)
 if mode == 'child': time.sleep(600)
 """
-        return subprocess.Popen(
-            [
-                sys.executable,
-                str(SCRIPTS / "build_support.py"),
-                "--lease",
-                str(root / "build.lock"),
-                "--",
-                sys.executable,
-                "-c",
-                leader,
-                str(root),
-                mode,
-            ],
-            env=os.environ | {"HOME": str(root)},
-            stdout=subprocess.DEVNULL,
-            stderr=(root / "owner.err").open("w"),
-        )
+        with (root / "owner.err").open("w") as errors:
+            return subprocess.Popen(
+                [
+                    sys.executable,
+                    str(SCRIPTS / "build_support.py"),
+                    "--lease",
+                    str(root / "build.lock"),
+                    "--",
+                    sys.executable,
+                    "-c",
+                    leader,
+                    str(root),
+                    mode,
+                ],
+                env=os.environ | {"HOME": str(root)},
+                stdout=subprocess.DEVNULL,
+                stderr=errors,
+            )
 
     def assert_lease_available(self, path: Path, available: bool):
         with path.open("a") as lease:
@@ -416,6 +417,7 @@ if mode == 'child': time.sleep(600)
                 owner.wait(timeout=60)
                 self.assert_lease_available(root / "build.lock", False)
                 terminate_group(job, 0.2)
+                job = None
                 deadline = time.monotonic() + HANG_SECONDS
                 while True:
                     try:
