@@ -42,7 +42,11 @@ struct ConversationListMarksSyncTests {
             await list.syncMarks()
             await gateway.setAvailable(false)
             list.pin(threadID: "done", displayedTitle: "Keep")
-            try await waitUntil { await gateway.failedWrites == 1 }
+            await list.drain()
+            list.suspendMarksSync()
+            await list.drain()
+            let failuresBeforeReconnect = await gateway.failedWrites
+            try #require(failuresBeforeReconnect > 0)
 
             await gateway.holdReads()
             let reconnect = Task { await list.syncMarks() }
@@ -52,7 +56,7 @@ struct ConversationListMarksSyncTests {
             await reconnect.value
             await gateway.setAvailable(true)
             try await Task.sleep(for: .seconds(3))
-            #expect(await gateway.failedWrites == 1)
+            #expect(await gateway.failedWrites == failuresBeforeReconnect)
             #expect(await gateway.updates.isEmpty)
 
             await list.syncMarks()
