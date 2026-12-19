@@ -2,7 +2,7 @@ import { expect, jest, test } from "bun:test";
 import { BridgeHttpError } from "../src/gateway";
 import {
   AccountUsageStore,
-  claudeAutomaticMarks,
+  automaticMarks,
   namedAccountUsage,
   parseClaudeUsageDirectory,
   parseCodexUsageDirectory,
@@ -347,13 +347,13 @@ test("Claude per-model automatic routing marks native accounts and rejects incon
       ],
     }),
   );
-  expect(claudeAutomaticMarks(parsed, "first")).toEqual(["Others", "Sonnet"]);
-  expect(claudeAutomaticMarks(parsed, "second")).toEqual(["Fable"]);
+  expect(automaticMarks(parsed, "first")).toEqual(["Others", "Sonnet"]);
+  expect(automaticMarks(parsed, "second")).toEqual(["Fable"]);
   const uniform = parseClaudeUsageDirectory(
     router({ models: [{ model: "fable", automatic: "first", availableAt: null }] }),
   );
-  expect(claudeAutomaticMarks(uniform, "first")).toEqual(["Automatic"]);
-  expect(claudeAutomaticMarks(uniform, "second")).toEqual([]);
+  expect(automaticMarks(uniform, "first")).toEqual(["Automatic"]);
+  expect(automaticMarks(uniform, "second")).toEqual([]);
   expect(parseClaudeUsageDirectory(router()).models).toBeUndefined();
   for (const models of [
     [{ model: "fable", automatic: "retired", availableAt: null }],

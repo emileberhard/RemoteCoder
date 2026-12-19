@@ -332,30 +332,39 @@ private struct UsageRing: View {
     }
 }
 
-struct UsageDetailsView: View {
-    var workspace: ChatWorkspaceModel
-    let onShowAllAccounts: () -> Void
+struct UsagePopover<Content: View>: View {
+    @ViewBuilder let content: Content
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         ViewThatFits(in: .vertical) {
-            content
-            ScrollView { content }.frame(maxHeight: 620)
+            panel
+            ScrollView { panel }.frame(maxHeight: 620)
         }
         .frame(idealWidth: dynamicTypeSize.isAccessibilitySize ? nil : 280,
                maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 280)
     }
 
+    private var panel: some View {
+        VStack(alignment: .leading, spacing: 6) { content }
+            .padding([.horizontal, .bottom], 16)
+            .padding(.top, 6)
+    }
+}
+
+struct UsageDetailsView: View {
+    var workspace: ChatWorkspaceModel
+    let onShowAllAccounts: () -> Void
     private var router: RouterAccountDirectory { workspace.accountDirectory.router }
 
-    private var content: some View {
+    var body: some View {
         let hosted = workspace.automaticCodexAccount
         let account = hosted ?? workspace.codexAccount
         let route = router.state.codexRoute
         let copilot = route == "copilot" ? router.copilot : nil
         let external = route.flatMap { ($0 == "subscription" || $0 == "chatgpt") ? nil : router.routeName($0, provider: .codex) }
         let automatic = hosted == nil ? router.state.list?.automaticCodexAccount : nil
-        return VStack(alignment: .leading, spacing: 6) {
+        return UsagePopover {
             Button(action: onShowAllAccounts) {
                 Label(external ?? automatic?.label ?? account?.title ?? "Codex", systemImage: "person.2")
                     .scaledFont(.headline)
@@ -388,8 +397,6 @@ struct UsageDetailsView: View {
                 )
             }
         }
-        .padding([.horizontal, .bottom], 16)
-        .padding(.top, 6)
     }
 }
 

@@ -2,14 +2,14 @@ import { ShieldCheck } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   type AccountUsageSnapshot,
-  claudeAutomaticMarks,
+  automaticMarks,
   claudeFamilyTitle,
   type UsageAccount,
   type UsageRow,
 } from "../../workspace/account-usage-store";
 import { remainingColor } from "./usage-details";
 
-type ClaudeUsage = AccountUsageSnapshot["claude"];
+type Comparison = Pick<AccountUsageSnapshot["claude"], "accounts" | "automatic" | "models">;
 type Column = Readonly<{ title: string; includes(row: UsageRow): boolean }>;
 
 const todayFormat = new Intl.DateTimeFormat(undefined, {
@@ -52,7 +52,7 @@ function Value({ account, column }: { account: UsageAccount; column: Column }) {
       undefined,
     );
   return (
-    <strong className="claude-automatic-value" style={{ color: row ? remainingColor(row) : "var(--muted)" }}>
+    <strong className="usage-comparison-value" style={{ color: row ? remainingColor(row) : "var(--muted)" }}>
       <span className="visually-hidden">{column.title} allowance: </span>
       <span aria-hidden="true">{row ? `${row.remainingPercent}%` : "—"}</span>
       <span className="visually-hidden">
@@ -62,7 +62,7 @@ function Value({ account, column }: { account: UsageAccount; column: Column }) {
   );
 }
 
-function Status({ usage, account }: { usage: ClaudeUsage; account: UsageAccount }) {
+function Status({ usage, account }: { usage: Comparison; account: UsageAccount }) {
   if (account.availability && account.availability !== "available") {
     const state = account.availability.charAt(0).toUpperCase() + account.availability.slice(1);
     return account.availableAt === undefined ? (
@@ -74,9 +74,9 @@ function Status({ usage, account }: { usage: ClaudeUsage; account: UsageAccount 
       </small>
     );
   }
-  const marks = claudeAutomaticMarks(usage, account.id);
+  const marks = automaticMarks(usage, account.id);
   return marks.length ? (
-    <small className="claude-automatic-marks">
+    <small className="usage-comparison-marks">
       <span className="visually-hidden">Automatic: </span>
       {marks.join(" · ")}
     </small>
@@ -85,7 +85,7 @@ function Status({ usage, account }: { usage: ClaudeUsage; account: UsageAccount 
 
 function AccountName({ account }: { account: UsageAccount }) {
   return (
-    <span className="claude-automatic-name">
+    <span className="usage-comparison-name">
       {account.title}
       {account.cyberVerified && (
         <ShieldCheck size={13} className="account-cyber" role="img" aria-label="Cyber Verification Program">
@@ -96,7 +96,7 @@ function AccountName({ account }: { account: UsageAccount }) {
   );
 }
 
-export function ClaudeAutomaticUsage({ usage }: { usage: ClaudeUsage }) {
+export function UsageComparison({ usage }: { usage: Comparison }) {
   const table = columns(usage.accounts);
   const grid = useRef<HTMLDivElement>(null);
   const layout = [
@@ -120,16 +120,16 @@ export function ClaudeAutomaticUsage({ usage }: { usage: ClaudeUsage }) {
     .filter((choice) => choice.automatic === undefined)
     .sort((a, b) => (a.model < b.model ? -1 : a.model > b.model ? 1 : 0));
   return (
-    <div className="claude-automatic">
+    <div className="usage-comparison">
       {stacked ? (
         usage.accounts.map((account) => (
-          <section key={account.id} className="claude-automatic-account">
+          <section key={account.id} className="usage-comparison-account">
             <strong>
               <AccountName account={account} />
             </strong>
             <Status usage={usage} account={account} />
             {table.map((column) => (
-              <div key={column.title} className="claude-automatic-line">
+              <div key={column.title} className="usage-comparison-line">
                 <span className="subtle">{column.title}</span>
                 <Value account={account} column={column} />
               </div>
@@ -139,18 +139,18 @@ export function ClaudeAutomaticUsage({ usage }: { usage: ClaudeUsage }) {
       ) : (
         <div
           ref={grid}
-          className="claude-automatic-grid"
+          className="usage-comparison-grid"
           style={{ gridTemplateColumns: `auto repeat(${table.length}, auto) auto` }}
         >
           <span aria-hidden="true" />
           {table.map((column) => (
-            <span key={column.title} className="subtle claude-automatic-heading" aria-hidden="true">
+            <span key={column.title} className="subtle usage-comparison-heading" aria-hidden="true">
               {column.title}
             </span>
           ))}
           <span aria-hidden="true" />
           {usage.accounts.map((account) => (
-            <div key={account.id} className="claude-automatic-row">
+            <div key={account.id} className="usage-comparison-row">
               <AccountName account={account} />
               {table.map((column) => (
                 <Value key={column.title} account={account} column={column} />

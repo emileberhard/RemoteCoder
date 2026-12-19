@@ -8,7 +8,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { claudeAutomaticMarks, type UsageAccount } from "../../workspace/account-usage-store";
+import { automaticMarks, type UsageAccount } from "../../workspace/account-usage-store";
 import {
   budgetReset,
   budgetUsage,
@@ -181,8 +181,8 @@ export function AccountsOverview() {
                     <title>Cyber Verification Program</title>
                   </ShieldCheck>
                 )}
-                {claudeAutomaticMarks(claude, account.id).length > 0 && (
-                  <small className="subtle">{claudeAutomaticMarks(claude, account.id).join(" · ")}</small>
+                {automaticMarks(claude, account.id).length > 0 && (
+                  <small className="subtle">{automaticMarks(claude, account.id).join(" · ")}</small>
                 )}
               </button>
               <div className="account-details">

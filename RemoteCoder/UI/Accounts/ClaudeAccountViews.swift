@@ -31,16 +31,11 @@ struct ClaudeUsageDetailsView: View {
     var directory: RouterAccountDirectory
     let providerReason: String?
     let onShowAllAccounts: () -> Void
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @InterfaceScaledMetric(relativeTo: .headline) private var markSize = 18
 
-    var body: some View {
-        ViewThatFits(in: .vertical) {
-            content
-            ScrollView { content }.frame(maxHeight: 620)
-        }
-        .frame(idealWidth: dynamicTypeSize.isAccessibilitySize ? nil : 280,
-               maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 280)
+    private func exhaustionNotice(_ choice: ClaudeModelAutomaticChoice) -> String {
+        let reason = "\(choice.title) is used up on every account"
+        return choice.availableAt.map { "\(reason) until \(usageReturnTime($0))" } ?? reason
     }
 
     private func menuTitle(_ account: ClaudeRouterAccount) -> String {
@@ -65,8 +60,8 @@ struct ClaudeUsageDetailsView: View {
 
     private var copilot: CopilotRouterAccount? { directory.state.choice == .copilot ? directory.copilot : nil }
 
-    private var content: some View {
-        VStack(alignment: .leading, spacing: 6) {
+    var body: some View {
+        UsagePopover {
             AppMenu(trigger: .icon) {
                 Picker("Account", selection: selection.nativeSelectionFeedback()) {
                     Text("Automatic").tag(ClaudeChoice?.some(.automatic))
@@ -122,161 +117,18 @@ struct ClaudeUsageDetailsView: View {
             } else if let list = directory.state.list, list.accounts.count > 1,
                       directory.state.choice == .automatic || directory.state.choice == .route("anthropic"),
                       list.models != nil {
-                ClaudeAutomaticUsageView(list: list)
+                UsageComparison(accounts: list.accounts.map { account in
+                    UsageComparison.Account(account, marks: list.automaticMarks(for: account.id))
+                })
+                ForEach((list.models ?? []).filter { $0.automatic == nil }.sorted { $0.model < $1.model }, id: \.model) { choice in
+                    Text(exhaustionNotice(choice))
+                        .scaledFont(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else {
                 UsageDetailsContent(rows: directory.effectiveAccount?.usageRows(now: .now) ?? [],
                                     notice: directory.effectiveAccount?.notice, isLoading: directory.isRefreshing)
                 AccountResetCount(resets: directory.effectiveAccount?.resets, isStale: directory.effectiveAccount?.resets?.isStale(now: .now) != false)
-            }
-        }
-        .padding([.horizontal, .bottom], 16)
-        .padding(.top, 6)
-    }
-}
-
-private struct ClaudeAutomaticUsageView: View {
-    let list: ClaudeRouterAccountList
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private var columns: [Column] {
-        [.fiveHour, .weekly] + Set(list.accounts.flatMap { $0.windows.compactMap(\.model) }).sorted().map(Column.model)
-    }
-
-    var body: some View {
-        let columns = columns
-        let now = Date.now
-        let exhausted = (list.models ?? []).filter { $0.automatic == nil }.sorted { $0.model < $1.model }
-        VStack(alignment: .leading, spacing: 10) {
-            Group {
-                if dynamicTypeSize.isAccessibilitySize {
-                    stacked(columns: columns, now: now)
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        grid(columns: columns, now: now)
-                        stacked(columns: columns, now: now)
-                    }
-                }
-            }
-            ForEach(exhausted, id: \.model) { choice in
-                Text(exhaustionNotice(choice))
-                    .scaledFont(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func grid(columns: [Column], now: Date) -> some View {
-        Grid(alignment: .leading, horizontalSpacing: 4, verticalSpacing: 12) {
-            GridRow {
-                Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                ForEach(columns) { column in
-                    Text(column.title).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
-                }
-            }
-            .accessibilityHidden(true)
-            ForEach(list.accounts) { account in
-                GridRow(alignment: .firstTextBaseline) {
-                    ClaudeAccountName(account: account)
-                    ForEach(columns) { column in
-                        value(account: account, column: column, now: now)
-                    }
-                    status(account: account)
-                }
-                .accessibilityElement(children: .combine)
-            }
-        }
-        .scaledFont(.caption2)
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private func stacked(columns: [Column], now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ForEach(list.accounts) { account in
-                VStack(alignment: .leading, spacing: 6) {
-                    ClaudeAccountName(account: account).scaledFont(.subheadline.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    status(account: account).scaledFont(.caption)
-                    ForEach(columns) { column in
-                        ViewThatFits(in: .horizontal) {
-                            HStack {
-                                Text(column.title).foregroundStyle(.secondary)
-                                Spacer(minLength: 8)
-                                value(account: account, column: column, now: now)
-                            }
-                            VStack(alignment: .leading) {
-                                Text(column.title).foregroundStyle(.secondary)
-                                value(account: account, column: column, now: now)
-                            }
-                        }
-                        .scaledFont(.subheadline)
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-            }
-        }
-    }
-
-    private func value(account: ClaudeRouterAccount, column: Column, now: Date) -> some View {
-        let window = account.windows.filter { column.includes($0) }.min { $0.remainingPercent < $1.remainingPercent }
-        let row = window.map { account.usageRow(for: $0, now: now) }
-        return Text(row.map { "\($0.remainingPercent)%" } ?? "—")
-            .fontWeight(.semibold)
-            .monospacedDigit()
-            .foregroundStyle(row?.remainingColor ?? .secondary)
-            .accessibilityLabel("\(column.title) allowance")
-            .accessibilityValue(row.map { "\($0.remainingPercent) percent left\($0.isStale ? ", last known" : "")" } ?? "Not reported")
-    }
-
-    @ViewBuilder
-    private func status(account: ClaudeRouterAccount) -> some View {
-        if account.availability != .available {
-            if let availableAt = account.availableAt {
-                Text(returnTime(availableAt))
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(account.availabilityText)
-            } else {
-                Text(account.availabilityText).foregroundStyle(.secondary)
-            }
-        } else {
-            let marks = list.automaticMarks(for: account.id)
-            if !marks.isEmpty {
-                Text(marks.joined(separator: " · "))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(.quaternary, in: .capsule)
-                    .accessibilityLabel("Automatic: \(marks.joined(separator: ", "))")
-            }
-        }
-    }
-
-    private func returnTime(_ timestamp: Double) -> String {
-        let date = Date(timeIntervalSince1970: timestamp)
-        return date.formatted(Calendar.autoupdatingCurrent.isDateInToday(date)
-            ? .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
-            : .dateTime.month(.abbreviated).day().hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
-    }
-
-    private func exhaustionNotice(_ choice: ClaudeModelAutomaticChoice) -> String {
-        let reason = "\(choice.title) is used up on every account"
-        return choice.availableAt.map { "\(reason) until \(returnTime($0))" } ?? reason
-    }
-
-    private enum Column: Hashable, Identifiable {
-        case fiveHour, weekly, model(String)
-        var id: Self { self }
-        var title: String {
-            switch self {
-            case .fiveHour: "5h"
-            case .weekly: "Week"
-            case .model(let name): ClaudeModelCatalog.familyDisplayName(for: name)
-            }
-        }
-        func includes(_ window: AccountUsageWindow) -> Bool {
-            switch self {
-            case .fiveHour: window.model == nil && window.kind == .fiveHour
-            case .weekly: window.model == nil && window.kind == .weekly
-            case .model(let name): window.model == name
             }
         }
     }
@@ -296,7 +148,7 @@ struct ClaudeAccountSummaryRow: View {
                 } label: {
                     HStack(spacing: 10) {
                         RadioMark(isSelected: isSelected)
-                        ClaudeAccountName(account: account).scaledFont(.subheadline.weight(.semibold))
+                        UsageAccountName(title: account.label, verified: account.cyberVerified == true).scaledFont(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                         Spacer(minLength: 0)
                         let marks = directory.state.list?.automaticMarks(for: account.id) ?? []
@@ -416,21 +268,5 @@ struct ClaudeAccountDetailView: View {
         .inlineNavigationTitle()
         .accountRefresh { await directory.refresh(.claude) }
         .task { await directory.refresh(.cached) }
-    }
-}
-
-private struct ClaudeAccountName: View {
-    let account: ClaudeRouterAccount
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(account.label)
-            if account.cyberVerified == true {
-                Image(systemName: "checkmark.shield.fill")
-                    .foregroundStyle(.tint)
-                    .accessibilityLabel("Cyber Verification Program")
-                    .tooltip("Cyber Verification Program")
-            }
-        }
     }
 }

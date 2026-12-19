@@ -10,7 +10,7 @@ import { Menu, MenuChoice, MenuItem } from "../design-system/menu";
 import { ProviderMark } from "../design-system/provider-mark";
 import { useRun, useSnapshot, useWorkspace } from "../workspace-context";
 import { AccountResetCount } from "./account-resets";
-import { ClaudeAutomaticUsage } from "./claude-automatic-usage";
+import { UsageComparison } from "./usage-comparison";
 import { remainingColor, UsageDetailsContent } from "./usage-details";
 
 type Hsb = readonly [hue: number, saturation: number, brightness: number];
@@ -297,7 +297,7 @@ function ClaudeUsageDetails({
         ) : usage.accounts.length > 1 &&
           (choice?.kind === "automatic" || (choice?.kind === "route" && choice.route === "anthropic")) &&
           usage.models !== undefined ? (
-          <ClaudeAutomaticUsage usage={usage} />
+          <UsageComparison usage={usage} />
         ) : undefined
       }
       showAccounts={showAccounts}

@@ -48,7 +48,7 @@ extension AccountUsageWindow {
     }
 
     func usageRow(id: String, isStale: Bool, warningObservedAt: Date?, now: Date) -> CodexUsageLimitRow {
-        CodexUsageLimitRow(id: id, title: title, usedPercent: 100 - remainingPercent, kind: kind, isStale: isStale,
+        CodexUsageLimitRow(id: id, title: title, usedPercent: 100 - remainingPercent, kind: kind, model: model, isStale: isStale,
             resetText: resetText(now: now, calendar: .autoupdatingCurrent),
             runOutWarning: kind == .fiveHour ? warningObservedAt.flatMap { UsageRunOutWarning(window: self, observedAt: $0, now: now) } : nil)
     }

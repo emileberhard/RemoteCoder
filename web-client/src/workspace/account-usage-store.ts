@@ -303,7 +303,7 @@ function modelAutomaticChoices(value: unknown, accounts: ReadonlySet<string>): C
 export function claudeFamilyTitle(model: string): string {
   return model.charAt(0).toUpperCase() + model.slice(1);
 }
-export function claudeAutomaticMarks(
+export function automaticMarks(
   usage: Pick<AccountUsageSnapshot["claude"], "automatic" | "models">,
   accountId: string,
 ): string[] {

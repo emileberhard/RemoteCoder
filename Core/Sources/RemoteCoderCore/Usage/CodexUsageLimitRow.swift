@@ -10,6 +10,7 @@ struct CodexUsageLimitRow: Identifiable, Hashable, Sendable {
     let usedPercent: Int
     var remainingPercent: Int { 100 - usedPercent }
     let kind: UsageWindowKind
+    var model: String? = nil
     var isStale = false
     let resetText: String?
     var runOutWarning: UsageRunOutWarning? = nil
