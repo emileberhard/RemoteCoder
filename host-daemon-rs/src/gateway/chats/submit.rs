@@ -518,7 +518,9 @@ impl Gateway {
             .find(|member| member.native == chat)
             .cloned()
             .ok_or_else(|| RpcError::conversation_unresolved(chat))?;
-        let switched = stored.as_ref().is_some_and(|chat| chat.switched);
+        let retargeted = stored.as_ref().is_some_and(|chat| {
+            chat.switched && chat.target.as_deref() != origin.model_provider.as_deref()
+        });
         let mut record = InputRecord {
             chat: chat.to_owned(),
             producer: producer.to_owned(),
@@ -542,7 +544,7 @@ impl Gateway {
             selection: None,
         };
         if let Some(legacy) = request.legacy()
-            && (switched || legacy.provider != origin.harness)
+            && (retargeted || legacy.provider != origin.harness)
         {
             let refusal = Refusal(
                 "legacySelectionIncompatible",
@@ -2361,6 +2363,58 @@ mod tests {
                 .starts_with("legacySelectionIncompatible")
         );
         assert_eq!(submit(legacy).await, blocked);
+    }
+
+    #[tokio::test]
+    async fn a_chat_switched_within_its_harness_still_admits_legacy_runs() {
+        let gateway = crate::test_support::TestGateway::new();
+        gateway
+            .chats
+            .store
+            .save_selection(crate::chats::store::SaveRequest {
+                chat: "chat-1".into(),
+                cwd: "/work".into(),
+                origin: Harness::Codex,
+                origin_model_provider: Some("codex:openai".into()),
+                request_id: "save-1".into(),
+                fingerprint: "save".into(),
+                expected_revision: 0,
+                selection: Selection {
+                    provider: Harness::Codex,
+                    model: "gpt-5.5".into(),
+                    effort: Some("high".into()),
+                    route: None,
+                    service_tier: None,
+                    summary: None,
+                },
+                target: Some("codex:openai".into()),
+                switched: true,
+            })
+            .await
+            .unwrap();
+        let mut legacy = test_request("chat-1", "input-1");
+        legacy.constraints = Some(Constraints {
+            access: FULL_ACCESS.into(),
+            cwd: None,
+            account: None,
+            legacy_selection: Some(LegacySelection {
+                provider: Harness::Codex,
+                model: None,
+                effort: None,
+            }),
+        });
+        let reply = gateway
+            .submit_input("chat-1", "operator", legacy)
+            .await
+            .unwrap()
+            .reply;
+        assert!(
+            !reply["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("legacySelectionIncompatible"),
+            "{reply}"
+        );
     }
 
     #[tokio::test]
