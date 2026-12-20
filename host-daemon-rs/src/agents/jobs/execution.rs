@@ -556,6 +556,7 @@ impl JobOwner {
                 | ExecutionState::WaitingForProvider { .. }
                 | ExecutionState::Bound { .. }
                 | ExecutionState::RetryWaiting { .. }
+                | ExecutionState::Terminal { .. }
         ) {
             return Ok(());
         }
