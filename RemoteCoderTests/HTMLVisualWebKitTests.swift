@@ -618,6 +618,30 @@ struct HTMLVisualWebKitTests {
         #expect(await !retired.value)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func moduleAndJSONUseTheVersionOrigin() async throws {
+        let source = "<body><script type=module src='js/module.mjs'></script>"
+        let script = "document.body.dataset.value=(await (await fetch('./value.json')).json()).answer"
+        let files = ["index.html": source, "js/module.mjs": script, "value.json": "{\"answer\":42}"]
+        let records = files.mapValues { value in
+            ["sha256": VisualManifest.digest(Data(value.utf8)), "bytes": value.utf8.count,
+             "mime": value == script ? "text/javascript" : "text/plain"] as [String: Any]
+        }
+        let raw = try JSONSerialization.data(withJSONObject: ["version": 1, "entry": "index.html", "files": records])
+        let id = try reference(String(decoding: raw, as: UTF8.self))
+        let version = try VisualManifest.decode(raw, for: id)
+        let document = try await VisualDocument(manifest: version) { path, asset, _ in
+            guard let body = files[path] else { throw URLError(.fileDoesNotExist) }
+            let data = Data(body.utf8)
+            try asset.verify(data)
+            return data
+        }
+        let page = try await webContent.make(reference: id, theme: theme, resources: document, channel: nil,
+                                             onEvent: { _ in }, open: { _ in })
+        try await HTMLVisualWebContent.load(page, html: source, reference: id)
+        try await wait { try await page.callJavaScript("return document.body.dataset.value", contentWorld: .page) as? String == "42" }
+    }
+
     private func reference(_ source: String) throws -> HTMLVisualReference {
         let digest = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
         let url = try #require(URL(string: "rc-visual:" + digest))

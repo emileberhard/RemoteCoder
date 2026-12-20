@@ -18,7 +18,7 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::{Instant, timeout_at};
 
 use super::no_follow::Root;
-use super::visuals::MAX_HTML_BYTES;
+const MAX_IMAGE_BYTES: usize = 16 << 20;
 use crate::config::HostPaths;
 
 const SIPS: &str = "/usr/bin/sips";
@@ -74,7 +74,7 @@ impl fmt::Display for ImageError {
             }
             ImageError::TooLarge => write!(
                 formatter,
-                "still larger than {MAX_HTML_BYTES} bytes after downscaling"
+                "still larger than {MAX_IMAGE_BYTES} bytes after downscaling"
             ),
             ImageError::Timeout => formatter.write_str("timed out"),
             ImageError::Sips(reason) => write!(formatter, "could not run sips: {reason}"),
@@ -133,8 +133,9 @@ impl Preparation {
         source: &Path,
         deadline: Instant,
     ) -> Result<EmbeddedImage, ImageError> {
-        let snapshot = self.scratch.path.join("source");
-        let output = self.scratch.path.join("output");
+        let key = crate::ids::sha256_hex(source.as_os_str().as_encoded_bytes());
+        let snapshot = self.scratch.path.join(&key);
+        let output = self.scratch.path.join(format!("{key}.out"));
         let result = self
             .prepare_in_scratch(source, &snapshot, &output, deadline)
             .await;
@@ -219,7 +220,7 @@ impl Preparation {
             } else {
                 "image/jpeg"
             },
-            bytes: read_bounded(output, MAX_HTML_BYTES as u64).await?,
+            bytes: read_bounded(output, MAX_IMAGE_BYTES as u64).await?,
             converted: true,
         })
     }
@@ -447,10 +448,15 @@ fn copy_source(source: &Path, target: &Path) -> Result<u64, ImageError> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(target)
         .map_err(|error| ImageError::Staging(error.to_string()))?;
-    let copied = io::copy(&mut file.take(MAX_SOURCE_BYTES + 1), &mut copy)
+    let copied = io::copy(&mut (&file).take(MAX_SOURCE_BYTES + 1), &mut copy)
         .map_err(|error| ImageError::File(file_error(&error)))?;
     if copied > MAX_SOURCE_BYTES {
         return Err(too_large());
+    }
+    if copied != metadata.len()
+        || file.metadata().and_then(|m| m.modified()).ok() != metadata.modified().ok()
+    {
+        return Err(ImageError::File("Image changed while publishing".into()));
     }
     Ok(copied)
 }

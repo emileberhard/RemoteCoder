@@ -4,6 +4,7 @@ import { object } from "../src/protocol/boundary";
 import { HostRegistry, readCredential } from "./config";
 import { FixtureConnection, fixtureHosts, fixturePDF } from "./fixture";
 import { matchesSecret, Sessions, sameOrigin, validateBrowserAccess } from "./security";
+import { VisualBundles } from "./visual-bundles";
 import {
   exportedVisual,
   exportedVisualHeaders,
@@ -37,6 +38,11 @@ const registry = new HostRegistry(process.env.RC_WEB_CONFIG ?? join(import.meta.
 await registry.load();
 const cookieName = `rc_session_${new URL(origin).port || (origin.startsWith("https:") ? "443" : "80")}`;
 const sessions = new Sessions(12 * 60 * 60 * 1000, cookieName);
+const bundles = new VisualBundles(async (access) => {
+  const host = registry.get(access.host);
+  if (host.url !== access.url || !sessions.valid(access.session)) throw Error("Expired visual");
+  return readCredential(host.tokenFile);
+}, origin);
 const staticDirectory = process.env.RC_WEB_STATIC_DIR;
 if (staticDirectory && !isAbsolute(staticDirectory))
   throw new Error("RC_WEB_STATIC_DIR must use an absolute path");
@@ -338,6 +344,7 @@ const server = Bun.serve<BridgeData>({
   maxRequestBodySize: 64 * 1024 * 1024,
   async fetch(request, current) {
     const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/visual-assets/")) return bundles.asset(request, url);
     if (
       !sameOrigin(
         request,
@@ -564,6 +571,11 @@ const server = Bun.serve<BridgeData>({
         }
         if (visualDigest) {
           try {
+            const page = await bundles.page(
+              { host: hostId, url: host.url, session: sessionId, digest: visualDigest },
+              url,
+            );
+            if (page) return page;
             const upstream = await fetch(new URL("/files/download", host.url), {
               method: "POST",
               headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },

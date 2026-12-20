@@ -48,7 +48,7 @@ struct VisualPageChannel {
 final class HTMLVisualWebContent {
     private let websiteDataStore = WKWebsiteDataStore.nonPersistent()
 
-    func make(reference: HTMLVisualReference, theme: HTMLVisualTheme, channel: VisualPageChannel?, dialogs: HostHTMLDialogs? = nil,
+    func make(reference: HTMLVisualReference, theme: HTMLVisualTheme, resources: VisualDocument? = nil, channel: VisualPageChannel?, dialogs: HostHTMLDialogs? = nil,
               requestMicrophone: @escaping @MainActor () async -> Bool = { false },
               onEvent: @escaping @MainActor (HTMLVisualEvent) -> Void,
               open: @escaping @MainActor (HTMLVisualOpenRequest) -> Void,
@@ -62,6 +62,8 @@ final class HTMLVisualWebContent {
         let origin = try Self.baseURL(for: reference)
         var configuration = WebPage.Configuration()
         configuration.websiteDataStore = websiteDataStore
+        guard let scheme = URLScheme("rcapp") else { throw URLError(.unsupportedURL) }
+        configuration.urlSchemeHandlers[scheme] = VisualResources(origin: origin, document: resources)
         if dialogs == nil {
             configuration.deviceSensorAuthorization = .init(decision: .deny)
         } else {
@@ -107,7 +109,7 @@ final class HTMLVisualWebContent {
                                requestMicrophone: @MainActor () async -> Bool) async -> WKPermissionDecision {
         guard case .mediaCapture(.microphone) = permission else { return .prompt }
         func matches(_ candidate: WKSecurityOrigin) -> Bool {
-            candidate.protocol == "https" && candidate.host == origin.host && candidate.port == (origin.port ?? 0)
+            candidate.protocol == origin.scheme && candidate.host == origin.host && candidate.port == (origin.port ?? 0)
         }
         guard isMainFrame, matches(requester), matches(frameOrigin) else { return .deny }
         return await requestMicrophone() ? .grant : .deny
@@ -122,7 +124,7 @@ final class HTMLVisualWebContent {
         WKWebsiteDataTypeCookies]
 
     static func baseURL(for reference: HTMLVisualReference) throws -> URL {
-        guard let url = URL(string: "https://\(reference.digest).rc-visual.invalid/") else { throw URLError(.badURL) }
+        guard let url = URL(string: "rcapp://\(reference.digest).rc-visual.invalid/") else { throw URLError(.badURL) }
         return url
     }
 
@@ -259,7 +261,7 @@ final class HTMLVisualWebContent {
         theme.variables
     }
 
-    private static let contentSecurityPolicy = "sandbox allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock; default-src * wss: data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    private static let contentSecurityPolicy = "sandbox allow-scripts allow-same-origin allow-forms allow-modals allow-pointer-lock; default-src 'self' * wss: data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'"
 
     private static let channelScript = """
         (() => {
@@ -732,5 +734,91 @@ private final class HTMLVisualNavigation: WebPage.NavigationDeciding {
 
     func decidePolicy(for response: WebPage.NavigationResponse) async -> WKNavigationResponsePolicy {
         response.canShowMimeType ? .allow : .cancel
+    }
+}
+
+private struct VisualResources: URLSchemeHandler {
+    let origin: URL
+    let document: VisualDocument?
+
+    func reply(for request: URLRequest) -> some AsyncSequence<URLSchemeTaskResult, any Error> {
+        let stream = VisualResource(origin: origin, document: document, request: request)
+        return AsyncThrowingStream(unfolding: { try await stream.next() })
+    }
+}
+
+private actor VisualResource {
+    let origin: URL
+    let document: VisualDocument?
+    let request: URLRequest
+    private var bytes: Data?
+    private var remaining: Range<Int>?
+
+    init(origin: URL, document: VisualDocument?, request: URLRequest) {
+        self.origin = origin
+        self.document = document
+        self.request = request
+    }
+
+    private func interval(_ value: String, size: Int) -> Range<Int>? {
+        guard value.hasPrefix("bytes=") else { return nil }
+        let parts = value.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 2, size > 0 else { return nil }
+        if parts[0].isEmpty {
+            guard let count = Int(parts[1]), count > 0 else { return nil }
+            return max(0, size - count)..<size
+        }
+        guard let start = Int(parts[0]), start >= 0, start < size else { return nil }
+        if parts[1].isEmpty { return start..<size }
+        guard let last = Int(parts[1]), last >= start else { return nil }
+        return start..<(min(last, size - 1) + 1)
+    }
+
+    func next() async throws -> URLSchemeTaskResult? {
+        try Task.checkCancellation()
+        guard let url = request.url, url.scheme == origin.scheme, url.host == origin.host,
+              url.port == origin.port, url.user == nil, url.password == nil, let document,
+              let path = String(url.path(percentEncoded: true).dropFirst()).removingPercentEncoding,
+              let asset = document.files[path], request.httpMethod == "GET" || request.httpMethod == "HEAD"
+        else { throw URLError(.fileDoesNotExist) }
+        let media = asset.mime.hasPrefix("video/") || asset.mime.hasPrefix("audio/")
+        guard let range = remaining else {
+            var headers = ["Content-Type": asset.mime, "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"]
+            var status = 200
+            var selected = 0..<asset.bytes
+            if media {
+                headers["Accept-Ranges"] = "bytes"
+                if let value = request.value(forHTTPHeaderField: "Range") {
+                    if let part = interval(value, size: asset.bytes) {
+                        selected = part
+                        status = 206
+                        headers["Content-Range"] = "bytes \(part.lowerBound)-\(part.upperBound - 1)/\(asset.bytes)"
+                    } else {
+                        selected = 0..<0
+                        status = 416
+                        headers["Content-Range"] = "bytes */\(asset.bytes)"
+                    }
+                }
+            }
+            headers["Content-Length"] = String(selected.count)
+            remaining = request.httpMethod == "HEAD" ? 0..<0 : selected
+            guard let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)
+            else { throw URLError(.badServerResponse) }
+            return .response(response)
+        }
+        guard !range.isEmpty else { return nil }
+        let part = range.lowerBound..<min(range.upperBound, range.lowerBound + (media ? 512 << 10 : 64 << 10))
+        let data: Data
+        if media {
+            data = try await document.read(path, asset, part)
+        } else {
+            if bytes == nil { bytes = try await document.read(path, asset, nil) }
+            guard let bytes, bytes.count == asset.bytes else { throw HTMLVisualError.digestMismatch }
+            data = bytes.subdata(in: part)
+        }
+        try Task.checkCancellation()
+        guard data.count == part.count else { throw URLError(.badServerResponse) }
+        remaining = part.upperBound..<range.upperBound
+        return .data(data)
     }
 }

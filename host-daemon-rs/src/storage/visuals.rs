@@ -1,29 +1,24 @@
-use std::fs::{File, OpenOptions};
-use std::io::Read;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use futures_util::{StreamExt, stream};
+use std::fs::OpenOptions;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::content_store::{Limits, inventory, retain};
-use super::no_follow::Root;
-use super::visual_bundle::LocalImages;
+use super::visual_bundle::LocalMedia;
 use super::visual_images::{Admission, ImageError, Preparation};
+use super::visual_store::{Bundle, ENTRY_LIMIT, mime, read_stable};
 use crate::config::HostPaths;
 
 pub(crate) const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
-const PUBLISH_DEADLINE: Duration = Duration::from_secs(30);
+const PUBLISH_DEADLINE: Duration = Duration::from_secs(120);
 const MAX_TITLE_BYTES: usize = 200;
-const LIMITS: Limits = Limits {
-    bytes: 256 * 1024 * 1024,
-    entries: 4096,
-};
-static TRANSACTION: Mutex<()> = Mutex::new(());
+static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,52 +97,42 @@ impl PublishVisual {
         self.validate()
             .map_err(|error| PublishError::new("arguments", format!("{error:#}")))?;
         let Self { source, title } = self;
-        let (html, images) = blocking(move || {
-            let (html, file) = match source {
-                Source::Html(html) => (html, None),
-                Source::Path(path) => (
-                    String::from_utf8(read_source(&path)?)
-                        .map_err(|_| PublishError::new("source", "HTML must be valid UTF-8"))?,
-                    Some(path),
-                ),
-            };
-            let images = LocalImages::find(&html, file.as_deref())
-                .map_err(|message| PublishError::new("local_reference", message))?;
-            Ok((html, images))
-        })
-        .await?;
-        let mut audit = json!({"htmlBytes": html.len(), "images": images.paths().len(), "occurrences": images.occurrences()});
-        let bytes = if images.paths().is_empty() {
-            html.into_bytes()
-        } else {
-            let prepared = prepare_images(&paths, &images, deadline).await?;
-            audit["converted"] = json!(prepared.iter().filter(|image| image.converted).count());
-            audit["passedThrough"] =
-                json!(prepared.iter().filter(|image| !image.converted).count());
-            blocking(move || {
-                images
-                    .embed(&html, &prepared)
-                    .map_err(|message| PublishError::new("budget", message))
-            })
-            .await?
-        };
-        audit["visualBytes"] = json!(bytes.len());
-        let directory = paths.state("visuals");
-        let (hash, bytes) = blocking(move || {
-            validate_html(&bytes).map_err(|error| {
-                match error.downcast::<super::visual_html::Rejection>() {
-                    Ok(rejection) => PublishError::new(rejection.category, rejection.message),
-                    Err(error) => PublishError::new("invalid_html", format!("{error:#}")),
+        let _slot = SLOTS.try_acquire().map_err(|_| {
+            PublishError::new("capacity", "Two publications are already being prepared")
+        })?;
+        let mut audit = json!({});
+        let bundle = match source {
+            Source::Html(html) => single(&paths, html, None, deadline, &mut audit).await?,
+            Source::Path(path) => {
+                let info = tokio::fs::symlink_metadata(&path)
+                    .await
+                    .map_err(|e| PublishError::new("source", e.to_string()))?;
+                if info.is_dir() {
+                    blocking(move || {
+                        let parent = path
+                            .parent()
+                            .context("Select a static output directory")?
+                            .canonicalize()?;
+                        Bundle::folder(
+                            &parent.join(path.file_name().context("Invalid source directory")?),
+                        )
+                    })
+                    .await?
+                } else {
+                    let (html, path) = blocking(move || {
+                        Ok((String::from_utf8(read_source(&path, ENTRY_LIMIT)?)?, path))
+                    })
+                    .await?;
+                    single(&paths, html, Some(path), deadline, &mut audit).await?
                 }
-            })?;
-            let hash = publish_bytes(&paths, &bytes)
-                .map_err(|error| PublishError::new("store", format!("{error:#}")))?;
-            Ok((hash, bytes))
-        })
-        .await?;
+            }
+        };
+        let directory = paths.state("visuals");
+        let (hash, bytes, total) = blocking(move || bundle.commit(&paths)).await?;
+        audit["visualBytes"] = json!(total);
         Ok(Published {
             embed: embed(&title, &hash),
-            path: directory.join(format!("{hash}.html")),
+            path: directory.join(format!("{hash}.json")),
             title,
             audit,
             hash,
@@ -220,152 +205,133 @@ impl std::fmt::Display for PublishError {
 }
 
 async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, PublishError> + Send + 'static,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T, PublishError> {
-    tokio::task::spawn_blocking(work).await.map_err(|error| {
-        PublishError::new(
-            "worker",
-            format!("visual publishing worker failed: {error}"),
-        )
-    })?
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| PublishError::new("worker", e.to_string()))?
+        .map_err(|e| PublishError::new("bundle", format!("{e:#}")))
 }
 
-async fn prepare_images(
+fn read_source(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    read_stable(
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?,
+        limit,
+    )
+}
+
+async fn single(
     paths: &HostPaths,
-    images: &LocalImages,
+    html: String,
+    file: Option<PathBuf>,
     deadline: Instant,
-) -> Result<Vec<super::visual_images::EmbeddedImage>, PublishError> {
-    let unavailable = |error: ImageError| {
-        PublishError::new(
-            error.category(),
-            format!("Local images could not be embedded: {error}"),
-        )
-    };
+    audit: &mut Value,
+) -> Result<Bundle, PublishError> {
+    let (html, media) = blocking(move || {
+        let media = LocalMedia::find(&html, file.as_deref()).map_err(anyhow::Error::msg)?;
+        Ok((html, media))
+    })
+    .await?;
+    *audit = json!({"htmlBytes":html.len(),"media":media.paths().len(),"occurrences":media.occurrences()});
+    let mut bundle = Bundle::new();
+    if media.paths().is_empty() {
+        return blocking(move || {
+            bundle.insert("index.html".into(), html.into_bytes())?;
+            Ok(bundle)
+        })
+        .await;
+    }
+    let unavailable = |e: ImageError| PublishError::new(e.category(), e.to_string());
     let admission = Admission::try_new().ok_or_else(|| unavailable(ImageError::Busy))?;
     let preparation = Preparation::admit(&admission, paths, deadline)
         .await
         .map_err(unavailable)?;
-    let mut prepared = Vec::with_capacity(images.paths().len());
-    let mut failures = Vec::new();
-    let mut category = None;
-    for (index, path) in images.paths().iter().enumerate() {
-        if Instant::now() >= deadline {
-            category.get_or_insert("timeout");
-            failures.extend(
-                images.paths()[index..]
-                    .iter()
-                    .map(|path| format!("- {}: not attempted before the deadline", path.display())),
-            );
-            break;
-        }
-        match preparation.prepare(path, deadline).await {
-            Ok(image) => prepared.push(image),
-            Err(error) => {
-                category.get_or_insert(error.category());
-                failures.push(format!("- {}: {error}", path.display()));
+    let mut urls = Vec::new();
+    let mut errors = Vec::new();
+    let mut converted = 0;
+    {
+        let mut assets = stream::iter(media.paths().iter().cloned())
+            .map(|path| {
+                let preparation = preparation.clone();
+                async move {
+                    let kind = mime(&path.to_string_lossy());
+                    let raw = kind.starts_with("video/")
+                        || kind.starts_with("audio/")
+                        || kind == "image/svg+xml"
+                        || kind == "image/avif"
+                        || (!cfg!(target_os = "macos") && kind.starts_with("image/"));
+                    let result = if raw {
+                        let src = path.clone();
+                        let limit = if kind.starts_with("image/") {
+                            16 << 20
+                        } else {
+                            256 << 20
+                        };
+                        blocking(move || {
+                            Ok((
+                                src.extension()
+                                    .and_then(|e| e.to_str())
+                                    .unwrap_or_default()
+                                    .to_ascii_lowercase(),
+                                read_source(&src, limit)?,
+                                false,
+                            ))
+                        })
+                        .await
+                    } else if cfg!(target_os = "macos") {
+                        preparation
+                            .prepare(&path, deadline)
+                            .await
+                            .map(|image| {
+                                (
+                                    image.mime.trim_start_matches("image/").to_owned(),
+                                    image.bytes,
+                                    image.converted,
+                                )
+                            })
+                            .map_err(unavailable)
+                    } else {
+                        Err(PublishError::new(
+                            "format",
+                            "Convert to a browser image format before publishing",
+                        ))
+                    };
+                    (path, result)
+                }
+            })
+            .buffered(4);
+        while let Some((path, result)) = assets.next().await {
+            match result {
+                Ok((ext, data, changed)) => {
+                    let name = format!("_assets/{}.{}", urls.len(), ext);
+                    bundle
+                        .insert(name.clone(), data)
+                        .map_err(|e| PublishError::new("budget", e.to_string()))?;
+                    urls.push(name);
+                    converted += usize::from(changed);
+                }
+                Err(e) => errors.push(format!("{}: {e}", path.display())),
             }
         }
     }
-    match category {
-        None => Ok(prepared),
-        Some(category) => Err(PublishError::new(
-            category,
-            format!(
-                "Local images could not be embedded:\n{}",
-                failures.join("\n")
-            ),
-        )),
+    if !errors.is_empty() {
+        return Err(PublishError::new("media", errors.join("\n")));
     }
-}
-
-fn read_source(path: &Path) -> Result<Vec<u8>, PublishError> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|error| {
-            PublishError::new("source", format!("could not open visual source: {error}"))
-        })?;
-    read_bounded(file).map_err(|error| PublishError::new("source", format!("{error:#}")))
-}
-
-fn read_bounded(file: File) -> Result<Vec<u8>> {
-    let metadata = file.metadata()?;
-    ensure!(metadata.is_file(), "visual source must be a regular file");
-    ensure!(
-        metadata.len() <= MAX_HTML_BYTES as u64,
-        "HTML exceeds 2 MiB"
-    );
-    let mut bytes = Vec::new();
-    file.take(MAX_HTML_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= MAX_HTML_BYTES, "HTML exceeds 2 MiB");
-    Ok(bytes)
-}
-
-fn read_html(file: File) -> Result<Vec<u8>> {
-    let bytes = read_bounded(file)?;
-    validate_html(&bytes)?;
-    Ok(bytes)
-}
-
-fn validate_html(bytes: &[u8]) -> Result<()> {
-    ensure!(bytes.len() <= MAX_HTML_BYTES, "HTML exceeds 2 MiB");
-    let html = std::str::from_utf8(bytes).context("HTML must be valid UTF-8")?;
-    super::visual_html::validate_html(html)?;
-    Ok(())
-}
-
-fn publish_bytes(paths: &HostPaths, bytes: &[u8]) -> Result<String> {
-    validate_html(bytes)?;
-    let _transaction = TRANSACTION
-        .lock()
-        .map_err(|_| anyhow::anyhow!("visual store transaction lock poisoned"))?;
-    let root = Root::open(paths.home())?;
-    let directory = paths.state("visuals");
-    root.ensure_directory(&directory)?;
-    let _lock = root.lock_file(&directory.join("store.lock"))?;
-    let hash = crate::ids::sha256_hex(bytes);
-    let destination = directory.join(format!("{hash}.html"));
-    let entries = inventory(&root, &directory, &LIMITS, &["html"])?;
-    let existing = root.open_file(&destination)?;
-    if let Some(file) = &existing {
-        ensure!(
-            file.metadata()?.permissions().mode() & 0o777 == 0o400,
-            "stored visual has invalid permissions"
-        );
-        ensure!(
-            read_html(file.try_clone()?)? == bytes,
-            "stored visual content is corrupt"
-        );
-    }
-    let incoming = if existing.is_some() {
-        0
-    } else {
-        bytes.len() as u64
-    };
-    retain(
-        &root,
-        entries,
-        std::slice::from_ref(&destination),
-        incoming,
-        usize::from(incoming > 0),
-        &LIMITS,
-    )?;
-    if let Some(file) = existing {
-        file.set_modified(SystemTime::now())?;
-    } else {
-        root.write_read_only(&destination, bytes)?;
-    }
-    Ok(hash)
+    audit["converted"] = json!(converted);
+    blocking(move || {
+        bundle.insert("index.html".into(), media.rewrite(&html, &urls))?;
+        Ok(bundle)
+    })
+    .await
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "macos")]
-    use super::super::visual_images::test_images;
+    use super::super::visual_store::{Resource, resolve};
     use super::*;
-
     #[test]
     fn arguments_are_strict_and_title_cannot_break_the_embed() {
         let decode = |value| serde_json::from_value::<PublishVisual>(value);
@@ -408,301 +374,71 @@ mod tests {
         );
     }
 
-    #[test]
-    fn publishing_is_content_addressed_read_only_and_refuses_corruption() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let bytes = b"<html><body>Visual</body></html>";
-        let directory = paths.state("visuals");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join(".migration.12.1.new"), b"abandoned").unwrap();
-        let hash = publish_bytes(&paths, bytes).unwrap();
-        assert_eq!(publish_bytes(&paths, bytes).unwrap(), hash);
-        let path = paths.state("visuals").join(format!("{hash}.html"));
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o400
-        );
-        assert_eq!(
-            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
-            2
-        );
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(publish_bytes(&paths, bytes).is_err());
-        std::fs::write(&path, b"<div>Corruption</div>").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
-        assert!(publish_bytes(&paths, bytes).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), b"<div>Corruption</div>");
-    }
-
-    #[test]
-    fn sources_reject_non_html_invalid_utf8_oversize_symlinks_and_non_files() {
-        let directory = tempfile::tempdir().unwrap();
-        let source = directory.path().join("source");
-        for bytes in [
-            b"plain text".as_slice(),
-            b"<div>\xff</div>",
-            b"<div>\0</div>",
-        ] {
-            assert!(validate_html(bytes).is_err());
-        }
-        std::fs::write(&source, b"<section>Fragment</section>").unwrap();
-        assert!(read_source(&source).is_ok());
-        let link = directory.path().join("link");
-        std::os::unix::fs::symlink(&source, &link).unwrap();
-        assert!(read_source(&link).is_err());
-        assert!(read_source(directory.path()).is_err());
-        let file = OpenOptions::new().write(true).open(&source).unwrap();
-        file.set_len(MAX_HTML_BYTES as u64 + 1).unwrap();
-        assert!(read_source(&source).is_err());
-        assert!(validate_html(&vec![b'a'; MAX_HTML_BYTES + 1]).is_err());
-    }
-
-    #[test]
-    fn concurrent_publishers_share_one_atomic_read_only_file() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let workers = (0..8)
-            .map(|_| {
-                let paths = paths.clone();
-                std::thread::spawn(move || publish_bytes(&paths, b"<svg></svg>").unwrap())
-            })
-            .collect::<Vec<_>>();
-        let hashes = workers
-            .into_iter()
-            .map(|worker| worker.join().unwrap())
-            .collect::<Vec<_>>();
-        assert!(hashes.iter().all(|hash| hash == &hashes[0]));
-        let directory = paths.state("visuals");
-        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
-        let file = directory.join(format!("{}.html", hashes[0]));
-        assert_eq!(std::fs::read(&file).unwrap(), b"<svg></svg>");
-        assert_eq!(
-            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
-            0o400
-        );
-    }
-
-    #[test]
-    fn deduplicated_publication_refreshes_retention_priority_without_changing_content() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let bytes = b"<pre>Frequently published</pre>";
-        let hash = publish_bytes(&paths, bytes).unwrap();
-        let directory = paths.state("visuals");
-        let repeated = directory.join(format!("{hash}.html"));
-        File::open(&repeated)
-            .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
-            .unwrap();
-        let older = directory.join(format!("{}.html", "0".repeat(64)));
-        let file = File::create(&older).unwrap();
-        file.set_len(LIMITS.bytes - bytes.len() as u64).unwrap();
-        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2))
-            .unwrap();
-        assert_eq!(publish_bytes(&paths, bytes).unwrap(), hash);
-        assert!(
-            std::fs::metadata(&repeated).unwrap().modified().unwrap()
-                > SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2)
-        );
-        publish_bytes(&paths, b"<h4>New publication</h4>").unwrap();
-        assert!(repeated.exists());
-        assert!(!older.exists());
-        assert_eq!(std::fs::read(&repeated).unwrap(), bytes);
-        assert_eq!(
-            std::fs::metadata(&repeated).unwrap().permissions().mode() & 0o777,
-            0o400
-        );
-    }
-
-    #[test]
-    fn retention_removes_oldest_visuals_before_admitting_new_content() {
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let root = Root::open(paths.home()).unwrap();
-        let directory = paths.state("visuals");
-        root.ensure_directory(&directory).unwrap();
-        let old = directory.join(format!("{}.html", "0".repeat(64)));
-        let newer = directory.join(format!("{}.html", "1".repeat(64)));
-        for (path, modified) in [(&old, 1), (&newer, 2)] {
-            let file = File::create(path).unwrap();
-            file.set_len(LIMITS.bytes / 2).unwrap();
-            file.set_times(
-                std::fs::FileTimes::new()
-                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified)),
-            )
-            .unwrap();
-        }
-        let hash = publish_bytes(&paths, b"<div>New</div>").unwrap();
-        assert!(!old.exists());
-        assert!(newer.exists());
-        assert!(directory.join(format!("{hash}.html")).exists());
-    }
-
-    #[cfg(target_os = "macos")]
-    fn visual(path: &Path) -> PublishVisual {
+    async fn publish(paths: &HostPaths, path: &Path) -> Result<Published, PublishError> {
         PublishVisual {
-            source: Source::Path(path.to_owned()),
-            title: "Screens".into(),
+            title: "Album".into(),
+            source: Source::Path(path.into()),
         }
+        .publish_to(paths.clone())
+        .await
     }
-
-    #[cfg(target_os = "macos")]
-    fn stored(paths: &HostPaths) -> Vec<PathBuf> {
-        std::fs::read_dir(paths.state("visuals"))
-            .map(|entries| {
-                entries
-                    .map(|entry| entry.unwrap().path())
-                    .filter(|path| {
-                        path.extension()
-                            .is_some_and(|extension| extension == "html")
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     #[tokio::test]
-    #[cfg(target_os = "macos")]
-    async fn local_images_are_embedded_once_and_the_visual_outlives_them() {
-        let _serial = test_images::SERIAL.lock().await;
+    async fn caption_edits_reuse_media_and_old_versions_outlive_the_source() {
         let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let abandoned = paths.state("visual-staging").join("999999");
-        std::fs::create_dir_all(&abandoned).unwrap();
-        std::fs::write(abandoned.join("source"), b"left behind").unwrap();
-        let work = tempfile::tempdir().unwrap();
-        std::fs::create_dir(work.path().join("shots")).unwrap();
-        let wide = work.path().join("shots/wide.png");
-        let small = work.path().join("small one.png");
-        std::fs::write(&wide, test_images::png(3200, 1000, false)).unwrap();
-        std::fs::write(&small, test_images::png(40, 20, true)).unwrap();
-        let source = work.path().join("visual.html");
-        std::fs::write(
-            &source,
-            format!(
-                "<h4>Screens</h4><img src=\"shots/wide.png\"><img src='file://{}'><svg><image href=\"small%20one.png\"/></svg>",
-                wide.display()
-            ),
-        )
-        .unwrap();
-        let published = visual(&source).publish_to(paths.clone()).await.unwrap();
+        let paths = HostPaths::from_home(home.path().canonicalize().unwrap()).unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let dir = source.path();
+        for index in 0..100 {
+            std::fs::write(dir.join(format!("{index}.jpg")), [index]).unwrap();
+        }
+        let page = dir.join("index.html");
+        std::fs::write(&page, "<p>First</p>").unwrap();
+        let first = publish(&paths, dir).await.unwrap();
+        assert_eq!(publish(&paths, dir).await.unwrap().hash, first.hash);
+        std::fs::write(&page, "<p>Second</p>").unwrap();
+        let second = publish(&paths, dir).await.unwrap();
+        assert_ne!(first.hash, second.hash);
+        std::os::unix::fs::symlink(&page, dir.join("escape")).unwrap();
+        assert!(publish(&paths, dir).await.is_err());
+        drop(source);
         assert_eq!(
-            published.audit,
-            json!({"htmlBytes": std::fs::metadata(&source).unwrap().len(), "images": 2, "occurrences": 3,
-                "converted": 1, "passedThrough": 1, "visualBytes": published.audit["visualBytes"]})
+            std::fs::read_dir(paths.state("visuals/blobs"))
+                .unwrap()
+                .count(),
+            102
         );
-        let [file] = stored(&paths).try_into().unwrap();
-        let html = std::fs::read_to_string(&file).unwrap();
-        assert_eq!(html.matches("data:image/jpeg;base64,").count(), 2);
-        assert_eq!(html.matches("data:image/png;base64,").count(), 1);
-        assert!(!html.contains("wide.png") && !html.contains("small%20one.png"));
-        assert_eq!(
-            published.embed,
-            format!(
-                "![Screens](rc-visual:{})",
-                file.file_stem().unwrap().to_str().unwrap()
-            )
-        );
-        std::fs::remove_file(&wide).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), html);
-        assert!(!abandoned.exists());
         assert!(
-            !paths
-                .state("visual-staging")
-                .join(std::process::id().to_string())
-                .exists()
+            resolve(&paths, &first.hash, Some("../index.html"))
+                .unwrap()
+                .is_none()
         );
-    }
-
-    #[tokio::test]
-    #[cfg(target_os = "macos")]
-    async fn inline_html_embeds_absolute_local_images_and_names_relative_ones() {
-        let _serial = test_images::SERIAL.lock().await;
-        let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let image = work.path().join("chart.png");
-        std::fs::write(&image, test_images::png(40, 20, true)).unwrap();
-        let inline = |html: String| PublishVisual {
-            source: Source::Html(html),
-            title: "Inline".into(),
+        let Some(Resource::File(file, _, _)) =
+            resolve(&paths, &first.hash, Some("index.html")).unwrap()
+        else {
+            panic!()
         };
-        let published = inline(format!("<h4>Chart</h4><img src=\"{}\">", image.display()))
-            .publish_to(paths.clone())
-            .await
-            .unwrap();
-        let [file] = stored(&paths).try_into().unwrap();
-        let html = std::fs::read_to_string(&file).unwrap();
-        assert_eq!(html.matches("data:image/png;base64,").count(), 1);
-        assert!(published.embed.starts_with("![Inline](rc-visual:"));
-        let error = inline("<img src=\"chart.png\">".into())
-            .publish_to(paths.clone())
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.audit(), json!({"failure": "local_reference"}));
-        assert!(error.to_string().contains("absolute path"), "{error}");
-        assert_eq!(stored(&paths).len(), 1);
+        assert_eq!(read_stable(file, 100).unwrap(), b"<p>First</p>");
     }
-
     #[tokio::test]
-    #[cfg(target_os = "macos")]
-    async fn failures_name_every_image_category_and_store_nothing() {
-        let _serial = test_images::SERIAL.lock().await;
+    async fn single_page_keeps_video_and_reports_missing_files() {
         let home = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let work = tempfile::tempdir().unwrap();
-        std::fs::write(work.path().join("notes.txt"), b"secret notes").unwrap();
-        let source = work.path().join("visual.html");
-        let publish = |html: String| {
-            std::fs::write(&source, html).unwrap();
-            visual(&source).publish_to(paths.clone())
-        };
-
-        let error = publish("<img src=\"missing.png\"><img src=\"notes.txt\">".into())
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.audit(), json!({"failure": "image_file"}));
-        let message = error.to_string();
-        assert!(message.contains("missing.png: file not found"), "{message}");
-        assert!(message.contains("notes.txt: not a PNG, JPEG"), "{message}");
-        assert!(!message.contains("secret"), "{message}");
-
-        let error = publish("<div style=\"background:url(shot.png)\">x</div>".into())
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.audit(), json!({"failure": "css_local_reference"}));
-        assert!(error.to_string().contains("<img src>"), "{error}");
-
-        let error = publish("<img src=\"/a&b.png\">".into())
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.audit(), json!({"failure": "local_reference"}));
-
+        let paths = HostPaths::from_home(home.path().canonicalize().unwrap()).unwrap();
+        let page = home.path().join("page.html");
         std::fs::write(
-            work.path().join("big.png"),
-            test_images::png(1600, 2500, false),
+            &page,
+            "<video src='a.mp4'></video><audio src='b.wav'></audio>",
         )
         .unwrap();
-        let error = publish("<img src=\"big.png\">".repeat(40))
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(error.audit(), json!({"failure": "budget"}));
-        assert!(error.to_string().contains("× 40"), "{error}");
-
-        let held = (0..4)
-            .map(|_| Admission::try_new().unwrap())
-            .collect::<Vec<_>>();
-        let error = publish("<img src=\"big.png\">".into()).await.err().unwrap();
-        assert_eq!(error.audit(), json!({"failure": "capacity"}));
-        drop(held);
-
-        assert!(stored(&paths).is_empty());
+        let error = publish(&paths, &page).await.err().unwrap().message;
+        assert!(error.contains("a.mp4") && error.contains("b.wav"));
+        std::fs::write(home.path().join("a.mp4"), [1, 2]).unwrap();
+        std::fs::write(home.path().join("b.wav"), [3]).unwrap();
+        let published = publish(&paths, &page).await.unwrap();
+        let Some(Resource::File(_, 2, mime)) =
+            resolve(&paths, &published.hash, Some("_assets/0.mp4")).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(mime, "video/mp4");
     }
 }

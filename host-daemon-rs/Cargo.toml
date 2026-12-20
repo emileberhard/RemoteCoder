@@ -41,8 +41,6 @@ tracing-appender = "0.2.4"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
 walkdir = "2.5.0"
 x25519-dalek = { version = "3.0.0", features = ["getrandom", "static_secrets"] }
-html5ever = { version = "=0.40.1", default-features = false }
-cssparser = { version = "=0.38.0", default-features = false }
 lol_html = "=3.0.3"
 tempfile = "3.10.1"
 url = "2.5.8"

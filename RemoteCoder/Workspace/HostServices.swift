@@ -26,7 +26,7 @@ final class HostServices {
         automations = AutomationManagement(host: host, gateway: gateway)
         directories = HostDirectories(gateway: gateway, hostID: host.id, hostLabel: host.errorLabel, defaults: defaults)
         preferenceExchange = SyncedPreferenceExchange(gateway: gateway, store: store, hostLabel: host.errorLabel)
-        htmlVisualDocuments = HTMLVisualDocumentStore(hostID: host.id, access: files, cache: htmlVisuals.documents)
+        htmlVisualDocuments = HTMLVisualDocumentStore(hostID: host.id, access: files, cache: htmlVisuals.documents, client: GatewayFileDownloadClient(host: host, routes: routes))
         htmlVisualRenderer = htmlVisuals.renderer
         registration = DeviceRegistration(
             appHostID: host.id, eventBaseURL: host.gatewayHTTPBaseURL()?.absoluteString, transport: gateway

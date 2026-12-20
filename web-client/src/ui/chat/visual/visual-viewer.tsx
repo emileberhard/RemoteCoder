@@ -21,7 +21,9 @@ export const visualURL = (hostId: string, digest: string) =>
   `/api/hosts/${encodeURIComponent(hostId)}/visuals/${digest}${webBuild ? `?v=${encodeURIComponent(webBuild)}` : ""}`;
 
 export function exportVisual(hostId: string, title: string, digest: string) {
-  saveURL(browserVisuals.exportURL(visualURL(hostId, digest)), `${title}.html`);
+  const url = new URL(browserVisuals.exportURL(visualURL(hostId, digest)), location.href);
+  url.searchParams.set("filename", title);
+  saveURL(url.href, `${title}.html`);
 }
 
 function useVisualErrors(address: Address, title: string) {

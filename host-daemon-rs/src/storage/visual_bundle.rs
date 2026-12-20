@@ -3,18 +3,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use lol_html::{HtmlRewriter, MemorySettings, Settings, element};
 use url::Url;
 
-use super::visual_images::EmbeddedImage;
-use super::visuals::MAX_HTML_BYTES;
-
-pub(super) const MAX_IMAGES: usize = 16;
+use super::visual_store::MAX_FILES;
 const PARSER_MEMORY_BYTES: usize = 8 * 1024 * 1024;
 
-pub(super) struct LocalImages {
+pub(super) struct LocalMedia {
     paths: Vec<PathBuf>,
     occurrences: Vec<Occurrence>,
 }
@@ -24,7 +19,7 @@ struct Occurrence {
     image: usize,
 }
 
-impl LocalImages {
+impl LocalMedia {
     pub(super) fn find(html: &str, source: Option<&Path>) -> Result<Self, String> {
         let base = source
             .map(|source| {
@@ -52,9 +47,9 @@ impl LocalImages {
             };
             let image = match indices.get(&path) {
                 Some(&image) => image,
-                None if paths.len() == MAX_IMAGES => {
+                None if paths.len() == (MAX_FILES - 1) => {
                     errors.push(format!(
-                        "- more than {MAX_IMAGES} distinct local images; a visual can embed at most {MAX_IMAGES}"
+                        "- too many local assets, at most {MAX_FILES} files including the page"
                     ));
                     break;
                 }
@@ -68,7 +63,7 @@ impl LocalImages {
         }
         if !errors.is_empty() {
             return Err(format!(
-                "Local image references could not be embedded:\n{}",
+                "Local media references could not be resolved:\n{}",
                 errors.join("\n")
             ));
         }
@@ -90,49 +85,8 @@ impl LocalImages {
         self.occurrences.len()
     }
 
-    pub(super) fn embed(&self, html: &str, images: &[EmbeddedImage]) -> Result<Vec<u8>, String> {
-        if images.len() != self.paths.len() {
-            return Err("prepared images do not match their references".into());
-        }
-        let counts = self.paths.iter().enumerate().map(|(image, _)| {
-            self.occurrences
-                .iter()
-                .filter(|occurrence| occurrence.image == image)
-                .count()
-        });
-        let mut total = html.len();
-        let mut itemized = Vec::with_capacity(images.len());
-        for ((path, image), count) in self.paths.iter().zip(images).zip(counts) {
-            let embedded = image.data_url_len().ok_or("embedded image size overflow")?;
-            itemized.push((path, embedded, count));
-            let added = embedded
-                .checked_mul(count)
-                .ok_or("embedded image size overflow")?;
-            total = total
-                .checked_add(added)
-                .ok_or("embedded image size overflow")?;
-        }
-        for occurrence in &self.occurrences {
-            total -= occurrence.range.len();
-        }
-        if total > MAX_HTML_BYTES {
-            let lines = itemized
-                .iter()
-                .map(|(path, embedded, count)| {
-                    format!("- {}: {embedded} bytes × {count}", path.display())
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            return Err(format!(
-                "The visual would be {total} bytes with its images embedded, over the {MAX_HTML_BYTES}-byte limit:\n- HTML: {} bytes\n{lines}\nUse fewer, smaller or cropped images.",
-                html.len()
-            ));
-        }
-        let urls = images
-            .iter()
-            .map(EmbeddedImage::data_url)
-            .collect::<Vec<_>>();
-        let mut output = Vec::with_capacity(total);
+    pub(super) fn rewrite(&self, html: &str, urls: &[String]) -> Vec<u8> {
+        let mut output = Vec::with_capacity(html.len());
         let mut copied = 0;
         for occurrence in &self.occurrences {
             output.extend_from_slice(&html.as_bytes()[copied..occurrence.range.start]);
@@ -140,25 +94,20 @@ impl LocalImages {
             copied = occurrence.range.end;
         }
         output.extend_from_slice(&html.as_bytes()[copied..]);
-        debug_assert_eq!(output.len(), total);
-        Ok(output)
+        output
     }
 }
 
-impl EmbeddedImage {
-    fn data_url_len(&self) -> Option<usize> {
-        let encoded = self.bytes.len().div_ceil(3).checked_mul(4)?;
-        "data:;base64,"
-            .len()
-            .checked_add(self.mime.len())?
-            .checked_add(encoded)
-    }
-
-    fn data_url(&self) -> String {
-        let mut url = format!("data:{};base64,", self.mime);
-        STANDARD.encode_string(&self.bytes, &mut url);
-        url
-    }
+pub(super) fn validate_html(html: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !html.contains('\0')
+            && html
+                .as_bytes()
+                .windows(2)
+                .any(|p| p[0] == b'<' && p[1].is_ascii_alphabetic()),
+        "Expected HTML without NUL bytes"
+    );
+    Ok(())
 }
 
 fn image_values(html: &str) -> Result<Vec<Range<usize>>, String> {
@@ -169,22 +118,26 @@ fn image_values(html: &str) -> Result<Vec<Range<usize>>, String> {
             .with_memory_settings(
                 MemorySettings::new().with_max_allowed_memory_usage(PARSER_MEMORY_BYTES),
             )
-            .append_element_content_handler(element!("img, video, image", |element| {
-                let tag = element.tag_name();
-                for attribute in element.attributes() {
-                    let name = attribute.name();
-                    let bundled = match tag.as_str() {
-                        "img" => name == "src",
-                        "video" => name == "poster",
-                        "image" => name == "href" || name == "xlink:href",
-                        _ => false,
-                    };
-                    if bundled && let Some(location) = attribute.value_source_location() {
-                        ranges.borrow_mut().push(location.bytes());
+            .append_element_content_handler(element!(
+                "img, video, image, audio, source",
+                |element| {
+                    let tag = element.tag_name();
+                    for attribute in element.attributes() {
+                        let name = attribute.name();
+                        let bundled = match tag.as_str() {
+                            "img" => name == "src",
+                            "video" => name == "poster" || name == "src",
+                            "audio" | "source" => name == "src",
+                            "image" => name == "href" || name == "xlink:href",
+                            _ => false,
+                        };
+                        if bundled && let Some(location) = attribute.value_source_location() {
+                            ranges.borrow_mut().push(location.bytes());
+                        }
                     }
+                    Ok(())
                 }
-                Ok(())
-            })),
+            )),
         |_: &[u8]| {},
     );
     rewriter
@@ -233,16 +186,8 @@ fn local_reference(base: Option<&Url>, value: &str) -> Option<Result<PathBuf, &'
 mod tests {
     use super::*;
 
-    fn image(mime: &'static str, bytes: &[u8]) -> EmbeddedImage {
-        EmbeddedImage {
-            mime,
-            bytes: bytes.to_vec(),
-            converted: false,
-        }
-    }
-
     fn found(html: &str) -> Vec<(String, PathBuf)> {
-        let images = LocalImages::find(html, Some(Path::new("/visuals/page.html"))).unwrap();
+        let images = LocalMedia::find(html, Some(Path::new("/visuals/page.html"))).unwrap();
         images
             .occurrences
             .iter()
@@ -297,6 +242,7 @@ mod tests {
                 "/xlink.png",
                 "/foreign.png",
                 "/poster.png",
+                "/video.mp4",
                 "/last.png"
             ]
         );
@@ -304,7 +250,7 @@ mod tests {
 
     #[test]
     fn references_with_ampersands_and_too_many_images_fail_with_every_reason() {
-        let error = LocalImages::find(
+        let error = LocalMedia::find(
             r#"<img src="/a&amp;b.png"><img src="/c&d.png"><img src="https://x/?a&b">"#,
             Some(Path::new("/v/page.html")),
         )
@@ -319,55 +265,26 @@ mod tests {
             "{error}"
         );
         assert!(!error.contains("https"), "{error}");
-        let many = (0..=MAX_IMAGES)
+        let many = (0..=(MAX_FILES - 1))
             .map(|index| format!("<img src=\"/{index}.png\">"))
             .collect::<String>();
-        let error = LocalImages::find(&many, Some(Path::new("/v/page.html")))
+        let error = LocalMedia::find(&many, Some(Path::new("/v/page.html")))
             .err()
             .unwrap();
-        assert!(
-            error.contains("more than 16 distinct local images"),
-            "{error}"
-        );
+        assert!(error.contains("too many local assets"), "{error}");
         let repeated = "<img src=\"/same.png\">".repeat(100);
-        let images = LocalImages::find(&repeated, Some(Path::new("/v/page.html"))).unwrap();
+        let images = LocalMedia::find(&repeated, Some(Path::new("/v/page.html"))).unwrap();
         assert_eq!((images.paths().len(), images.occurrences()), (1, 100));
     }
 
     #[test]
     fn splicing_replaces_exactly_the_values_in_every_quoting_style() {
         let html = "<p>é</p><img src=\"/a.png\"><img src='/b.png' alt=x><img src=/a.png>";
-        let images = LocalImages::find(html, Some(Path::new("/v/page.html"))).unwrap();
-        let output = images
-            .embed(
-                html,
-                &[image("image/png", b"abc"), image("image/jpeg", b"de")],
-            )
-            .unwrap();
+        let images = LocalMedia::find(html, Some(Path::new("/v/page.html"))).unwrap();
+        let output = images.rewrite(html, &["a".into(), "b".into()]);
         assert_eq!(
             String::from_utf8(output).unwrap(),
-            "<p>é</p><img src=\"data:image/png;base64,YWJj\"><img src='data:image/jpeg;base64,ZGU=' alt=x><img src=data:image/png;base64,YWJj>"
+            "<p>é</p><img src=\"a\"><img src='b' alt=x><img src=a>"
         );
-    }
-
-    #[test]
-    fn the_exact_size_counts_every_occurrence_before_allocating() {
-        let html = "<img src=\"/same.png\">".repeat(5_000);
-        let images = LocalImages::find(&html, Some(Path::new("/v/page.html"))).unwrap();
-        let error = images
-            .embed(&html, &[image("image/jpeg", &vec![0; 200 * 1024])])
-            .unwrap_err();
-        assert!(error.contains("/same.png: 273091 bytes × 5000"), "{error}");
-        assert!(
-            error.contains(&format!("- HTML: {} bytes", html.len())),
-            "{error}"
-        );
-        let fits = "<img src=\"/same.png\">".repeat(3);
-        let images = LocalImages::find(&fits, Some(Path::new("/v/page.html"))).unwrap();
-        let output = images
-            .embed(&fits, &[image("image/gif", &[0; 1000])])
-            .unwrap();
-        let url_len = "data:image/gif;base64,".len() + 1336;
-        assert_eq!(output.len(), fits.len() + 3 * (url_len - "/same.png".len()));
     }
 }

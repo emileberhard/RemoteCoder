@@ -14,6 +14,7 @@
     "protocol": "bun scripts/generate-protocol.ts && bun scripts/generate-native-models.ts"
   },
   "dependencies": {
+    "fflate": "0.8.4",
     "highlight.js": "11.12.0",
     "lucide-react": "1.88.0",
     "marked": "18.4.0",

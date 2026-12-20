@@ -124,9 +124,9 @@ export async function hostDocument(response: Response): Promise<string> {
   return new TextDecoder().decode(await cappedBytes(response, "This HTML file"));
 }
 
-async function cappedBytes(response: Response, subject: string) {
+export async function cappedBytes(response: Response, subject: string, limit = maximumVisualBytes) {
   const declared = Number(response.headers.get("content-length") ?? 0);
-  if (declared > maximumVisualBytes) throw new Error(`${subject} exceeds 2 MiB`);
+  if (declared > limit) throw new Error(`${subject} exceeds ${limit / (1 << 20)} MiB`);
   const reader = response.body?.getReader();
   if (!reader) throw new Error(`${subject} has no content`);
   const chunks: Uint8Array[] = [];
@@ -135,9 +135,9 @@ async function cappedBytes(response: Response, subject: string) {
     const chunk = await reader.read();
     if (chunk.done) break;
     length += chunk.value.byteLength;
-    if (length > maximumVisualBytes) {
+    if (length > limit) {
       await reader.cancel();
-      throw new Error(`${subject} exceeds 2 MiB`);
+      throw new Error(`${subject} exceeds ${limit / (1 << 20)} MiB`);
     }
     chunks.push(chunk.value);
   }

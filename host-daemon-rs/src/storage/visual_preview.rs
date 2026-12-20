@@ -85,7 +85,11 @@ pub(crate) async fn render(
         .map_err(|error| PreviewError::new("helper_missing", error.to_string()))?
         .with_file_name(HELPER);
     let mut command = Command::new(helper);
-    command.arg(hash);
+    command.arg(hash).arg(
+        crate::config::HostPaths::from_env()
+            .map_err(|e| PreviewError::new("paths", e.to_string()))?
+            .state("visuals/blobs"),
+    );
     match state {
         Ok(Some(path)) => {
             command.arg("--state-file").arg(path);

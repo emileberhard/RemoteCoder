@@ -2,7 +2,7 @@
 
 A visual is a title within one conversation, identified across hosts by the
 host, thread ID and exact title bytes. Publishing the same title updates the
-visual. Each publication keeps an immutable HTML version by SHA-256. The
+visual. Each publication keeps an immutable version by SHA-256. The
 conversation history owns version order. Publishing adds to the Visuals list.
 The agent places a page or its open row by copying the returned
 `![Title](rc-visual:<digest>)` marker on its own line in the reply. Only the
@@ -24,18 +24,38 @@ unverified.
 ## Publication and preview
 
 `publish_visual(title, html | path)` is shared by Codex and Claude. Pass one
-HTML value or absolute HTML path. A title must contain 1–200 UTF-8 bytes
+HTML value, absolute HTML path or static output folder. A title must contain 1–200 UTF-8 bytes
 without control characters. Prefer an editable file and reuse the title
 verbatim when updating. The gateway installs
 `~/.remote-coder/skills/visuals/SKILL.md` on startup. New conversations receive
 the current tool description. Existing Codex threads retain their original
 tool declaration.
 
-Absolute local `img` sources are embedded and downscaled before publication,
-including HEIC. The embedded page is limited to 2 MiB. Versions share a
-256 MiB / 4,096-file bound with the existing retention policy. A version
+A folder includes every regular file under it, with a root index.html. Use
+relative paths. Symlinks and paths that could escape the folder are rejected.
+For a single page the gateway rewrites local image, poster, audio and video
+references. On macOS it also downsizes large images and converts HEIC.
+Direct input is 2 MiB, file entry HTML 16 MiB and the entire source up to
+256 MiB and 2,048 files. Budget for the manifest within that byte limit.
+
+New markers hash the UTF-8 manifest. Its version, entry and sorted files map
+describe each relative path by SHA-256, byte length and MIME type. Blobs are
+shared across publications. The gateway commits a manifest after writing the
+blobs. Under the store lock it retires oldest versions above 4 GiB or 65,536
+versions and sweeps unreferenced blobs. An open file survives unlink.
+
+Authenticated GET/HEAD /visuals/{digest}/manifest returns that document. For
+legacy HTML the gateway synthesizes a version-zero record with just index.html,
+whose digest is the original marker. /visuals/{digest}/files/{path} accepts
+only listed files and supports single byte ranges, including suffix requests.
+Full files are verified before caching. Native WebKit and the preview use a
+per-version rcapp origin. The web sandbox receives a one-hour read grant tied
+to a live session. It can reuse warm bridge bytes even if the browser requests
+the same images again. Export a single page as HTML and a folder as ZIP.
+
+A version
 removed by retention stays listed in history and opens as unavailable. The tool
-returns a stored read-only copy, a light and dark preview and its errors when
+returns a stored read-only manifest, a light and dark preview and its errors when
 the helper is available. The preview reports estimated inline fit for a 360pt-wide phone with 600pt of
 available chat height. The client decides actual fit. Tool images, including
 previews, open full size from square thumbnails. A known caller also receives the publication count or

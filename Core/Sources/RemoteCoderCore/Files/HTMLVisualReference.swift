@@ -56,3 +56,64 @@ enum HTMLVisualError: Error, LocalizedError, Sendable, Equatable {
         }
     }
 }
+
+struct VisualManifest: Decodable, Sendable {
+    struct Asset: Decodable, Sendable {
+        let sha256: String
+        let bytes: Int
+        let mime: String
+
+        func verify(_ data: Data) throws {
+            guard bytes == data.count, VisualManifest.digest(data) == sha256 else { throw HTMLVisualError.digestMismatch }
+        }
+    }
+
+    let version: Int
+    let entry: String
+    let files: [String: Asset]
+
+    static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func decode(_ data: Data, for reference: HTMLVisualReference) throws -> Self {
+        guard data.count <= 4 << 20 else { throw HTMLVisualError.tooLarge }
+        let manifest = try JSONDecoder().decode(Self.self, from: data)
+        guard manifest.entry == "index.html", let entry = manifest.files[manifest.entry],
+              entry.bytes <= 16 << 20, manifest.files.count <= 2048,
+              manifest.version == 1 ? digest(data) == reference.digest :
+              (manifest.version == 0 && manifest.files.count == 1 && entry.sha256 == reference.digest)
+        else { throw HTMLVisualError.digestMismatch }
+        var size = 0
+        for (path, file) in manifest.files {
+            guard path.utf8.count <= 1024, !path.contains("\\"), !path.contains(":"), !path.contains("\0"),
+                  path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+                  HTMLVisualReference.isDigest(file.sha256), file.bytes >= 0, file.bytes <= (256 << 20) - size
+            else { throw HTMLVisualError.invalidCache }
+            size += file.bytes
+        }
+        return manifest
+    }
+}
+
+struct VisualDocument: Sendable {
+    typealias Reader = @Sendable (String, VisualManifest.Asset, Range<Int>?) async throws -> Data
+    let html: String
+    let files: [String: VisualManifest.Asset]
+    let read: Reader
+
+    init(html: String) {
+        self.html = html
+        files = [:]
+        read = { _, _, _ in throw URLError(.fileDoesNotExist) }
+    }
+
+    init(manifest: VisualManifest, read: @escaping Reader) async throws {
+        guard let entry = manifest.files[manifest.entry] else { throw HTMLVisualError.invalidCache }
+        let bytes = try await read(manifest.entry, entry, nil)
+        guard let html = String(data: bytes, encoding: .utf8) else { throw HTMLVisualError.invalidUTF8 }
+        self.html = html
+        files = manifest.files
+        self.read = read
+    }
+}

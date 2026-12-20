@@ -251,3 +251,30 @@ actor GatewayFileDownloadClient: GatewayFileDownloading {
         }
     }
 }
+
+extension GatewayFileDownloadClient {
+    func visual(_ reference: HTMLVisualReference, path: String?, range: Range<Int>?, limit: Int) async throws -> Data {
+        guard let base = host.gatewayHTTPBaseURL() else { throw HostFileError.unavailable }
+        let version = base.appending(path: "visuals").appending(component: reference.digest)
+        let url = path.map { version.appending(path: "files").appending(path: $0) } ?? version.appending(path: "manifest")
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        request.setValue("Bearer \(host.authToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        if let range { request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range") }
+        return try await routes.send(request, traffic: .download) { routed, session in
+            let (temporary, response) = try await session.download(for: routed)
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            guard let http = response as? HTTPURLResponse else { throw HostFileError.invalidResponse }
+            if http.statusCode == 404 { throw HostFileError.missing }
+            guard http.statusCode == (range == nil ? 200 : 206),
+                  let length = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  length <= limit else { throw HostFileError.invalidResponse }
+            if let range {
+                guard length == range.count,
+                      http.value(forHTTPHeaderField: "Content-Range") == "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(limit)"
+                else { throw HostFileError.invalidResponse }
+            }
+            return try Data(contentsOf: temporary, options: .mappedIfSafe)
+        }
+    }
+}

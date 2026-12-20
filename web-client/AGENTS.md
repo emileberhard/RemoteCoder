@@ -4,6 +4,10 @@ The browser follows the native ownership vocabulary while keeping browser
 transport, storage and rendering independent of Swift. `Workspace` is the
 UI-facing coordinator; import types from their owners, without barrel files.
 
+The bridge owns short-lived visual file grants bound to one version, host and live
+session. Only that read route accepts opaque frames. Never expose a gateway
+credential to a page or reuse cached bytes without rechecking the grant.
+
 ## State owners
 
 All paths below are under `src/workspace/`.

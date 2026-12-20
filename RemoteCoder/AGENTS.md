@@ -965,6 +965,9 @@ entrypoint linked above.
   windows. Never sync its choice or derive it from app-level microphone access.
   Only live, visible main documents with both WebKit origins matching their
   version can use it. Keep preview and preparation sensor access disabled.
+  Keep a separate origin per version. Resolve only manifest paths in the scheme
+  handler, admit verified complete files to the shared host budget and never
+  cache a partial response. The preview uses the same handler without live privileges.
   Canonical `rcVisual` tool items are projected by `VisualCatalog` from loaded
   publication history. Only the exact standalone assistant marker after a
   publication in the same turn places its row. Never render a visual from raw

@@ -58,7 +58,7 @@ pub(super) fn inventory(
     Ok(entries)
 }
 
-fn abandoned_temporary(name: &str) -> bool {
+pub(super) fn abandoned_temporary(name: &str) -> bool {
     let Some(suffix) = name
         .strip_prefix(".migration.")
         .and_then(|suffix| suffix.strip_suffix(".new"))

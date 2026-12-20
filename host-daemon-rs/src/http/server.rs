@@ -38,6 +38,7 @@ mod files;
 #[cfg(test)]
 mod harness;
 mod mcp;
+mod visuals;
 
 /// Ceiling for one uploaded app-log segment. The app cuts segments far below
 /// this; the limit exists so a broken or hostile client cannot post a file
@@ -304,6 +305,8 @@ fn router(state: HttpState) -> Router {
             put(append_upload).get(upload_status).delete(discard_upload),
         )
         .route("/files/download", post(download_file))
+        .route("/visuals/:id/manifest", get(visuals::manifest))
+        .route("/visuals/:id/files/*path", get(visuals::file))
         .merge(buffered)
         .with_state(state)
         .merge(speech)

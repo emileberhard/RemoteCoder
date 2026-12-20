@@ -16,11 +16,25 @@ enum VisualPreview {
         Task {
             do {
                 let arguments = CommandLine.arguments
-                guard arguments.count >= 2, let url = URL(string: "rc-visual:" + arguments[1]),
-                      let reference = HTMLVisualReference(url: url) else { throw PreviewError("usage: rc-visual-preview <sha256> [--state-file <path>] < visual.html") }
-                let state = PreviewState(arguments.dropFirst(2))
+                guard arguments.count >= 3, let url = URL(string: "rc-visual:" + arguments[1]),
+                      let reference = HTMLVisualReference(url: url) else { throw PreviewError("usage: rc-visual-preview <sha256> <blobs> [--state-file <path>] < manifest.json") }
+                let state = PreviewState(arguments.dropFirst(3))
                 let data = try FileHandle.standardInput.readToEnd() ?? Data()
-                let report = try await PreviewRun(reference: reference, html: try reference.verify(data), state: state).report()
+                let root = URL(filePath: arguments[2], directoryHint: .isDirectory)
+                let manifest = try VisualManifest.decode(data, for: reference)
+                let document = try await VisualDocument(manifest: manifest) { _, asset, range in
+                    let url = root.appending(component: asset.sha256)
+                    if let range {
+                        let file = try FileHandle(forReadingFrom: url)
+                        defer { try? file.close() }
+                        try file.seek(toOffset: UInt64(range.lowerBound))
+                        return try file.read(upToCount: range.count) ?? Data()
+                    }
+                    let data = try Data(contentsOf: url, options: .mappedIfSafe)
+                    try asset.verify(data)
+                    return data
+                }
+                let report = try await PreviewRun(reference: reference, document: document, state: state).report()
                 FileHandle.standardOutput.write(report)
                 exit(0)
             } catch {
@@ -106,7 +120,7 @@ private final class ProblemRecorder: NSObject, WKScriptMessageHandler {
 @MainActor
 private struct PreviewRun {
     let reference: HTMLVisualReference
-    let html: String
+    let document: VisualDocument
     let state: PreviewState
     private static let width = 360.0
     private static let gap = 12.0
@@ -130,7 +144,7 @@ private struct PreviewRun {
 
     private func render(_ theme: (value: HTMLVisualTheme, backdrop: CGColor)) async throws -> Render {
         let recorder = ProblemRecorder()
-        let page = try await HTMLVisualWebContent().make(reference: reference, theme: theme.value,
+        let page = try await HTMLVisualWebContent().make(reference: reference, theme: theme.value, resources: document,
             channel: VisualPageChannel(
                 send: { _ in throw PreviewError("preview") },
                 load: { try state.value() },
@@ -157,7 +171,7 @@ private struct PreviewRun {
             window.orderOut(nil)
             page.stopLoading()
         }
-        try await HTMLVisualWebContent.load(page, html: html, reference: reference)
+        try await HTMLVisualWebContent.load(page, html: document.html, reference: reference)
         guard let geometry = try await page.callJavaScript(Self.settleScript, contentWorld: .defaultClient) as? [Any],
               geometry.count == 4, let height = geometry[0] as? Double, let contentWidth = geometry[1] as? Double,
               let visible = geometry[2] as? Bool, let loaded = geometry[3] as? Bool

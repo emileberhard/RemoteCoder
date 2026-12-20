@@ -1672,7 +1672,7 @@ private final class RendererLifecycleFixture {
         if !instances.contains(where: { $0 === instance }) { instances.append(instance) }
         let identity = ObjectIdentifier(instance)
         tasks[identity] = Task { [renderer, reference, key, weak self] in
-            await renderer.run(instance, reference: reference, key: key, document: document,
+            await renderer.run(instance, reference: reference, key: key, document: { VisualDocument(html: try await document()) },
                 channel: nil, open: { _ in Issue.record("Renderer fixture must not open links") },
                 onPinChange: { [weak self] active in self?.pins[identity, default: []].append(active) })
         }

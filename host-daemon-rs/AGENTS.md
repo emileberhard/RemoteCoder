@@ -2680,16 +2680,10 @@ gateway side keeps these invariants:
   saved value and revision. `visual/state/write` broadcasts the revision pointer
   once after commit. Fork and delete lifecycles copy and remove these records.
   `storage::visual_skill` installs the shared provider guide at startup.
-  Local images are found
-  only by `storage::visual_bundle` and prepared only by
-  `storage::visual_images`, the sole `sips` caller. Keep its invariants: a
-  published visual is at most 2 MiB after embedding, content-addressed and
-  never dependent on its host sources, though it may load network resources;
-  image preparation is
-  bounded (one active, three waiting, per-image and publication deadlines,
-  killed children, capped staging) and refuses work rather than queueing it;
-  failures store nothing and journal only a redacted category in the
-  outcome's `detail`.
+  The version digest covers a canonical manifest. Only the gateway resolves its
+  listed file names to blobs. Keep the manifest commit last, the version and
+  unique-byte accounting under one store lock and range reads cancellable.
+  Existing HTML versions remain immutable. Preview failure cannot undo publication.
 - Tool media has one owner, `storage::tool_media::ToolMediaStore`, fed by
   outbound frame compaction (`wire::tool_media`) and by Antigravity tool ingest,
   whose provider history keeps no image; its contract is

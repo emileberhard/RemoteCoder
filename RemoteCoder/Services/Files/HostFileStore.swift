@@ -320,3 +320,69 @@ actor HostFileStore {
         return true
     }
 }
+
+extension HostFileStore {
+    func cachedRange(_ range: Range<Int>, digest: String) throws -> Data? {
+        try validate()
+        try prepare()
+        guard let id = usableEntry(for: "/.rc-visual/" + digest), let entry = entries[id] else { return nil }
+        defer { budget.cache(id) }
+        let file = try FileHandle(forReadingFrom: entry.url)
+        defer { try? file.close() }
+        try file.seek(toOffset: UInt64(range.lowerBound))
+        let data = try file.read(upToCount: range.count)
+        guard let data, data.count == range.count else { throw HostFileError.invalidResponse }
+        return data
+    }
+
+    func visualData(_ digest: String, load: @Sendable () async throws -> Data) async throws -> Data {
+        try validate()
+        try prepare()
+        let key = "/.rc-visual/" + digest
+        try await pathAdmission.acquire(key)
+        do {
+            let bytes: Data
+            if let id = usableEntry(for: key), let entry = entries[id] {
+                defer { budget.cache(id) }
+                bytes = try Data(contentsOf: entry.url, options: .mappedIfSafe)
+                guard VisualManifest.digest(bytes) == digest else { throw HTMLVisualError.digestMismatch }
+                entries[id]?.lastAccess = Date()
+            } else {
+                bytes = try await load()
+                try validate()
+                guard VisualManifest.digest(bytes) == digest else { throw HTMLVisualError.digestMismatch }
+                try cacheVisual(bytes, key: key, digest: digest)
+            }
+            await pathAdmission.release(key)
+            return bytes
+        } catch {
+            await pathAdmission.release(key)
+            throw error
+        }
+    }
+
+    private func cacheVisual(_ data: Data, key: String, digest: String) throws {
+        let id = UUID()
+        let folder = directory.appending(path: id.uuidString, directoryHint: .isDirectory)
+        let now = Date()
+        let metadata = HostFileMetadata(path: key, name: digest, bytes: Int64(data.count),
+                                        modifiedAt: now.timeIntervalSince1970, revision: digest)
+        let record = HostFileCacheRecord(id: id, hostID: hostID, connectionID: connectionID,
+                                         metadata: metadata, downloadedAt: now, lastAccess: now)
+        let url = HostFileCachedEntry(record: record, directory: folder).url
+        try budget.begin(id)
+        do {
+            try budget.admit(metadata.bytes, for: id)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: [.completeFileProtectionUntilFirstUserAuthentication])
+            try budget.commit(record, at: folder)
+        } catch {
+            removeTransfer(id, directory: folder)
+            throw error
+        }
+        entries[id] = Entry(id: id, directory: folder, metadata: metadata, url: url,
+                            downloadedAt: now, lastAccess: now, holders: [])
+        latest[key] = id
+        trimCache()
+    }
+}

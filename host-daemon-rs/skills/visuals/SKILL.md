@@ -32,7 +32,11 @@ For a continuing dashboard, a short note about what changed can help.
 Write the page to an HTML file under /tmp, not in the user's repository, and publish it
 with path. To change a visual, edit that
 file and publish again; do not write the whole page out again. If you no longer have the
-file, copy the stored version named in the publish result and edit the copy.
+file, recover it from the stored manifest. Copy each files[path] from the
+sibling blobs/<sha256> into a fresh output directory under its relative path.
+For modules, data, fonts or multiple files, pass the absolute path of a dedicated
+static output directory with index.html. Use relative URLs and include only
+files intended for the user. The whole directory is published. No symlinks.
 
 ## Size and text
 Inline height follows content. Reserve sizes for network media. Pages up to three unobstructed chat
@@ -79,7 +83,7 @@ placeholder for live data.
 ## Reading state yourself
 The publish result gives the state file path. Read it to see what the user did (its
 "value" field). Never edit that file; the page writes it with save(). A version named in a
-message block is the file ~/.remote-coder/visuals/<version>.html. To change what a visual shows, edit the page file and publish again; the
+message block names ~/.remote-coder/visuals/<version>.json (older pages use .html). To change what a visual shows, edit the page file and publish again; the
 saved state carries over.
 
 ## What the user's message tells you
@@ -95,10 +99,10 @@ in the play handler before creating or resuming the audio context. In iPhone Sil
 the playhead can otherwise advance without sound. Restore the previous type when playback stops.
 
 ## Images, libraries and the network
-Use absolute local image paths in <img src>; publishing embeds and downscales them (HEIC
-included). A visual is at most 2 MiB after embedding. https loads work, including
-libraries from a CDN and embedded pages; history reopens offline, so degrade gracefully
-and inline what must always work.
+For a single page, link local images, audio and video directly. The Mac converts HEIC
+and downsizes large images. Folder assets stay byte-exact. Prefer files to base64.
+Inline HTML has 2 MiB. A file entry can use 16 MiB, the version 256 MiB and 2,048 files.
+HTTPS works. Partial videos and files the device has yet to fetch need a connection.
 
 ## Keeping a visual
 The user can share the page from the viewer. When they ask you to keep it, publish it

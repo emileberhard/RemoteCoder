@@ -458,7 +458,7 @@ final class HTMLVisualRenderer {
     }
 
     func run(_ instance: HTMLVisualInstance, reference: HTMLVisualReference, key: HTMLVisualLayoutKey,
-             document: @escaping @MainActor () async throws -> String,
+             document: @escaping @MainActor () async throws -> VisualDocument,
              channel: VisualPageChannel?, dialogs: HostHTMLDialogs? = nil,
              open: @escaping @MainActor (HTMLVisualOpenRequest) -> Void,
              onPinChange: @escaping @MainActor (Bool) -> Void) async {
@@ -479,7 +479,7 @@ final class HTMLVisualRenderer {
     }
 
     private func performRun(_ instance: HTMLVisualInstance, reference: HTMLVisualReference, key: HTMLVisualLayoutKey,
-                            document: @escaping @MainActor () async throws -> String,
+                            document: @escaping @MainActor () async throws -> VisualDocument,
                             channel: VisualPageChannel?, dialogs: HostHTMLDialogs? = nil,
                             open: @escaping @MainActor (HTMLVisualOpenRequest) -> Void,
                             onPinChange: @escaping @MainActor (Bool) -> Void) async {
@@ -645,7 +645,7 @@ final class HTMLVisualRenderer {
     }
 
     private func render(_ instance: HTMLVisualInstance, requestID: UUID, reference: HTMLVisualReference,
-                        document: @escaping @MainActor () async throws -> String,
+                        document: @escaping @MainActor () async throws -> VisualDocument,
                         open: @escaping @MainActor (HTMLVisualOpenRequest) -> Void) async {
         do {
             let page = try await prepare(instance, requestID: requestID, reference: reference, document: document, open: open)
@@ -668,15 +668,15 @@ final class HTMLVisualRenderer {
     }
 
     private func prepare(_ instance: HTMLVisualInstance, requestID: UUID, reference: HTMLVisualReference,
-                         document: @escaping @MainActor () async throws -> String,
+                         document: @escaping @MainActor () async throws -> VisualDocument,
                          open: @escaping @MainActor (HTMLVisualOpenRequest) -> Void) async throws -> WebPage {
         let signposter = AppPerformanceDiagnostics.pointsOfInterest
         let interval = signposter.beginInterval("HTMLVisualPageStartup", id: signposter.makeSignpostID())
         defer { signposter.endInterval("HTMLVisualPageStartup", interval) }
-        let html = try await document()
+        let content = try await document()
         try Task.checkCancellation()
         guard let key = instance.key else { throw CancellationError() }
-        let page = try await webContent.make(reference: reference, theme: key.theme,
+        let page = try await webContent.make(reference: reference, theme: key.theme, resources: content,
             channel: instance.channel, dialogs: instance.dialogs,
             requestMicrophone: { [weak instance, weak microphone] in
                 guard let instance, let microphone else { return false }
@@ -707,7 +707,7 @@ final class HTMLVisualRenderer {
         try Task.checkCancellation()
         instance.page = page
         do {
-            try await HTMLVisualWebContent.load(page, html: html, reference: reference)
+            try await HTMLVisualWebContent.load(page, html: content.html, reference: reference)
         } catch {
             page.stopLoading()
             throw error

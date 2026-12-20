@@ -2,27 +2,29 @@ import Foundation
 
 actor HTMLVisualDocumentStore {
     private let hostID: UUID
+    private let client: GatewayFileDownloadClient?
     private let access: any HostFileAccess
     private let cache: HTMLVisualDocumentCache
     private struct Pending {
         let id: UUID
-        let work: Task<String, any Error>
+        let work: Task<VisualDocument, any Error>
         var consumers: Set<UUID>
     }
     private var pending: [HTMLVisualReference: Pending] = [:]
     private var queue: Task<Void, Never>?
     private var retired = false
 
-    init(hostID: UUID, access: any HostFileAccess, cache: HTMLVisualDocumentCache) {
+    init(hostID: UUID, access: any HostFileAccess, cache: HTMLVisualDocumentCache, client: GatewayFileDownloadClient? = nil) {
+        self.client = client
         self.hostID = hostID
         self.access = access
         self.cache = cache
     }
 
-    func document(_ reference: HTMLVisualReference) async throws -> String {
+    func document(_ reference: HTMLVisualReference) async throws -> VisualDocument {
         try validate()
         let id = UUID()
-        let work: Task<String, any Error>
+        let work: Task<VisualDocument, any Error>
         if var current = pending[reference] {
             guard current.consumers.count < 64 else { throw HostFileError.busy }
             current.consumers.insert(id)
@@ -46,7 +48,41 @@ actor HTMLVisualDocumentStore {
                 try validate()
                 if let html = try await cache.document(hostID: hostID, reference: reference) {
                     try validate()
-                    return html
+                    return VisualDocument(html: html)
+                }
+                #if RC_PERF_HARNESS
+                if AppStorageScope.isOfflineReplay {
+                    PerformanceReplayHTTP.omitVisual()
+                    throw URLError(.resourceUnavailable)
+                }
+                #endif
+                if let client, let files = access as? HostFileStore {
+                    do {
+                        let data = try await files.visualData(reference.digest) {
+                            let raw = try await client.visual(reference, path: nil, range: nil, limit: 4 << 20)
+                            let version = try VisualManifest.decode(raw, for: reference)
+                            if version.version == 0 {
+                                return try await client.visual(reference, path: version.entry, range: nil, limit: HTMLVisualReference.maximumBytes)
+                            }
+                            return raw
+                        }
+                        guard let manifest = try? VisualManifest.decode(data, for: reference) else {
+                            return VisualDocument(html: try reference.verify(data))
+                        }
+                        return try await VisualDocument(manifest: manifest) { path, asset, range in
+                            if let range {
+                                if let cached = try await files.cachedRange(range, digest: asset.sha256) { return cached }
+                                return try await client.visual(reference, path: path, range: range, limit: asset.bytes)
+                            }
+                            let body = try await files.visualData(asset.sha256) {
+                                try await client.visual(reference, path: path, range: nil, limit: asset.bytes)
+                            }
+                            guard body.count == asset.bytes else { throw HTMLVisualError.digestMismatch }
+                            return body
+                        }
+                    } catch HostFileError.missing {
+                        try validate()
+                    }
                 }
                 let lease: HostFileLease
                 do {
@@ -66,7 +102,7 @@ actor HTMLVisualDocumentStore {
                 }
                 await access.release(lease)
                 try validate()
-                return html
+                return VisualDocument(html: html)
             }
             pending[reference] = Pending(id: operationID, work: work, consumers: [id])
             queue = Task { _ = await work.result }
