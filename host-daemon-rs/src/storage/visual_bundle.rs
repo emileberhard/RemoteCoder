@@ -1,3 +1,4 @@
+use cssparser::{ParseError, Parser, Token as CssToken};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -112,32 +113,51 @@ pub(super) fn validate_html(html: &str) -> anyhow::Result<()> {
 
 fn image_values(html: &str) -> Result<Vec<Range<usize>>, String> {
     let ranges = RefCell::new(Vec::new());
+    let css = RefCell::new(String::new());
+    let error = "Publish a directory containing index.html for local scripts, stylesheets, fonts, frames and source sets";
     let mut rewriter = HtmlRewriter::new(
         Settings::new()
             .with_strict(true)
             .with_memory_settings(
                 MemorySettings::new().with_max_allowed_memory_usage(PARSER_MEMORY_BYTES),
             )
-            .append_element_content_handler(element!(
-                "img, video, image, audio, source",
-                |element| {
-                    let tag = element.tag_name();
-                    for attribute in element.attributes() {
-                        let name = attribute.name();
-                        let bundled = match tag.as_str() {
-                            "img" => name == "src",
-                            "video" => name == "poster" || name == "src",
-                            "audio" | "source" => name == "src",
-                            "image" => name == "href" || name == "xlink:href",
-                            _ => false,
-                        };
-                        if bundled && let Some(location) = attribute.value_source_location() {
-                            ranges.borrow_mut().push(location.bytes());
-                        }
-                    }
-                    Ok(())
+            .append_element_content_handler(lol_html::text!("style", |chunk| {
+                let mut style = css.borrow_mut();
+                style.push_str(chunk.as_str());
+                if chunk.last_in_text_node() {
+                    validate_css(&style).map_err(|_| error)?;
+                    style.clear();
                 }
-            )),
+                Ok(())
+            }))
+            .append_element_content_handler(element!("*", |element| {
+                let tag = element.tag_name();
+                for attribute in element.attributes() {
+                    let name = attribute.name();
+                    let value = attribute.value();
+                    if name == "style" && validate_css(&value).is_err()
+                        || matches!(name.as_str(), "srcset" | "imagesrcset")
+                            && source_set_urls(&value).into_iter().any(host_file)
+                        || (name == "src"
+                            && matches!(tag.as_str(), "script" | "iframe" | "track" | "embed")
+                            || name == "href" && tag == "link")
+                            && host_file(&value)
+                    {
+                        return Err(error.into());
+                    }
+                    let bundled = match tag.as_str() {
+                        "img" => name == "src",
+                        "video" => name == "poster" || name == "src",
+                        "audio" | "source" => name == "src",
+                        "image" => name == "href" || name == "xlink:href",
+                        _ => false,
+                    };
+                    if bundled && let Some(location) = attribute.value_source_location() {
+                        ranges.borrow_mut().push(location.bytes());
+                    }
+                }
+                Ok(())
+            })),
         |_: &[u8]| {},
     );
     rewriter
@@ -182,9 +202,120 @@ fn local_reference(base: Option<&Url>, value: &str) -> Option<Result<PathBuf, &'
     Some(url.to_file_path().map_err(|()| "not a local file path"))
 }
 
+fn host_file(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() || value.starts_with('#') || value.starts_with("//") {
+        return false;
+    }
+    match value
+        .find(':')
+        .filter(|colon| !value[..*colon].contains(['/', '?', '#']))
+    {
+        Some(colon) => value[..colon].eq_ignore_ascii_case("file"),
+        None => true,
+    }
+}
+
+fn source_set_urls(value: &str) -> Vec<&str> {
+    let mut urls = Vec::new();
+    let mut rest = value;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        if rest.is_empty() {
+            return urls;
+        }
+        let end = rest
+            .find(|c: char| c.is_ascii_whitespace())
+            .unwrap_or(rest.len());
+        let url = &rest[..end];
+        rest = &rest[end..];
+        if let Some(url) = url.strip_suffix(',') {
+            urls.push(url.trim_end_matches(','));
+            continue;
+        }
+        urls.push(url);
+        let mut parenthesized = false;
+        let descriptors = rest
+            .find(|c: char| {
+                match c {
+                    '(' => parenthesized = true,
+                    ')' => parenthesized = false,
+                    _ => {}
+                }
+                c == ',' && !parenthesized
+            })
+            .unwrap_or(rest.len());
+        rest = &rest[descriptors..];
+    }
+}
+
+fn validate_css(css: &str) -> Result<(), bool> {
+    let mut parser = Parser::new(css);
+    css_tokens(&mut parser, 0, false).map_err(|error| match error.kind {
+        cssparser::ParseErrorKind::Custom(local) => local,
+        cssparser::ParseErrorKind::Basic(_) => false,
+    })
+}
+
+fn css_tokens(
+    parser: &mut Parser<'_>,
+    depth: usize,
+    image_strings: bool,
+) -> Result<(), ParseError<bool>> {
+    if depth > 128 {
+        return Err(ParseError::custom(false));
+    }
+    while let Ok(token) = parser.next().cloned() {
+        match token {
+            CssToken::AtKeyword(name) if name.eq_ignore_ascii_case("import") => {
+                if let Ok(url) = parser.try_parse(|import| import.expect_string().cloned())
+                    && host_file(&url)
+                {
+                    return Err(ParseError::custom(true));
+                }
+            }
+            CssToken::UnquotedUrl(url) if host_file(&url) => return Err(ParseError::custom(true)),
+            CssToken::QuotedString(url) if image_strings && host_file(&url) => {
+                return Err(ParseError::custom(true));
+            }
+            CssToken::Function(name) if name.eq_ignore_ascii_case("url") => {
+                parser.parse_nested_block(|nested| match nested.expect_string() {
+                    Ok(url) if host_file(url) => Err(ParseError::custom(true)),
+                    _ => Ok(()),
+                })?;
+            }
+            CssToken::Function(name) => {
+                let image_strings = name.eq_ignore_ascii_case("image-set")
+                    || name.eq_ignore_ascii_case("-webkit-image-set")
+                    || name.eq_ignore_ascii_case("src")
+                    || name.eq_ignore_ascii_case("image");
+                parser.parse_nested_block(|nested| css_tokens(nested, depth + 1, image_strings))?;
+            }
+            CssToken::ParenthesisBlock
+            | CssToken::SquareBracketBlock
+            | CssToken::CurlyBracketBlock => {
+                parser.parse_nested_block(|nested| css_tokens(nested, depth + 1, image_strings))?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dependencies_need_an_explicit_root() {
+        for html in [
+            "<script src='a.js'></script>",
+            "<style>body{background:url(x.png)}</style>",
+            "<img srcset='photo.png 1x'>",
+        ] {
+            assert!(LocalMedia::find(html, None).is_err());
+        }
+    }
 
     fn found(html: &str) -> Vec<(String, PathBuf)> {
         let images = LocalMedia::find(html, Some(Path::new("/visuals/page.html"))).unwrap();
@@ -228,7 +359,7 @@ mod tests {
 <template><img src="/template.png"></template>
 <svg><image href="/svg.png"/><image xlink:href="/xlink.png"/>
 <foreignObject><div><img src="/foreign.png"></div></foreignObject></svg>
-<video poster="/poster.png" src="/video.mp4"></video><iframe src="/frame.html"></iframe>
+<video poster="/poster.png" src="/video.mp4"></video><iframe src="https://example.org/frame.html"></iframe>
 <img alt="/alt.png" data-src="/data.png" src=/last.png>"#;
         let paths = found(html)
             .into_iter()

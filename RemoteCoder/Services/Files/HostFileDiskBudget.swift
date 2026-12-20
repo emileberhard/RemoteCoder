@@ -110,11 +110,18 @@ final class HostFileDiskBudget: Sendable {
     func begin(_ id: UUID) throws {
         try state.withLock { state in
             guard state.reservations.values.filter(\.transferring).count < HostFileLimits.maximumTransfers,
-                  state.reservations.count < 1024 else { throw HostFileError.busy }
+                  state.reservations.count < HostFileLimits.maximumCacheEntries + 768 else { throw HostFileError.busy }
             guard try availableCapacity(directory) >= diskHeadroomBytes else {
                 throw HostFileError.insufficientStorage
             }
             state.reservations[id] = Reservation()
+        }
+    }
+
+    func reserveVisual(_ id: UUID) throws {
+        try state.withLock { state in
+            guard state.reservations.count < HostFileLimits.maximumCacheEntries + 768 else { throw HostFileError.busy }
+            state.reservations[id] = Reservation(transferring: false)
         }
     }
 
@@ -165,8 +172,10 @@ final class HostFileDiskBudget: Sendable {
             guard var reservation = state.reservations[id], !reservation.unheld, let cached = reservation.cached else { return }
             var record = cached.record
             record.lastAccess = Date()
-            do { try write(record, at: cached.directory) }
-            catch { logger.error("Could not update file-cache recency: \(error.localizedDescription)") }
+            if !record.metadata.path.hasPrefix("/.rc-visual/") {
+                do { try write(record, at: cached.directory) }
+                catch { logger.error("Could not update file-cache recency: \(error.localizedDescription)") }
+            }
             reservation.cached = HostFileCachedEntry(record: record, directory: cached.directory)
             reservation.unheld = true
             state.reservations[id] = reservation
@@ -181,6 +190,7 @@ final class HostFileDiskBudget: Sendable {
     private func trim(_ state: inout State) {
         var count = state.reservations.values.filter(\.unheld).count
         var bytes = state.reservations.values.filter(\.unheld).reduce(Int64(0)) { $0 + $1.bytes }
+        if bytes <= min(HostFileLimits.unheldCacheBytes, workingSetBytes), count <= HostFileLimits.maximumCacheEntries { return }
         for id in evictionOrder(state) {
             guard let reservation = state.reservations[id] else { continue }
             if bytes <= min(HostFileLimits.unheldCacheBytes, workingSetBytes), count <= HostFileLimits.maximumCacheEntries { break }

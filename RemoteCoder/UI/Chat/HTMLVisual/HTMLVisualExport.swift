@@ -20,7 +20,10 @@ struct HTMLVisualExport: Transferable {
         let manager = FileManager.default
         let folder = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
                                      appropriateFor: manager.temporaryDirectory, create: true)
-        let name = title.replacing("/", with: "-").replacing(":", with: "-")
+        let safe = title.replacing("/", with: "-").replacing(":", with: "-")
+        let name = ["", ".", ".."].contains(safe) ? "Visual" : safe
+        var complete = false
+        defer { if !complete { try? manager.removeItem(at: folder) } }
         let destination = folder.appending(component: name + (document.files.count > 1 ? ".zip" : ".html"))
         if document.files.count == 1 || document.files.isEmpty {
             try html.write(to: destination)
@@ -42,6 +45,7 @@ struct HTMLVisualExport: Transferable {
             }
             if let error = error ?? failure { throw error }
         }
+        complete = true
         return SentTransferredFile(destination)
     }
 

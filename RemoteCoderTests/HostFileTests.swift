@@ -181,6 +181,22 @@ struct HostFileStoreTests {
         await fixture.store.retire()
     }
 
+    @Test func verifiedVisualFilesSurviveRelaunchAndShareRanges() async throws {
+        let fixture = try Fixture(steps: [], cacheBytes: 32)
+        defer { fixture.remove() }
+        let bytes = Data("a video".utf8)
+        let digest = VisualManifest.digest(bytes)
+        let loaded = try await fixture.store.visualData(digest) { bytes }
+        #expect(loaded == bytes)
+        let fresh = HostFileDiskBudget(root: fixture.root, workingSetBytes: 1024, diskHeadroomBytes: 0,
+                                       availableCapacity: { _ in 10_000 })
+        let store = HostFileStore(hostID: fixture.hostID, connectionID: String(repeating: "a", count: 64),
+                                  downloader: Downloader(steps: []), budget: fresh, cacheBytes: 32)
+        let cached = try await store.visualData(digest) { throw HostFileError.unavailable }
+        #expect(cached == bytes)
+        #expect(try await store.cachedRange(2..<5, digest: digest) == Data("vid".utf8))
+    }
+
     @Test func restoresCompletedCacheAcrossRelaunchAndSweepsPartialDownloads() async throws {
         let fixture = try Fixture(steps: [.file(Data("saved".utf8), "v1")], cacheBytes: 32)
         defer { fixture.remove() }

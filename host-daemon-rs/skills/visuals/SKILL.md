@@ -35,7 +35,7 @@ file and publish again; do not write the whole page out again. If you no longer 
 file, recover it from the stored manifest. Copy each files[path] from the
 sibling blobs/<sha256> into a fresh output directory under its relative path.
 For modules, data, fonts or multiple files, pass the absolute path of a dedicated
-static output directory with index.html. Use relative URLs and include only
+static output directory with one entry page, index.html. Use relative URLs and include only
 files intended for the user. The whole directory is published. No symlinks.
 
 ## Size and text
@@ -83,7 +83,7 @@ placeholder for live data.
 ## Reading state yourself
 The publish result gives the state file path. Read it to see what the user did (its
 "value" field). Never edit that file; the page writes it with save(). A version named in a
-message block names ~/.remote-coder/visuals/<version>.json (older pages use .html). To change what a visual shows, edit the page file and publish again; the
+message block names ~/.remote-coder/visuals/<version>.json (standalone pages can use .html). To change what a visual shows, edit the page file and publish again; the
 saved state carries over.
 
 ## What the user's message tells you

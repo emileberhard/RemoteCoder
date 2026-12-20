@@ -351,7 +351,9 @@ extension HostFileStore {
                 bytes = try await load()
                 try validate()
                 guard VisualManifest.digest(bytes) == digest else { throw HTMLVisualError.digestMismatch }
-                try cacheVisual(bytes, key: key, digest: digest)
+                do { try cacheVisual(bytes, key: key, digest: digest) }
+                catch HostFileError.busy {}
+                catch HostFileError.insufficientStorage {}
             }
             await pathAdmission.release(key)
             return bytes
@@ -370,7 +372,7 @@ extension HostFileStore {
         let record = HostFileCacheRecord(id: id, hostID: hostID, connectionID: connectionID,
                                          metadata: metadata, downloadedAt: now, lastAccess: now)
         let url = HostFileCachedEntry(record: record, directory: folder).url
-        try budget.begin(id)
+        try budget.reserveVisual(id)
         do {
             try budget.admit(metadata.bytes, for: id)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -383,6 +385,7 @@ extension HostFileStore {
         entries[id] = Entry(id: id, directory: folder, metadata: metadata, url: url,
                             downloadedAt: now, lastAccess: now, holders: [])
         latest[key] = id
-        trimCache()
+        budget.cache(id)
+        if entries.count > HostFileLimits.maximumCacheEntries { trimCache() }
     }
 }

@@ -81,7 +81,7 @@ fn take_photo_schema() -> Value {
 fn publish_visual_schema() -> Value {
     json!({"type":"object", "properties": {
         "html":{"type":"string", "description":"The complete HTML document or fragment, the default source. Give either html or path."},
-        "path":{"type":"string", "description":"Absolute path to an HTML file you generated, for example with a script; relative local image paths resolve against its directory."},
+        "path":{"type":"string", "description":"Absolute path to an HTML file or a dedicated static output directory containing index.html. All files in the selected directory are published."},
         "title":{"type":"string", "description":"Short descriptive title, 1–200 UTF-8 bytes without control characters."}
     }, "required":["title"], "additionalProperties":false})
 }

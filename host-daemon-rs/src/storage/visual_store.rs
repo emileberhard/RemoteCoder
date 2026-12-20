@@ -3,7 +3,7 @@ use super::no_follow::{EntryKind, Root};
 use crate::{config::HostPaths, ids::sha256_hex};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -17,7 +17,21 @@ const VERSION_LIMIT: usize = 256 << 20;
 const MANIFEST_LIMIT: usize = 4 << 20;
 const HOST_LIMIT: u64 = 4 << 30;
 const VERSIONS: usize = 65_536;
-static TRANSACTION: Mutex<()> = Mutex::new(());
+struct Inventory {
+    directory: PathBuf,
+    stamp: (SystemTime, SystemTime),
+    bytes: u64,
+    count: usize,
+}
+
+fn stamp(dir: &Path) -> Result<(SystemTime, SystemTime)> {
+    Ok((
+        dir.metadata()?.modified()?,
+        dir.join("blobs").metadata()?.modified()?,
+    ))
+}
+
+static TRANSACTION: Mutex<Option<Inventory>> = Mutex::new(None);
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -73,6 +87,7 @@ pub(super) struct Bundle {
     files: BTreeMap<String, Asset>,
     blobs: HashMap<String, Vec<u8>>,
     size: usize,
+    normalized: HashSet<String>,
 }
 
 impl Bundle {
@@ -81,6 +96,7 @@ impl Bundle {
             files: BTreeMap::new(),
             blobs: HashMap::new(),
             size: 0,
+            normalized: HashSet::new(),
         }
     }
     pub(super) fn insert(&mut self, name: String, data: Vec<u8>) -> Result<()> {
@@ -91,6 +107,13 @@ impl Bundle {
                 && !name.chars().any(char::is_control)
                 && name.split('/').all(|part| !matches!(part, "" | "." | "..")),
             "Invalid bundle path {name:?}"
+        );
+        let key = icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+            .normalize(&name.to_lowercase())
+            .into_owned();
+        ensure!(
+            self.normalized.insert(key),
+            "Duplicate normalized path: {name}"
         );
         if name == "index.html" {
             ensure!(
@@ -141,8 +164,9 @@ impl Bundle {
                     Some(EntryKind::Directory) => pending.push(file),
                     Some(EntryKind::File) => {
                         let opened = root.open_file(&file)?.context("Source file disappeared")?;
-                        let bytes = read_stable(opened, VERSION_LIMIT - scanned)
-                            .with_context(|| format!("Reading {key}"))?;
+                        let bytes =
+                            read_stable(opened, VERSION_LIMIT.min(1024 * 1024 * 1024 - scanned))
+                                .with_context(|| format!("Reading {key}"))?;
                         scanned += bytes.len();
                         bundle.insert(key.to_owned(), bytes)?;
                     }
@@ -153,13 +177,18 @@ impl Bundle {
         Ok(bundle)
     }
 
-    pub(super) fn commit(self, paths: &HostPaths) -> Result<(String, Vec<u8>, usize)> {
+    pub(super) fn is_plain(&self) -> bool {
+        self.files.len() == 1 && self.size <= super::visuals::MAX_HTML_BYTES
+    }
+
+    pub(super) fn commit(mut self, paths: &HostPaths) -> Result<(String, Vec<u8>, usize)> {
         ensure!(
             self.files.contains_key("index.html"),
             "Publish a static output folder containing index.html"
         );
+        let plain = self.is_plain();
         let manifest = Manifest {
-            version: 1,
+            version: if plain { 0 } else { 1 },
             entry: "index.html".into(),
             files: self.files,
         };
@@ -170,8 +199,15 @@ impl Bundle {
             "Version is {total} bytes including {} manifest bytes, limit {VERSION_LIMIT}",
             bytes.len()
         );
-        let hash = sha256_hex(&bytes);
-        let _guard = TRANSACTION
+        let (hash, extension, body) = if plain {
+            let digest = manifest.files["index.html"].sha256.clone();
+            let html = self.blobs.remove(&digest).context("Missing HTML")?;
+            (digest, "html", html)
+        } else {
+            (sha256_hex(&bytes), "json", bytes)
+        };
+        let total = if plain { body.len() } else { total };
+        let mut inventory = TRANSACTION
             .lock()
             .map_err(|_| anyhow::anyhow!("visual transaction failed"))?;
         let root = Root::open(paths.home())?;
@@ -179,8 +215,8 @@ impl Bundle {
         let blobs = dir.join("blobs");
         root.ensure_directory(&blobs)?;
         let _lock = root.lock_file(&dir.join("store.lock"))?;
-        let target = dir.join(format!("{hash}.json"));
-        let existing = verify_existing(&root, &target, &bytes)?;
+        let target = dir.join(format!("{hash}.{extension}"));
+        let existing = verify_existing(&root, &target, &body)?;
         let mut missing = Vec::new();
         for (digest, data) in &self.blobs {
             let path = blobs.join(digest);
@@ -188,16 +224,42 @@ impl Bundle {
                 missing.push((path, data));
             }
         }
-        reclaim(&root, &dir, &target, &self.blobs, total as u64, HOST_LIMIT)?;
+        let added = missing
+            .iter()
+            .map(|(_, data)| data.len() as u64)
+            .sum::<u64>()
+            + if existing.is_none() {
+                body.len() as u64
+            } else {
+                0
+            };
+        let before = stamp(&dir)?;
+        let (used, count) = match inventory.take() {
+            Some(i)
+                if i.directory == dir
+                    && i.stamp == before
+                    && i.bytes + added <= HOST_LIMIT
+                    && i.count < VERSIONS =>
+            {
+                (i.bytes + added, i.count + usize::from(existing.is_none()))
+            }
+            _ => reclaim(&root, &dir, &target, &self.blobs, total as u64, HOST_LIMIT)?,
+        };
         for (path, data) in missing {
             root.write_read_only(&path, data)?;
         }
         if let Some(file) = existing {
             file.set_modified(SystemTime::now())?;
         } else {
-            root.write_read_only(&target, &bytes)?;
+            root.write_read_only(&target, &body)?;
         }
-        Ok((hash, bytes, total))
+        *inventory = Some(Inventory {
+            directory: dir.clone(),
+            stamp: stamp(&dir)?,
+            bytes: used,
+            count,
+        });
+        Ok((hash, body, total))
     }
 }
 
@@ -221,11 +283,18 @@ fn verify_existing(root: &Root, path: &Path, data: &[u8]) -> Result<Option<File>
     let Some(file) = root.open_file(path)? else {
         return Ok(None);
     };
-    ensure!(
-        file.metadata()?.permissions().mode() & 0o777 == 0o400
-            && read_stable(file.try_clone()?, data.len())? == data,
-        "Stored visual is corrupt"
-    );
+    let meta = file.metadata()?;
+    if meta.permissions().mode() & 0o777 != 0o400 || meta.len() != data.len() as u64 {
+        return Ok(None);
+    }
+    let mut reader = &file;
+    let mut block = [0; 65536];
+    for expected in data.chunks(block.len()) {
+        reader.read_exact(&mut block[..expected.len()])?;
+        if expected != &block[..expected.len()] {
+            return Ok(None);
+        }
+    }
     Ok(Some(file))
 }
 
@@ -266,7 +335,7 @@ fn reclaim(
     incoming: &HashMap<String, Vec<u8>>,
     mut total: u64,
     limit: u64,
-) -> Result<()> {
+) -> Result<(u64, usize)> {
     let mut versions = Vec::new();
     let mut refs: HashMap<String, (usize, u64)> = HashMap::new();
     for path in inventory(root, dir, VERSIONS + 4)? {
@@ -288,10 +357,12 @@ fn reclaim(
         let info = f.metadata()?;
         total += info.len();
         if kind == Some("json") {
-            for a in decode(&read_stable(f, MANIFEST_LIMIT)?, id)?
-                .files
-                .into_values()
-            {
+            let Ok(manifest) = decode(&read_stable(f, MANIFEST_LIMIT)?, id) else {
+                tracing::warn!(%id, "Invalid manifest omitted from the visual store");
+                versions.push((info.modified()?, path, info.len(), false));
+                continue;
+            };
+            for a in manifest.files.into_values() {
                 if incoming.contains_key(&a.sha256) {
                     continue;
                 }
@@ -302,15 +373,16 @@ fn reclaim(
                 entry.0 += 1;
             }
         }
-        versions.push((info.modified()?, path, info.len()));
+        let valid = kind == Some("json");
+        versions.push((info.modified()?, path, info.len(), valid));
     }
     versions.sort_unstable();
     let mut count = versions.len() + 1;
-    for (_, path, size) in versions {
+    for (_, path, size, valid_manifest) in versions {
         if total <= limit && count <= VERSIONS {
             break;
         }
-        if path.extension().is_some_and(|x| x == "json") {
+        if valid_manifest {
             let contents = root.read(&path)?.context("Missing version")?;
             for a in serde_json::from_slice::<Manifest>(&contents)?
                 .files
@@ -339,7 +411,7 @@ fn reclaim(
             root.remove_file(&path)?;
         }
     }
-    Ok(())
+    Ok((total, count))
 }
 
 pub(crate) enum Resource {
@@ -348,8 +420,13 @@ pub(crate) enum Resource {
 }
 
 pub(crate) fn resolve(paths: &HostPaths, id: &str, name: Option<&str>) -> Result<Option<Resource>> {
-    ensure!(is_digest(id), "Invalid version");
+    if !is_digest(id) {
+        return Ok(None);
+    }
     let dir = paths.state("visuals");
+    if !dir.try_exists()? {
+        return Ok(None);
+    }
     let root = Root::open_existing(&dir)?;
     if let Some(file) = root.open_file(&dir.join(format!("{id}.json")))? {
         let bytes = read_stable(file, MANIFEST_LIMIT)?;
@@ -435,6 +512,22 @@ mod tests {
                 .is_some()
         );
         assert_eq!(std::fs::read_dir(dir.join("blobs")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn single_pages_are_readable_by_installed_clients() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = HostPaths::from_home(home.path().canonicalize().unwrap()).unwrap();
+        let mut bundle = Bundle::new();
+        bundle
+            .insert("index.html".into(), b"<p>test</p>".to_vec())
+            .unwrap();
+        let (id, body, _) = bundle.commit(&paths).unwrap();
+        assert_eq!(id, sha256_hex(&body));
+        assert_eq!(
+            std::fs::read(paths.state(&format!("visuals/{id}.html"))).unwrap(),
+            body
+        );
     }
 
     #[test]

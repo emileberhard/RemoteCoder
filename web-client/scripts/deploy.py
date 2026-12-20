@@ -306,6 +306,8 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise RuntimeError("Web staging lock is held; inspect deploy.lock for a running or orphaned staging command before cleanup") from error
+        if (ROOT / "switch.json").exists():
+            raise RuntimeError("Recover the interrupted browser bridge switch before staging or rotating the frontend")
         if arguments.operation == "record-frontend":
             record_frontend(arguments.revision)
             return 0
@@ -370,7 +372,7 @@ def main():
         check_budget()
         point("staged", release)
         prune()
-        print(json.dumps({"status": "staged", "release": identity, "revision": revision, "bun": actual_version, "bunSha256": bun_hash, "rollbackSnapshot": snapshot.name if snapshot else None, "retainedBytes": size(RELEASES), "budgetBytes": MAX_TOTAL_BYTES, "activation": "pending", "reason": "The bridge needs call-safe admission fencing and crash recovery before switching"}), flush=True)
+        print(json.dumps({"status": "staged", "release": identity, "revision": revision, "bun": actual_version, "bunSha256": bun_hash, "rollbackSnapshot": snapshot.name if snapshot else None, "retainedBytes": size(RELEASES), "budgetBytes": MAX_TOTAL_BYTES, "activation": "pending", "reason": "Activate separately with the private bridge owner after validating the staged revision"}), flush=True)
         return 0
 
 

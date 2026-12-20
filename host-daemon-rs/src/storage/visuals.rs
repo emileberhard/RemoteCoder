@@ -97,9 +97,10 @@ impl PublishVisual {
         self.validate()
             .map_err(|error| PublishError::new("arguments", format!("{error:#}")))?;
         let Self { source, title } = self;
-        let _slot = SLOTS.try_acquire().map_err(|_| {
-            PublishError::new("capacity", "Two publications are already being prepared")
-        })?;
+        let _slot = tokio::time::timeout_at(deadline, SLOTS.acquire())
+            .await
+            .map_err(|_| PublishError::new("capacity", "Timed out waiting for other publications"))?
+            .map_err(|_| PublishError::new("capacity", "Visual store closed"))?;
         let mut audit = json!({});
         let bundle = match source {
             Source::Html(html) => single(&paths, html, None, deadline, &mut audit).await?,
@@ -128,11 +129,12 @@ impl PublishVisual {
             }
         };
         let directory = paths.state("visuals");
+        let extension = if bundle.is_plain() { "html" } else { "json" };
         let (hash, bytes, total) = blocking(move || bundle.commit(&paths)).await?;
         audit["visualBytes"] = json!(total);
         Ok(Published {
             embed: embed(&title, &hash),
-            path: directory.join(format!("{hash}.json")),
+            path: directory.join(format!("{hash}.{extension}")),
             title,
             audit,
             hash,
@@ -245,10 +247,30 @@ async fn single(
         .await;
     }
     let unavailable = |e: ImageError| PublishError::new(e.category(), e.to_string());
-    let admission = Admission::try_new().ok_or_else(|| unavailable(ImageError::Busy))?;
-    let preparation = Preparation::admit(&admission, paths, deadline)
-        .await
-        .map_err(unavailable)?;
+    let raw_media = |kind: &str| {
+        kind.starts_with("video/")
+            || kind.starts_with("audio/")
+            || matches!(
+                kind,
+                "image/svg+xml" | "image/avif" | "image/webp" | "image/x-icon"
+            )
+            || (!cfg!(target_os = "macos") && kind.starts_with("image/"))
+    };
+    let preparation = if cfg!(target_os = "macos")
+        && media
+            .paths()
+            .iter()
+            .any(|path| !raw_media(mime(&path.to_string_lossy())))
+    {
+        let admission = Admission::try_new().ok_or_else(|| unavailable(ImageError::Busy))?;
+        Some(
+            Preparation::admit(&admission, paths, deadline)
+                .await
+                .map_err(unavailable)?,
+        )
+    } else {
+        None
+    };
     let mut urls = Vec::new();
     let mut errors = Vec::new();
     let mut converted = 0;
@@ -258,12 +280,7 @@ async fn single(
                 let preparation = preparation.clone();
                 async move {
                     let kind = mime(&path.to_string_lossy());
-                    let raw = kind.starts_with("video/")
-                        || kind.starts_with("audio/")
-                        || kind == "image/svg+xml"
-                        || kind == "image/avif"
-                        || (!cfg!(target_os = "macos") && kind.starts_with("image/"));
-                    let result = if raw {
+                    let result = if raw_media(kind) {
                         let src = path.clone();
                         let limit = if kind.starts_with("image/") {
                             16 << 20
@@ -281,7 +298,7 @@ async fn single(
                             ))
                         })
                         .await
-                    } else if cfg!(target_os = "macos") {
+                    } else if let Some(preparation) = preparation {
                         preparation
                             .prepare(&path, deadline)
                             .await
@@ -307,9 +324,10 @@ async fn single(
             match result {
                 Ok((ext, data, changed)) => {
                     let name = format!("_assets/{}.{}", urls.len(), ext);
-                    bundle
-                        .insert(name.clone(), data)
-                        .map_err(|e| PublishError::new("budget", e.to_string()))?;
+                    if let Err(e) = bundle.insert(name.clone(), data) {
+                        errors.push(format!("{}: {e}", path.display()));
+                        break;
+                    }
                     urls.push(name);
                     converted += usize::from(changed);
                 }

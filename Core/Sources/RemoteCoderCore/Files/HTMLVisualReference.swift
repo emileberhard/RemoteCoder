@@ -84,13 +84,19 @@ struct VisualManifest: Decodable, Sendable {
               manifest.version == 1 ? digest(data) == reference.digest :
               (manifest.version == 0 && manifest.files.count == 1 && entry.sha256 == reference.digest)
         else { throw HTMLVisualError.digestMismatch }
-        var size = 0
+        var sizes: [String: Int] = [:]
+        var size = manifest.version == 1 ? data.count : 0
         for (path, file) in manifest.files {
             guard path.utf8.count <= 1024, !path.contains("\\"), !path.contains(":"), !path.contains("\0"),
                   path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
-                  HTMLVisualReference.isDigest(file.sha256), file.bytes >= 0, file.bytes <= (256 << 20) - size
+                  HTMLVisualReference.isDigest(file.sha256), file.bytes >= 0
             else { throw HTMLVisualError.invalidCache }
-            size += file.bytes
+            if let existing = sizes.updateValue(file.bytes, forKey: file.sha256) {
+                guard existing == file.bytes else { throw HTMLVisualError.invalidCache }
+            } else {
+                guard file.bytes <= (256 << 20) - size else { throw HTMLVisualError.tooLarge }
+                size += file.bytes
+            }
         }
         return manifest
     }

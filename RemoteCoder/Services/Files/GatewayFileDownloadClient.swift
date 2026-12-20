@@ -252,6 +252,24 @@ actor GatewayFileDownloadClient: GatewayFileDownloading {
     }
 }
 
+private final class VisualByteLimit: NSObject, URLSessionDownloadDelegate, Sendable {
+    let maximum: Int
+    init(_ maximum: Int) { self.maximum = maximum }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        if totalBytesWritten > maximum || totalBytesExpectedToWrite > maximum { downloadTask.cancel() }
+    }
+}
+
 extension GatewayFileDownloadClient {
     func visual(_ reference: HTMLVisualReference, path: String?, range: Range<Int>?, limit: Int) async throws -> Data {
         guard let base = host.gatewayHTTPBaseURL() else { throw HostFileError.unavailable }
@@ -262,7 +280,7 @@ extension GatewayFileDownloadClient {
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if let range { request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range") }
         return try await routes.send(request, traffic: .download) { routed, session in
-            let (temporary, response) = try await session.download(for: routed)
+            let (temporary, response) = try await session.download(for: routed, delegate: VisualByteLimit(range?.count ?? limit))
             defer { try? FileManager.default.removeItem(at: temporary) }
             guard let http = response as? HTTPURLResponse else { throw HostFileError.invalidResponse }
             if http.statusCode == 404 { throw HostFileError.missing }
@@ -274,7 +292,7 @@ extension GatewayFileDownloadClient {
                       http.value(forHTTPHeaderField: "Content-Range") == "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(limit)"
                 else { throw HostFileError.invalidResponse }
             }
-            return try Data(contentsOf: temporary, options: .mappedIfSafe)
+            return try Data(contentsOf: temporary)
         }
     }
 }

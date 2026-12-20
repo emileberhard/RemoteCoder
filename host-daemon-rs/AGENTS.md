@@ -2680,7 +2680,7 @@ gateway side keeps these invariants:
   saved value and revision. `visual/state/write` broadcasts the revision pointer
   once after commit. Fork and delete lifecycles copy and remove these records.
   `storage::visual_skill` installs the shared provider guide at startup.
-  The version digest covers a canonical manifest. Only the gateway resolves its
+  The digest covers a canonical bundle manifest or standalone HTML. Only the gateway resolves its
   listed file names to blobs. Keep the manifest commit last, the version and
   unique-byte accounting under one store lock and range reads cancellable.
   Existing HTML versions remain immutable. Preview failure cannot undo publication.

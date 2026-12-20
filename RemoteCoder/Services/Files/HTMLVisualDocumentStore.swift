@@ -57,8 +57,9 @@ actor HTMLVisualDocumentStore {
                 }
                 #endif
                 if let client, let files = access as? HostFileStore {
+                    let payload: Data?
                     do {
-                        let data = try await files.visualData(reference.digest) {
+                        payload = try await files.visualData(reference.digest) {
                             let raw = try await client.visual(reference, path: nil, range: nil, limit: 4 << 20)
                             let version = try VisualManifest.decode(raw, for: reference)
                             if version.version == 0 {
@@ -66,6 +67,10 @@ actor HTMLVisualDocumentStore {
                             }
                             return raw
                         }
+                    } catch HostFileError.missing {
+                        payload = nil
+                    }
+                    if let data = payload {
                         guard let manifest = try? VisualManifest.decode(data, for: reference) else {
                             return VisualDocument(html: try reference.verify(data))
                         }
@@ -80,8 +85,6 @@ actor HTMLVisualDocumentStore {
                             guard body.count == asset.bytes else { throw HTMLVisualError.digestMismatch }
                             return body
                         }
-                    } catch HostFileError.missing {
-                        try validate()
                     }
                 }
                 let lease: HostFileLease

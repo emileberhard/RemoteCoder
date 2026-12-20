@@ -23,7 +23,7 @@ export const visualURL = (hostId: string, digest: string) =>
 export function exportVisual(hostId: string, title: string, digest: string) {
   const url = new URL(browserVisuals.exportURL(visualURL(hostId, digest)), location.href);
   url.searchParams.set("filename", title);
-  saveURL(url.href, `${title}.html`);
+  saveURL(url.href, "");
 }
 
 function useVisualErrors(address: Address, title: string) {

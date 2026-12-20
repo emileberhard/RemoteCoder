@@ -167,10 +167,12 @@ async function evaluate(provider, model) {
             const fixtures = [];
             for (const embed of embeds) {
                 const hash = embed.match(/rc-visual:([a-f0-9]{64})/)[1];
-                const path = lab.path(`.remote-coder/visuals/${hash}.json`);
-                const manifest = await readFile(path);
-                assert(digest(manifest) === hash && ((await stat(path)).mode & 0o777) === 0o400);
-                const entry = JSON.parse(manifest).files["index.html"];
+                const base = lab.path(".remote-coder/visuals/" + hash);
+                const path = await Bun.file(base+".json").exists() ? base+".json" : base+".html";
+                const stored = await readFile(path);
+                assert(digest(stored) === hash && ((await stat(path)).mode & 0o777) === 0o400);
+                const manifest = await lab.request("/visuals/"+hash+"/manifest");
+                const entry = manifest.files["index.html"];
                 const response = await fetch(`http://127.0.0.1:${lab.port}/visuals/${hash}/files/index.html`, {headers:{Authorization:`Bearer ${lab.token}`}});
                 assert.equal(response.status, 200);
                 const bytes = Buffer.from(await response.arrayBuffer());
@@ -178,7 +180,7 @@ async function evaluate(provider, model) {
                 const fixture = join(evidence, `${id}-${hash}.html`);
                 await writeFile(fixture, bytes, { mode: 0o600 });
                 const html = bytes.toString("utf8");
-                fixtures.push({ hash, fixture, bytes: bytes.length, embeddedImages: Object.keys(JSON.parse(manifest).files).length - 1 + (html.match(/data:image\/(?:png|jpeg|gif);base64,/g) ?? []).length, referencesCwd: html.includes(cwd), sendsReplies: html.includes("remotecoder.send("), downloadVerified: true, serverMaximumBytes: 2097152, embed, exactLine: visibleEmbedLine(assistant, embed) });
+                fixtures.push({ hash, fixture, bytes: bytes.length, embeddedImages: Object.keys(manifest.files).length - 1 + (html.match(/data:image\/(?:png|jpeg|gif);base64,/g) ?? []).length, referencesCwd: html.includes(cwd), sendsReplies: html.includes("remotecoder.send("), downloadVerified: true, serverMaximumBytes: 2097152, embed, exactLine: visibleEmbedLine(assistant, embed) });
             }
             const streamed = events.filter(event => event.method === "item/completed").map(event => event.params?.item).filter(Boolean);
             const automaticMetadata = fixtures.every(fixture => calls.some(call => call.rcVisual?.marker === fixture.embed && call.rcVisual?.digest === fixture.hash && call.rcVisual?.title === call.arguments?.title));

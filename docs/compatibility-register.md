@@ -4,6 +4,13 @@ Every compatibility path that remains in the tree, with its owner, the reason
 it exists, and the condition that removes it. A path that is not listed here
 must not exist; a new one is added here in the commit that introduces it.
 
+## Visual readers
+
+| Path | Owner | Reason | Removal condition |
+|---|---|---|---|
+| Standalone HTML by digest and legacy file POST | Gateway visual store, Apple document store and browser bridge | Older readers only understand HTML and earlier gateways lack manifest routes | Drop the POST fallback and stop writing standalone HTML after every supported reader and rollback target handles bundles. Keep reading retained HTML until it ages out |
+| Original document cache | Apple document store | Retained offline pages, test fixtures and old gateway fetches | Retire after the POST fallback is gone and the remaining cached HTML has migrated or expired |
+
 ## Claude family catalog fallback
 
 | Path | Owner | Reason | Removal condition |

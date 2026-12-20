@@ -80,7 +80,7 @@ async function verify(provider) {
     assert(one && two, "Both turns must publish a visual in history");
     for (const item of [one, two]) {
         const file = lab.path(`.remote-coder/visuals/${item.rcVisual.digest}.json`);
-        assert((await readFile(file)).length > 0, "Published manifest is missing");
+        assert((await readFile(file).catch(() => readFile(file.replace(/\.json$/, ".html")))).length > 0, "Published version is missing");
     }
     const params = { threadId: first.threadId, title: one.rcVisual.title };
     const json = '{"ticked":[1,3]}';

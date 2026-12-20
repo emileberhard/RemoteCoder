@@ -81,7 +81,7 @@ enum HostFileLimits {
     static let workingSetBytes: Int64 = 2 << 30
     static let diskHeadroomBytes: Int64 = 64 << 20
     static let maximumTransfers = 2
-    static let maximumCacheEntries = 256
+    static let maximumCacheEntries = 4096
 }
 
 enum HostFileError: Error, LocalizedError, Sendable, Equatable {

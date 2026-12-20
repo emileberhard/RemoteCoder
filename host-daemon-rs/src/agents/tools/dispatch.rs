@@ -283,7 +283,7 @@ impl ToolCall {
             }
         }
         lines.push(format!(
-            "Stored manifest: {} (read-only, files in sibling blobs/ by sha256; edit the original source)",
+            "Stored version: {} (read-only, JSON manifests point to sibling blobs/ by sha256; edit the original source)",
             published.path.display()
         ));
         if let Some(path) = &state_file {

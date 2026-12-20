@@ -30,9 +30,14 @@ export function parseVersion(bytes: Uint8Array, digest: string): Version {
       : version.version === 0 && files.length === 1 && entry.sha256 === digest)
   )
     throw Error("Invalid visual version");
-  let size = 0;
+  const sizes = new Map<string, number>();
+  let size = version.version ? bytes.length : 0;
   for (const [path, file] of files) {
-    size += file.bytes;
+    const previous = sizes.get(file.sha256);
+    if (previous === undefined) {
+      sizes.set(file.sha256, file.bytes);
+      size += file.bytes;
+    } else if (previous !== file.bytes) throw Error("Conflicting visual file sizes");
     if (
       path.includes("\\") ||
       path.includes(":") ||
@@ -71,7 +76,11 @@ export class VisualBundles {
     await this.authorize(access);
     const key = JSON.stringify([access.host, access.url, file.sha256]);
     const cached = this.cache.get(key);
-    if (cached) return cached;
+    if (cached) {
+      this.cache.delete(key);
+      this.cache.set(key, cached);
+      return cached;
+    }
     const running = this.pending.get(key);
     if (running) return running;
     const task = this.read(access, path, file, key);
@@ -116,6 +125,8 @@ export class VisualBundles {
     const files = Object.entries(version.files);
     const title = encodeURIComponent((url.searchParams.get("filename") || "Visual").replaceAll("/", "-"));
     if (url.searchParams.has("export")) {
+      if (files.reduce((sum, [, f]) => sum + f.bytes, 0) > max)
+        throw Error("Expanded archive exceeds 256 MiB");
       const result = exportedVisual(html, url.searchParams.get("theme"));
       if (files.length === 1)
         return new Response(result, {
@@ -136,6 +147,7 @@ export class VisualBundles {
         },
       });
     }
+    if (files.length === 1) return new Response(visualDocument(html), { headers: visualHeaders });
     const now = Date.now();
     for (const [key, grant] of this.grants)
       if (grant.expires <= now || this.grants.size >= 256) this.grants.delete(key);
@@ -169,8 +181,27 @@ export class VisualBundles {
         "Content-Security-Policy": "sandbox; default-src 'none'",
         "Accept-Ranges": "bytes",
       });
+      if (request.method === "HEAD") {
+        await this.authorize(access);
+        headers.set("Content-Length", String(file.bytes));
+        return new Response(null, { headers });
+      }
       const range = request.headers.get("Range");
       if (range && /^(audio|video)\//.test(file.mime)) {
+        const cached = this.cache.get(JSON.stringify([access.host, access.url, file.sha256]));
+        if (cached) {
+          await this.authorize(access);
+          const parts = /^bytes=([0-9]*)-([0-9]*)$/.exec(range);
+          const start = parts?.[1] ? Number(parts[1]) : Math.max(0, file.bytes - Number(parts?.[2]));
+          const end = parts?.[2] && parts[1] ? Math.min(file.bytes, Number(parts[2]) + 1) : file.bytes;
+          if (!parts || start >= end) {
+            headers.set("Content-Range", `bytes */${file.bytes}`);
+            return new Response(null, { status: 416, headers });
+          }
+          headers.set("Content-Range", `bytes ${start}-${end - 1}/${file.bytes}`);
+          headers.set("Content-Length", String(end - start));
+          return new Response(cached.subarray(start, end), { status: 206, headers });
+        }
         const upstream = await this.get(
           access,
           `files/${path.split("/").map(encodeURIComponent).join("/")}`,
@@ -189,7 +220,7 @@ export class VisualBundles {
       }
       const data = await this.full(access, path, file);
       headers.set("Content-Length", String(data.length));
-      return new Response(request.method === "HEAD" ? null : data, { headers });
+      return new Response(data, { headers });
     } catch {
       return new Response(null, { status: 404 });
     }

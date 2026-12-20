@@ -537,7 +537,7 @@ final class HTMLVisualWebContent {
                 if (localAnchor) return;
                 event.preventDefault();
                 if (!event.isTrusted) return;
-                if (['data:','blob:'].includes(destination.protocol)) {
+                if (['data:','blob:'].includes(destination.protocol) || destination.protocol===location.protocol && destination.host===location.host) {
                     embed(destination.href,link.getAttribute('download') || '',link).catch(() => {});
                 } else if (destination.protocol !== 'javascript:' && destination.href.length <= 4096) {
                     send({kind:'link',url:destination.href});
@@ -551,7 +551,7 @@ final class HTMLVisualWebContent {
                 if (index < 0 || path.slice(index).some(node => node instanceof Element && node.matches(interactive))) return;
                 const media = path[index];
                 const source = media.currentSrc || media.src;
-                if (!/^(data|blob):/i.test(source)) return;
+                if (!/^(data|blob):/i.test(source) && !source.startsWith(location.protocol+"//"+location.host+"/")) return;
                 embed(source,media.getAttribute('alt') || media.getAttribute('title') || '',media).catch(() => {});
             });
         })();
@@ -809,7 +809,7 @@ private actor VisualResource {
         guard !range.isEmpty else { return nil }
         let part = range.lowerBound..<min(range.upperBound, range.lowerBound + (media ? 512 << 10 : 64 << 10))
         let data: Data
-        if media {
+        if media && asset.bytes > 512 << 10 {
             data = try await document.read(path, asset, part)
         } else {
             if bytes == nil { bytes = try await document.read(path, asset, nil) }

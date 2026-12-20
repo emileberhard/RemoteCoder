@@ -21,8 +21,9 @@ enum VisualPreview {
                 let state = PreviewState(arguments.dropFirst(3))
                 let data = try FileHandle.standardInput.readToEnd() ?? Data()
                 let root = URL(filePath: arguments[2], directoryHint: .isDirectory)
-                let manifest = try VisualManifest.decode(data, for: reference)
-                let document = try await VisualDocument(manifest: manifest) { _, asset, range in
+                let document: VisualDocument
+                if data.first == 123, let manifest = try? VisualManifest.decode(data, for: reference) {
+                    document = try await VisualDocument(manifest: manifest) { _, asset, range in
                     let url = root.appending(component: asset.sha256)
                     if let range {
                         let file = try FileHandle(forReadingFrom: url)
@@ -33,6 +34,9 @@ enum VisualPreview {
                     let data = try Data(contentsOf: url, options: .mappedIfSafe)
                     try asset.verify(data)
                     return data
+                }
+                } else {
+                    document = VisualDocument(html: try reference.verify(data))
                 }
                 let report = try await PreviewRun(reference: reference, document: document, state: state).report()
                 FileHandle.standardOutput.write(report)

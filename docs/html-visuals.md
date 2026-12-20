@@ -38,7 +38,8 @@ references. On macOS it also downsizes large images and converts HEIC.
 Direct input is 2 MiB, file entry HTML 16 MiB and the entire source up to
 256 MiB and 2,048 files. Budget for the manifest within that byte limit.
 
-New markers hash the UTF-8 manifest. Its version, entry and sorted files map
+Standalone pages up to 2 MiB retain the HTML digest so installed readers keep working.
+Larger pages and multi-file markers hash the UTF-8 manifest. Its version, entry and sorted files map
 describe each relative path by SHA-256, byte length and MIME type. Blobs are
 shared across publications. The gateway commits a manifest after writing the
 blobs. Under the store lock it retires oldest versions above 4 GiB or 65,536
@@ -55,7 +56,7 @@ the same images again. Export a single page as HTML and a folder as ZIP.
 
 A version
 removed by retention stays listed in history and opens as unavailable. The tool
-returns a stored read-only manifest, a light and dark preview and its errors when
+returns a stored read-only path, a light and dark preview and its errors when
 the helper is available. The preview reports estimated inline fit for a 360pt-wide phone with 600pt of
 available chat height. The client decides actual fit. Tool images, including
 previews, open full size from square thumbnails. A known caller also receives the publication count or
