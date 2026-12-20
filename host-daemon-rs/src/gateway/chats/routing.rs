@@ -269,8 +269,8 @@ impl Gateway {
             .and_then(|value| Disposition::parse(value).ok())
         {
             Some(Disposition::Accepted | Disposition::Recovering | Disposition::Delivered) => {
-                DeliveryState::Submitted {
-                    route: "conversation".into(),
+                DeliveryState::Accepted {
+                    receipt: reply.to_string(),
                 }
             }
             Some(Disposition::Claimed | Disposition::Sending | Disposition::Unknown) => {

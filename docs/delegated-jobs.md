@@ -180,6 +180,8 @@ submitted, accepted, recorded, uncertain, blocked, unreachable, failed or
 explicitly dismissed. Acceptance is not model consumption. An uncertain send
 is reconciled against canonical provider evidence under the same ID; elapsed
 time does not authorize a new send. Accepted/recorded obligations are settled.
+A switched chat's `accepted`, `recovering` or `delivered` input receipt is
+acceptance.
 A blocked or unreachable parent does not discard the child's saved result.
 
 Each unsettled obligation has its own in-memory retry schedule in `JobOwner`:

@@ -2252,6 +2252,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_delivery_the_chat_accepted_settles_its_obligation() {
+        let gateway = crate::test_support::TestGateway::new();
+        gateway
+            .chats
+            .store
+            .save_selection(crate::chats::store::SaveRequest {
+                chat: "chat-1".into(),
+                cwd: "/work".into(),
+                origin: Harness::Codex,
+                origin_model_provider: Some("codex:openai".into()),
+                request_id: "save-1".into(),
+                fingerprint: "save".into(),
+                expected_revision: 0,
+                selection: Selection {
+                    provider: Harness::Claude,
+                    model: "sonnet".into(),
+                    effort: None,
+                    route: None,
+                    service_tier: None,
+                    summary: None,
+                },
+                target: Some("claude:claude".into()),
+                switched: true,
+            })
+            .await
+            .unwrap();
+        for (input_id, disposition, mode) in [
+            ("job-1:completion", Disposition::Accepted, InputMode::Start),
+            (
+                "job-2:completion",
+                Disposition::Recovering,
+                InputMode::Start,
+            ),
+            ("job-3:completion", Disposition::Delivered, InputMode::Steer),
+        ] {
+            let request = SubmitRequest::new(
+                "chat-1",
+                input_id,
+                json!([{"type":"text","text":"Child finished."}]),
+                IfActive::Steer,
+            );
+            gateway
+                .chats
+                .store
+                .claim(InputRecord {
+                    chat: "chat-1".into(),
+                    producer: "agent-delivery".into(),
+                    input_id: input_id.into(),
+                    fingerprint: request.fingerprint(),
+                    disposition,
+                    attempt: 1,
+                    revision: Some(1),
+                    member: Some("chat-1".into()),
+                    provider: Some(Harness::Codex),
+                    mode: Some(mode),
+                    turn_id: Some("turn-1".into()),
+                    reason: None,
+                    coverage: None,
+                    retryable: false,
+                    access: None,
+                    account: None,
+                    selection: None,
+                })
+                .await
+                .unwrap();
+            let receipt = gateway
+                .deliver_chat_input("chat-1", input_id, "Child finished.")
+                .await
+                .unwrap();
+            assert_eq!(receipt["deliveryState"]["kind"], "accepted", "{input_id}");
+        }
+    }
+
+    #[tokio::test]
     async fn duplicates_resolve_before_selection_and_refusals_stay_durable() {
         let gateway = crate::test_support::TestGateway::new();
         gateway
