@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -205,6 +206,7 @@ impl ClaudeRestartDriver {
         &self,
         agent: Option<Arc<ClaudeSupervisor>>,
         listening: watch::Receiver<bool>,
+        unstopped: &HashMap<String, String>,
     ) {
         if self.store.is_none() {
             return;
@@ -238,11 +240,19 @@ impl ClaudeRestartDriver {
         match (agent, refusal) {
             (Some(agent), None) => {
                 wait_until_listening(listening).await;
-                futures_util::future::join_all(
-                    pending
-                        .into_iter()
-                        .map(|item| self.recover_item(&agent, &journal.generation_id, item)),
-                )
+                let agent = &agent;
+                let generation_id = journal.generation_id.as_str();
+                futures_util::future::join_all(pending.into_iter().map(|item| async move {
+                    match unstopped.get(&item.thread_id) {
+                        Some(reason) => {
+                            let message =
+                                format!("its recorded Stop could not be applied: {reason}");
+                            self.fail_item(Some(agent), generation_id, &item, message)
+                                .await;
+                        }
+                        None => self.recover_item(agent, generation_id, item).await,
+                    }
+                }))
                 .await;
             }
             (agent, refusal) => {
@@ -612,7 +622,9 @@ mod tests {
             // A second restart carries the unacknowledged dispatch into a new journal.
             driver.capture_and_suspend(&replacement).await.unwrap();
             let (_listening, ready) = watch::channel(true);
-            driver.recover(Some(replacement.clone()), ready).await;
+            driver
+                .recover(Some(replacement.clone()), ready, &HashMap::new())
+                .await;
             let retained = replacement
                 .turn_record(THREAD, "claude-turn-1")
                 .await
@@ -623,6 +635,60 @@ mod tests {
             assert!(store.load().unwrap().is_none());
             assert!(stub.log("launches.jsonl").is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn an_unapplied_job_stop_fails_its_item_without_resuming_it() {
+        let stub = StubClaude::new();
+        let store = Store::beside(&stub.turn_state_path());
+        store
+            .write(
+                &restart::Journal::capture(
+                    None,
+                    vec![stub.item(SESSION, ItemStatus::Captured)],
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let alerts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let driver = ClaudeRestartDriver::new(
+            Some(store),
+            Arc::new(ConversationAdmission::default()),
+            Journal::disabled(),
+            {
+                let alerts = Arc::clone(&alerts);
+                Arc::new(move |thread_id, body| {
+                    alerts.lock().unwrap().push((thread_id, body));
+                    Box::pin(async {})
+                })
+            },
+        );
+        let (sender, _events) = tokio::sync::mpsc::channel(16);
+        let replacement = ClaudeSupervisor::new(
+            stub.settings.clone(),
+            sender,
+            Journal::disabled(),
+            crate::agents::mcp::McpTokens::default(),
+        );
+        let (_listening, ready) = watch::channel(true);
+        driver
+            .recover(
+                Some(replacement),
+                ready,
+                &HashMap::from([(THREAD.to_owned(), "provider refused".to_owned())]),
+            )
+            .await;
+        assert!(!driver.has_pending().await.unwrap());
+        assert!(stub.log("launches.jsonl").is_empty());
+        let alerts = alerts.lock().unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].0, THREAD);
+        assert!(
+            alerts[0]
+                .1
+                .ends_with("its recorded Stop could not be applied: provider refused")
+        );
     }
 
     #[tokio::test]
@@ -662,7 +728,9 @@ mod tests {
             crate::agents::mcp::McpTokens::default(),
         );
         let (_listening, ready) = watch::channel(true);
-        driver.recover(Some(replacement), ready).await;
+        driver
+            .recover(Some(replacement), ready, &HashMap::new())
+            .await;
         assert!(!driver.has_pending().await.unwrap());
         assert!(stub.log("launches.jsonl").is_empty());
     }

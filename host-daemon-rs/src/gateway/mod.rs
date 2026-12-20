@@ -750,7 +750,7 @@ impl Gateway {
         self.start_control().await;
 
         self.start_activity_publisher().await;
-        if self.claude_settings.enabled {
+        let unstopped_claude = if self.claude_settings.enabled {
             let claude_auth_task = {
                 let gw = Arc::clone(self);
                 let task_gw = Arc::clone(&gw);
@@ -785,11 +785,13 @@ impl Gateway {
             self.open_claude_queue().await;
             self.jobs
                 .apply_pending_stops(crate::agents::jobs::model::Provider::Claude)
-                .await?;
-        }
+                .await?
+        } else {
+            HashMap::new()
+        };
 
         self.recover_antigravity().await?;
-        self.spawn_claude_restart_recovery().await;
+        self.spawn_claude_restart_recovery(unstopped_claude).await;
         self.start_chats().await?;
         self.jobs.start_driver()?;
         crate::cluster::driver::start(self)?;

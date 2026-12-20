@@ -95,9 +95,11 @@ Connection loss, process signals,
 idleness and time alone never mean completion and never free its slot.
 
 Stop is persisted before the provider interrupt. It works after the client is
-gone and is applied before restart recovery. Stale controls cannot act on a
-newer job. A receipt distinguishes accepting Stop from finishing the provider
-fence and cleanup. A completed turn is finalized from its exact history and
+gone and is applied before restart recovery. A Stop that cannot be applied then
+leaves only its own conversation unresumed, with the reason on that recovery
+task; every other conversation recovers. A finished job's Stop is never sent to
+its provider again. Stale controls cannot act on a newer job. A receipt
+distinguishes accepting Stop from finishing the provider fence and cleanup. A completed turn is finalized from its exact history and
 never dispatched again. A positively failed transient provider turn may schedule
 up to five successor attempts in the same job and exact conversation. Each failed
 binding and outcome, retry deadline and deterministic successor input identity is

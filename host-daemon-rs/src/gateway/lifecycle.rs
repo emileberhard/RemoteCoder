@@ -131,12 +131,15 @@ impl Gateway {
                 || self.claude_recovery_ready.load(Ordering::Acquire)))
     }
 
-    pub(super) async fn spawn_claude_restart_recovery(self: &Arc<Self>) {
+    pub(super) async fn spawn_claude_restart_recovery(
+        self: &Arc<Self>,
+        unstopped: HashMap<String, String>,
+    ) {
         let gateway = Arc::clone(self);
         let task = tokio::spawn(async move {
             let recovery = async {
                 if gateway.claude_agent().is_some() {
-                    gateway.recover_claude_restart().await;
+                    gateway.recover_claude_restart(&unstopped).await;
                 }
                 if let Some(agent) = gateway.claude_agent() {
                     agent.sweep_queue_drains();
@@ -150,10 +153,10 @@ impl Gateway {
         *self.claude_recovery_task.lock().await = Some(task);
     }
 
-    async fn recover_claude_restart(&self) {
+    async fn recover_claude_restart(&self, unstopped: &HashMap<String, String>) {
         let agent = self.claude_agent();
         self.claude_restart
-            .recover(agent.clone(), self.listening_receiver())
+            .recover(agent.clone(), self.listening_receiver(), unstopped)
             .await;
         if let Some(agent) = agent
             && let Err(error) = agent.wait_for_notification_ingress().await
@@ -167,7 +170,8 @@ impl Gateway {
     }
 
     pub(super) async fn recover_restart_tasks(&self) -> Result<()> {
-        self.jobs
+        let unstopped = self
+            .jobs
             .apply_pending_stops(crate::agents::jobs::model::Provider::Codex)
             .await?;
         let Some(store) = self.recovery_store.clone() else {
@@ -227,6 +231,28 @@ impl Gateway {
         loop {
             let mut retryable_errors = Vec::new();
             for task in tasks {
+                if let Some(reason) = unstopped.get(&task.thread_id) {
+                    record_recovery_task_failure(
+                        store.clone(),
+                        generation_id.clone(),
+                        task.thread_id.clone(),
+                        task.turn_id,
+                        false,
+                        format!("its recorded Stop could not be applied: {reason}"),
+                    )
+                    .await?;
+                    task_statuses.insert(task.thread_id.clone(), RecoveryTaskStatus::Failed);
+                    if let Err(error) = self
+                        .send_control_request_untracked(
+                            "thread/unsubscribe",
+                            serde_json::json!({"threadId": &task.thread_id}),
+                        )
+                        .await
+                    {
+                        warn!(%error, "failed to unsubscribe recovery thread with an unapplied Stop");
+                    }
+                    continue;
+                }
                 if let Some(parent_thread_id) = task.parent_thread_id.as_ref()
                     && let Some(parent_status) = task_statuses.get(parent_thread_id).copied()
                 {
@@ -749,7 +775,7 @@ mod tests {
             agent.queue_add(thread, "m", input.clone()).await.unwrap();
             compactions.push(gateway.admission.admit_compaction(thread).unwrap());
         }
-        gateway.spawn_claude_restart_recovery().await;
+        gateway.spawn_claude_restart_recovery(HashMap::new()).await;
         tokio::time::timeout(Duration::from_secs(10), async {
             while agent.queue_deferral(OTHER).is_none() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -845,7 +871,9 @@ mod tests {
             .unwrap();
         let (gateway, agent, _ingress) = recovering_gateway(&stub).await;
 
-        Arc::clone(&gateway).recover_claude_restart().await;
+        Arc::clone(&gateway)
+            .recover_claude_restart(&HashMap::new())
+            .await;
         let launches = stub.wait_for_log("launches.jsonl", 1).await;
         let received = stub.wait_for_log("received.jsonl", 1).await;
         let resumed_turn = agent.active_turn_id(THREAD).await;
@@ -884,7 +912,9 @@ mod tests {
             .unwrap();
         let (gateway, agent, _ingress) = recovering_gateway(&stub).await;
 
-        Arc::clone(&gateway).recover_claude_restart().await;
+        Arc::clone(&gateway)
+            .recover_claude_restart(&HashMap::new())
+            .await;
         agent.stop_all().await;
 
         assert!(stub.log("launches.jsonl").is_empty());
@@ -916,7 +946,9 @@ mod tests {
             .stop_claude_turn(THREAD, "claude-turn-1")
             .await
             .unwrap();
-        Arc::clone(&gateway).recover_claude_restart().await;
+        Arc::clone(&gateway)
+            .recover_claude_restart(&HashMap::new())
+            .await;
         let ended = gateway
             .stop_claude_turn(THREAD, "claude-turn-1")
             .await
@@ -951,7 +983,9 @@ mod tests {
             .stop_claude_turn(THREAD, "claude-turn-1")
             .await
             .unwrap_err();
-        Arc::clone(&gateway).recover_claude_restart().await;
+        Arc::clone(&gateway)
+            .recover_claude_restart(&HashMap::new())
+            .await;
         let resumed = agent.active_turn_id(THREAD).await.unwrap();
         gateway
             .stop_claude_turn(THREAD, "claude-turn-1")

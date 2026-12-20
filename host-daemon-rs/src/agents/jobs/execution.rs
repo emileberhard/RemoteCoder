@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -582,25 +583,41 @@ impl JobOwner {
         }
     }
 
-    pub(crate) async fn apply_pending_stops(&self, provider: Provider) -> Result<()> {
+    pub(crate) async fn apply_pending_stops(
+        &self,
+        provider: Provider,
+    ) -> Result<HashMap<String, String>> {
+        let mut unapplied = HashMap::new();
         if self.root.is_none() {
-            return Ok(());
+            return Ok(unapplied);
         }
         let _operations = self.operations.write().await;
         let store = self.store().await?;
         let gateway = self.gateway()?;
         for id in store.pending_ids().await? {
             let job = store.read(id).await?;
-            if matches!(job.stop, StopState::Requested { .. })
-                && job
-                    .execution
-                    .conversation()
-                    .is_some_and(|identity| identity.provider == provider)
-            {
-                self.stop_execution(&gateway, &job).await?;
+            let Some(identity) = job
+                .execution
+                .conversation()
+                .filter(|identity| identity.provider == provider)
+            else {
+                continue;
+            };
+            if !matches!(job.stop, StopState::Requested { .. }) {
+                continue;
+            }
+            if let Err(error) = self.stop_execution(&gateway, &job).await {
+                let reason = format!("{error:#}");
+                tracing::warn!(
+                    job_id = job.job_id.as_str(),
+                    thread_id = %identity.thread_id,
+                    error = %reason,
+                    "recorded Stop could not be applied before recovery; its conversation will not resume"
+                );
+                unapplied.insert(identity.thread_id.clone(), reason);
             }
         }
-        Ok(())
+        Ok(unapplied)
     }
 
     async fn record_pending(&self, job: &JobRecord, reason: String) -> Result<()> {
@@ -777,3 +794,6 @@ fn continuation_spec(spec: &JobSpec) -> JobSpec {
         title: spec.title.clone(),
     }
 }
+
+#[cfg(test)]
+mod tests;

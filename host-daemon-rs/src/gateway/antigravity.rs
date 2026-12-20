@@ -90,7 +90,8 @@ impl Gateway {
         if pending.is_empty() {
             return Ok(());
         }
-        self.jobs
+        let unstopped = self
+            .jobs
             .apply_pending_stops(crate::agents::jobs::model::Provider::Antigravity)
             .await?;
         let job_socket = match self.jobs.coordination_socket() {
@@ -104,6 +105,10 @@ impl Gateway {
             Err(_) => None,
         };
         for (thread, turn) in pending {
+            if let Some(reason) = unstopped.get(&thread) {
+                warn!(thread_id = %thread, turn_id = %turn, %reason, "Antigravity turn was not resumed because its recorded Stop could not be applied");
+                continue;
+            }
             let context = self.antigravity_turn_context(&thread).await;
             if let Err(error) = provider
                 .recover_turn(

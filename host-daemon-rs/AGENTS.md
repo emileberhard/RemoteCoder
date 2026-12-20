@@ -1565,9 +1565,11 @@ steers into an already running turn joins that turn's routing.
     through Core's agent rehydration path, including registry and
     completion-watcher state. Each task has a persisted five-attempt retry
     budget; exhausting it records a terminal failure and reopens unrelated work
-    instead of holding the host fence forever. Runtime installation and
-    rollback use the same transaction; restarting ChatGPT alone touches
-    nothing.
+    instead of holding the host fence forever. A delegated job's Stop that
+    cannot be applied before recovery leaves only its own thread unresumed, on
+    every provider; it never holds recovery or gateway start. Runtime
+    installation and rollback use the same transaction; restarting ChatGPT
+    alone touches nothing.
   - `runtime prepare-shutdown` writes the durable journal and deliberately
     leaves the daemon stopped. The primary service host's nightly reboot calls it right
     before shutdown and writes a private marker naming that generation; the

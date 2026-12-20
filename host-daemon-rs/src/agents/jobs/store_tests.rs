@@ -933,7 +933,7 @@ async fn imported_forks_use_retained_checkpoint_or_single_active_runtime() {
     }
 }
 
-async fn running_retry_fixture(store: &JobStore, sequence: u8) -> JobRecord {
+pub(crate) async fn running_retry_fixture(store: &JobStore, sequence: u8) -> JobRecord {
     let original = job(sequence);
     store.admit(original.clone()).await.unwrap();
     let bound = store

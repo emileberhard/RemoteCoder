@@ -6130,6 +6130,143 @@ async fn one_retryable_recovery_does_not_starve_an_unrelated_thread() {
 }
 
 #[tokio::test]
+async fn an_unapplied_job_stop_fails_only_its_own_recovery_task() {
+    let claude_test = crate::providers::claude::settings::ClaudeSettings::isolated_for_test();
+    let directory = tempfile::tempdir().expect("recovery directory");
+    let recovery_path = directory.path().join("recovery.json");
+    let store = RecoveryStore::new(recovery_path.clone());
+    let codex = Arc::new(CodexAppServer::new(
+        PathBuf::from("/bin/true"),
+        HashMap::new(),
+    ));
+    let gateway = Gateway::with_state_paths(
+        codex,
+        claude_test.settings.clone(),
+        Journal::disabled(),
+        Some(directory.path().join("active-codex-turns.json")),
+        Some(recovery_path),
+        None,
+    );
+    let jobs = gateway.jobs.store().await.expect("job store");
+    let stopped = crate::agents::jobs::store_tests::running_retry_fixture(jobs, 1).await;
+    let stopped_thread = stopped
+        .execution
+        .conversation()
+        .expect("running job conversation")
+        .thread_id
+        .clone();
+    jobs.request_stop(stopped.job_id, "stop-fixture".into(), 104)
+        .await
+        .expect("record Stop");
+    let mut journal = RecoveryJournal::new(
+        "generation-1".to_string(),
+        "0123456789abcdef0123456789abcdef".to_string(),
+        [stopped_thread.as_str(), "thread-runs"]
+            .into_iter()
+            .map(|thread_id| crate::runtime::recovery::RecoveryTask {
+                thread_id: thread_id.to_string(),
+                turn_id: format!("turn-{thread_id}"),
+                parent_thread_id: None,
+                depth: 0,
+                recovery_attempts: 0,
+                status: RecoveryTaskStatus::Suspended,
+                error: None,
+            })
+            .collect(),
+    )
+    .expect("recovery journal");
+    journal.phase = RecoveryPhase::DaemonStarted;
+    store.write(&journal).expect("write recovery journal");
+
+    let mut out_rx = crate::test_support::FakeControl::attach(&gateway, 2)
+        .await
+        .requests;
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let responder = {
+        let gateway = Arc::clone(&gateway);
+        let requests = Arc::clone(&requests);
+        tokio::spawn(async move {
+            while let Some(raw) = out_rx.recv().await {
+                let request: Value = serde_json::from_str(&raw).expect("control request");
+                let method = request["method"].as_str().expect("method").to_string();
+                let thread_id = request["params"]["threadId"]
+                    .as_str()
+                    .expect("thread id")
+                    .to_string();
+                let result = if method == "thread/restart/recover" {
+                    json!({
+                        "generationId": "generation-1",
+                        "turn": {"id": format!("turn-{thread_id}"), "status": "inProgress"},
+                    })
+                } else {
+                    json!({})
+                };
+                requests.lock().await.push((method, thread_id));
+                gateway
+                    .handle_control_text(
+                        json!({"jsonrpc": "2.0", "id": request["id"], "result": result})
+                            .to_string(),
+                        CONTROL,
+                    )
+                    .await;
+            }
+        })
+    };
+    let completion = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            loop {
+                let journal = store
+                    .load()
+                    .expect("load recovery journal")
+                    .expect("journal exists");
+                if journal.phase == RecoveryPhase::Recovered {
+                    store
+                        .update(&journal.generation_id, |journal| {
+                            journal.phase = RecoveryPhase::Completed;
+                            Ok(())
+                        })
+                        .expect("complete recovery journal");
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+    };
+
+    tokio::time::timeout(Duration::from_secs(2), gateway.recover_restart_tasks())
+        .await
+        .expect("an unapplied Stop must not hold recovery")
+        .expect("the other task recovers");
+    responder.abort();
+    completion.await.expect("completion task");
+    let journal = store
+        .load()
+        .expect("load recovery journal")
+        .expect("journal exists");
+    assert_eq!(journal.phase, RecoveryPhase::Completed);
+    assert_eq!(journal.tasks[0].status, RecoveryTaskStatus::Failed);
+    assert!(
+        journal.tasks[0]
+            .error
+            .as_deref()
+            .expect("failure reason")
+            .starts_with("its recorded Stop could not be applied: ")
+    );
+    assert_eq!(journal.tasks[1].status, RecoveryTaskStatus::Running);
+    assert_eq!(
+        requests.lock().await.as_slice(),
+        [
+            ("thread/unsubscribe".to_string(), stopped_thread),
+            (
+                "thread/restart/recover".to_string(),
+                "thread-runs".to_string()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn codex_settings_resume_a_thread_that_is_not_loaded_before_updating_it() {
     let gateway = test_gateway();
     let mut out_rx = crate::test_support::FakeControl::attach(&gateway, 4)
