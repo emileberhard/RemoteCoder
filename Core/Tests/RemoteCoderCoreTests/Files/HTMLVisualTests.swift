@@ -39,6 +39,25 @@ struct HTMLVisualTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func videoReadOnlyTranslatesFailureWhenTaskIsCancelled(cancelDuringRead: Bool) async throws {
+        let entry = VisualManifest.Asset(sha256: emptyDigest, bytes: 0, mime: "text/html")
+        let video = VisualManifest.Asset(sha256: String(repeating: "a", count: 64), bytes: 1 << 20, mime: "video/mp4")
+        let manifest = VisualManifest(version: 1, entry: "index.html", files: ["index.html": entry, "clip.mp4": video])
+        let document = try await VisualDocument(manifest: manifest) { path, _, _ in
+            if path == manifest.entry { return Data() }
+            if cancelDuringRead { withUnsafeCurrentTask { $0?.cancel() } }
+            throw URLError(.cancelled)
+        }
+
+        let read = Task { try await document.read("clip.mp4", video, 0..<1024) }
+        if cancelDuringRead {
+            await #expect(throws: CancellationError.self) { try await read.value }
+        } else {
+            await #expect(throws: URLError(.cancelled)) { try await read.value }
+        }
+    }
+
     @Test func verifiedCopySurvivesSourceDeletionAndStoreRecreation() async throws {
         let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: directory) }

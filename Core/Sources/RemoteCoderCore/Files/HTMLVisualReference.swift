@@ -106,12 +106,12 @@ struct VisualDocument: Sendable {
     typealias Reader = @Sendable (String, VisualManifest.Asset, Range<Int>?) async throws -> Data
     let html: String
     let files: [String: VisualManifest.Asset]
-    let read: Reader
+    private let reader: Reader
 
     init(html: String) {
         self.html = html
         files = [:]
-        read = { _, _, _ in throw URLError(.fileDoesNotExist) }
+        reader = { _, _, _ in throw URLError(.fileDoesNotExist) }
     }
 
     init(manifest: VisualManifest, read: @escaping Reader) async throws {
@@ -120,6 +120,14 @@ struct VisualDocument: Sendable {
         guard let html = String(data: bytes, encoding: .utf8) else { throw HTMLVisualError.invalidUTF8 }
         self.html = html
         files = manifest.files
-        self.read = read
+        reader = read
+    }
+
+    func read(_ path: String, _ asset: VisualManifest.Asset, _ range: Range<Int>?) async throws -> Data {
+        do {
+            return try await reader(path, asset, range)
+        } catch where Task.isCancelled {
+            throw CancellationError()
+        }
     }
 }
