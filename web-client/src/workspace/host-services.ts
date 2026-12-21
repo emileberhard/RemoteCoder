@@ -611,13 +611,15 @@ export class HostServices {
     const next = new Set(distinct.slice(0, 500));
     const changed = next.size !== recovery.ids.size || [...next].some((id) => !recovery.ids.has(id));
     recovery.ids = next;
-    recovery.overLimit = distinct.length > 500;
+    const overLimit = distinct.length > 500;
+    const limitChanged = overLimit !== recovery.overLimit;
+    recovery.overLimit = overLimit;
     for (const id of recovery.failures.keys()) if (!next.has(id)) recovery.failures.delete(id);
     if (changed) {
       this.cancelPinnedRetry(recovery);
       this.mutable(host).threads = this.retainHeaders(host, host.threads);
     }
-    if (recovery.task && changed) recovery.requested = true;
+    if (recovery.task && (changed || limitChanged)) recovery.requested = true;
     return this.refreshPinnedRecovery(host, recovery);
   }
   private refreshPinnedRecovery(host: HostState, recovery: PinnedHeaderRecovery): Promise<void> {
