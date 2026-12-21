@@ -23,7 +23,7 @@ unverified.
 
 ## Publication and preview
 
-`publish_visual(title, html | path)` is shared by Codex and Claude. Pass one
+`publish_visual(title, html | path)` is shared by Codex, Claude and Gemini. Pass one
 HTML value, absolute HTML path or static output folder. A title must contain 1–200 UTF-8 bytes
 without control characters. Prefer an editable file and reuse the title
 verbatim when updating. The gateway installs

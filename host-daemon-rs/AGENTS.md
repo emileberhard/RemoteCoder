@@ -2299,8 +2299,9 @@ decision.
 - **Thinking timeline.** Thoughts stream as `reasoning`. ACP tool steps
   retain bounded titles, arguments and results. The wire projects shell
   commands as `commandExecution`, edits as `fileChange`, web searches as
-  `webSearch`, MCP calls as `mcpToolCall` when the ACP name identifies the
-  server, and reads, fetches and other tools as detailed `dynamicToolCall`
+  `webSearch`, MCP calls as `mcpToolCall` from a qualified name or the
+  `call_mcp_tool` wrapper's `ServerName`, `ToolName` and nested `Arguments`,
+  and reads, fetches and other tools as detailed `dynamicToolCall`
   items. Each new step keeps its initial item type and id, except that a
   completed `read_file` of an image completes as `imageView` carrying a stored
   copy as `rcMedia`, as Claude's `Read` does; ACP carries no pixels for it.
@@ -2311,7 +2312,9 @@ decision.
   output instead of an ACP image block (verified on agy 1.5.20); that file
   becomes the item's `rcMedia`, for MCP and built-in tools alike.
   RemoteCoder's existing media store keeps compact image references and
-  visual metadata for history replay. Replies
+  visual metadata for history replay. Unwrap before bounding arguments so a
+  large HTML value cannot hide the title. On read, recover older wrapped calls
+  stored as commands from their structured input only. Replies
   split into `agentMessage` segments around thought and tool steps. Ending
   or settling a turn closes open steps and fails tools still running.
   Reopening a thread replays the same ids, order and bounded details.

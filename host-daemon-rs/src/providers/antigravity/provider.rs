@@ -2475,8 +2475,10 @@ impl Antigravity {
                 _ => None,
             };
         }
-        let (server, tool) = timeline::mcp_name(update["name"].as_str()?)?;
-        Some((server.into(), tool.into()))
+        match timeline::tool_input(update).0 {
+            ToolProjection::Mcp { server, tool } => Some((server, tool)),
+            _ => None,
+        }
     }
 
     async fn apply(

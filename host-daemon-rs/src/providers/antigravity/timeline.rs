@@ -151,7 +151,6 @@ pub(super) fn tool_update(
                 now_ms,
             );
             let mut details = fresh.clone();
-            details.projection = Some(projection(update));
             if !matches!(details.projection, Some(ToolProjection::Mcp { .. })) {
                 details.result = None;
             }
@@ -319,8 +318,33 @@ fn hide_activity(thread_id: &str, turn: &mut TurnRecord, count: u64, now_ms: i64
     out
 }
 
-fn projection(update: &Value) -> ToolProjection {
+pub(super) fn wrapped_mcp(name: &str, input: &Value) -> Option<ToolProjection> {
+    if name != "call_mcp_tool" {
+        return None;
+    }
+    let server = input["ServerName"].as_str()?;
+    let tool = input["ToolName"].as_str()?;
+    if !valid_mcp_label(server) || !valid_mcp_label(tool) {
+        return None;
+    }
+    Some(ToolProjection::Mcp {
+        server: server.into(),
+        tool: tool.into(),
+    })
+}
+
+pub(super) fn tool_input(update: &Value) -> (ToolProjection, Option<&Value>) {
     let name = update["name"].as_str().unwrap_or_default();
+    let raw = update.get("rawInput").or_else(|| update.get("args"));
+    if let Some(input) = raw
+        && let Some(mcp) = wrapped_mcp(name, input)
+    {
+        return (mcp, input.get("Arguments"));
+    }
+    (projection(update, name), raw)
+}
+
+fn projection(update: &Value, name: &str) -> ToolProjection {
     if let Some((server, tool)) = mcp_name(name) {
         return ToolProjection::Mcp {
             server: server.into(),
@@ -337,12 +361,16 @@ fn projection(update: &Value) -> ToolProjection {
     }
 }
 
-pub(super) fn mcp_name(name: &str) -> Option<(&str, &str)> {
-    if name.len() > 256
-        || !name
+fn valid_mcp_label(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-    {
+}
+
+pub(super) fn mcp_name(name: &str) -> Option<(&str, &str)> {
+    if !valid_mcp_label(name) {
         return None;
     }
     if let Some(native) = name.strip_prefix("mcp__") {
@@ -368,7 +396,7 @@ fn preview(value: &Value, bytes: usize) -> Value {
 fn tool_details(update: &Value, cwd: &std::path::Path, result: ToolResult) -> ToolDetails {
     let get = |key| update.get(key).and_then(Value::as_str);
     let limited = |value: &str, max| bounded_prefix(value, max).to_owned();
-    let raw = update.get("rawInput").or_else(|| update.get("args"));
+    let (projection, raw) = tool_input(update);
     let raw_object = raw.and_then(Value::as_object);
     let mut arguments = Map::new();
     if let Some(raw) = raw_object {
@@ -431,7 +459,7 @@ fn tool_details(update: &Value, cwd: &std::path::Path, result: ToolResult) -> To
             None => Some(new.to_owned()),
         }
     });
-    let command = matches!(projection(update), ToolProjection::Command);
+    let command = matches!(projection, ToolProjection::Command);
     let explicit_cwd = raw
         .and_then(|input| ["cwd", "Cwd"].iter().find_map(|key| input[*key].as_str()))
         .or_else(|| get("cwd"));
@@ -444,6 +472,7 @@ fn tool_details(update: &Value, cwd: &std::path::Path, result: ToolResult) -> To
                 .or_else(|| id.as_u64().map(|id| id.to_string()))
         });
     ToolDetails {
+        projection: Some(projection),
         title: get("title").map(|title| limited(title, 384)),
         arguments: if arguments.is_empty() {
             Value::Null
@@ -464,7 +493,6 @@ fn tool_details(update: &Value, cwd: &std::path::Path, result: ToolResult) -> To
         result: result.result,
         media: result.media,
         diff: patch,
-        ..ToolDetails::default()
     }
 }
 
@@ -557,7 +585,7 @@ pub(super) async fn seen_images(update: &Value, store: Option<&ToolMediaStore>) 
     let mut media = Vec::new();
     if !read
         && matches!(
-            projection(update),
+            tool_input(update).0,
             ToolProjection::Dynamic | ToolProjection::Mcp { .. }
         )
     {
@@ -1011,6 +1039,35 @@ mod tests {
         assert_eq!(last["type"], "dynamicToolCall");
         assert_eq!(last["tool"], "write_to_file");
         assert_eq!(last["arguments"]["TargetFile"], "/workspace/late.txt");
+    }
+
+    #[tokio::test]
+    async fn wrapped_visual_keeps_its_title_and_marker_across_updates_and_replay() {
+        let mut turn = scratch_turn();
+        let cwd = Path::new("/workspace");
+        let start = json!({"toolCallId":"v", "kind":"execute", "name":"call_mcp_tool",
+            "title":"MCP Tool publish_visual", "rawInput":{"ServerName":"remotecoder",
+            "ToolName":"publish_visual","Arguments":{"html":"x".repeat(9000),"title":"Plot"}}});
+        let frames = tool_update("thread", cwd, &mut turn, &start, ToolResult::default(), 1);
+        let first = &frames[0]["params"]["item"];
+        assert_eq!(first["type"], "mcpToolCall");
+        let marker = format!("![Plot](rc-visual:{})", "a".repeat(64));
+        let end = json!({"toolCallId":"v", "status":"completed",
+            "rawOutput":format!("Reply marker:\n{marker}\n")});
+        let mut frames = tool_update("thread", cwd, &mut turn, &end, ToolResult::default(), 2);
+        crate::wire::tool_media::compact_tool_media(&mut frames[0], None)
+            .await
+            .unwrap();
+        let item = &frames[0]["params"]["item"];
+        assert_eq!(item["id"], first["id"]);
+        assert_eq!(item["rcVisual"]["marker"], marker);
+        let stored: TurnRecord =
+            serde_json::from_slice(&serde_json::to_vec(&turn).unwrap()).unwrap();
+        let mut replay = wire::step_item(&stored, 0);
+        crate::wire::tool_media::compact_tool_media(&mut replay, None)
+            .await
+            .unwrap();
+        assert_eq!(&replay, item);
     }
 
     #[tokio::test]

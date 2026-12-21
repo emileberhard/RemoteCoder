@@ -1175,18 +1175,67 @@ fn read_record(path: &Path) -> Result<(ThreadRecord, u64)> {
         Ok(None) => anyhow::bail!("the conversation record is missing"),
         Err(error) => anyhow::bail!("the conversation record is unreadable: {error:?}"),
     };
-    let record: ThreadRecord = serde_json::from_slice(&bytes)?;
+    let mut record: ThreadRecord = serde_json::from_slice(&bytes)?;
     anyhow::ensure!(
         record.version == RECORD_VERSION,
         "unsupported Antigravity record version {}",
         record.version
     );
+    for step in record.turns.iter_mut().flat_map(|turn| &mut turn.steps) {
+        if let StepKind::Tool { tool, .. } = &step.kind
+            && let Some(details) = step.tool_details.as_deref_mut()
+            && matches!(details.projection, Some(ToolProjection::Command))
+            && let Some(mcp) = super::timeline::wrapped_mcp(tool, &details.arguments)
+        {
+            details.projection = Some(mcp);
+            details.arguments = details.arguments["Arguments"].take();
+            details.cwd = None;
+        }
+    }
     Ok((record, bytes.len() as u64))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_wrapped_mcp_commands_recover_their_original_tool_on_read() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("record.json");
+        let mut record = serde_json::to_value(ThreadRecord::new(
+            "thread".into(),
+            "model".into(),
+            "high".into(),
+            "/workspace".into(),
+            0,
+        ))
+        .unwrap();
+        let step = |tool: &str| {
+            serde_json::json!({
+                "id":tool, "startedAtMs":1, "completedAtMs":2,
+                "kind":{"type":"tool","callId":tool,"tool":tool,"status":"completed"},
+                "toolDetails":{"projection":"command","title":"MCP Tool publish_visual",
+                    "arguments":{"ServerName":"remotecoder","ToolName":"publish_visual",
+                    "Arguments":{"title":"Plot","path":"/tmp/plot.html"}},
+                    "output":"saved","cwd":"/workspace","edit":false,"added":false}
+            })
+        };
+        record["turns"] = serde_json::json!([{"id":"turn","userItemId":"user","agentItemId":"agent",
+            "input":"","reply":"","status":"completed","startedAtMs":0,"completedAtMs":3,
+            "steps":[step("call_mcp_tool"),step("run_command")]}]);
+        private_state::replace(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+        let (stored, _) = read_record(&path).unwrap();
+        let turn = &stored.turns[0];
+        let recovered = super::super::wire::step_item(turn, 0);
+        assert_eq!(recovered["type"], "mcpToolCall");
+        assert_eq!(recovered["arguments"]["title"], "Plot");
+        assert_eq!(recovered["result"]["content"][0]["text"], "saved");
+        assert_eq!(
+            super::super::wire::step_item(turn, 1)["type"],
+            "commandExecution"
+        );
+    }
 
     #[test]
     fn long_coding_history_sheds_old_previews_and_keeps_turn_and_step_ids() {
