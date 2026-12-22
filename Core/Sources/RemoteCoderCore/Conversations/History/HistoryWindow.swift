@@ -68,20 +68,30 @@ struct HistoryRange<Element: Codable & Sendable & Identifiable>: Codable, Sendab
         return true
     }
 
-    mutating func removePage(at end: End) {
-        guard pages.count > 1 else { return }
+    @discardableResult
+    mutating func removePage(at end: End) -> Bool {
         switch end {
         case .oldest:
-            pages.removeFirst()
+            guard let first = pages.dropFirst().firstIndex(where: { $0.older != nil }), first <= pages.count / 2 else { return false }
+            pages.removeFirst(first)
         case .newest:
-            pages.removeLast()
-            while pages.count > 1, pages[pages.count - 1].newer == nil { pages.removeLast() }
+            guard let last = pages.dropLast().lastIndex(where: { $0.newer != nil }), last + 1 >= pages.count / 2 else { return false }
+            pages.removeSubrange((last + 1)...)
         }
+        return true
     }
 
     mutating func removePages(at end: End, while isUnused: (Page) -> Bool) {
-        while pages.count > 1, let edge = end == .oldest ? pages.first : pages.last, isUnused(edge) {
-            removePage(at: end)
+        guard isLoaded else { return }
+        switch end {
+        case .oldest:
+            let used = pages.firstIndex { !isUnused($0) } ?? pages.count - 1
+            guard let first = pages[...used].lastIndex(where: { $0.older != nil }) else { return }
+            pages.removeFirst(first)
+        case .newest:
+            let used = pages.lastIndex { !isUnused($0) } ?? 0
+            guard let last = pages[used...].firstIndex(where: { $0.newer != nil }) else { return }
+            pages.removeSubrange((last + 1)...)
         }
     }
 
@@ -284,8 +294,8 @@ struct HistoryWindow: Codable, Sendable {
         case .older: far = .newest
         case .tail, .reset, .newer: far = .oldest
         }
-        while items.pages.count > 1, items.count > Self.entryLimit || encodedBytes > Self.byteBudget {
-            items.removePage(at: far)
+        while items.count > Self.entryLimit || encodedBytes > Self.byteBudget {
+            guard items.removePage(at: far) else { break }
         }
         let referenced = Set(items.pages.flatMap { $0.elements.map(\.turnId) })
         metadata.removePages(at: far == .oldest ? .oldest : .newest) { page in

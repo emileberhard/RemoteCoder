@@ -2010,7 +2010,9 @@ available rather than retrying on every update.
 eight pages that stops once 150 rows are loaded or the window is half full. The tail read takes 50 items and later pages up to
 100. At 2,000 entries or 16 MiB of measured page data,
 eviction is away from the requested edge, so reading older evicts the newest
-pages and exposes a newer edge. A page a merge changes is measured again before
+pages and exposes a newer edge. A page leaves only when the page that then ends
+the window can read it again, and never takes more than half the window with it,
+so a window without such a cursor stays over its budget. A page a merge changes is measured again before
 eviction. A tail splice trims the pages below it, and a trimmed page keeps no
 newer cursor, because its old cursor would skip the entries the tail replaced;
 it leaves with the tail when eviction drops the tail. A tail read splices onto
@@ -2048,7 +2050,7 @@ window stores its derived turns, so reading them during streaming costs
 nothing.
 
 `HistoryPageCache` owns a 16 MiB memory/64 MiB atomic disk LRU keyed by host,
-thread revision, native method, direction and cursor. The native-v4 cache
+thread revision, native method, direction and cursor. The native-v5 cache
 stores original fetch times and rejects a cache replacement from a read started
 before the retained entry. Coalesced callers retain their underlying operation's
 start time. The order stamp stays with bounded memory/disk-index entries for this

@@ -130,11 +130,25 @@ impl Cursor {
     fn parse(params: &Value, direction: Direction) -> Self {
         match params.get("cursor").and_then(Value::as_str) {
             None => Self::start(direction),
-            Some(cursor) => serde_json::from_str(cursor).unwrap_or_else(|_| Self::Origin {
-                inner: Some(cursor.to_owned()),
-                skip: 0,
-                boundary: Boundary::Ahead,
-            }),
+            Some(cursor) => {
+                serde_json::from_str(cursor).unwrap_or_else(|_| Self::native(cursor.to_owned()))
+            }
+        }
+    }
+
+    fn native(cursor: String) -> Self {
+        Self::Origin {
+            inner: Some(cursor),
+            skip: 0,
+            boundary: Boundary::Ahead,
+        }
+    }
+
+    fn at_row(position: u64, inner: Option<String>) -> Self {
+        Self::Timeline {
+            bound: Some(position),
+            open: inner.map(|inner| (position, inner)),
+            scans: BTreeMap::new(),
         }
     }
 
@@ -275,6 +289,10 @@ fn limit(params: &Value) -> usize {
         .get("limit")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_PAGE, |limit| (limit as usize).clamp(1, MAX_PAGE))
+}
+
+fn backwards_cursor(page: &Value) -> Option<String> {
+    page["backwardsCursor"].as_str().map(str::to_owned)
 }
 
 fn take_entries(page: &mut Value) -> Vec<Value> {
@@ -453,6 +471,7 @@ fn walk_origin(
 #[derive(Default)]
 struct HistoryPage {
     data: Vec<Value>,
+    backwards: Option<Cursor>,
     unavailable: Vec<Value>,
 }
 
@@ -729,6 +748,7 @@ impl Gateway {
             )
             .await?;
         let next = page["nextCursor"].as_str().map(str::to_owned);
+        let backwards = backwards_cursor(&page).filter(|_| skip == 0);
         let mut entries = take_entries(&mut page);
         entries.drain(..skip.min(entries.len()));
         let key = listing.turn_key();
@@ -738,11 +758,20 @@ impl Gateway {
         if let Listing::Turns(_) = listing {
             mark_switches(&mut entries, &placement.rows);
         }
-        let last = entries
-            .last()
-            .and_then(|entry| entry[key].as_str())
-            .and_then(|turn| placement.rows.get(turn))
-            .map(|row| row.position);
+        let position = |entry: Option<&Value>| {
+            entry
+                .and_then(|entry| entry[key].as_str())
+                .and_then(|turn| placement.rows.get(turn))
+                .map(|row| row.position)
+        };
+        let last = position(entries.last());
+        let backwards = match listing {
+            Listing::Turns(_) => None,
+            Listing::Items => backwards.map(|inner| match position(entries.first()) {
+                Some(position) => Cursor::at_row(position, Some(inner)),
+                None => Cursor::native(inner),
+            }),
+        };
         let next = origin_next(
             chat,
             direction,
@@ -756,7 +785,11 @@ impl Gateway {
         if let Listing::Items = listing {
             without_ordinals(&mut data);
         }
-        Ok(json!({"data": data, "nextCursor": next.map(|cursor| cursor.encode())}))
+        Ok(json!({
+            "data": data,
+            "nextCursor": next.map(|cursor| cursor.encode()),
+            "backwardsCursor": backwards.map(|cursor| cursor.encode()),
+        }))
     }
 
     async fn place(
@@ -829,15 +862,8 @@ impl Gateway {
                                 .await?
                         }
                         Listing::Items => {
-                            self.timeline_items(
-                                chat,
-                                &rows,
-                                open,
-                                direction,
-                                left,
-                                &mut result.data,
-                            )
-                            .await?
+                            self.timeline_items(chat, &rows, open, direction, left, &mut result)
+                                .await?
                         }
                     };
                     if result.len() == start && matches!(cursor, Some(Cursor::Timeline { .. })) {
@@ -866,6 +892,10 @@ impl Gateway {
                     let page = self
                         .member_page(chat, listing, inner.clone(), width, direction)
                         .await?;
+                    let backwards = match listing {
+                        Listing::Items if skip == 0 => backwards_cursor(&page),
+                        _ => None,
+                    };
                     let (delivered, next) = walk_origin(
                         chat,
                         direction,
@@ -878,6 +908,9 @@ impl Gateway {
                         left,
                     );
                     wide = delivered.is_empty();
+                    if result.data.is_empty() {
+                        result.backwards = backwards.map(Cursor::native);
+                    }
                     result.data.extend(delivered);
                     cursor = next;
                 }
@@ -888,7 +921,11 @@ impl Gateway {
             without_ordinals(&mut data);
         }
         rewrite_thread(&mut data, chat);
-        let mut page = json!({"data":data, "nextCursor":cursor.map(|cursor|cursor.encode())});
+        let mut page = json!({
+            "data": data,
+            "nextCursor": cursor.map(|cursor| cursor.encode()),
+            "backwardsCursor": result.backwards.map(|cursor| cursor.encode()),
+        });
         if !result.unavailable.is_empty() {
             page["rcUnavailableTurns"] = Value::Array(result.unavailable);
         }
@@ -955,14 +992,14 @@ impl Gateway {
         open: Option<(u64, String)>,
         direction: Direction,
         left: usize,
-        data: &mut Vec<Value>,
+        result: &mut HistoryPage,
     ) -> Result<Option<Cursor>, RpcError> {
         let mut inner = open
             .filter(|(position, _)| rows.first().is_some_and(|row| row.position == *position))
             .map(|(_, inner)| inner);
-        let start = data.len();
+        let start = result.data.len();
         for row in rows {
-            let wanted = left - (data.len() - start);
+            let wanted = left - (result.data.len() - start);
             let continuing = inner.is_some();
             let mut page = self
                 .chat_items(
@@ -974,15 +1011,18 @@ impl Gateway {
                 )
                 .await
                 .map_err(RpcError::from)?;
+            if result.data.is_empty() {
+                result.backwards = Some(Cursor::at_row(row.position, backwards_cursor(&page)));
+            }
             if !continuing
                 && page["data"].as_array().is_some_and(Vec::is_empty)
                 && page.get("nextCursor") == Some(&Value::Null)
                 && self.chat_running_turn(chat).await.as_deref() != Some(row.turn.as_str())
             {
-                data.push(json!({"turnId":row.turn,"isComplete":true,
+                result.data.push(json!({"turnId":row.turn,"isComplete":true,
                     "item":{"type":"rcHistoryUnavailable","id":format!("history-gap-{}",row.turn)}}));
             }
-            data.extend(take_entries(&mut page));
+            result.data.extend(take_entries(&mut page));
             if let Some(next) = page["nextCursor"].as_str() {
                 return Ok(Some(Cursor::Timeline {
                     bound: Some(row.position),
@@ -990,7 +1030,7 @@ impl Gateway {
                     scans: BTreeMap::new(),
                 }));
             }
-            if data.len() - start >= left {
+            if result.data.len() - start >= left {
                 return Ok(Some(Cursor::Timeline {
                     bound: Some(row.position),
                     open: None,
@@ -1502,5 +1542,176 @@ mod tests {
         assert_eq!(seen[0]["cursor"], Value::Null);
         assert_eq!(seen[1]["itemsView"], "notLoaded");
         assert_eq!(seen[1]["cursor"], "native-2");
+    }
+
+    fn native_items(items: &[(&str, &str)], params: &Value) -> Value {
+        let descending = params["sortDirection"] == "desc";
+        let mut listed = items
+            .iter()
+            .filter(|(turn, _)| params["turnId"].is_null() || params["turnId"] == **turn)
+            .collect::<Vec<_>>();
+        if descending {
+            listed.reverse();
+        }
+        if let Some(cursor) = params["cursor"].as_str() {
+            let (id, inclusive) = cursor
+                .strip_suffix('!')
+                .map_or((cursor, false), |id| (id, true));
+            let anchor = listed.iter().position(|(_, item)| *item == id).unwrap();
+            listed.drain(..anchor + usize::from(!inclusive));
+        }
+        let more = listed.len() > params["limit"].as_u64().unwrap() as usize;
+        listed.truncate(params["limit"].as_u64().unwrap() as usize);
+        json!({
+            "data": listed.iter().map(|(turn, item)| json!({"turnId": turn, "item": {"id": item}})).collect::<Vec<_>>(),
+            "nextCursor": listed.last().filter(|_| more).map(|(_, item)| item),
+            "backwardsCursor": listed.first().map(|(_, item)| format!("{item}!")),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_page_of_a_switched_chat_can_be_read_onwards_in_both_directions() {
+        use crate::chats::{Harness, Member, MemberState};
+
+        const ORIGIN: &str = "11111111-2222-4333-8444-555555555555";
+        const OTHER: &str = "22222222-2222-4333-8444-555555555555";
+        let origin = [
+            ("before", "a"),
+            ("before", "b"),
+            ("before", "c"),
+            ("t1", "d"),
+            ("t1", "e"),
+            ("t3", "h"),
+        ];
+        let other = [("t2", "f"), ("t2", "g"), ("t4", "i"), ("t4", "j")];
+        let directory = tempfile::tempdir().unwrap();
+        let gateway = TestGateway::with_native_runtime(directory.path());
+        let mut control = FakeControl::attach(&gateway, 16).await.requests;
+        let responder = {
+            let gateway = Arc::clone(&gateway);
+            tokio::spawn(async move {
+                while let Some(raw) = control.recv().await {
+                    let request: Value = serde_json::from_str(&raw).unwrap();
+                    let params = &request["params"];
+                    let result = match request["method"].as_str() {
+                        Some("thread/items/list") if params["threadId"] == ORIGIN => {
+                            native_items(&origin, params)
+                        }
+                        Some("thread/items/list") => native_items(&other, params),
+                        _ => json!({}),
+                    };
+                    if let Some(id) = request["id"].as_str()
+                        && let Some(reply) = gateway.control_requests.lock().unwrap().remove(id)
+                    {
+                        let _ = reply.send(Ok(result));
+                    }
+                }
+            })
+        };
+        let store = &gateway.chats.store;
+        store
+            .save_selection(crate::chats::store::SaveRequest {
+                chat: ORIGIN.into(),
+                cwd: "/work".into(),
+                origin: Harness::Codex,
+                origin_model_provider: Some("codex:openai".into()),
+                request_id: "save".into(),
+                fingerprint: "f".into(),
+                expected_revision: 0,
+                selection: crate::chats::Selection {
+                    provider: Harness::Codex,
+                    model: "model".into(),
+                    effort: None,
+                    route: None,
+                    service_tier: None,
+                    summary: None,
+                },
+                target: None,
+                switched: true,
+            })
+            .await
+            .unwrap();
+        store
+            .add_member(Member {
+                native: OTHER.into(),
+                chat: ORIGIN.into(),
+                harness: Harness::Codex,
+                model_provider: Some("codex:other".into()),
+                state: MemberState::Resumable,
+                coverage: 0,
+            })
+            .await
+            .unwrap();
+        for (member, turn) in [(ORIGIN, "t1"), (OTHER, "t2"), (ORIGIN, "t3"), (OTHER, "t4")] {
+            store.observe_turn(ORIGIN, member, turn).await.unwrap();
+        }
+
+        let everything = "abcdefghij";
+        let page = async |direction: &str, cursor: Option<&str>, limit: usize| {
+            let page = gateway
+                .chat_items_page(
+                    ORIGIN,
+                    &json!({"sortDirection": direction, "cursor": cursor, "limit": limit}),
+                )
+                .await
+                .unwrap();
+            let ids = page["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["item"]["id"].as_str().unwrap())
+                .collect::<String>();
+            let cursor = |key: &str| page[key].as_str().map(str::to_owned);
+            (ids, cursor("nextCursor"), cursor("backwardsCursor"))
+        };
+        let walk = async |direction: &str, mut cursor: Option<String>| {
+            let mut all = String::new();
+            while let Some(current) = cursor {
+                let (ids, next, _) = page(direction, Some(&current), 3).await;
+                all += &ids;
+                cursor = next;
+            }
+            all
+        };
+        for limit in 1..=4 {
+            let mut cursor = None;
+            let mut pages = 0;
+            loop {
+                let within_native_page = cursor.as_deref().is_some_and(|cursor: &str| {
+                    matches!(serde_json::from_str(cursor), Ok(Cursor::Origin { skip, .. }) if skip > 0)
+                });
+                let (ids, next, backwards) = page("desc", cursor.as_deref(), limit).await;
+                assert_eq!(
+                    backwards.is_none(),
+                    within_native_page,
+                    "limit {limit}, page {ids}"
+                );
+                if let Some(newest) = ids.chars().next()
+                    && !within_native_page
+                {
+                    let position = everything.find(newest).unwrap();
+                    let onwards = walk("asc", backwards.clone()).await;
+                    assert!(
+                        [&everything[position..], &everything[position + 1..]]
+                            .contains(&onwards.as_str()),
+                        "limit {limit}, page {ids}, onwards {onwards}"
+                    );
+                    let (newer, _, back) = page("asc", backwards.as_deref(), limit).await;
+                    let turned = everything.find(newer.chars().next().unwrap()).unwrap();
+                    let earlier = walk("desc", back).await.chars().rev().collect::<String>();
+                    assert!(
+                        [&everything[..=turned], &everything[..turned]].contains(&earlier.as_str()),
+                        "limit {limit}, page {newer}, earlier {earlier}"
+                    );
+                }
+                pages += 1;
+                match next {
+                    Some(next) => cursor = Some(next),
+                    None => break,
+                }
+            }
+            assert!(pages >= everything.len() / limit);
+        }
+        responder.abort();
     }
 }

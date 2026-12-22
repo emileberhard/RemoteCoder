@@ -869,7 +869,7 @@ actor GatewayHistoryService {
 
     private func pageKey(header: ConversationHeader, request: String, stable: Bool) async -> HistoryPageKey {
         HistoryPageKey(hostID: await gateway.historyHostID, provider: "native", threadID: header.id,
-            generation: stable ? 0 : UInt64(bitPattern: header.updatedAt), request: "native-v4:\(request)")
+            generation: stable ? 0 : UInt64(bitPattern: header.updatedAt), request: "native-v5:\(request)")
     }
 
     private struct NativePage<T: Sendable>: Sendable {
