@@ -1,6 +1,6 @@
 import Foundation
 
-final class InMemoryDefaults: UserDefaults, @unchecked Sendable {
+final class InMemoryDefaults: UserDefaults {
     private let lock = NSLock()
     private var values: [String: Any] = [:]
     private var registered: [String: Any] = [:]
