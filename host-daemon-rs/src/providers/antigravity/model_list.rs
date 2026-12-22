@@ -145,8 +145,3 @@ pub(super) fn install(profile_dir: &Path, list: Vec<Value>) -> Result<(), String
     std::fs::create_dir_all(parent).map_err(|error| describe(&error))?;
     crate::storage::private_state::replace(&path, &bytes).map_err(|error| describe(&error))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::named_by_agy;
-}

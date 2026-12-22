@@ -858,41 +858,15 @@ fn single_line(text: &str, max_bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::store::TurnStatus;
     use super::*;
     use std::path::Path;
 
     fn scratch_turn() -> TurnRecord {
-        TurnRecord {
-            kind: super::super::store::TurnKind::User,
-            id: "turn".into(),
-            user_item_id: "user".into(),
-            agent_item_id: "agent".into(),
-            client_id: None,
-            input: "probe".into(),
-            dictation_model_text: None,
-            dictation_delivery: Vec::new(),
-            dictation_fingerprint: None,
-            image_count: 0,
-            reply: String::new(),
-            status: TurnStatus::InProgress,
-            error: None,
-            started_at_ms: 0,
-            completed_at_ms: None,
-            steps: vec![],
-            hidden_steps: None,
-            compactions: None,
-            inspection: Default::default(),
-            step_usage: Default::default(),
-            hidden_thought_open: false,
-            restart: None,
-            launch: None,
-            inference_route: None,
-            applied_effort: None,
-            serving_provider: None,
-            failure_class: None,
-            selection: None,
-        }
+        serde_json::from_value(
+            json!({"id":"turn","userItemId":"user","agentItemId":"agent",
+            "input":"probe","reply":"","status":"inProgress","startedAtMs":0}),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -940,12 +914,16 @@ mod tests {
     #[test]
     fn step_budget_keeps_one_notice_counts_hidden_steps_and_preserves_reply() {
         let mut turn = scratch_turn();
+        turn.steps = serde_json::from_value(json!([{"id":"filler","startedAtMs":0,"completedAtMs":1,
+            "kind":{"type":"tool","callId":"filler","tool":"lookup","status":"completed"},
+            "toolDetails":{"arguments":{},"edit":false,"added":false,"output":"x".repeat(super::super::store::STEP_BUDGET_BYTES - (64 << 10))}}]))
+        .unwrap();
         let data = "z".repeat(512);
         let mut args = serde_json::Map::new();
         for index in 0..10 {
             args.insert(format!("arg{index}"), json!(data));
         }
-        let count = 1500;
+        let count = 40;
         for index in 0..count {
             let frame = json!({
                 "sessionUpdate":"tool_call", "toolCallId":format!("call-{index}"),
@@ -974,8 +952,9 @@ mod tests {
             .steps
             .iter()
             .filter(|step| matches!(step.kind, StepKind::Tool { .. }))
-            .count();
-        assert!(shown > 512 && shown < count);
+            .count()
+            - 1;
+        assert!(shown > 0 && shown < count);
         assert_eq!(turn.hidden_steps, Some((count - shown) as u64));
         assert_eq!(
             turn.steps
