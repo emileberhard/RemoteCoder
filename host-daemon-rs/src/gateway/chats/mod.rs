@@ -13,6 +13,7 @@ use crate::chats::{Chat, Harness, Member, Selection};
 use crate::rpc::error::RpcCode;
 use crate::rpc::{RpcError, RpcResult};
 
+mod fork;
 mod handoff;
 mod history;
 mod observe;
@@ -110,7 +111,13 @@ impl Gateway {
         match method {
             "conversation/resolve" => {
                 let chat = self.resolve_chat(thread_param(&params)?).await?;
-                self.chat_header(&chat).await
+                let mut header = self.chat_header(&chat).await?;
+                if let Some(turn) = params["turnId"].as_str()
+                    && let Some(selection) = self.answering_selection(&chat, turn).await?
+                {
+                    header["turnSelection"] = json!(selection);
+                }
+                Ok(header)
             }
             "conversation/input/submit" => self.submit_chat_input(client, params).await,
             "conversation/input/read" => self.read_chat_input(client, params).await,
@@ -249,7 +256,10 @@ impl Gateway {
                 break;
             }
         }
-        let actions = chat_actions(!switched || self.chats.store.bound_to_origin(chat));
+        let actions = chat_actions(
+            !switched || self.chats.store.bound_to_origin(chat),
+            stored.as_ref().is_some_and(offers_route),
+        );
         let mut header = json!({
             "threadId": chat,
             "cwd": cwd,
@@ -510,7 +520,8 @@ impl Gateway {
     }
 
     pub(super) async fn save_chat_selection(&self, client: &ClientTx, params: Value) -> RpcResult {
-        let request: SaveParams =
+        let keeps_route = params["selection"].get("route").is_none();
+        let mut request: SaveParams =
             serde_json::from_value(params).map_err(|error| invalid(error.to_string()))?;
         if !crate::chats::valid_id(&request.request_id) {
             return Err(invalid("requestId must contain 1–512 bytes"));
@@ -520,10 +531,14 @@ impl Gateway {
             .validate()
             .map_err(|error| invalid(error.to_string()))?;
         let chat = self.resolve_chat(&request.thread_id).await?;
-        let fingerprint = crate::chats::fingerprint(&json!({
+        let mut requested = json!({
             "expectedRevision": request.expected_revision,
             "selection": request.selection,
-        }));
+        });
+        if keeps_route && let Some(selection) = requested["selection"].as_object_mut() {
+            selection.remove("route");
+        }
+        let fingerprint = crate::chats::fingerprint(&requested);
         if let Some(replayed) = self
             .chats
             .store
@@ -534,34 +549,13 @@ impl Gateway {
             return self.save_reply(&chat, replayed).await;
         }
         let row = self.catalog_row(client, &request.selection).await?;
-        let target = self.target_provider(&request.selection, &row)?;
-        if request.selection.route.is_some()
-            && !supports_chat_route(&compatibility(request.selection.provider, &target))
-        {
-            return Err(invalid(
-                "a route can only be chosen for a model served by its harness's default provider",
-            ));
-        }
+        let target = compatibility(
+            request.selection.provider,
+            &self.target_provider(&request.selection, &row)?,
+        );
         if let Some(route) = &request.selection.route {
-            match request.selection.provider {
-                Harness::Antigravity => {
-                    self.antigravity()
-                        .ok_or_else(|| invalid("Antigravity is unavailable"))?
-                        .validate_route(Some(route))
-                        .await?
-                }
-                provider => {
-                    let choices = self.chat_route_choices().await?;
-                    if !choices[provider.as_str()]
-                        .as_array()
-                        .is_some_and(|options| options.iter().any(|id| id == route))
-                    {
-                        return Err(invalid(
-                            "This inference route is unavailable for the selected harness",
-                        ));
-                    }
-                }
-            }
+            self.validate_chat_route(request.selection.provider, &target, route)
+                .await?;
         }
         let origin = Harness::for_thread(&chat);
         let _guard = self.chats.lock(&chat).await;
@@ -594,11 +588,12 @@ impl Gateway {
             .effective_selection(&chat, origin, stored.as_ref())
             .await
             .ok();
-        let switched = stored.as_ref().is_some_and(|chat| chat.switched)
-            || compatibility(request.selection.provider, &target) != origin_provider
+        let already_switched = stored.as_ref().is_some_and(|chat| chat.switched);
+        let switched = already_switched
+            || target != origin_provider
             || current.as_ref() != Some(&request.selection);
         if switched
-            && !stored.as_ref().is_some_and(|chat| chat.switched)
+            && !already_switched
             && let Some(reason) = self.switch_disabled_reason(&chat).await
         {
             return Err(RpcError::new(
@@ -607,6 +602,18 @@ impl Gateway {
                     "switching is unavailable until the conversation's queue settles ({reason})"
                 ),
             ));
+        }
+        if keeps_route && switched && supports_chat_route(&target) {
+            let provider = request.selection.provider;
+            request.selection.route = if already_switched {
+                current
+                    .filter(|current| current.provider == provider)
+                    .and_then(|current| current.route)
+            } else if provider == origin {
+                self.native_route(origin, &chat).await?
+            } else {
+                None
+            };
         }
         let outcome = self
             .chats
@@ -619,7 +626,7 @@ impl Gateway {
                 request_id: request.request_id.clone(),
                 fingerprint,
                 expected_revision: request.expected_revision,
-                target: Some(compatibility(request.selection.provider, &target)),
+                target: Some(target),
                 selection: request.selection,
                 switched,
             })
@@ -653,6 +660,10 @@ impl Gateway {
         let chat = thread_param(&params)?.to_owned();
         let _guard = self.chats.lock(&chat).await;
         if let Some(owner) = self.switched_chat(&chat) {
+            if params.get("model").is_none() {
+                drop(_guard);
+                return self.update_conversation_settings(params).await;
+            }
             return Err(RpcError::upgrade_required(
                 &owner,
                 "conversation/settings/update",
@@ -672,6 +683,99 @@ impl Gateway {
             Ok(frame) => self.broadcast_claude_content(&frame, &message),
             Err(error) => tracing::warn!(%error, "failed to encode conversation change"),
         }
+    }
+
+    pub(in crate::gateway) async fn set_conversation_route(
+        &self,
+        thread: &str,
+        route: Option<String>,
+    ) -> Result<(), RpcError> {
+        let Some(chat) = self.switched_chat(thread) else {
+            super::conversation_routes::set(self, thread, route).await?;
+            return Ok(());
+        };
+        let _guard = self.chats.lock(&chat).await;
+        if let Some(route) = &route {
+            let stored = self.chats.store.chat(&chat).await.map_err(RpcError::from)?;
+            let (selection, target) = stored
+                .and_then(|chat| chat.selection.zip(chat.target))
+                .ok_or_else(|| RpcError::conversation_unresolved(&chat))?;
+            self.validate_chat_route(selection.provider, &target, route)
+                .await?;
+        }
+        self.chats.store.set_route(&chat, route).await?;
+        Ok(())
+    }
+
+    async fn validate_chat_route(
+        &self,
+        provider: Harness,
+        target: &str,
+        route: &str,
+    ) -> Result<(), RpcError> {
+        if !supports_chat_route(target) {
+            return Err(invalid(
+                "a route can only be chosen for a model served by its harness's default provider",
+            ));
+        }
+        if provider == Harness::Antigravity {
+            return self
+                .antigravity()
+                .ok_or_else(|| invalid("Antigravity is unavailable"))?
+                .validate_route(Some(route))
+                .await;
+        }
+        if !self.chat_route_choices().await?[provider.as_str()]
+            .as_array()
+            .is_some_and(|options| options.iter().any(|id| id == route))
+        {
+            return Err(invalid(
+                "This inference route is unavailable for the selected harness",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn native_route(
+        &self,
+        harness: Harness,
+        thread: &str,
+    ) -> Result<Option<String>, RpcError> {
+        if harness == Harness::Antigravity {
+            return Ok(self
+                .antigravity()
+                .and_then(|provider| provider.thread_route(thread)));
+        }
+        if !self.routes_conversations() {
+            return Ok(None);
+        }
+        Ok(self.chat_route_choices().await?["routes"][thread]
+            .as_str()
+            .map(str::to_owned))
+    }
+
+    pub(crate) async fn add_switched_routes(
+        &self,
+        value: &mut Value,
+    ) -> Result<(), super::conversation_routes::RouteError> {
+        let routes = self.chats.store.routes().await.map_err(|error| {
+            tracing::warn!(%error, "saved conversation routes are unreadable");
+            super::conversation_routes::RouteError::new(
+                503,
+                "conversation_unavailable",
+                "This gateway could not read its conversations",
+            )
+        })?;
+        for (chat, route) in routes {
+            value["routes"][chat] = json!(route);
+        }
+        Ok(())
+    }
+
+    fn routes_conversations(&self) -> bool {
+        self.inference_router
+            .get()
+            .is_some_and(|router| router.configured())
     }
 
     async fn chat_route_choices(&self) -> Result<Value, RpcError> {
@@ -890,10 +994,20 @@ impl Gateway {
                 if let Some(selection) = &chat.selection {
                     row["model"] = json!(selection.model);
                 }
+                self.name_public_source(row);
                 changed = true;
             }
         }
         changed
+    }
+
+    fn name_public_source(&self, thread: &mut Value) {
+        if let Some(source) = thread["forkedFromId"]
+            .as_str()
+            .and_then(|source| self.switched_chat(source))
+        {
+            thread["forkedFromId"] = json!(source);
+        }
     }
 
     pub(super) fn project_active_turns(&self, turns: &mut Value) {
@@ -918,7 +1032,11 @@ impl Gateway {
     }
 }
 
-fn chat_actions(native_operations: bool) -> Vec<&'static str> {
+fn offers_route(chat: &Chat) -> bool {
+    chat.switched && chat.target.as_deref().is_some_and(supports_chat_route)
+}
+
+fn chat_actions(native_operations: bool, route: bool) -> Vec<&'static str> {
     let mut actions = vec![
         "switch",
         "start",
@@ -927,9 +1045,13 @@ fn chat_actions(native_operations: bool) -> Vec<&'static str> {
         "queue",
         "voice",
         "rename",
+        "fork",
     ];
     if native_operations {
-        actions.extend(["changes", "fork", "compact"]);
+        actions.extend(["changes", "compact"]);
+    }
+    if route {
+        actions.push("route");
     }
     actions
 }
@@ -950,7 +1072,7 @@ fn stored_header(chat: &Chat, origin: Harness, native_operations: bool) -> Value
         "selection": chat.selection,
         "observationMode": observation_mode(chat.switched, origin),
         "switched": chat.switched,
-        "actions": chat_actions(!chat.switched || native_operations),
+        "actions": chat_actions(!chat.switched || native_operations, offers_route(chat)),
     })
 }
 

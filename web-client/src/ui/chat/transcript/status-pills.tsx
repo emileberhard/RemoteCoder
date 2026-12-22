@@ -90,14 +90,14 @@ export function ConversationStatusPills({
   const turn = view?.kind === "lastTurn" ? conversation.activeTurnId : null;
   const changesKey = JSON.stringify([identity, cwd, view, turn]);
   const [loaded, setLoaded] = useState<{ key: string; content?: ChangesPillContent }>();
-  const changesContent = loaded?.key === changesKey ? loaded.content : undefined;
+  const tracksChanges = workspace.supports(address, "changes");
+  const changesContent = tracksChanges && loaded?.key === changesKey ? loaded.content : undefined;
   const changesState = useRef<{
     controller?: AbortController;
     dirty: boolean;
     mounted: boolean;
   }>({ dirty: true, mounted: false });
 
-  const tracksChanges = workspace.supports(address, "changes");
   const refreshChanges = useCallback(() => {
     const state = changesState.current;
     if (!state.mounted || !tracksChanges) return;

@@ -100,12 +100,12 @@ extension EnvironmentValues {
 
 struct ModelSwitchingPresentation: Equatable {
     let provider: AgentProvider
-    let route: String?
+    let modelProvider: String?
     let disabledReason: String?
     let runningModel: String?
 
     func handsOff(to option: ModelOption) -> Bool {
-        option.provider != provider || option.modelProvider?.id != route
+        option.provider != provider || option.modelProvider?.id != modelProvider
     }
 }
 
@@ -219,26 +219,15 @@ struct ConversationSettingsStatus: View {
 
 struct LinkedAutomationsStatus: View {
     let screen: ChatScreenModel
-    @State private var confirming = false
 
     var body: some View {
-        if let linked = screen.linkedAutomations {
-            HStack(spacing: 8) {
-                Label(linked.summary, systemImage: "clock.arrow.circlepath")
-                    .scaledFont(.caption)
-                    .foregroundStyle(.secondary)
-                if !linked.adoptable.isEmpty {
-                    Button(linked.adoptable.count == 1 ? "Make it follow" : "Make them follow") { confirming = true }
-                        .scaledFont(.caption)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .confirmationDialog("Make \(linked.adoptable.map(\.label).formatted()) follow this chat’s model?",
-                                isPresented: $confirming, titleVisibility: .visible) {
-                Button("Follow the chat’s model") { Task { await screen.makeLinkedAutomationsFollow(linked) } }
-            } message: {
-                Text("Their own model choice is replaced, and later chat changes apply to them.")
-            }
+        let count = screen.linkedAutomationCount
+        if count > 0 {
+            Label(count == 1 ? "1 automation follows this chat" : "\(count) automations follow this chat",
+                  systemImage: "clock.arrow.circlepath")
+                .scaledFont(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

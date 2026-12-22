@@ -101,15 +101,14 @@ export function AutomationsSettings({ close }: { close(): void }) {
     record(rules) {
       workspace.recordAutomations(
         ownerTarget,
-        rules.flatMap(({ chat, ...rule }) => {
+        rules.flatMap(({ id, chat }) => {
           const match = chat && automationExecutionHost(chat.gatewayHost, candidates);
           return chat && match
-            ? [{ ...rule, chat, address: conversationAddress(match.state.target, chat.threadId) }]
+            ? [{ id, address: conversationAddress(match.state.target, chat.threadId) }]
             : [];
         }),
       );
     },
-    followed: (ids) => workspace.automationsFollowed(ids),
     conversation(name, threadId) {
       const match = automationExecutionHost(name, candidates);
       return (

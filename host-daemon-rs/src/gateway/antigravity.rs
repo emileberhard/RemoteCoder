@@ -460,13 +460,10 @@ async fn antigravity_rpc(
             }
         }
         AntigravityMethod::ThreadFork => {
-            if !params["lastTurnId"].is_null() || !params["lastItemId"].is_null() {
-                return Err(RpcError::new(
-                    RpcCode::InvalidParams,
-                    "Gemini conversations fork as a whole",
-                ));
-            }
             let source = field("threadId");
+            if !params["lastTurnId"].is_null() || !params["lastItemId"].is_null() {
+                return gateway.fork_chat(source, params.clone()).await;
+            }
             let response = provider.fork_thread(source).await?;
             if let Some(target) = response["thread"]["id"].as_str() {
                 gateway.copy_visual_state(source, target).await;
@@ -494,7 +491,8 @@ async fn antigravity_rpc(
             }
             let route = settings.route.clone();
             if let Some(route) = &route {
-                super::conversation_routes::set(gateway, &settings.thread_id, route.clone())
+                gateway
+                    .set_conversation_route(&settings.thread_id, route.clone())
                     .await?;
             }
             let mut result = if settings.model.is_empty() {

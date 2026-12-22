@@ -42,14 +42,14 @@ export function conversationHeader(value: unknown, provider: Provider): Conversa
   return switching ? withSwitchHeader(header, switching) : header;
 }
 export function withSwitchHeader(header: ConversationHeader, switching: SwitchHeader): ConversationHeader {
-  const { modelProvider: _native, ...rest } = header;
+  const { modelProvider, ...rest } = header;
   const selection = switching.selection;
   return {
     ...rest,
     provider: selection.provider,
     model: selection.model,
     reasoningEffort: selection.effort as ConversationHeader["reasoningEffort"],
-    ...(selection.route ? { modelProvider: selection.route } : {}),
+    ...(switching.switched || modelProvider === undefined ? {} : { modelProvider }),
     switching,
   };
 }
@@ -111,10 +111,10 @@ export function replaysFromGatewayHistory(header: ConversationHeader) {
     ? header.switching.observationMode === "gateway"
     : providerTraits(header.provider).replaysFromGatewayHistory;
 }
-export function forksAtTurnBoundaries(header: ConversationHeader) {
+export function forksAtTurnBoundaries(header: ConversationHeader, forksItems: boolean) {
   return header.switching?.switched
     ? header.switching.actions.has("fork")
-    : providerTraits(header.provider).forksAtTurnBoundaries;
+    : forksItems || providerTraits(header.provider).forksAtTurnBoundaries;
 }
 export function subscribesToGatewayContent(header: ConversationHeader) {
   return header.switching ? header.switching.observationMode === "gateway" : header.provider === "claude";

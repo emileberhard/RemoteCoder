@@ -107,6 +107,7 @@ export class Harness implements Rpc {
   visualState = true;
   codexItemFork = true;
   claudeItemFork = true;
+  antigravityItemFork = true;
   calls: { method: string; params: Record<string, unknown> }[] = [];
   handler?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown;
   constructor(readonly event: (frame: Frame) => void) {}
@@ -156,6 +157,7 @@ export class Harness implements Rpc {
         visualState: this.visualState,
         codexItemFork: this.codexItemFork,
         claudeItemFork: this.claudeItemFork,
+        antigravityItemFork: this.antigravityItemFork,
       };
     if (method === "conversation/projects/resolve")
       return {

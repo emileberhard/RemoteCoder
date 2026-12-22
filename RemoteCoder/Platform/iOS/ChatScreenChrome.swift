@@ -6,6 +6,7 @@ struct ChatScreenChrome: ViewModifier {
     let onReturnToParent: () -> Void
     let onOpenConversations: (() -> Void)?
     let onChooseFolder: () -> Void
+    let onNewChat: () -> Void
     let onNewChatInHome: () -> Void
     let onNewChatOnHost: (UUID) -> Void
     let isInspectorOpen: Bool
@@ -22,6 +23,7 @@ struct ChatScreenChrome: ViewModifier {
                     onReturnToParent: onReturnToParent,
                     onOpenConversations: onOpenConversations,
                     onChooseFolder: onChooseFolder,
+                    onNewChat: onNewChat,
                     onNewChatInHome: onNewChatInHome
                 )
                 .chatLayoutDiagnostics("header")

@@ -39,7 +39,7 @@ struct ConversationSearchLocationTests {
         #expect(state.hasVerifiedNewestHistory)
         state.activity(turnID: "live", active: true)
         state.apply(try GatewayEventFixture.item("item/started", item: .agentMessage(id: "answer", text: "A"),
-            threadID: header.id, turnID: "live", ordinal: 310, startedAtMs: 1_000, completedAtMs: 2_000))
+            threadID: header.id, turnID: "live", ordinal: 310, startedAtMs: 100_000, completedAtMs: 101_000))
         let initial = ConversationProjection.project(state)
         #expect(initial.messages.contains { $0.canonicalTurnID == "live" && $0.isStreaming && $0.text == "A" })
         #expect(initial.timelines.contains { $0.isLive })

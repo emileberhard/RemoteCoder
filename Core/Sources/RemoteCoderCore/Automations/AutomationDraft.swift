@@ -55,6 +55,12 @@ struct AutomationDraft: Equatable, Sendable {
         set(nil, at: ["run", "agent", "account"])
     }
 
+    mutating func chooseChat(_ threadID: String) {
+        set(threadID.isEmpty ? nil : .string(threadID), at: ["run", "agent", "session_id"])
+        for choice in ["follow_chat", "model", "effort"] { set(nil, at: ["run", "agent", choice]) }
+        if text(at: ["run", "agent", "provider"]).isEmpty { chooseProvider("codex") }
+    }
+
     mutating func chooseAction(_ kind: String) {
         var action = definition.fields["run"]?.objectValue ?? [:]
         if kind == "command" {

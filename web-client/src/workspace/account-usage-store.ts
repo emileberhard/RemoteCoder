@@ -18,7 +18,6 @@ import {
   type CopilotAccount,
   claudeChoice,
   conversationProviderChoices,
-  conversationRouteOptions,
   conversationRouteSelection,
   copilotNotice,
   editableRouteBudgets,
@@ -971,12 +970,7 @@ export class AccountUsageStore {
   async setConversationProvider(hostId: string, threadId: string, route: string | null): Promise<void> {
     const host = [...this.hosts.keys()].find((host) => host.host.id === hostId);
     const current = host && this.providers.get(host);
-    if (
-      !host ||
-      !current ||
-      (route !== null && !conversationRouteOptions(current, threadId).some((option) => option.id === route))
-    )
-      throw new Error("This provider is unavailable for the conversation.");
+    if (!host || !current) throw new Error("This provider is unavailable for the conversation.");
     if (this.providerWrites.has(host))
       throw new Error("A provider selection is already in progress on this gateway.");
     this.providerWrites.add(host);

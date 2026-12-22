@@ -416,7 +416,7 @@ impl JobStore {
             if frozen || uncertain_notice {return Ok(job);}
             if let Recipient::Conversation{conversation}=&job.recipient{
                 for notice in &job.notices{
-                    if let Some(id)=notice.payload.delivery_id() && let Err(error)=inner.retain_input(conversation,super::inputs::delivery(conversation,id)){
+                    if let Some(id)=notice.payload.delivery_id() && let Err(error)=inner.retain_input(super::inputs::delivery(conversation,id)){
                         tracing::warn!(%error,"cannot retain notice attribution on parent change");
                     }
                 }

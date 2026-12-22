@@ -37,7 +37,7 @@ struct ConversationHistoryView: View {
                     .chatPresentationDiagnostics("sheet-move-agent")
             }
             .sheet(item: $providerConversation) { row in
-                ConversationProviderPicker(address: row.address, directory: workspace.accountDirectory.router) { route in
+                ConversationProviderPicker(address: row.address, provider: row.provider, directory: workspace.accountDirectory.router) { route in
                     try await workspace.setConversationProvider(route, for: row.address)
                 }
             }
@@ -45,7 +45,7 @@ struct ConversationHistoryView: View {
                 if isVisible { await workspace.accountDirectory.router.refreshConversationProviders() }
             }
             .safeAreaInset(edge: .top) {
-                if isVisible {
+                if isUncovered, !cover.drawer.isSettledClosed {
                     VStack(spacing: 2) {
                         ForEach(workspace.models, id: \.hostID) { HostAvailabilityLines(target: $0, lines: \.strip) }
                     }

@@ -210,6 +210,8 @@ pub(crate) struct HostInfoResponse {
     #[serde(default)]
     pub codex_item_fork: bool,
     #[serde(default)]
+    pub antigravity_item_fork: bool,
+    #[serde(default)]
     pub visual_state: bool,
     #[serde(default)]
     pub conversation_search: bool,

@@ -549,6 +549,7 @@ impl Gateway {
             thread["modelProvider"] = json!(provider);
         }
         thread["rcConversation"] = header;
+        self.name_public_source(thread);
         if include_turns {
             let mut page = self
                 .chat_turns_page(

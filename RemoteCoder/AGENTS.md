@@ -656,11 +656,14 @@ entrypoint linked above.
     their turn and must not pay a whole-turn comparison per delta.
 - Codex item notifications and native pages share `startedAtOrdinal`. Completion
   updates content without moving an item's first position; older
-  completed-only recordings fall back to recorded order. A positioned turn's
-  place in `ConversationState.order` follows its earliest item ordinal, never
-  arrival, so a late replay or a stale checkpoint cannot put an older
-  positioned turn after the live one. A turn without ordinals stays after the
-  highest-ordinal turn that preceded it.
+  completed-only recordings fall back to recorded order.
+- A turn's place in `ConversationState.order` follows the start time the gateway
+  gives it, never its items or its arrival; switched chats and turns without
+  items have no ordinals. `placeTurns` is the only owner: the loaded window keeps
+  its own order, every other turn goes by its start, a local send follows the
+  turn before it, and queued sends stay last. `trim` drops a turn older than the
+  window. "Finished without a reply" is claimed only for a turn that holds an
+  item and is not cut by a window edge.
   Claude joins gateway identities with provider UUID/message-block ids through
   its durable index. Both adapters feed the same owner.
 - Timeline liveness comes only from runtime gateway and processing state.
@@ -812,7 +815,8 @@ entrypoint linked above.
   The final assistant bubble of a completed turn, with its history tail loaded,
   forks through that turn and offers, beside it, **Count Changes from Here**
   (hidden on the current start point). In a conversation whose host advertises
-  item forks for its provider (`host/info.claudeItemFork`, `host/info.codexItemFork`),
+  item forks for its provider (`host/info.claudeItemFork`, `host/info.codexItemFork`,
+  `host/info.antigravityItemFork`, which also stands for every switched chat),
   every other settled assistant bubble with canonical turn and item identity, also
   in a running turn, forks through its item; `ChatScreenModel.forkBoundaries` drops
   those for other hosts, whose cutoff includes the whole turn, so their
@@ -834,7 +838,11 @@ entrypoint linked above.
   source thread and that previous turn; the first message gets a plain new chat
   with the same folder and settings. Nothing forks on tap: the send passes
   `TurnDispatcher.ThreadTarget.fork`, which calls `thread/fork` through that turn
-  and starts the turn on the fork. A fork draft's folder and provider are fixed.
+  and starts the turn on the fork. A fork draft's folder is fixed, and so is its
+  provider unless the source is a switched chat. There the draft starts with the
+  model that answered the edited message (`GatewayClient.answeringSelection`), and
+  the send saves the draft's choice in the fork before submitting. A refused
+  choice keeps the fork and leaves the message Not sent in it.
   A failed or refused fork leaves the row Not sent and the draft keeps its fork
   point, so the next send forks again; it never falls back to `thread/start` and
   is never retried automatically. `ChatScreenModel.shownDraftForkSource` exposes
@@ -1416,7 +1424,8 @@ entrypoint linked above.
   Antigravity before the catalog loads. Each host's Antigravity status
   advertises title regeneration, compaction, whole-chat forks, changes, queue,
   voice and agents when available. `ChatTargetModel` gates these actions from
-  that status. Gemini has no turn-boundary forks or async questions.
+  that status. Gemini forks at turns and items only on a host with
+  `antigravityItemFork`, and has no async questions.
 - **Model defaults and restoration.**
   - `NewChatDefaults` owns independent new-chat model and reasoning policies:
     last manually selected (the default) or a fixed choice in Settings.
@@ -1464,7 +1473,9 @@ entrypoint linked above.
   advertising `capabilities.conversationSwitching`, an existing chat's provider,
   model, route and actions come from its gateway header
   (`ConversationSwitchHeader`, contract in `docs/model-switching.md`), owned per
-  host by `ChatTargetModel.switchDirectory`. Restore cached headers immediately.
+  host by `ChatTargetModel.switchDirectory`. Accept a thread's cached header before
+  making the chat active, so observation and change review never ask for what it
+  rules out.
   Gating a fresh resolve uses the connected client’s negotiated capability,
   independent of when the event pump reaches the main actor. Rows, reads, `conversation/resolve`,
   saves and `conversation/changed` feed it; a lower revision never replaces a
@@ -1477,7 +1488,8 @@ entrypoint linked above.
     `actionUnavailable`, a listed one on a switched chat is allowed, and an
     unswitched chat leaves it to its harness. The projection computes fork and
     edit points for every thread; `ConversationSwitchDirectory.forksAtTurnBoundaries`
-    decides them by the `fork` action for switched chats and the harness otherwise. Activity, questions, route labels
+    decides them by the `fork` action for switched chats and the harness otherwise,
+    and a host's item-fork flag adds Gemini. Activity, questions, route labels
     and the desktop link read the header too.
   - The picker offers every harness when the header lists `switch`, marks
     choices that hand off with `arrow.triangle.swap`, shows
@@ -1488,8 +1500,7 @@ entrypoint linked above.
     conflict adopts the returned header, and header-managed chats write no
     picker metadata and ignore native `thread/settings/updated`. Voice Mode's
     picker offers the same switch for harnesses that support voice. The
-    composer names automations linked to the chat and can adopt every one that
-    does not follow it, overriding or only attached.
+    composer says how many automations run in the chat; each follows its model.
   - A switched chat sends through `conversation/input/submit` with the user
     message id as `inputId` and never opens a native session itself. A pending
     claim, or a submit whose acknowledgement was lost, is read again by the same

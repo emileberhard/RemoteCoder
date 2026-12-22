@@ -8,6 +8,7 @@ use serde_json::Value;
 pub(crate) use crate::providers::ConversationProvider as Harness;
 
 pub(crate) const MAX_ID_BYTES: usize = 512;
+pub(crate) const HISTORY_ONLY: &str = "antigravity:history";
 pub(crate) const SWITCH_CONTEXT: &str = "remote_coder_switch_context";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +55,20 @@ impl Selection {
 
     pub(crate) fn native_model(&self) -> &str {
         self.provider.native_model(&self.model)
+    }
+
+    pub(crate) fn marker(&self, revision: i64, coverage: Coverage) -> Result<Value> {
+        let mut marker = serde_json::to_value(self)?;
+        marker["revision"] = revision.into();
+        marker["coverage"] = serde_json::to_value(coverage)?;
+        Ok(marker)
+    }
+
+    pub(crate) fn from_marker(marker: &Value) -> Option<Self> {
+        let mut selection = marker.as_object()?.clone();
+        selection.remove("revision");
+        selection.remove("coverage");
+        serde_json::from_value(Value::Object(selection)).ok()
     }
 }
 
@@ -188,6 +203,13 @@ pub(crate) struct TimelineTurn {
     pub member: String,
     pub turn: String,
     pub switch: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Fork {
+    pub position: u64,
+    pub note: String,
+    pub inside_turn: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

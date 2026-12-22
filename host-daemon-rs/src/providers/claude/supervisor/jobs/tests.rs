@@ -137,6 +137,7 @@ impl Fixture {
             )
             .await
             .unwrap()
+            .unwrap()
     }
 
     async fn inspect(&self) -> ClaudeJobInspection {
@@ -777,6 +778,7 @@ for line in sys.stdin:
             &fixture.socket,
         )
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(resumed.conversation, original.conversation);
     assert_ne!(resumed.turn_id, original.turn_id);

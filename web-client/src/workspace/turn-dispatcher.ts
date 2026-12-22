@@ -22,10 +22,13 @@ import {
 import {
   actionUnavailable,
   allowsAction,
+  chosenSelection,
   type InputReceipt,
   inputReceipt,
   receiptOutcome,
   rejectsSteer,
+  sameSelection,
+  switchHeader,
 } from "../protocol/conversation-switching";
 import { supportsFeature } from "./antigravity-status";
 import { appendAttachedFiles } from "./attached-files";
@@ -49,7 +52,7 @@ import {
   type SlashCommandInput,
   slashCommandError,
 } from "./conversation-compaction";
-import { conversationHeader } from "./conversation-header";
+import { type ConversationHeader, conversationHeader, withSwitchHeader } from "./conversation-header";
 import type { Conversation, Row } from "./conversation-session";
 import type { ConversationSessions } from "./conversation-sessions";
 import { type HostServices, type HostState, type ModelChoice, threadProvider } from "./host-services";
@@ -366,8 +369,16 @@ export class TurnDispatcher {
     );
     if (!choice) throw new Error("Choose a model from the host catalog first");
     const fork = draft.forkPoint;
-    const forkProvider = fork && threadProvider(host, fork.threadId);
-    if (forkProvider && forkProvider !== draft.provider) {
+    const source = fork && {
+      provider: threadProvider(host, fork.threadId),
+      switched:
+        (
+          this.sessions.get(conversationAddress(host.target, fork.threadId))?.snapshot.header ??
+          host.threads.find((thread) => thread.id === fork.threadId)
+        )?.switching?.switched === true,
+    };
+    if (source && !source.switched && source.provider !== draft.provider) {
+      const forkProvider = source.provider;
       const name = providerNames[forkProvider];
       throw new Error(`This edit forks a ${name} conversation. Choose a ${name} model before sending.`);
     }
@@ -414,7 +425,7 @@ export class TurnDispatcher {
       release();
     }
     const rawThread = object(response.thread);
-    const header = conversationHeader(
+    const started = conversationHeader(
       {
         ...rawThread,
         model: rawThread.model ?? response.model,
@@ -422,11 +433,27 @@ export class TurnDispatcher {
       },
       providerForThread(identifier(rawThread.id)),
     );
+    const requestedTier = supportedServiceTier(
+      draft.serviceTier === undefined ? (draft.fast ? "fast" : null) : draft.serviceTier,
+      choice,
+    );
+    let header = started;
+    let refusedChoice: unknown;
+    if (started.switching?.switched) {
+      try {
+        header = await this.chooseInFork(host, started, choice, draft.effort, requestedTier);
+      } catch (error) {
+        refusedChoice = error;
+      }
+    }
+    const reportedRoute = started.switching?.switched
+      ? (choice.modelProvider ?? "openai")
+      : rawThread.modelProvider;
     const changedRoute =
       header.provider !== draft.provider ||
       (header.model != null && header.model !== modelID) ||
-      (typeof rawThread.modelProvider === "string" &&
-        rawThread.modelProvider !== (choice.modelProvider ?? "openai") &&
+      (typeof reportedRoute === "string" &&
+        reportedRoute !== (choice.modelProvider ?? "openai") &&
         header.provider === "codex");
     const settings = {
       provider: header.provider,
@@ -440,10 +467,7 @@ export class TurnDispatcher {
           ? reportedServiceTier(header.extra.serviceTier)
           : changedRoute
             ? undefined
-            : supportedServiceTier(
-                draft.serviceTier === undefined ? (draft.fast ? "fast" : null) : draft.serviceTier,
-                choice,
-              ),
+            : requestedTier,
       fast:
         header.extra && Object.hasOwn(header.extra, "serviceTier")
           ? fastServiceTier(reportedServiceTier(header.extra.serviceTier))
@@ -476,7 +500,7 @@ export class TurnDispatcher {
       latest.provider === header.provider &&
       latestChoice !== undefined &&
       (header.provider !== "codex" ||
-        (latestChoice.modelProvider ?? "openai") === (rawThread.modelProvider ?? "openai"));
+        (latestChoice.modelProvider ?? "openai") === (reportedRoute ?? "openai"));
     const destinationDraft = this.drafts.update(
       {
         ...latest,
@@ -505,7 +529,34 @@ export class TurnDispatcher {
       }
       await this.validateExecution(host);
     }
+    if (refusedChoice) throw refusedChoice;
     return { conversation, destinationRevision, settings, sourceIsCurrent, destinationDraft };
+  }
+  private async chooseInFork(
+    host: HostState,
+    header: ConversationHeader,
+    choice: ModelChoice,
+    effort: string,
+    serviceTier: string | null | undefined,
+  ): Promise<ConversationHeader> {
+    const { switching } = header;
+    if (!switching) return header;
+    const selection = chosenSelection(switching.selection, choice, effort, serviceTier);
+    if (sameSelection(selection, switching.selection)) return header;
+    const result = object(
+      await host.rpc.call(
+        "conversation/settings/update",
+        {
+          threadId: switching.threadId,
+          requestId: crypto.randomUUID(),
+          expectedRevision: switching.revision,
+          selection,
+        },
+        { timeout: 90000, signal: host.controller.signal },
+      ),
+    );
+    if (result.status !== "saved") throw new Error("The fork's model could not be chosen");
+    return withSwitchHeader(header, switchHeader(result.conversation));
   }
   prepareVoiceConversation(): Promise<Conversation> {
     const key = this.current().draftKey;
@@ -859,6 +910,7 @@ export class TurnDispatcher {
         session.removeSubmission(clientId);
         await session.refreshQueue();
       }
+      if (draft.forkPoint) void session.load();
       this.drafts.persist();
     } catch (error) {
       if (accepted) throw error;

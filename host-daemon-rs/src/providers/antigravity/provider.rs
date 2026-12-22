@@ -618,6 +618,10 @@ impl Antigravity {
         }
     }
 
+    pub(crate) fn thread_route(&self, thread: &str) -> Option<String> {
+        self.store.routes().remove(thread)
+    }
+
     fn subscription_name(&self) -> String {
         self.catalog
             .lock()
@@ -754,6 +758,25 @@ impl Antigravity {
             wire::model_id(&record.model),
             (!record.effort.is_empty()).then_some(record.effort),
         ))
+    }
+
+    pub(crate) async fn turn_selection(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<(String, Option<String>)>, RpcError> {
+        let record = self.snapshot(thread_id).await?;
+        Ok(record
+            .turns
+            .into_iter()
+            .find(|turn| turn.id == turn_id)
+            .and_then(|turn| turn.selection)
+            .map(|selection| {
+                (
+                    wire::model_id(&selection.model),
+                    (!selection.effort.is_empty()).then_some(selection.effort),
+                )
+            }))
     }
 
     pub(crate) async fn turn_evidence(

@@ -349,7 +349,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
 
     @ObservationIgnored var agentHosts: @MainActor () -> [ConversationAgentsHost] = { [] }
     @ObservationIgnored var agentCoverage: @MainActor () -> [ClusterCoverage] = { [] }
-    @ObservationIgnored var linkedAutomations: @MainActor (String) -> LinkedAutomations? = { _ in nil }
+    @ObservationIgnored var linkedAutomationCount: @MainActor (String) -> Int = { _ in 0 }
 
     func agentPlacementChanged() {
         let visible = isOnScreen ? Set(presentingScreens.compactMap { $0.conversationAgents?.id }) : []
@@ -1214,16 +1214,16 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
     }
 
     func forksAtTurnBoundaries(threadID: String) -> Bool {
-        switchDirectory.forksAtTurnBoundaries(threadID: threadID)
+        switchDirectory.forksAtTurnBoundaries(threadID: threadID) || supportsItemForks(threadID: threadID)
     }
 
     func supportsItemForks(threadID: String) -> Bool {
         let header = switchDirectory.header(for: threadID)
         if header?.allows(.fork) == false { return false }
-        switch header.flatMap({ $0.switched ? $0.selection.provider : nil }) ?? AgentProvider.provider(forThreadID: threadID) {
+        switch header?.switched == true ? .antigravity : AgentProvider.provider(forThreadID: threadID) {
         case .codex: return directories.information?.codexItemFork == true
         case .claude: return directories.information?.claudeItemFork == true
-        case .antigravity: return false
+        case .antigravity: return directories.information?.antigravityItemFork == true
         }
     }
 
@@ -1237,7 +1237,10 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
         guard switchDirectory.accept(header, authoritative: authoritative) else { return }
         let modes = switchDirectory.observationModes
         Task { [conversations] in await conversations.setObservationModes(modes) }
-        for screen in screens where screen.activeSessionID == header.threadId { screen.adoptSwitchHeader(header) }
+        for screen in screens where screen.activeSessionID == header.threadId {
+            screen.adoptSwitchHeader(header)
+            screen.followChangeSummary()
+        }
         guard replayedBefore != (header.observationMode == .gateway) else { return }
         reconcileObservation()
         guard header.observationMode == .gateway else { return }
@@ -2047,6 +2050,8 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
             owner.adoptModelProvider(thread.modelProvider, threadID: thread.id)
             if let admittedSettings {
                 owner.adoptAdmission(admittedSettings, threadID: thread.id)
+            } else if let header = thread.rcConversation, header.switched {
+                owner.adoptSwitchHeader(header)
             } else {
                 owner.adoptReportedModel(thread.model, threadID: thread.id, selectionRevision: settingsRevision)
             }

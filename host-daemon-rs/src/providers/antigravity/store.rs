@@ -391,6 +391,44 @@ impl TurnRecord {
         })
     }
 
+    fn cut(&mut self, item_id: &str) -> Result<()> {
+        let kept = if item_id == self.user_item_id {
+            0
+        } else if self.steps.is_empty() && item_id == self.agent_item_id {
+            return Ok(());
+        } else {
+            1 + self
+                .steps
+                .iter()
+                .position(|step| step.id == item_id)
+                .with_context(|| format!("item {item_id} is not in Gemini turn {}", self.id))?
+        };
+        if kept == self.steps.len() && kept > 0 && self.status != TurnStatus::InProgress {
+            return Ok(());
+        }
+        let last = kept.checked_sub(1).map(|index| &self.steps[index]);
+        let ended = match last {
+            None => self.started_at_ms,
+            Some(step) => step.completed_at_ms.with_context(|| {
+                format!("item {item_id} is still being written; fork from an earlier one")
+            })?,
+        };
+        let reply_end = self.steps[kept..]
+            .iter()
+            .find_map(|step| match step.kind {
+                StepKind::Message { start } => Some(start),
+                _ => None,
+            })
+            .unwrap_or(if kept == 0 { 0 } else { self.reply.len() });
+        self.reply.truncate(reply_end);
+        self.steps.truncate(kept);
+        self.step_usage = StepUsage::default();
+        self.status = TurnStatus::Interrupted;
+        self.error = None;
+        self.completed_at_ms = Some(ended);
+        Ok(())
+    }
+
     pub(super) fn message_text(&self, index: usize) -> &str {
         let StepKind::Message { start } = self.steps[index].kind else {
             return "";
@@ -491,6 +529,28 @@ impl ThreadRecord {
             }
         }
         settled
+    }
+
+    pub(super) fn cut(&mut self, turn_id: &str, item_id: Option<&str>) -> Result<()> {
+        let index = self
+            .turns
+            .iter()
+            .position(|turn| turn.id == turn_id)
+            .with_context(|| format!("turn {turn_id} is not in this Gemini conversation"))?;
+        self.turns.truncate(index + 1);
+        let turn = &mut self.turns[index];
+        if let Some(item) = item_id {
+            turn.cut(item)?;
+        }
+        anyhow::ensure!(
+            turn.status != TurnStatus::InProgress,
+            "turn {turn_id} is still running; fork from one of its finished steps or an earlier turn"
+        );
+        turn.restart = None;
+        let ended = turn.completed_at_ms.unwrap_or(turn.started_at_ms);
+        self.updated_at = ended.div_euclid(1000);
+        self.session_id = None;
+        Ok(())
     }
 
     pub(super) fn header(&self) -> Header {
@@ -787,6 +847,23 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             result => Ok(result?),
         }
+    }
+
+    pub(super) fn remove(&self, thread_id: &str) -> Result<()> {
+        let _publication = self
+            .publication
+            .lock()
+            .expect("Antigravity publication poisoned");
+        match fs::remove_file(self.path(thread_id)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        self.index
+            .lock()
+            .expect("Antigravity index poisoned")
+            .headers
+            .remove(thread_id);
+        self.delete_fork_state(thread_id)
     }
 
     pub(super) fn discards(&self, thread_id: &str) -> Result<Vec<String>> {
@@ -1235,6 +1312,77 @@ mod tests {
             super::super::wire::step_item(turn, 1)["type"],
             "commandExecution"
         );
+    }
+
+    #[test]
+    fn a_cut_keeps_exactly_the_items_through_its_point_and_no_native_session() {
+        let stored = || -> ThreadRecord {
+            let mut record = serde_json::to_value(ThreadRecord::new(
+                "antigravity_00000000-0000-4000-8000-000000000001".into(),
+                "gemini-4-neon".into(),
+                "high".into(),
+                "/workspace".into(),
+                0,
+            ))
+            .unwrap();
+            record["sessionId"] = "native".into();
+            let message = |id: &str, start: usize| {
+                serde_json::json!({"id":id,"startedAtMs":2000,"completedAtMs":3000,
+                    "kind":{"type":"message","start":start}})
+            };
+            let search = serde_json::json!({"id":"search","startedAtMs":4000,"completedAtMs":5000,
+                "kind":{"type":"search","callId":"call","query":"moon","status":"completed"}});
+            record["turns"] = serde_json::json!([
+                {"id":"one","userItemId":"user-1","agentItemId":"agent-1","input":"first",
+                 "reply":"plain","status":"completed","startedAtMs":1000,"completedAtMs":1500},
+                {"id":"two","userItemId":"user-2","agentItemId":"agent-2","input":"second",
+                 "reply":"beforeafter","status":"completed","startedAtMs":2000,"completedAtMs":9000,
+                 "steps":[message("agent-2",0),search,message("later",6)]},
+                {"id":"three","userItemId":"user-3","agentItemId":"agent-3","input":"third",
+                 "reply":"","status":"inProgress","startedAtMs":10000,"completedAtMs":null}
+            ]);
+            serde_json::from_value(record).unwrap()
+        };
+        let cut = |turn: &str, item: Option<&str>| {
+            let mut record = stored();
+            record.cut(turn, item).map(|()| record)
+        };
+        let shape = |record: &ThreadRecord| {
+            let turn = record.turns.last().unwrap();
+            (
+                record.turns.len(),
+                turn.steps.len(),
+                turn.reply.clone(),
+                turn.status,
+                record.updated_at,
+                record.session_id.is_none(),
+            )
+        };
+        let whole = (2, 3, "beforeafter".into(), TurnStatus::Completed, 9, true);
+        assert_eq!(shape(&cut("two", None).unwrap()), whole);
+        assert_eq!(shape(&cut("two", Some("later")).unwrap()), whole);
+        for (item, steps, reply, ended) in [
+            ("search", 2, "before", 5),
+            ("agent-2", 1, "before", 3),
+            ("user-2", 0, "", 2),
+        ] {
+            assert_eq!(
+                shape(&cut("two", Some(item)).unwrap()),
+                (2, steps, reply.into(), TurnStatus::Interrupted, ended, true),
+                "{item}"
+            );
+        }
+        assert_eq!(
+            shape(&cut("one", Some("agent-1")).unwrap()),
+            (1, 0, "plain".into(), TurnStatus::Completed, 1, true)
+        );
+        assert!(cut("three", None).is_err());
+        assert_eq!(
+            shape(&cut("three", Some("user-3")).unwrap()),
+            (3, 0, String::new(), TurnStatus::Interrupted, 10, true)
+        );
+        assert!(cut("two", Some("user-1")).is_err());
+        assert!(cut("missing", None).is_err());
     }
 
     #[test]

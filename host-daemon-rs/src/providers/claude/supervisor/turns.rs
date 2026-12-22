@@ -600,11 +600,13 @@ impl ClaudeSupervisor {
     /// Folds a dispatched turn into a running agent-initiated one.
     ///
     /// Claude's streaming input joins new input into the active query and the
-    /// next `result` closes the combined work, so the agent-initiated turn is
-    /// completed at the fold point and the dispatched turn takes over the
-    /// stream: the caller gets its own turn id and the CLI's single result
-    /// still closes exactly one open turn. Returns `Ok(None)` when no
-    /// agent-initiated turn is running and normal dispatch applies.
+    /// next `result` closes the combined work, so the CLI's single result must
+    /// close exactly one open turn. An agent-initiated turn that has published
+    /// an item is completed at the fold point and the dispatched turn takes over
+    /// the stream under its own id. One that has published nothing becomes the
+    /// dispatched turn and keeps its id, so no empty turn is ever completed.
+    /// Returns `Ok(None)` when no agent-initiated turn is running and normal
+    /// dispatch applies.
     async fn fold_into_agent_initiated_turn(
         self: &Arc<Self>,
         request: &ClaudeTurnRequest,
@@ -639,10 +641,10 @@ impl ClaudeSupervisor {
         let started = translator.turn_started();
         let dispatched = RuntimeTurn::new(translator, false, request.input.client_id.clone());
 
-        let (admitted, closing_wake) = {
+        let (admitted, fold) = {
             let mut runtimes = self.runtimes.lock().await;
             let admitted = self.admit_input(&runtimes)?;
-            let closing_wake = runtimes
+            let fold = runtimes
                 .get_mut(&request.thread_id)
                 .filter(|runtime| runtime.process_group_id == reserved_group)
                 .and_then(|runtime| {
@@ -650,56 +652,75 @@ impl ClaudeSupervisor {
                     let wake = runtime
                         .running_turn_mut()
                         .filter(|active| active.agent_initiated)?;
+                    let wake_turn_id = wake.translator.turn_id().to_owned();
+                    if !wake.translator.has_published_item() {
+                        wake.take_over(request);
+                        return Some((group, wake_turn_id, None));
+                    }
                     wake.set_phase(TurnPhase::Finishing);
                     wake.translator.end_live_state();
                     let mut completed = wake.translator.turn_completed("completed", None, None);
                     annotate_agent_initiated(&mut completed, None);
-                    Some((group, wake.translator.turn_id().to_owned(), completed))
+                    Some((group, wake_turn_id, Some(completed)))
                 });
-            (admitted, closing_wake)
+            (admitted, fold)
         };
         // The agent-initiated turn ended while the translator was being built;
         // the normal dispatch path applies.
-        let Some((process_group_id, wake_turn_id, completed)) = closing_wake else {
+        let Some((process_group_id, wake_turn_id, completed)) = fold else {
             return Ok(None);
         };
-        let completed = self.record(completed).await;
-        let folded = {
-            let mut runtimes = self.runtimes.lock().await;
-            match runtimes
-                .get_mut(&request.thread_id)
-                .filter(|runtime| runtime.process_group_id == process_group_id)
-            {
-                Some(runtime)
-                    if runtime.active_turn.as_ref().is_some_and(|active| {
-                        active.phase == TurnPhase::Finishing
-                            && active.translator.turn_id() == wake_turn_id
-                    }) =>
+        let (turn_id, mut process_admission) = if let Some(completed) = completed {
+            let completed = self.record(completed).await;
+            let folded = {
+                let mut runtimes = self.runtimes.lock().await;
+                match runtimes
+                    .get_mut(&request.thread_id)
+                    .filter(|runtime| runtime.process_group_id == process_group_id)
                 {
-                    if !runtime.matches(request) {
-                        debug!(
-                            thread_id = %request.thread_id,
-                            requested = %request.selection,
-                            running_settings = ?runtime.settings,
-                            "folded dispatch keeps the running Claude configuration"
-                        );
+                    Some(runtime)
+                        if runtime.active_turn.as_ref().is_some_and(|active| {
+                            active.phase == TurnPhase::Finishing
+                                && active.translator.turn_id() == wake_turn_id
+                        }) =>
+                    {
+                        if !runtime.matches(request) {
+                            debug!(
+                                thread_id = %request.thread_id,
+                                requested = %request.selection,
+                                running_settings = ?runtime.settings,
+                                "folded dispatch keeps the running Claude configuration"
+                            );
+                        }
+                        runtime.active_turn = Some(dispatched);
+                        true
                     }
-                    runtime.active_turn = Some(dispatched);
-                    true
+                    _ => false,
                 }
-                _ => false,
+            };
+            self.turn_settled.notify_waiters();
+            if !folded {
+                self.publish(completed).await;
+                return Ok(None);
             }
-        };
-        self.turn_settled.notify_waiters();
-        if !folded {
+            let process_admission =
+                ProcessAdmission::new(process_group_id, Arc::clone(&self.process_registry));
             self.publish(completed).await;
-            return Ok(None);
-        }
-
-        let mut process_admission =
-            ProcessAdmission::new(process_group_id, Arc::clone(&self.process_registry));
-        self.publish(completed).await;
-        self.emit(started).await;
+            self.emit(started).await;
+            (turn_id, process_admission)
+        } else {
+            let process_admission =
+                ProcessAdmission::new(process_group_id, Arc::clone(&self.process_registry));
+            if let Err(error) = self
+                .record_job_turn(&request.thread_id, policy, &wake_turn_id)
+                .await
+            {
+                self.fail_runtime(&request.thread_id, process_group_id, "interrupted", None)
+                    .await;
+                return Err(error);
+            }
+            (wake_turn_id, process_admission)
+        };
 
         if let Err(error) = self
             .check_callback_generation(&request.thread_id, origin)

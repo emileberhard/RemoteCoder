@@ -114,6 +114,7 @@ impl Gateway {
             "thread/read" | "thread/resume" | "thread/turns/list" | "thread/items/list" => {
                 self.chat_history_rpc(chat, method, &params).await
             }
+            "thread/fork" => self.fork_chat(chat, params).await,
             "thread/queue/add"
             | "thread/queue/list"
             | "thread/queue/delete"

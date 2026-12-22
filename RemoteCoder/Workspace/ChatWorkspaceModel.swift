@@ -451,8 +451,8 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     private func install(_ model: ChatTargetModel) {
         model.agentHosts = { [weak self] in self?.conversationAgentHosts ?? [] }
         model.agentCoverage = { [weak self] in self?.agentCoverage ?? [] }
-        model.linkedAutomations = { [weak self, hostID = model.hostID] threadID in
-            self?.linkedAutomations(hostID: hostID, threadID: threadID)
+        model.linkedAutomationCount = { [weak self, hostID = model.hostID] threadID in
+            self?.linkedAutomationCount(hostID: hostID, threadID: threadID) ?? 0
         }
         model.availability.requestsPeerView = { [weak self] in self?.refreshPeerView() }
         for window in windows { installScreen(of: model, in: window) }
@@ -1523,6 +1523,10 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         return isShowing ? .unchanged : .changed
     }
 
+    func startNewConversation(on screen: ChatScreenModel, in window: ChatWindowModel) {
+        commitSwitch(in: window, requiredAttachment: window.attachmentGeneration) { _ in screen.startNewConversation() }
+    }
+
     func switchToNewConversation(onHostID hostID: UUID, in window: ChatWindowModel,
                                  opened: @escaping @MainActor (ChatScreenModel) -> Void = { _ in }) -> ConversationSwitchOutcome {
         if refusesSwitchWhileDictating(in: window) { return .refusedWhileDictating }
@@ -1542,11 +1546,10 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             guard let self, let window, navigationIsCurrent(generation),
                   attachmentIsCurrent(requiredAttachment, for: window) else { return }
             #if os(iOS)
-            let leaving = window.selectedScreen?.transcriptIdentity
+            let leaving = window.selectedScreen?.transcriptReadingPosition
             window.crossfade.leave()
-            defer { if window.selectedScreen?.transcriptIdentity == leaving { window.crossfade.stay() } }
+            defer { if window.selectedScreen?.transcriptReadingPosition === leaving { window.crossfade.stay() } }
             #endif
-            window.drawer.handOffMotion()
             let span = PerfBuild.span("switch.commit"); defer { span.end() }
             conversationSwitch = nil
             commit(self)
