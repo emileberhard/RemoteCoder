@@ -357,6 +357,12 @@ The bit lasts only until an owner-observed source change or load. Repeated faile
 reads are deliberately not cached; any later identity-based backoff must preserve
 retry after the source changes.
 
+Extended (2026-12-22): the index and a restore already hold the decoded
+checkpoint, so they record whether it still has sheddable history. The first
+over-budget save after a launch therefore no longer reopens and decodes every
+preserved conversation. A conversation with a second source, such as a rollback
+JSON file, stays unproven until a save inspects it.
+
 Optimized MacBook measurement (SwiftPM Release/`-O`, serial cases, schema 1):
 four preserved conversations each started with a 1,114,112-byte pending message
 and 1,179,648 bytes of remote-message text. A one-byte cache budget forced repeated
@@ -371,7 +377,7 @@ The table excludes the first save and reports the median of eleven repeats.
 Warm ranges were 20.347–21.808 ms before and 0.807–1.262 ms after; cold-opened
 repeat ranges were 19.751–21.235 ms before and 0.795–1.248 ms after. The first
 cold save still inspected/indexed existing files: 92.908 ms before, 80.899 ms
-after. These are synthetic host measurements, not phone energy acceptance.
+after; the index has since recorded the proof itself. These are synthetic host measurements, not phone energy acceptance.
 The three owner regressions fail with the memo disabled, including recovery-only
 protection, and cover retry after a failed inspection plus proof reset on load
 and write. Benchmark clocks, prints and serialization are not retained in tests.

@@ -319,6 +319,7 @@ actor ConversationCheckpointStore {
         records[id] = DiskRecord(bytes: try diskBytes(id) + jsonBytes + sidecars + recovery,
             payloadBytes: primary, modified: records[id]?.modified ?? .now,
             protected: primary > 0 || records[id]?.invalidation == .history, invalidation: records[id]?.invalidation == .history ? .history : nil, recoveryBytes: recovery,
+            historyExhausted: (source.pathExtension != "sqlite" || jsonBytes == 0) && checkpoint?.hasSheddableHistory != true,
             inventoryContents: sidecars + recovery + (source.pathExtension == "sqlite" ? jsonBytes : 0) == 0
                 ? checkpoint.map(CheckpointInventory.Contents.init) : nil)
     }
@@ -872,18 +873,11 @@ actor ConversationCheckpointStore {
             defer { metrics.recordCheckpointPhase(.historyShedRead, elapsed: started.duration(to: .now)) }
             stored = try storedCheckpoint(id)
         } catch { return false }
-        guard let checkpoint = stored?.checkpoint, checkpoint.containsLocalRecords else {
+        guard let checkpoint = stored?.checkpoint, checkpoint.hasSheddableHistory else {
             records[id]?.historyExhausted = true
             return false
         }
         let local = checkpoint.localRecords
-        let hasHistory = checkpoint.historyWindow != nil || checkpoint.turns.contains { key, turn in
-            turn.items.count != local.turns[key]?.items.count || turn.items.contains { $0.value.localMessage != nil && !$0.value.isLocal && $0.value.detailed }
-        }
-        guard hasHistory else {
-            records[id]?.historyExhausted = true
-            return false
-        }
         let values = try Self.encodeDatabaseRecords(local, previous: nil)
         _ = try replaceDatabase(values, retaining: Self.recordKeys(local), id: id)
         try database(for: id).compact()
@@ -1422,6 +1416,7 @@ actor ConversationCheckpointStore {
             let payloadBytes: Int
             var protected: Bool
             var contents: CheckpointInventory.Contents?
+            var exhausted = false
             if file == database, invalidation != nil, invalidation != .history {
                 payloadBytes = 0
                 protected = true
@@ -1435,6 +1430,7 @@ actor ConversationCheckpointStore {
                         : try decodeJSON(Data(contentsOf: file))
                     payloadBytes = try primaryBytes(checkpoint)
                     contents = checkpoint.map(CheckpointInventory.Contents.init)
+                    exhausted = checkpoint?.hasSheddableHistory != true
                     protected = payloadBytes > 0 || invalidation == .history
                     if file == database, walBytes > 0, json == nil { scanned.reclaimsWAL = true }
                 } catch { payloadBytes = bytes; protected = true }
@@ -1444,6 +1440,7 @@ actor ConversationCheckpointStore {
                 payloadBytes: (previous?.payloadBytes ?? 0) + payloadBytes,
                 modified: max(previous?.modified ?? .distantPast, resource.contentModificationDate ?? .distantPast),
                 protected: protected || previous?.protected == true, invalidation: invalidation,
+                historyExhausted: previous == nil && exhausted,
                 inventoryContents: previous == nil ? contents : nil)
         }
         if let folder = files.first(where: { $0.pathExtension == "submissions" }) {
@@ -1461,7 +1458,7 @@ actor ConversationCheckpointStore {
     private static func charging(_ bytes: Int, recovery: Int = 0, to previous: DiskRecord?) -> DiskRecord {
         DiskRecord(bytes: (previous?.bytes ?? 0) + bytes, payloadBytes: (previous?.payloadBytes ?? 0) + bytes,
             modified: previous?.modified ?? .distantPast, protected: true, invalidation: previous?.invalidation,
-            recoveryBytes: recovery)
+            recoveryBytes: recovery, historyExhausted: previous?.historyExhausted ?? false)
     }
 
     private static func readInvalidation(_ file: URL) throws -> Invalidation? {

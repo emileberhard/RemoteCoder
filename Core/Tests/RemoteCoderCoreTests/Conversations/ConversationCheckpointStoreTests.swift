@@ -122,11 +122,13 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         var active = ConversationState(conversationID: UUID(), threadID: "active")
         active.merge(history(items: [.agentMessage(id: "active-answer", text: "Still working")], threadID: "active"))
         try await writer.save(active.checkpoint, conversationID: active.conversationID)
+        let sheddingReads = metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"]?.count ?? 0
         let store = cold ? ConversationCheckpointStore(hostID: host, directory: directory, budgetBytes: 1,
             primaryBudgetBytes: 512 * 1_024 * 1_024, metrics: metrics) : writer
         active.markPersistedChange()
         try await store.save(active.checkpoint, conversationID: active.conversationID)
         let firstReads = metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"]?.count ?? 0
+        #expect(firstReads == sheddingReads)
         active.markPersistedChange()
         try await store.save(active.checkpoint, conversationID: active.conversationID)
         let secondReads = metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"]?.count ?? 0
@@ -137,7 +139,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         active.markPersistedChange()
         try await store.save(active.checkpoint, conversationID: active.conversationID)
         let reloadedReads = metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"]?.count ?? 0
-        #expect(reloadedReads == secondReads + 1)
+        #expect(reloadedReads == secondReads)
 
         var renewed = first
         renewed.markPersistedChange()
@@ -173,7 +175,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         active.merge(history(items: [.agentMessage(id: "active-answer", text: "Still working")], threadID: "active"))
         try await store.save(active.checkpoint, conversationID: active.conversationID)
         let firstReads = metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"]?.count
-        #expect(firstReads == 1)
+        #expect(firstReads == nil)
         active.markPersistedChange()
         try await store.save(active.checkpoint, conversationID: active.conversationID)
         #expect(metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"]?.count == firstReads)
@@ -204,10 +206,10 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         var active = ConversationState(conversationID: UUID(), threadID: "active")
         active.merge(history(items: [.agentMessage(id: "active-answer", text: "Still working")], threadID: "active"))
         try await store.save(active.checkpoint, conversationID: active.conversationID)
-        #expect(metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"]?.count == 1)
+        #expect(metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"] == nil)
         active.markPersistedChange()
         try await store.save(active.checkpoint, conversationID: active.conversationID)
-        #expect(metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"]?.count == 1)
+        #expect(metrics.snapshot()[.checkpoints]?.checkpoint?.phases["historyShedRead"] == nil)
 
         let pending = ChatMessage(role: .user, text: "Unique local work from a rollback build")
         remote.submit(pending)

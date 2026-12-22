@@ -151,6 +151,12 @@ struct ConversationState: Sendable {
             questionDismissals?.isEmpty == false || !submissions.isEmpty || turns.values.contains { $0.items.values.contains { $0.isLocal || $0.localMessage != nil } }
         }
 
+        var hasSheddableHistory: Bool {
+            containsLocalRecords && (historyWindow != nil || turns.values.contains { turn in
+                turn.items.isEmpty || turn.items.values.contains { !$0.isLocal && ($0.localMessage == nil || $0.detailed) }
+            })
+        }
+
         var localRecords: Checkpoint {
             let localTurns = turns.compactMapValues { turn -> Turn? in
                 var local = turn
