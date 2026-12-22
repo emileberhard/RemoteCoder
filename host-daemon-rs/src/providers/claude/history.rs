@@ -910,8 +910,9 @@ mod tests {
             .unwrap();
     }
 
-    #[test]
-    fn bounds_review_repeated_full_scans_rebuild_only_uncached_headers_above_the_byte_budget() {
+    #[tokio::test(start_paused = true)]
+    async fn bounds_review_repeated_full_scans_rebuild_only_uncached_headers_above_the_byte_budget()
+    {
         let home = tempfile::tempdir().unwrap();
         for id in ["first", "second", "third"] {
             session(

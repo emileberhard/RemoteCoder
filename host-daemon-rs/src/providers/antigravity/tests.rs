@@ -213,13 +213,13 @@ def prompt(request):
         db.commit()
         update("usageUpdate", used=2500)
         update("usageUpdate", used=2400)
-        for _ in range(500):
-            if os.path.exists(LOG + ".checkpoint"):
-                break
-            time.sleep(0.01)
         update("agentMessageChunk", content={"type":"text", "text":"after"})
         update("usageUpdate", sessionUpdate="future_update", rawPayload="synthetic private data")
         update("usageUpdate", sessionUpdate="future_update", rawPayload="synthetic private data")
+        for _ in range(1500):
+            if os.path.exists(LOG + ".checkpoint"):
+                break
+            time.sleep(0.01)
         db.execute("INSERT INTO steps VALUES (12, 23, NULL)")
         db.commit()
         db.close()
@@ -1630,8 +1630,8 @@ async fn native_checkpoints_stream_once_in_order_and_reopen_from_history() {
         {
             AntigravityEvent::Notification(frame) => {
                 let done = frame["method"] == "turn/completed";
-                if frame["method"] == "item/completed"
-                    && frame["params"]["item"]["id"] == format!("{turn}-checkpoint-11")
+                if frame["method"] == "item/agentMessage/delta"
+                    && frame["params"]["delta"] == "after"
                 {
                     std::fs::write(harness.root.join("acp.log.checkpoint"), b"").unwrap();
                 }
