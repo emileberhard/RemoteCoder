@@ -1,8 +1,6 @@
 //! One transaction owner for session preferences. Client snapshots never replace
 //! the host map. The file lock also covers a second gateway process during handoff.
 use std::collections::BTreeMap;
-#[cfg(test)]
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -312,6 +310,8 @@ fn load(path: &Path) -> Result<Document> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
 
     fn update(id: &str, model: &str, revision: u64) -> Update {
         Update {
@@ -350,11 +350,13 @@ mod tests {
     #[tokio::test]
     async fn stale_revision_conflicts_and_replayed_mutation_is_idempotent() {
         let directory = tempfile::tempdir().unwrap();
-        let store =
-            ConversationMetadataStore::new(Some(directory.path().join("session-metadata-v2.json")));
+        let path = directory.path().join("session-metadata-v2.json");
+        let store = ConversationMetadataStore::new(Some(path.clone()));
         let initial = update("chat", "first", 0);
         let first = store.update(initial.clone()).await.unwrap();
+        let written = fs::metadata(&path).unwrap().ino();
         assert_eq!(store.update(initial).await.unwrap(), first);
+        assert_eq!(fs::metadata(&path).unwrap().ino(), written);
         assert!(matches!(
             store.update(update("chat", "stale", 0)).await.unwrap(),
             UpdateResult::Conflict(Some(_))
@@ -386,22 +388,6 @@ mod tests {
         assert_eq!(record.selection.speed, Some(Speed::Ultrafast));
         assert_eq!(store.update(mutation).await.unwrap(), restored);
         assert_ne!(applied, restored);
-    }
-
-    #[tokio::test]
-    async fn a_replayed_mutation_answers_without_rewriting_the_file() {
-        use std::os::unix::fs::MetadataExt;
-
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("session-metadata-v2.json");
-        let store = ConversationMetadataStore::new(Some(path.clone()));
-        let initial = update("chat", "first", 0);
-        let first = store.update(initial.clone()).await.unwrap();
-        let written = fs::metadata(&path).unwrap().ino();
-
-        assert_eq!(store.update(initial).await.unwrap(), first);
-
-        assert_eq!(fs::metadata(&path).unwrap().ino(), written);
     }
 
     #[tokio::test]
