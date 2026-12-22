@@ -45,6 +45,7 @@ import {
   photoGroupAnchor,
   type Segment,
   segmentAnchor,
+  segmentTurn,
   timelineSegments,
 } from "./timeline-segments";
 import { transcriptMatches } from "./transcript-find";
@@ -703,13 +704,6 @@ export function Transcript({
     </VisualViewerContext.Provider>
   );
 }
-
-const segmentTurn = (segment: Segment) =>
-  segment.kind === "timeline"
-    ? segment.rows.at(-1)?.entry.turnId
-    : segment.kind === "photos"
-      ? segment.group.turnId
-      : segment.row.entry.turnId;
 
 function TurnOutcomeRow({ outcome }: { outcome: TurnOutcome }) {
   return (
