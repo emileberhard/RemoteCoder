@@ -636,13 +636,6 @@ def _data_url_for_image_path(path: Path) -> str:
 
 def _add_native_page_flags(s: argparse.ArgumentParser) -> None:
     s.add_argument("--max-native-page-bytes", type=int, default=4 * 1024 * 1024)
-    s.add_argument("--max-read-seconds", type=float, default=3.0)
-    s.add_argument(
-        "--max-cold-read-seconds",
-        type=float,
-        default=10.0,
-        help="first page of a thread, which may parse its whole Claude session (default: 10)",
-    )
     s.add_argument("--walk-page-size", type=int, default=100)
     s.add_argument("--max-walk-pages", type=int, default=2000)
 
@@ -833,13 +826,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--provider", choices=["both", "claude"], default="both", help="read both providers or run the Claude-only checks")
     s.add_argument("--thread-list-limit", type=int, default=30, help="thread/list limit (default: 30)")
     s.add_argument("--max-replay-pages", type=int, default=2000, help="maximum replay pages per thread (default: 2000)")
-    s.add_argument("--timeout", type=float, default=None, help="per-message timeout in seconds (default: 12; 30 with --provider claude)")
+    s.add_argument("--timeout", type=float, default=120.0, help="seconds before an unanswered request fails (default: 120)")
     s.add_argument("--expect-nonempty", action="store_true", help="require the selected conversation to have turns")
     s.add_argument("--expect-fork", action="store_true", help="require canonical fork metadata and exercise its native pagination")
     s.add_argument("--claude-thread-id", default=None, help="Claude thread to page; defaults to the newest listed one")
-    # Generous on purpose: this asserts thread/list still works, not an SLO. The
-    # journal is the latency instrument — query it when a call feels slow.
-    s.add_argument("--max-list-seconds", type=float, default=10.0)
     _add_native_page_flags(s)
     s.set_defaults(func=cmd_e2e_reads)
 

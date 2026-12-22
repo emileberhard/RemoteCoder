@@ -224,7 +224,7 @@ class SteerDiscoveryTests(unittest.IsolatedAsyncioTestCase):
 
 class ReplayProbeTests(unittest.IsolatedAsyncioTestCase):
     async def test_pages_from_through_sequence_until_complete(self) -> None:
-        args = Mock(max_replay_pages=3, timeout=1, max_read_seconds=1)
+        args = Mock(max_replay_pages=3, timeout=1)
         rpc = AsyncMock(
             side_effect=[
                 ({"notifications": [{"sequence": 1}], "epoch": "epoch-1", "throughSequence": 1, "hasMore": True, "latestSequence": 9}, 0, 80),
@@ -242,7 +242,7 @@ class ReplayProbeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rpc.await_args_list[1].kwargs["params"]["epoch"], "epoch-1")
 
     async def test_legacy_replay_uses_latest_sequence_once(self) -> None:
-        args = Mock(max_replay_pages=3, timeout=1, max_read_seconds=1)
+        args = Mock(max_replay_pages=3, timeout=1)
         rpc = AsyncMock(return_value=({"notifications": [], "latestSequence": 7}, 0, 30))
         with patch.object(performance, "_timed_rpc", rpc):
             cursor = await performance._probe_replay_notifications(
@@ -251,6 +251,50 @@ class ReplayProbeTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(cursor, 7)
         rpc.assert_awaited_once()
+
+
+class ReadProbeTests(unittest.IsolatedAsyncioTestCase):
+    async def run_reads(self, **overrides) -> str:
+        replies = {
+            "thread/list": {"data": [{"id": "thread-1"}]},
+            "thread/read": {"thread": {"id": "thread-1"}},
+            "thread/turns/list": {"data": [{"id": "turn-1", "itemsView": "notLoaded"}]},
+            "thread/items/list": {"data": [{"turnId": "turn-1", "item": {"id": "item-1"}}]},
+            "claude/thread/list": {"data": []},
+            "daemon/replayNotifications": {"notifications": [], "epoch": "epoch-1", "throughSequence": 1, "hasMore": False},
+            "daemon/activeTurns": {"activeTurns": []},
+        } | overrides
+        args = gateway_cli.build_parser().parse_args(["e2e-reads"])
+
+        async def slow_rpc(_ws, *, method, **_request):
+            return replies[method], 60.0, 100
+
+        output = io.StringIO()
+        with (
+            patch.object(performance, "_resolve_config"),
+            patch.object(performance, "_open_gateway"),
+            patch.object(performance, "_initialize", AsyncMock()),
+            patch.object(performance, "_claude_health", AsyncMock(return_value={"enabled": True})),
+            patch.object(performance, "_timed_rpc", slow_rpc),
+            redirect_stdout(output),
+        ):
+            self.assertEqual(await performance.cmd_e2e_reads(args), 0)
+        return output.getvalue()
+
+    async def test_slow_reads_pass_and_report_their_latency(self) -> None:
+        output = await self.run_reads()
+        self.assertIn("PASS thread/list: 60.00s", output)
+        self.assertIn("slowestPage=60.00s", output)
+
+    async def test_missing_or_repeated_data_fails(self) -> None:
+        repeated = {"data": [{"turnId": "turn-1", "item": {"id": "item-1"}}], "nextCursor": "older"}
+        for method, reply, message in (
+            ("thread/items/list", repeated, "repeated"),
+            ("claude/thread/list", {}, "no data array"),
+            ("daemon/activeTurns", {}, "no activeTurns array"),
+        ):
+            with self.subTest(method=method), self.assertRaisesRegex(RuntimeError, message):
+                await self.run_reads(**{method: reply})
 
 
 class InitializeRequestTests(unittest.TestCase):
