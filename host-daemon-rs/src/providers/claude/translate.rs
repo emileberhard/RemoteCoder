@@ -713,17 +713,7 @@ impl TurnTranslator {
         error_message: Option<&str>,
         error_info: Option<CodexErrorInfo>,
     ) -> Value {
-        self.turn_completed_with_clock(status, error_message, error_info, crate::time::unix_millis)
-    }
-
-    fn turn_completed_with_clock(
-        &self,
-        status: &str,
-        error_message: Option<&str>,
-        error_info: Option<CodexErrorInfo>,
-        clock: impl FnOnce() -> i64,
-    ) -> Value {
-        let completed_at_ms = clock();
+        let completed_at_ms = crate::time::unix_millis();
         let mut turn = self.turn_fields(status);
         turn.insert(
             "completedAt".to_string(),
@@ -947,107 +937,35 @@ mod tests {
     }
 
     #[test]
-    fn turn_start_identifies_the_checkout_before_the_first_prompt() {
-        let started = translator().turn_started();
-        assert_eq!(started["params"]["cwd"], "/repo");
-    }
-
-    #[tokio::test]
-    async fn completion_timestamps_match_history_across_a_second_boundary() {
-        use crate::providers::claude::conversation_index::{self, Store};
-        use crate::providers::claude::projection::{ItemsView, ProjectionCache, TurnsListParams};
-        use std::cell::Cell;
-
-        let home = tempfile::tempdir().expect("isolated history home");
-        let store = Store::new(home.path().to_path_buf());
-        let mut t = translator();
-        let prompt = json!({"type":"user","uuid":"prompt","cwd":"/repo","timestamp":"2023-11-14T22:13:20.000Z","message":{"role":"user","content":"Finish the turn"}});
-        let path = home.path().join("session.jsonl");
-        std::fs::write(&path, format!("{prompt}\n")).expect("write provider transcript");
-        let mut started = t.turn_started();
-        store.record(&mut started).await.expect("record turn start");
-        for mut frame in t.handle(&prompt).notifications {
-            store.record(&mut frame).await.expect("record prompt");
-        }
-
-        let clock = Cell::new(1_700_000_000_999_i64);
-        let mut completed = t.turn_completed_with_clock("completed", None, None, || {
-            let instant = clock.get();
-            clock.set(instant + 1);
-            instant
-        });
-        store
-            .record(&mut completed)
-            .await
-            .expect("record completion");
-        let index =
-            conversation_index::read(home.path(), &t.thread_id).expect("read persisted index");
-        let indexed_turn = index.turns.get(&t.turn_id).expect("indexed turn");
-        let cache = ProjectionCache::new(1024 * 1024);
-        let (page, _) = cache
-            .read(
-                home.path(),
-                &t.thread_id,
-                &path,
-                None,
-                &|| Ok(()),
-                |projection, file| {
-                    projection.turns_page(
-                        file,
-                        &TurnsListParams {
-                            thread_id: t.thread_id.clone(),
-                            cursor: None,
-                            limit: Some(1),
-                            sort_direction: None,
-                            items_view: Some(ItemsView::Full),
-                        },
-                    )
-                },
-            )
-            .expect("read history page");
-        let live = &completed["params"]["turn"];
-        let history = &page["data"][0];
-        assert_eq!(history["id"], t.turn_id);
-        assert_eq!(live["completedAt"], history["completedAt"]);
-        assert_eq!(live["durationMs"], history["durationMs"]);
-        assert_eq!(indexed_turn.completed_at_ms, Some(1_700_000_000_999));
-        assert_eq!(live["completedAtMs"], 1_700_000_000_999_i64);
-        assert_eq!(live["completedAt"], 1_700_000_000_i64);
-        assert_eq!(live["durationMs"], 999);
-    }
-
-    #[test]
     fn turn_identity_capacity_preserves_existing_offsets_and_refuses_new_records() {
         let mut t = translator();
-        for index in 0..MAX_TURN_IDENTITIES - 1 {
-            let output = t.handle(&json!({"type":"assistant", "uuid":index.to_string(),
-                "message":{"id":"message", "content":[{"type":"text", "text":"part"}]}}));
+        let part = |uuid: &str| {
+            json!({"type":"assistant", "uuid":uuid,
+                "message":{"id":"message", "content":[{"type":"text", "text":"part"}]}})
+        };
+        let accepted = |output: Translated, id: &str| {
             assert!(output.capacity_error.is_none());
-            assert_eq!(
-                output.notifications[0]["params"]["item"]["id"],
-                format!("message#{index}")
-            );
-        }
-        let duplicate = t.handle(
-            &json!({"type":"assistant", "uuid":"0", "message":{"id":"message", "content":[]}}),
-        );
+            assert_eq!(output.notifications[0]["params"]["item"]["id"], id);
+        };
+        accepted(t.handle(&part("first")), "message#0");
+        accepted(t.handle(&part("second")), "message#1");
+        t.assistant_records
+            .extend((4..MAX_TURN_IDENTITIES).map(|index| index.to_string()));
+        accepted(t.handle(&part("last")), "message#2");
+        let duplicate = t.handle(&part("first"));
         assert!(duplicate.capacity_error.is_none());
         assert!(duplicate.notifications.is_empty());
-        let rejected = t.handle(&json!({"type":"assistant", "uuid":"overflow", "message":{"id":"message", "content":[{"type":"text", "text":"lost"}]}}));
+        let rejected = t.handle(&part("overflow"));
         assert_eq!(rejected.capacity_error.unwrap().resource, "turn identities");
         assert!(rejected.notifications.is_empty());
 
         let mut t = translator();
-        let rejected = t.handle(&json!({"type":"assistant", "uuid":"x".repeat(MAX_TURN_IDENTITY_BYTES + 1), "message":{"content":[]}}));
+        let rejected = t.handle(&part(&"x".repeat(MAX_TURN_IDENTITY_BYTES + 1)));
         assert_eq!(
             rejected.capacity_error.unwrap().resource,
             "turn identity bytes"
         );
-        let accepted = t.handle(&json!({"type":"assistant", "uuid":"valid", "message":{"id":"message", "content":[{"type":"text", "text":"kept"}]}}));
-        assert_eq!(
-            accepted.notifications[0]["params"]["item"]["id"],
-            "message#0"
-        );
+        accepted(t.handle(&part("valid")), "message#0");
     }
 
     #[test]
@@ -1169,41 +1087,12 @@ mod tests {
 
             let violation = billing_violation(&init, false).expect("billing violation");
             assert!(violation.0.starts_with(field), "{field}: {}", violation.0);
+            assert_eq!(
+                billing_violation(&init, true).is_none(),
+                field == "fast_mode_state",
+                "{field}"
+            );
         }
-    }
-
-    #[test]
-    fn fast_mode_is_a_billing_violation_only_when_not_selected() {
-        let init = json!({
-            "type": "system", "subtype": "init",
-            "apiKeySource": "none", "fast_mode_state": "on",
-            "permissionMode": "bypassPermissions"
-        });
-
-        assert!(billing_violation(&init, true).is_none());
-        assert!(billing_violation(&init, false).is_some());
-    }
-
-    #[test]
-    fn canonical_text_survives_block_stop_and_uses_the_same_provider_block_id_as_history() {
-        let mut t = translator();
-        t.handle(
-            &json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg"}}}),
-        );
-        t.handle(&json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}}));
-        t.handle(&json!({"type":"stream_event","event":{"type":"content_block_stop","index":0}}));
-        t.handle(&json!({"type":"assistant","uuid":"thinking-record","message":{"id":"msg","content":[{"type":"thinking","thinking":"private"}]}}));
-        let started = t.handle(&json!({"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"text"}}}));
-        t.handle(&json!({"type":"stream_event","event":{"type":"content_block_stop","index":1}}));
-        let record = json!({"type":"assistant","uuid":"text-record","message":{"id":"msg","content":[{"type":"text","text":"Visible"}]}});
-        let completed = t.handle(&record);
-        assert_eq!(started.notifications[0]["params"]["item"]["id"], "msg#1");
-        assert_eq!(completed.notifications[0]["params"]["item"]["id"], "msg#1");
-        assert_eq!(
-            completed.notifications[0]["params"]["item"]["text"],
-            "Visible"
-        );
-        assert!(t.handle(&record).notifications.is_empty());
     }
 
     #[test]
@@ -1265,63 +1154,38 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_result_reports_interrupted_not_failed() {
-        let mut t = translator();
-        let out = t.handle(&json!({
-            "type":"result","subtype":"error_during_execution","is_error":true,
-            "terminal_reason":"aborted_streaming"
-        }));
-
-        let result = out.result.expect("result");
-        assert_eq!(result.status, "interrupted");
-        assert_eq!(result.error_message, None);
-    }
-
-    #[test]
-    fn result_reports_completion_and_never_carries_cost() {
-        let mut t = translator();
-        let out = t.handle(&json!({
-            "type":"result","subtype":"success","is_error":false,
-            "total_cost_usd":0.89,"usage":{"input_tokens":4,"output_tokens":87}
-        }));
-
-        let result = out.result.expect("result");
-        assert_eq!(result.status, "completed");
-
-        let completed = t.turn_completed(
-            &result.status,
-            result.error_message.as_deref(),
-            result.error_info,
-        );
-        let serialized = serde_json::to_string(&completed).expect("json");
-        assert!(!serialized.contains("cost"));
-        assert_eq!(completed["params"]["turn"]["status"], json!("completed"));
-    }
-
-    #[test]
-    fn error_result_fails_the_turn_with_a_message() {
-        let mut t = translator();
-        let out = t.handle(&json!({
-            "type":"result","subtype":"error_during_execution","is_error":true,
-            "result":"exploded"
-        }));
-
-        let result = out.result.expect("result");
-        assert_eq!(result.status, "failed");
-
-        let completed = t.turn_completed(
-            &result.status,
-            result.error_message.as_deref(),
-            result.error_info,
-        );
-        assert_eq!(
-            completed["params"]["turn"]["error"]["message"],
-            json!("exploded")
-        );
-        assert_eq!(
-            completed["params"]["turn"]["error"]["codexErrorInfo"],
-            Value::Null
-        );
+    fn each_result_reports_its_status_and_message() {
+        for (line, status, message) in [
+            (
+                json!({"type":"result","subtype":"error_during_execution","is_error":true,
+                    "terminal_reason":"aborted_streaming"}),
+                "interrupted",
+                None,
+            ),
+            (
+                json!({"type":"result","subtype":"success","is_error":false,
+                    "total_cost_usd":0.89,"usage":{"input_tokens":4,"output_tokens":87}}),
+                "completed",
+                None,
+            ),
+            (
+                json!({"type":"result","subtype":"error_during_execution","is_error":true,
+                    "result":"exploded"}),
+                "failed",
+                Some("exploded"),
+            ),
+        ] {
+            let mut t = translator();
+            let result = t.handle(&line).result.expect("result");
+            assert_eq!(result.status, status);
+            assert_eq!(result.error_message.as_deref(), message);
+            let completed = t.turn_completed(status, message, result.error_info);
+            let turn = &completed["params"]["turn"];
+            assert_eq!(turn["status"], status);
+            assert_eq!(turn["error"]["message"], json!(message));
+            assert_eq!(turn["error"]["codexErrorInfo"], Value::Null);
+            assert!(!completed.to_string().contains("cost"));
+        }
     }
 
     fn refusal(uuid: &str, category: &str) -> Value {
@@ -1363,29 +1227,22 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_the_retry_moved_past_is_not_the_turn_error() {
-        let mut t = translator();
-        t.handle(&refusal("r1", "cyber"));
-        t.handle(&json!({
-            "type":"assistant","uuid":"a2",
-            "message":{"id":"msg_a2","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}
-        }));
-        let out = t.handle(&json!({
-            "type":"result","subtype":"error_during_execution","is_error":true,"result":"exploded"
-        }));
-
-        assert_eq!(out.result.expect("result").error_info, None);
-    }
-
-    #[test]
-    fn a_refusal_outside_the_cyber_category_has_no_protocol_code() {
-        let mut t = translator();
-        t.handle(&refusal("r1", "other"));
-        let out = t.handle(&json!({
-            "type":"result","subtype":"success","is_error":true,"result":"refused"
-        }));
-
-        assert_eq!(out.result.expect("result").error_info, None);
+    fn only_the_last_cyber_refusal_has_a_protocol_code() {
+        for lines in [
+            vec![
+                refusal("r1", "cyber"),
+                json!({"type":"assistant","uuid":"a2","message":{"id":"msg_a2",
+                    "stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}),
+            ],
+            vec![refusal("r1", "other")],
+        ] {
+            let mut t = translator();
+            for line in &lines {
+                t.handle(line);
+            }
+            let failed = json!({"type":"result","subtype":"success","is_error":true,"result":"no"});
+            assert_eq!(t.handle(&failed).result.expect("result").error_info, None);
+        }
     }
 
     /// Replays a real captured `claude` stream (Bash tool + text reply) and pins

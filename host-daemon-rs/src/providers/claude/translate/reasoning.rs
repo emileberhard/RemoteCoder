@@ -261,49 +261,35 @@ mod tests {
 
     #[test]
     fn a_thinking_summary_lands_on_its_reasoning_row() {
-        let emitted = replay(&fixture(include_str!(
-            "../../../../tests/fixtures/claude-stream-thinking.jsonl"
-        )));
-
-        assert_eq!(
-            reasoning_frames(&emitted),
-            vec![
-                (json!("item/started"), json!(THINKING_ROW), json!([])),
-                (
-                    json!("item/completed"),
-                    json!(THINKING_ROW),
-                    json!([THINKING_SUMMARY])
-                ),
-            ]
-        );
-        assert!(!streams_reasoning_deltas(&emitted));
-    }
-
-    #[test]
-    fn a_thinking_record_after_its_block_stop_still_completes_the_row() {
-        let mut lines = fixture(include_str!(
+        let recorded_first = fixture(include_str!(
             "../../../../tests/fixtures/claude-stream-thinking.jsonl"
         ));
-        let record = lines
+        let record = recorded_first
             .iter()
             .position(|line| line["type"] == "assistant")
             .expect("fixture has a thinking record");
-        assert_eq!(lines[record + 1]["event"]["type"], "content_block_stop");
-        lines.swap(record, record + 1);
-
-        let emitted = replay(&lines);
-
         assert_eq!(
-            reasoning_frames(&emitted),
-            vec![
-                (json!("item/started"), json!(THINKING_ROW), json!([])),
-                (
-                    json!("item/completed"),
-                    json!(THINKING_ROW),
-                    json!([THINKING_SUMMARY])
-                ),
-            ]
+            recorded_first[record + 1]["event"]["type"],
+            "content_block_stop"
         );
+        let mut stopped_first = recorded_first.clone();
+        stopped_first.swap(record, record + 1);
+
+        for lines in [recorded_first, stopped_first] {
+            let emitted = replay(&lines);
+            assert_eq!(
+                reasoning_frames(&emitted),
+                vec![
+                    (json!("item/started"), json!(THINKING_ROW), json!([])),
+                    (
+                        json!("item/completed"),
+                        json!(THINKING_ROW),
+                        json!([THINKING_SUMMARY])
+                    ),
+                ]
+            );
+            assert!(!streams_reasoning_deltas(&emitted));
+        }
     }
 
     #[test]

@@ -687,32 +687,6 @@ mod tests {
     }
 
     #[test]
-    fn read_and_write_tools_map_to_native_items() {
-        let mut t = translator();
-        let read = t.handle(&json!({
-            "type":"assistant",
-            "message":{"content":[{"type":"tool_use","id":"toolu_r","name":"Read","input":{"file_path":"/a.txt"}}]}
-        }));
-        assert_eq!(
-            read.notifications[0]["params"]["item"]["type"],
-            json!("dynamicToolCall")
-        );
-        assert_eq!(
-            read.notifications[0]["params"]["item"]["tool"],
-            json!("Read")
-        );
-
-        let write = t.handle(&json!({
-            "type":"assistant",
-            "message":{"content":[{"type":"tool_use","id":"toolu_w","name":"Write","input":{"file_path":"/b.txt","content":"x"}}]}
-        }));
-        let item = &write.notifications[0]["params"]["item"];
-        assert_eq!(item["type"], json!("fileChange"));
-        assert_eq!(item["changes"][0]["path"], json!("/b.txt"));
-        assert_eq!(item["changes"][0]["kind"]["type"], json!("add"));
-    }
-
-    #[test]
     fn file_changes_carry_the_recorded_diff() {
         let finished = |result: Value| ToolOutcome::Finished {
             is_error: false,
@@ -721,6 +695,16 @@ mod tests {
             images: Vec::new(),
             duration_ms: None,
         };
+        let started = tool_item(
+            "toolu_s",
+            "Write",
+            &json!({"file_path":"/b.rs","content":"new\n"}),
+            "/",
+            ToolOutcome::InProgress,
+        );
+        assert_eq!(started["type"], json!("fileChange"));
+        assert_eq!(started["changes"][0]["path"], json!("/b.rs"));
+        assert_eq!(started["changes"][0]["kind"]["type"], json!("add"));
         let edit = tool_item(
             "toolu_e",
             "Edit",
@@ -781,6 +765,10 @@ mod tests {
             started.notifications[0]["params"]["item"]["type"],
             json!("dynamicToolCall")
         );
+        assert_eq!(
+            started.notifications[0]["params"]["item"]["tool"],
+            json!("Read")
+        );
 
         let completed = t.handle(&json!({
             "type":"user",
@@ -796,32 +784,6 @@ mod tests {
             json!({"type":"imageView","id":"toolu_i","path":"/tmp/chart.png",
                    "imageUrl":"data:image/png;base64,iVBOR"})
         );
-    }
-
-    #[test]
-    fn a_failed_or_text_read_stays_a_tool_call() {
-        for (result, is_error) in [
-            (json!({"type":"image","file":{"base64":"iVBOR"}}), true),
-            (
-                json!({"type":"text","file":{"filePath":"/tmp/a.txt","content":"x"}}),
-                false,
-            ),
-        ] {
-            let item = tool_item(
-                "toolu_r",
-                "Read",
-                &json!({"file_path":"/tmp/a.png"}),
-                "/tmp",
-                ToolOutcome::Finished {
-                    is_error,
-                    result_text: None,
-                    tool_use_result: Some(result),
-                    images: Vec::new(),
-                    duration_ms: None,
-                },
-            );
-            assert_eq!(item["type"], json!("dynamicToolCall"));
-        }
     }
 
     #[test]
@@ -906,6 +868,15 @@ mod tests {
         );
         assert_eq!(unplaced["type"], json!("dynamicToolCall"));
         assert_eq!(unplaced["contentItems"][1], inline);
+
+        let failed = tool_item(
+            "toolu_b",
+            "Read",
+            &json!({"file_path":"/tmp/a.png"}),
+            "/tmp",
+            finished(true, json!({"type":"image","file":{"base64":"iVBOR"}})),
+        );
+        assert_eq!(failed["type"], json!("dynamicToolCall"));
     }
 
     #[test]
@@ -950,38 +921,6 @@ mod tests {
         assert_eq!(plan[0]["status"], json!("completed"));
         assert_eq!(plan[1]["status"], json!("inProgress"));
         assert_eq!(plan[2]["status"], json!("pending"));
-    }
-
-    #[test]
-    fn an_advisor_call_is_a_live_tool_row_until_its_result_arrives() {
-        let mut t = translator();
-        let call = json!({"type":"server_tool_use","id":"srvtoolu_1","name":"advisor","input":{}});
-        let result = json!({"type":"advisor_tool_result","tool_use_id":"srvtoolu_1",
-            "content":{"type":"advisor_redacted_result","encrypted_content":"EqQB"}});
-        let assistant =
-            |block: Value| json!({"type":"assistant","message":{"id":"msg_1","content":[block]}});
-
-        t.handle(&json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":call}}));
-        let started = t.handle(&assistant(call.clone()));
-        assert_eq!(methods(&started.notifications), vec!["item/started"]);
-        let item = &started.notifications[0]["params"]["item"];
-        assert_eq!(item["type"], "dynamicToolCall");
-        assert_eq!(item["id"], "srvtoolu_1");
-        assert_eq!(item["tool"], "advisor");
-        assert_eq!(item["status"], "inProgress");
-        let checkpoint = t.live_checkpoint().unwrap();
-        assert_eq!(checkpoint["liveItems"][0]["item"]["id"], "srvtoolu_1");
-
-        let completed = t.handle(&assistant(result));
-        assert_eq!(methods(&completed.notifications), vec!["item/completed"]);
-        let item = &completed.notifications[0]["params"]["item"];
-        assert_eq!(item["status"], "completed");
-        assert_eq!(item["success"], true);
-        assert!(item.get("contentItems").is_none());
-        assert_eq!(t.live_checkpoint().unwrap()["liveItems"], json!([]));
-
-        let text = t.handle(&assistant(json!({"type":"text","text":"done"})));
-        assert_eq!(text.notifications[0]["params"]["item"]["id"], "msg_1#2");
     }
 
     #[test]

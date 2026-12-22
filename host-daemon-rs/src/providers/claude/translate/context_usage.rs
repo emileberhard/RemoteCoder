@@ -111,7 +111,7 @@ impl TokenCounters {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{methods, translator};
+    use super::super::tests::translator;
     use super::*;
 
     #[test]
