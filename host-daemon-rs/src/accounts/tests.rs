@@ -87,7 +87,10 @@ async fn retired_accounts_redirect_at_any_generation() {
     }
     let directory = owner.directory().await;
     assert_eq!(directory.accounts.len(), 2);
-    assert_eq!(directory.retired_codex_account_ids, [codex.clone()]);
+    assert_eq!(
+        directory.retired_codex_account_ids,
+        std::slice::from_ref(&codex)
+    );
     assert_eq!(directory.retired_claude_account_ids, [claude]);
     owner.stop().await;
     let lookup = owner.gateway_for_account(&codex, None).await;
