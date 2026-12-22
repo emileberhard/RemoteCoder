@@ -1,7 +1,7 @@
 import Foundation
 
 @MainActor
-final class OwnedTasks<Key: Hashable> {
+final class OwnedTasks<Key: Hashable & Sendable> {
     private struct Entry {
         let id: UUID
         let task: Task<Void, Never>
@@ -25,6 +25,16 @@ final class OwnedTasks<Key: Hashable> {
     @discardableResult
     func startBackground(_ key: Key, _ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         launch(key, priority: .background, operation)
+    }
+
+    @discardableResult
+    func startConcurrent(_ key: Key, _ operation: @escaping @Sendable @concurrent () async -> Void) -> Task<Void, Never> {
+        own(key) { id in
+            Task { @concurrent [weak self] in
+                await operation()
+                await self?.finish(key, id: id)
+            }
+        }
     }
 
     func value(_ key: Key) async {
@@ -74,14 +84,20 @@ final class OwnedTasks<Key: Hashable> {
     }
 
     private func launch(_ key: Key, priority: TaskPriority?, _ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        own(key) { id in
+            Task(priority: priority) { [weak self] in
+                await operation()
+                self?.finish(key, id: id)
+            }
+        }
+    }
+
+    private func own(_ key: Key, _ begin: (UUID) -> Task<Void, Never>) -> Task<Void, Never> {
         guard acceptsWork else { return Task {} }
         running += 1
         let id = UUID()
         entries[key]?.task.cancel()
-        let task = Task(priority: priority) { [weak self] in
-            await operation()
-            self?.finish(key, id: id)
-        }
+        let task = begin(id)
         entries[key] = Entry(id: id, task: task)
         return task
     }

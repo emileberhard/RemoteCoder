@@ -1501,7 +1501,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
                                     revisiting: Bool) async throws -> ConversationSearchLocation? {
         if !revisiting {
             let stored = await session.beginHistoryRead()
-            if let cached = await historyService.cachedConversation(header: thread) {
+            if !(retained && stored.base != nil), let cached = await historyService.cachedConversation(header: thread) {
                 try checkResumeLoad(loadID, threadID: thread.id)
                 await applyConversationSnapshot(cached, read: stored, from: session, source: "disk")
             }

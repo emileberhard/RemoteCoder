@@ -198,6 +198,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
             startAccountMigration()
         }
         reconcileHosts()
+        if accountMigration == nil { launchRestore.readAhead(using: self) }
     }
 
     private var savedStateIsSettled: Bool {
