@@ -545,7 +545,7 @@ fixtures. Never change the bench host display mode.
 `build --lab-config /absolute/book/lab/config.json` opts into a private loopback
 gateway configuration already on the bench host. The file and its parent directory
 must be owned by the invoking user and inaccessible to other users; it must name
-127.0.0.1, an explicit port and a gateway token, with no primary host host or provider
+127.0.0.1, an explicit port and a gateway token, with no primary host or provider
 credentials. The isolated-gateway probe owner must already be running and have
 written its private metadata; port, token fingerprint and retained process
 identity must match. The lab must be outside all Git worktrees, source snapshots
@@ -571,7 +571,7 @@ host. `build` bundles the bench host's development configuration, the ignored
 which must hold that seed's `macBookHostname`, `codexGatewayPort` and
 `codexGatewayAuthToken`. Runs also require the isolated bench HostStore factory before workspace
 bootstrap. A missing bundled seed must fail closed; never fall back to a
-persisted primary host host.
+persisted primary host.
 `run --thread ID --label NAME` saves the plan, report, capture and `summary.json`
 under `~/Library/Caches/RemoteCoder-Build/runs/mac-bench-<run-id>/`, outside the
 mutable build mirror. Its receipt and summary record that path. Runs hold the
