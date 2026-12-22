@@ -810,9 +810,10 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         if sendAttempt == .held { sendAttempt = nil }
     }
 
-    private func connectOnceForSend() async throws {
+    private func connectOnceForSend(_ resolved: ResolvedDispatchMessage, from draft: ComposerDraft) async throws {
         guard !isUploadingDictationForSend else { throw CancellationError() }
         guard !target.isGatewayConnected else { return }
+        let attachments = draft.attachments.map(\.id)
         sendAttempt = .connecting
         do {
             try await target.connectNow(within: target.availability.current.hasStoppedAnswering ? .seconds(3) : .seconds(15))
@@ -824,6 +825,8 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
             if sendAttempt == .connecting { sendAttempt = nil }
             throw error
         }
+        guard case .composed(let content) = resolved.content else { return }
+        guard drafts.document(for: draft).content == content, draft.attachments.map(\.id) == attachments else { throw CancellationError() }
     }
 
     private func presentSendFailure(_ error: any Error, feedback: (HapticEvent) -> Void) {
@@ -887,7 +890,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         let visualContext = captureVisualContext(pins: draft.attachments.compactMap(\.visualPin))
         let revision = draft.revision
         let model = selectedModel
-        try await connectOnceForSend()
+        try await connectOnceForSend(resolved, from: draft)
         let dictation = try await prepareDictations(resolved, for: model, draft: draft, revision: revision)
         try requirePreparedDraft(draft, revision: revision, model: model, hasDictations: dictation != nil)
         guard let outgoing = drafts.beginSending(draft) else { throw CancellationError() }
@@ -1134,7 +1137,7 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         }
         let isSteering = steering != nil
         let revision = draft.revision
-        try await connectOnceForSend()
+        try await connectOnceForSend(resolved, from: draft)
         let dictation = try await prepareDictations(resolved, for: settings.model, draft: draft, revision: revision)
         var outgoing: ComposerDraftStore.OutgoingMessage?
         if case .composed = resolved.content {

@@ -623,6 +623,35 @@ struct ChatWorkspaceLifecycleTests {
 
     // MARK: - One authoritative registry (observation)
 
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func editingADraftWhileItsSendConnectsNeitherLosesNorRepeatsText(sendsAgain: Bool) async throws {
+        let gateway = try FakeGatewayServer()
+        await gateway.holdRequest("initialize")
+        let fixture = await WorkspaceFixture(miniGatewayPort: try await gateway.start())
+        defer { await fixture.cleanUp(); await gateway.stop() }
+        let model = try #require(fixture.workspace.selectedScreen)
+        try #require(await model.prepareDraft())
+        model.input = "First"
+        let first = Task { await model.send() }
+        await gateway.waitForRequest("initialize")
+        model.input = "First and more"
+        let second = sendsAgain ? Task { await model.send() } : nil
+        await Task.yield()
+        await gateway.releaseRequest()
+
+        #expect(await first.value == false)
+        guard let second else {
+            #expect(model.input == "First and more")
+            #expect(model.messages.isEmpty)
+            return
+        }
+        #expect(await second.value)
+        #expect(model.input.isEmpty)
+        await gateway.waitForRequest("turn/start")
+        #expect(await gateway.turnStarts.map(\.text) == ["First and more"])
+        #expect(model.messages.filter { $0.role == .user }.map(\.text) == ["First and more"])
+    }
+
     @Test func replacingAHostsModelInvalidatesTheViewsBoundToIt() async throws {
         let fixture = await WorkspaceFixture()
         defer { await fixture.cleanUp() }

@@ -631,7 +631,8 @@ the chat header lines (strip and chat lines share one view, with the connection
 detail and Retry behind a tap), the top-edge glow and the reason a held send
 gives. Sending to a host that is not connected shows that it is connecting and
 tries one connection without waiting out the reconnect backoff; if it fails, the
-text stays in the composer with that reason. There is no app-side send queue,
+text stays in the composer with that reason. Editing the draft while it connects
+cancels that send, so nothing typed is lost. There is no app-side send queue,
 and a message that provably never left the device reads "Not sent", never
 "Unconfirmed". The history list defers only when the connection itself failed;
 a timeout on a live connection stays a visible history failure. Agent coverage in
