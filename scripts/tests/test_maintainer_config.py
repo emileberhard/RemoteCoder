@@ -19,19 +19,14 @@ class MaintainerConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'require maintainer'):
                 maintainer_config.configure(root, required=True)
 
-    def test_operator_identity_is_written_without_overwriting_local_edits(self):
+    def test_operator_urls_are_escaped_for_xcconfig(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config = root / 'maintainer.json'
             config.write_text(json.dumps({'xcodeSettings': {'DEVELOPMENT_TEAM': 'ABCDEFGHIJ', 'RC_BUNDLE_ID': 'test.operator.RemoteCoder', 'RC_DICTATION_RECENT_APP_GROUP': 'group.test.operator.dictations', 'RC_NOTIFICATION_SOUND_ORIGINS': 'https://audio.example.test'}}))
             with patch.dict(os.environ, {'RC_MAINTAINER_CONFIG': str(config)}):
                 maintainer_config.configure(root, required=True)
-                local = root / 'Config/Local.xcconfig'
-                self.assertIn('https:/$()/audio.example.test', local.read_text())
-                edited = ''.join(f'{key} = local override\n' for key in ('DEVELOPMENT_TEAM', 'RC_BUNDLE_ID', 'RC_DICTATION_RECENT_APP_GROUP', 'RC_NOTIFICATION_SOUND_ORIGINS'))
-                local.write_text(edited)
-                maintainer_config.configure(root)
-                self.assertEqual(local.read_text(), edited)
+            self.assertIn('https:/$()/audio.example.test', (root / 'Config/Local.xcconfig').read_text())
 
     def test_existing_local_settings_gain_new_operator_keys_without_losing_edits(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -43,16 +38,12 @@ class MaintainerConfigTests(unittest.TestCase):
                 maintainer_config.configure(root)
             self.assertEqual(local.read_text(), 'DEVELOPMENT_TEAM = ZYXWVUTSRQ\nRC_BUNDLE_ID = local.edit\nRC_DICTATION_RECENT_APP_GROUP = group.test.operator.dictations\n')
 
-    def test_signed_release_requires_an_explicit_recent_dictation_group(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(maintainer_config, 'load', return_value={'xcodeSettings': {'DEVELOPMENT_TEAM': 'ABCDEFGHIJ', 'RC_BUNDLE_ID': 'test.operator.RemoteCoder'}}):
-            with self.assertRaisesRegex(ValueError, 'RC_DICTATION_RECENT_APP_GROUP'):
+    def test_signed_release_rejects_incomplete_or_example_identity(self):
+        for bundle, error in (('test.operator.RemoteCoder', 'RC_DICTATION_RECENT_APP_GROUP'), ('com.example.RemoteCoder', 'real development team')):
+            settings = {'DEVELOPMENT_TEAM': 'ABCDEFGHIJ', 'RC_BUNDLE_ID': bundle}
+            with self.subTest(bundle=bundle), tempfile.TemporaryDirectory() as directory, \
+                 patch.object(maintainer_config, 'load', return_value={'xcodeSettings': settings}), self.assertRaisesRegex(ValueError, error):
                 maintainer_config.configure(Path(directory), required=True)
-
-    def test_signed_release_rejects_example_identity(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(maintainer_config, 'load', return_value={'xcodeSettings': {'DEVELOPMENT_TEAM': 'ABCDEFGHIJ', 'RC_BUNDLE_ID': 'com.example.RemoteCoder'}}):
-            with self.assertRaisesRegex(ValueError, 'real development team'):
-                maintainer_config.configure(Path(directory), required=True)
-
 
 if __name__ == '__main__':
     unittest.main()

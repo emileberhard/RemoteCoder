@@ -40,7 +40,7 @@ class DeviceSelectionTests(unittest.TestCase):
     def setUp(self):
         self.devices = [
             device("tablet", "iPad"),
-            device("phone", "iPhone"),
+            device("phone", "iPhone", tunnel="disconnected"),
             device("other-phone", "iPhone"),
         ]
 
@@ -76,11 +76,7 @@ class DeviceSelectionTests(unittest.TestCase):
         for requested in ("simulator", "offline", "unpaired", "missing"):
             with self.subTest(requested=requested):
                 self.assertIsNone(module.find_device(requested))
-
-    def test_offline_paired_identity_resolves_without_changing_reachable_discovery(self):
-        self.devices = [device("offline", "iPhone", tunnel="unavailable")]
-        self.assertIsNone(module.find_device("offline"))
-        self.assertEqual(module.find_device("offline", reachable_only=False)["hardwareProperties"]["udid"], "udid-offline")
+        self.assertEqual(module.find_device("offline", reachable_only=False)["identifier"], "offline")
 
     def test_ambiguous_explicit_name_requires_exact_identity(self):
         self.devices[2]["deviceProperties"]["name"] = "name-phone"
@@ -110,11 +106,12 @@ class DeviceInstallTests(unittest.TestCase):
         self.responses["before"] = copy.deepcopy(self.responses["info"])
         self.responses["before"]["result"]["apps"] = []
         self.operations = []
-        real_run = subprocess.run
 
         def recorded(command, **kwargs):
             if command[0] == "ditto":
-                return real_run(command, **kwargs)
+                with zipfile.ZipFile(command[3]) as package:
+                    package.extractall(command[4])
+                return subprocess.CompletedProcess(command, 0)
             operation = command[3]
             self.operations.append(operation)
             response = self.responses[operation]
@@ -174,11 +171,9 @@ class DeviceInstallTests(unittest.TestCase):
                     self.install()
                 self.assertNotIn("launchSkipped", self.receipt)
                 self.assertFalse(self.receipt["launched"])
-
-    def test_unavailable_typed_launch_errors_are_not_classified_from_stderr(self):
         for error in (None, "device locked", {}, {"userInfo": []}):
             with self.subTest(error=error):
-                self.responses["process"]["error"] = error
+                self.responses["process"] = original | {"error": error}
                 with self.assertRaises(RuntimeError):
                     self.install()
                 self.assertNotIn("launchSkipped", self.receipt)

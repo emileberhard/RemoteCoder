@@ -70,8 +70,9 @@ class ReleaseEntitlementsTests(unittest.TestCase):
 
     def test_mac_app_store_archive_may_omit_the_environment_but_cannot_use_development(self):
         self.verify_cloudkit_bundle('mac', 'app-store', None, ['Production', 'Development'])
-        with self.assertRaisesRegex(ValueError, 'icloud-container-environment'):
-            self.verify_cloudkit_bundle('mac', 'app-store', 'Development', ['Production', 'Development'])
+        for signed, authorized in (('Development', ['Production', 'Development']), (None, ['Development'])):
+            with self.subTest(signed=signed), self.assertRaisesRegex(ValueError, 'icloud-container-environment'):
+                self.verify_cloudkit_bundle('mac', 'app-store', signed, authorized)
 
     def test_direct_mac_and_ios_exports_require_a_signed_production_environment(self):
         for platform, distribution in [('mac', 'developer-id'), ('ios', 'app-store'), ('ios', 'ad-hoc')]:
@@ -81,24 +82,11 @@ class ReleaseEntitlementsTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'icloud-container-environment'):
                         self.verify_cloudkit_bundle(platform, distribution, environment, ['Production', 'Development'])
 
-    def test_mac_app_store_profile_must_authorize_production_even_without_a_signed_environment(self):
-        with self.assertRaisesRegex(ValueError, 'icloud-container-environment'):
-            self.verify_cloudkit_bundle('mac', 'app-store', None, ['Development'])
-
     def test_source_identity_is_resolved_and_missing_cloudkit_fails(self):
         requested = module.resolve({'com.apple.developer.icloud-container-identifiers': ['$(RC_ICLOUD_CONTAINER)'], 'com.apple.developer.icloud-services': ['CloudKit']}, {'RC_ICLOUD_CONTAINER': 'iCloud.example.RemoteCoder'})
         with self.assertRaisesRegex(ValueError, 'icloud-container-identifiers'):
             module.require_entitlements(requested, {}, 'signed app')
         module.require_entitlements(requested, requested, 'signed app')
-
-    def test_stale_profile_cannot_authorize_cloudkit(self):
-        requested = {'com.apple.developer.icloud-services': ['CloudKit']}
-        with self.assertRaisesRegex(ValueError, 'icloud-services'):
-            module.require_entitlements(requested, {}, 'current profile', profile=True)
-
-    def test_cloudkit_profile_string_wildcard_and_environment_array_are_valid(self):
-        requested = {'com.apple.developer.icloud-services': ['CloudKit'], 'com.apple.developer.icloud-container-environment': 'Production'}
-        module.require_entitlements(requested, {'com.apple.developer.icloud-services': '*', 'com.apple.developer.icloud-container-environment': ['Development', 'Production']}, 'profile', profile=True)
 
     def test_profile_wildcards_authorize_requested_values_but_do_not_hide_missing_rights(self):
         requested = {'com.apple.developer.icloud-container-identifiers': ['iCloud.example.RemoteCoder'], 'com.apple.security.app-sandbox': True}

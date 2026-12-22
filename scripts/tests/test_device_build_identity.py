@@ -25,40 +25,6 @@ identity = load("device_build_identity", "device-build-identity.py")
 installer = load("install_built_app", "install-built-app.py")
 
 
-class DeviceSelectionTests(unittest.TestCase):
-    devices = [
-        {
-            "identifier": "ipad-core",
-            "hardwareProperties": {"reality": "physical", "platform": "iOS", "deviceType": "iPad", "udid": "IPAD"},
-            "connectionProperties": {"pairingState": "paired", "tunnelState": "connected"},
-            "deviceProperties": {"name": "iPad"},
-        },
-        {
-            "identifier": "iphone-core",
-            "hardwareProperties": {"reality": "physical", "platform": "iOS", "deviceType": "iPhone", "udid": "IPHONE"},
-            "connectionProperties": {"pairingState": "paired", "tunnelState": "disconnected"},
-            "deviceProperties": {"name": "Phone"},
-        },
-    ]
-
-    def find(self, requested):
-        def listed(command, **_):
-            output = Path(command[command.index("--json-output") + 1])
-            output.write_text(json.dumps({"result": {"devices": self.devices}}))
-            return subprocess.CompletedProcess(command, 0)
-
-        with patch.object(installer.subprocess, "run", side_effect=listed):
-            device = installer.find_device(requested)
-        return device and device["identifier"]
-
-    def test_implicit_selection_stays_on_the_iphone(self):
-        self.assertEqual(self.find(""), "iphone-core")
-
-    def test_an_explicitly_named_ipad_is_selectable(self):
-        self.assertEqual(self.find("IPAD"), "ipad-core")
-        self.assertEqual(self.find("iPad"), "ipad-core")
-
-
 class DeviceBuildIdentityTests(unittest.TestCase):
     def test_counter_produces_distinct_valid_build_numbers(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -181,65 +147,22 @@ class DeviceBuildIdentityTests(unittest.TestCase):
             identity.verify_bundle(bundle | {"RemoteCoderBuildID": "stale"}, evidence)
         with self.assertRaises(ValueError):
             identity.verify_settings([], candidate, "RemoteCoder")
-
-    def test_modified_stamp_must_match_settings_and_bundle(self):
-        for modified in (True, False):
-            with self.subTest(modified=modified):
-                candidate = {
-                    "buildId": "fixture",
-                    "sourceCommit": "abc",
-                    "sourceFingerprint": "def",
-                    "sourceModified": modified,
-                    "buildNumber": "1.0.1",
-                    "configuration": "Debug",
-                    "optimized": True,
-                    "compilationMode": "wholemodule",
-                }
-                stamp = "true" if modified else "false"
-                settings = {
-                    "CONFIGURATION": "Debug",
-                    "PRODUCT_BUNDLE_IDENTIFIER": "com.example.RemoteCoder",
-                    "SWIFT_OPTIMIZATION_LEVEL": "-O",
-                    "SWIFT_COMPILATION_MODE": "wholemodule",
-                    "DEBUG_INFORMATION_FORMAT": "dwarf-with-dsym",
-                    "CURRENT_PROJECT_VERSION": "1.0.1",
-                    "RC_BUILD_ID": "fixture",
-                    "RC_SOURCE_COMMIT": "abc",
-                    "RC_SOURCE_FINGERPRINT": "def",
-                    "RC_SOURCE_MODIFIED": stamp,
-                }
-                evidence = {"identity": candidate, "settings": settings}
-                bundle = {
-                    "CFBundleIdentifier": "com.example.RemoteCoder",
-                    "CFBundleVersion": "1.0.1",
-                    "RemoteCoderBuildID": "fixture",
-                    "RemoteCoderSourceCommit": "abc",
-                    "RemoteCoderSourceFingerprint": "def",
-                    "RemoteCoderSourceModified": stamp,
-                    "RemoteCoderBuildOptimization": "-O",
-                }
-                identity.verify_settings(
-                    [{"target": "RemoteCoder", "buildSettings": settings}], candidate, "RemoteCoder"
-                )
-                identity.verify_bundle(bundle, evidence)
-                for invalid in (None, "unrecorded", "false" if modified else "true"):
+        for modified, stamp in ((True, "true"), (False, "false")):
+            stamped = candidate | {"sourceModified": modified}
+            for value in ("true", "false", "unrecorded", None):
+                with self.subTest(modified=modified, value=value):
+                    stamped_settings = [
+                        {"target": "RemoteCoder", "buildSettings": settings | {"RC_SOURCE_MODIFIED": value}}
+                    ]
+                    stamped_bundle = bundle | {"RemoteCoderSourceModified": value}
+                    if value == stamp:
+                        identity.verify_settings(stamped_settings, stamped, "RemoteCoder")
+                        identity.verify_bundle(stamped_bundle, evidence | {"identity": stamped})
+                        continue
                     with self.assertRaisesRegex(ValueError, "RC_SOURCE_MODIFIED"):
-                        identity.verify_settings(
-                            [
-                                {
-                                    "target": "RemoteCoder",
-                                    "buildSettings": settings
-                                    | {"RC_SOURCE_MODIFIED": invalid},
-                                }
-                            ],
-                            candidate, "RemoteCoder",
-                        )
-                    with self.assertRaisesRegex(
-                        ValueError, "RemoteCoderSourceModified"
-                    ):
-                        identity.verify_bundle(
-                            bundle | {"RemoteCoderSourceModified": invalid}, evidence
-                        )
+                        identity.verify_settings(stamped_settings, stamped, "RemoteCoder")
+                    with self.assertRaisesRegex(ValueError, "RemoteCoderSourceModified"):
+                        identity.verify_bundle(stamped_bundle, evidence | {"identity": stamped})
 
     def test_prepare_emits_snapshot_modified_flag(self):
         with tempfile.TemporaryDirectory() as temporary:

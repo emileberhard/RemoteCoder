@@ -1,12 +1,13 @@
 import importlib.util
 import io
 import json
+import os
 import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
@@ -20,6 +21,7 @@ spec.loader.exec_module(module)
 
 class LinuxArchiveTests(unittest.TestCase):
     def test_build_from_group_writable_inputs_passes_its_archive_verifier(self):
+        self.addCleanup(os.umask, os.umask(0o002))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "source"
@@ -82,15 +84,16 @@ class LinuxArchiveTests(unittest.TestCase):
             gateway.write_bytes(b"gateway payload")
             commit = "a" * 40
             identity = {"version": "0.0.0", "commit": commit, "modified": False}
-            args = SimpleNamespace(
-                version="0.0.0",
-                commit=commit,
-                codex_package=package,
-                claude=claude,
-                claude_provenance=provenance,
-                target_dir=target,
-                output=root / "host.tar.gz",
-            )
+            archive = root / "host.tar.gz"
+            arguments = {
+                "--version": "0.0.0",
+                "--commit": commit,
+                "--codex-package": package,
+                "--claude": claude,
+                "--claude-provenance": provenance,
+                "--target-dir": target,
+                "--output": archive,
+            }
 
             def output(command, **options):
                 return commit if command[0] == "git" else json.dumps(identity)
@@ -102,11 +105,13 @@ class LinuxArchiveTests(unittest.TestCase):
                 patch.object(module.platform, "machine", return_value="x86_64"),
                 patch.object(module.subprocess, "run"),
                 patch.object(module.subprocess, "check_output", side_effect=output),
+                patch.object(sys, "argv", ["build-linux-host.py", "build", *(str(part) for pair in arguments.items() for part in pair)]),
+                redirect_stdout(io.StringIO()) as printed,
             ):
-                expected = module.build(args)
-                extracted = module.unpack(args.output, root / "extracted")
+                module.main()
+                extracted = module.unpack(archive, root / "extracted")
                 self.assertEqual(
-                    module.verify_tree(extracted, args.version, commit), expected
+                    module.verify_tree(extracted, "0.0.0", commit), json.loads(printed.getvalue())
                 )
             self.assertEqual((extracted / "LICENSE").stat().st_mode & 0o777, 0o644)
             self.assertEqual(

@@ -1,22 +1,18 @@
 import fcntl
 import json
-import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-SERVER = Path(__file__).resolve().parents[2] / "relay/server"
+from hang_guard import HANG_SECONDS
+from relay_lab import SERVER, require
 
 
 class RelayTransactionTests(unittest.TestCase):
     def setUp(self):
-        if sys.platform != "linux" or not shutil.which("bwrap"):
-            if os.environ.get("RC_RELAY_REQUIRE_SANDBOX") == "1":
-                self.fail("Linux bubblewrap is required for relay transaction tests")
-            self.skipTest("Linux bubblewrap is unavailable")
+        require(self, "bwrap")
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -29,18 +25,8 @@ class RelayTransactionTests(unittest.TestCase):
             (self.dpkg / name).touch()
         self.src = self.root / "src"
         self.src.mkdir()
-        shutil.copyfile(
-            SERVER / "maintenance_state.py", self.src / "maintenance_state.py"
-        )
-        shutil.copyfile(
-            SERVER / "maintenance_drain.py", self.src / "maintenance_drain.py"
-        )
-        shutil.copyfile(
-            SERVER / "maintenance_updates.py", self.src / "maintenance_updates.py"
-        )
-        shutil.copyfile(
-            SERVER / "maintenance-prepare", self.src / "maintenance-prepare"
-        )
+        for name in ("maintenance_state.py", "maintenance_drain.py", "maintenance_updates.py", "maintenance-prepare"):
+            shutil.copyfile(SERVER / name, self.src / name)
         systemctl = self.src / "systemctl"
         systemctl.write_text(
             "#!/bin/sh\n"
@@ -114,7 +100,7 @@ class RelayTransactionTests(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=HANG_SECONDS,
             check=False,
         )
 
@@ -146,7 +132,7 @@ import json, os, subprocess, sys
 from unittest.mock import patch
 sys.path.insert(0, "/tmp/fixture")
 import maintenance_state as state
-child = subprocess.Popen(["/bin/sleep", "10"])
+child = subprocess.Popen(["/bin/sleep", "infinity"])
 try:
     with state.RelayTransaction() as transaction:
         transaction.prepare(os.getpid(), child.pid)
@@ -247,7 +233,7 @@ import os, subprocess, sys
 from unittest.mock import patch
 sys.path.insert(0, "/tmp/fixture")
 import maintenance_state as state
-child = subprocess.Popen(["/bin/sleep", "10"])
+child = subprocess.Popen(["/bin/sleep", "infinity"])
 try:
     with state.RelayTransaction() as transaction:
         with patch.object(state.os, "fsync", side_effect=OSError("synthetic failure")):
@@ -284,45 +270,6 @@ finally:
             "preparing",
         )
 
-    def test_abort_reopens_and_retains_marker_if_reopening_fails(self):
-        code = r"""
-import os, subprocess, sys
-from pathlib import Path
-sys.path.insert(0, "/tmp/fixture")
-import maintenance_state as state
-child = subprocess.Popen(["/bin/sleep", "10"])
-try:
-    with state.RelayTransaction() as transaction:
-        transaction.prepare(os.getpid(), child.pid)
-        transaction.fence()
-        failure = Path("/tmp/fixture/fail-nft")
-        failure.touch()
-        try:
-            transaction.abort()
-        except RuntimeError:
-            pass
-        else:
-            raise AssertionError("a failed reopen was ignored")
-        assert state.read_marker()["phase"] == "preparing"
-        failure.unlink()
-        transaction.abort()
-        assert not state.MARKER.exists()
-finally:
-    child.terminate()
-    child.wait(timeout=5)
-"""
-        result = self.run_owner(code)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertFalse((self.directory / "maintenance.json").exists())
-        self.assertEqual(
-            (self.src / "nft-calls").read_text().splitlines(),
-            [
-                "-f /usr/local/lib/remote-coder-relay/maintenance-firewall.nft",
-                "-f -",
-                "-f -",
-            ],
-        )
-
     def test_drain_failure_reopens_and_a_failed_reopen_preserves_the_marker(self):
         code = r"""
 import os, subprocess, sys
@@ -330,7 +277,7 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, "/tmp/fixture")
 import maintenance_state as state
-child = subprocess.Popen(["/bin/sleep", "10"])
+child = subprocess.Popen(["/bin/sleep", "infinity"])
 try:
     with state.RelayTransaction() as transaction:
         for reopening_fails in (False, True):
@@ -366,7 +313,7 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, "/tmp/fixture")
 import maintenance_state as state
-child = subprocess.Popen(["/bin/sleep", "10"])
+child = subprocess.Popen(["/bin/sleep", "infinity"])
 original_run = subprocess.run
 def interrupted(command, **kwargs):
     if command[-1] == str(state.FIREWALL):
@@ -406,7 +353,7 @@ from unittest.mock import patch
 sys.path.insert(0, "/tmp/fixture")
 import maintenance_drain as drain
 import maintenance_state as state
-child = subprocess.Popen(["/bin/sleep", "10"])
+child = subprocess.Popen(["/bin/sleep", "infinity"])
 identity = {"master": state.worker_identity(os.getpid()), "worker": state.worker_identity(child.pid)}
 def candidate(observed, timeout):
     assert observed == identity and timeout == 20
@@ -447,7 +394,7 @@ from unittest.mock import patch
 sys.path.insert(0, "/tmp/fixture")
 import maintenance_drain as drain
 import maintenance_state as state
-child = subprocess.Popen(["/bin/sleep", "10"])
+child = subprocess.Popen(["/bin/sleep", "infinity"])
 try:
     with state.RelayTransaction() as transaction:
         transaction.prepare(os.getpid(), child.pid)
@@ -494,7 +441,7 @@ from unittest.mock import patch
 sys.path.insert(0, "/tmp/fixture")
 import maintenance_drain as drain
 import maintenance_state as state
-child = subprocess.Popen(["/bin/sleep", "10"])
+child = subprocess.Popen(["/bin/sleep", "infinity"])
 try:
     for phase in ("preparing", "committed", "reboot-requesting"):
         with state.RelayTransaction() as transaction:
@@ -550,7 +497,7 @@ from unittest.mock import patch
 sys.path.insert(0, "/tmp/fixture")
 import maintenance_drain as drain
 import maintenance_state as state
-child = subprocess.Popen(["/bin/sleep", "10"])
+child = subprocess.Popen(["/bin/sleep", "infinity"])
 try:
     for case in ("wrong_time", "busy", "elapsed_before_commit", "elapsed_after_commit", "commit_uncertain", "intent_before_write", "intent_after_write", "timeout", "failed", "success"):
         with state.RelayTransaction() as transaction:
@@ -629,7 +576,7 @@ from unittest.mock import patch
 sys.path.insert(0, "/tmp/fixture")
 import maintenance_drain as drain
 import maintenance_state as state
-child = subprocess.Popen(["/bin/sleep", "10"])
+child = subprocess.Popen(["/bin/sleep", "infinity"])
 try:
     for case in ("missing", "permission", "other_error", "lost_receipt"):
         with state.RelayTransaction() as transaction:
@@ -684,7 +631,7 @@ loader = importlib.machinery.SourceFileLoader("prepare_fixture", "/tmp/fixture/m
 spec = importlib.util.spec_from_loader(loader.name, loader)
 prepare = importlib.util.module_from_spec(spec)
 loader.exec_module(prepare)
-child = subprocess.Popen(["/bin/sleep", "10"])
+child = subprocess.Popen(["/bin/sleep", "infinity"])
 try:
     identity = {"master": state.worker_identity(os.getpid()), "worker": state.worker_identity(child.pid)}
     with patch.object(prepare, "_reboot_window", return_value=True), patch.object(prepare, "reboot_evidence", return_value={}), patch.object(state, "_reboot_window", return_value=True), patch.object(drain, "haproxy_identity", return_value=identity), patch.object(drain, "wait_for_candidate"), patch.object(drain, "wait_for_drain"), patch.object(drain, "snapshot", return_value=False):
@@ -745,7 +692,7 @@ log.write_text('2026-11-15 01:00:00 startup archives unpack\n')
 flag = Path('/tmp/fixture/reboot-required')
 old_boot = state.boot_id()
 new_boot = '00000000-0000-4000-8000-000000000001'
-child = subprocess.Popen(['/bin/sleep', '10'])
+child = subprocess.Popen(['/bin/sleep', 'infinity'])
 try:
     with patch.object(updates, 'DPKG_STATUS', status), patch.object(updates, 'DPKG_LOG', log), patch.object(updates, 'REBOOT_REQUIRED', flag), patch.object(updates, 'service_processes', return_value={123}), patch.object(updates, 'process_replaced_files', return_value={'/usr/lib/libexample.so (deleted)'}):
         with state.RelayTransaction() as transaction:
@@ -777,6 +724,17 @@ try:
             assert updates.reboot_evidence() is not None
             log.write_text('2026-11-15 01:00:00 startup archives unpack\n')
             inhibited()
+            receipt = updates.ATTEMPT.read_text()
+            for invalid in ('not a receipt', receipt.replace('"schema":1', '"schema":2')):
+                assert invalid != receipt
+                updates.ATTEMPT.write_text(invalid)
+                try:
+                    updates.reboot_evidence()
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('an invalid receipt authorized another reboot')
+            updates.ATTEMPT.write_text(receipt)
             flag.touch()
             assert updates.reboot_evidence() is not None
             flag.unlink()

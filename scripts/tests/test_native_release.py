@@ -1,5 +1,3 @@
-import importlib.machinery
-import importlib.util
 import io
 import json
 import os
@@ -11,17 +9,10 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+from script_loader import load_script
 
-def load(name, filename):
-    loader = importlib.machinery.SourceFileLoader(name, str(Path(__file__).resolve().parents[1] / filename))
-    spec = importlib.util.spec_from_loader(name, loader)
-    module = importlib.util.module_from_spec(spec)
-    loader.exec_module(module)
-    return module
-
-
-asc = load('release_asc', 'app-store-connect')
-state = load('release_state', 'release-state')
+asc = load_script('app-store-connect')
+state = load_script('release-state')
 
 
 class NativeReleaseTests(unittest.TestCase):

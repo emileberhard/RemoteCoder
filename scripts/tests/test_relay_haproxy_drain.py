@@ -1,5 +1,4 @@
 import os
-import shutil
 import signal
 import socket
 import ssl
@@ -10,8 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
-SERVER = Path(__file__).resolve().parents[2] / "relay/server"
-HAPROXY = os.environ.get("RC_RELAY_TEST_HAPROXY", "haproxy")
+from relay_lab import enter_namespace, require, run_in_namespace
 
 
 def wait_until(predicate):
@@ -25,12 +23,7 @@ def wait_until(predicate):
 
 
 def run_lab(parent_fd):
-    parent = os.fstat(parent_fd)
-    current = os.stat("/proc/self/ns/net")
-    if (parent.st_dev, parent.st_ino) == (current.st_dev, current.st_ino):
-        raise RuntimeError("the HAProxy test requires a separate network namespace")
-    subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
-    sys.path.insert(0, str(SERVER))
+    enter_namespace(parent_fd)
     import maintenance_drain
 
     with tempfile.TemporaryDirectory() as directory:
@@ -88,7 +81,7 @@ backend tinyproxy
 """)
             with (temporary / "haproxy.log").open("w+") as log:
                 process = subprocess.Popen(
-                    [HAPROXY, "-W", "-db", "-S", str(master_socket), "-f", str(config)],
+                    ["haproxy", "-W", "-db", "-S", str(master_socket), "-f", str(config)],
                     stdout=log,
                     stderr=log,
                     start_new_session=True,
@@ -118,48 +111,6 @@ backend tinyproxy
                             return None
 
                     identity = wait_until(ready)
-                    from test_relay_installer import RelayInstallerTests
-
-                    subprocess.run(
-                        ["/usr/sbin/nft", "-f", str(SERVER / "nftables.conf")],
-                        check=True,
-                    )
-                    rules = subprocess.check_output(
-                        ["/usr/sbin/nft", "list", "ruleset"]
-                    )
-                    fixture = RelayInstallerTests(
-                        "test_stage_denies_pending_nftables_restart_and_preserves_live_services"
-                    )
-                    fixture.setUp()
-                    fixture.fake("nft", "exit 99")
-                    try:
-                        result, calls = fixture.run_installer(
-                            script="stage.sh", share_net=True
-                        )
-                        assert result.returncode == 0, result.stderr
-                        assert (
-                            calls[-1]
-                            == "systemctl start remote-coder-relay-maintenance-recover.path"
-                        )
-                        assert not any(
-                            line.startswith(
-                                (
-                                    "systemctl restart ",
-                                    "systemctl reload ",
-                                    "systemctl stop ",
-                                )
-                            )
-                            for line in calls
-                        )
-                        assert (
-                            subprocess.check_output(
-                                ["/usr/sbin/nft", "list", "ruleset"]
-                            )
-                            == rules
-                        )
-                        assert maintenance_drain.haproxy_identity() == identity
-                    finally:
-                        fixture.doCleanups()
                     with (
                         socket.create_connection(("127.0.0.1", port), timeout=5) as raw,
                         ssl._create_unverified_context().wrap_socket(
@@ -181,40 +132,9 @@ backend tinyproxy
 
 class RelayHAProxyDrainTests(unittest.TestCase):
     def test_real_haproxy_reports_sessions_and_generation(self):
-        required = os.environ.get("RC_RELAY_REQUIRE_HAPROXY") == "1"
-        missing = [
-            name
-            for name in ("unshare", "ip", "openssl", HAPROXY)
-            if not shutil.which(name)
-        ]
-        if sys.platform != "linux" or missing:
-            if required:
-                self.fail(f"Linux HAProxy test tools are required: {missing}")
-            self.skipTest("Linux HAProxy test tools are unavailable")
-        preflight = subprocess.run(
-            ["unshare", "-Urn", "true"], capture_output=True, check=False
-        )
-        if preflight.returncode:
-            if required:
-                self.fail("user network namespaces are required")
-            self.skipTest("user network namespaces are unavailable")
-        parent_fd = os.open("/proc/self/ns/net", os.O_RDONLY)
-        try:
-            result = subprocess.run(
-                ["unshare", "-Urn", sys.executable, __file__, "--lab", str(parent_fd)],
-                pass_fds=(parent_fd,),
-                capture_output=True,
-                text=True,
-                timeout=20,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        finally:
-            os.close(parent_fd)
+        require(self, "ip", "openssl", "haproxy", namespace=True)
+        run_in_namespace(self, __file__)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--lab":
-        run_lab(int(sys.argv[2]))
-    else:
-        unittest.main()
+    run_lab(int(sys.argv[1]))

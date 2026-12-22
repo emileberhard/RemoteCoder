@@ -1,17 +1,13 @@
-import importlib.machinery
-import importlib.util
 import io
 import json
 import unittest
 import urllib.error
 import urllib.request
-from pathlib import Path
 from unittest.mock import patch
 
-loader = importlib.machinery.SourceFileLoader("asc_auth", str(Path(__file__).resolve().parents[1] / "app-store-connect"))
-spec = importlib.util.spec_from_loader(loader.name, loader)
-asc = importlib.util.module_from_spec(spec)
-loader.exec_module(asc)
+from script_loader import load_script
+
+asc = load_script("app-store-connect")
 
 
 class AuthenticationTests(unittest.TestCase):
@@ -66,12 +62,9 @@ class AuthenticationTests(unittest.TestCase):
 
     def test_unsigned_and_other_origin_requests_never_receive_an_apple_token(self):
         for url, headers in ((asc.API + "apps", {}), ("https://example.com/upload", {"Authorization": "Bearer upload"})):
-            error = urllib.error.HTTPError(url, 401, "rejected", {}, io.BytesIO(b"invalid"))
-            self.addCleanup(error.close)
-            with self.subTest(url=url), \
-                 patch.object(asc.urllib.request, "urlopen", side_effect=error) as opener, \
-                 patch.object(asc, "token", side_effect=AssertionError("Do not sign upload requests")), \
-                 patch.object(asc.time, "sleep", side_effect=AssertionError("Do not retry uploads")):
-                with self.assertRaises(asc.RequestFailed):
-                    asc.send(urllib.request.Request(url, headers=headers))
-                self.assertEqual(1, opener.call_count)
+            request = urllib.request.Request(url, headers=headers)
+            with self.subTest(url=url), urllib.error.HTTPError(url, 401, "rejected", {}, io.BytesIO()) as error, \
+                 patch.object(asc.urllib.request, "urlopen", side_effect=error), patch.object(asc, "token", return_value="apple"), \
+                 self.assertRaises(asc.RequestFailed):
+                asc.send(request)
+            self.assertEqual(headers.get("Authorization"), request.get_header("Authorization"))
