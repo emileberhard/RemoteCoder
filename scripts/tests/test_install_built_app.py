@@ -326,7 +326,7 @@ class DeploymentRetentionTests(unittest.TestCase):
             "ios-release-" + "5" * 32: (30, True),
             "mac-" + "6" * 32: (10, True),
             "mac-bench-" + "7" * 32: (90, None),
-            "testflight-ios-3.30.0-3030000": (40, None),
+            "direct-ios-3.30.0-3030000": (40, None),
             "shared-codex-install.out.log": (20, None),
             "ios-simulator-tests-2026-09-01T10-00-00Z.log": (8, None),
             "ios-simulator-tests-2026-10-01T10-00-00Z.log": (2, None),
