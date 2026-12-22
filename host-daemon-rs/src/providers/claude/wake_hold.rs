@@ -389,21 +389,6 @@ fn pinned_fire_time(cron: &str, created: SystemTime) -> Option<SystemTime> {
         })
 }
 
-#[cfg(test)]
-pub(crate) fn pinned_cron(fire: SystemTime) -> String {
-    let seconds =
-        libc::time_t::try_from(fire.duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
-    let mut local: libc::tm = unsafe { std::mem::zeroed() };
-    assert!(!unsafe { libc::localtime_r(&seconds, &mut local) }.is_null());
-    format!(
-        "{} {} {} {} *",
-        local.tm_min,
-        local.tm_hour,
-        local.tm_mday,
-        local.tm_mon + 1
-    )
-}
-
 fn instant_at(wall: SystemTime, now: Instant, wall_now: SystemTime) -> Instant {
     match wall.duration_since(wall_now) {
         Ok(ahead) => now + ahead,
@@ -440,6 +425,20 @@ mod tests {
     use super::*;
 
     const WALL: u64 = 1_790_000_040;
+
+    fn pinned_cron(fire: SystemTime) -> String {
+        let seconds =
+            libc::time_t::try_from(fire.duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
+        let mut local: libc::tm = unsafe { std::mem::zeroed() };
+        assert!(!unsafe { libc::localtime_r(&seconds, &mut local) }.is_null());
+        format!(
+            "{} {} {} {} *",
+            local.tm_min,
+            local.tm_hour,
+            local.tm_mday,
+            local.tm_mon + 1
+        )
+    }
 
     fn at(seconds: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(WALL + seconds)

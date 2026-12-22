@@ -62,8 +62,8 @@ CLIs.
 Unit tests run on the build host as the invoking user, so a test that reaches a
 real home writes into live state. `ClaudeSettings` deliberately has no
 `Default`: build test settings with `ClaudeSettings::isolated_for_test()` and
-keep the returned owner alive for the test's scope. Only the ignored live
-router probes may name the live Claude home, and they do so explicitly.
+keep the returned owner alive for the test's scope. No test names the live
+Claude home.
 Use `test_support::TestGateway` for gateway fixtures; its clones retain that
 owner until the last fixture is dropped. Fixture gateways see a fixed process
 inventory without external sessions; a test of discovery itself opts into the
