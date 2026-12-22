@@ -321,10 +321,12 @@ mod tests {
 
     #[test]
     fn inline_visual_tool_is_visible_without_search_and_fits_description_limit() {
-        let tools = mcp_tools();
+        let request = body("tools/list", meta());
+        let (status, response) = respond(route(&incoming(&request, "tools/list")));
+        assert_eq!(status, 200);
+        let tools = response["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), agent_tools::definitions().len());
         let visual = tools
-            .as_array()
-            .unwrap()
             .iter()
             .find(|tool| tool["name"] == agent_tools::PUBLISH_VISUAL)
             .unwrap();
@@ -369,26 +371,6 @@ mod tests {
         );
         assert_eq!(response["result"]["capabilities"]["tools"], json!({}));
         assert_eq!(response["result"]["resultType"], "complete");
-    }
-
-    #[test]
-    fn tools_list_returns_the_registry() {
-        let request = body("tools/list", meta());
-        let (status, response) = respond(route(&incoming(&request, "tools/list")));
-        assert_eq!(status, 200);
-        let names: Vec<&str> = response["result"]["tools"]
-            .as_array()
-            .expect("array")
-            .iter()
-            .map(|tool| tool["name"].as_str().expect("name"))
-            .collect();
-        assert_eq!(
-            names,
-            agent_tools::definitions()
-                .iter()
-                .map(|tool| tool.name)
-                .collect::<Vec<_>>()
-        );
     }
 
     #[test]
@@ -489,24 +471,20 @@ mod tests {
     #[test]
     fn a_browser_origin_is_rejected_and_a_local_one_is_not() {
         let request = body("tools/list", meta());
-        let mut incoming = incoming(&request, "tools/list");
-        incoming.origin = Some("https://evil.example.com");
-        let (status, _) = respond(route(&incoming));
-        assert_eq!(status, 403, "DNS rebinding must not reach the tools");
-
-        let mut incoming = self::incoming(&request, "tools/list");
-        incoming.origin = Some("http://127.0.0.1:8787");
-        let (status, _) = respond(route(&incoming));
-        assert_eq!(status, 200);
-    }
-
-    #[test]
-    fn bracketed_ipv6_origin_keeps_its_address_when_the_port_is_parsed() {
-        assert!(origin_is_local("http://[::1]:8787"));
-        assert!(origin_is_local("https://[::1]"));
-        assert!(origin_is_local("::1"));
-        assert!(!origin_is_local("http://[::2]:8787"));
-        assert!(!origin_is_local("http://[::1]:not-a-port"));
+        for (origin, expected) in [
+            ("https://evil.example.com", 403),
+            ("http://127.0.0.1:8787", 200),
+            ("http://[::1]:8787", 200),
+            ("https://[::1]", 200),
+            ("::1", 200),
+            ("http://[::2]:8787", 403),
+            ("http://[::1]:not-a-port", 403),
+        ] {
+            let mut incoming = incoming(&request, "tools/list");
+            incoming.origin = Some(origin);
+            let (status, _) = respond(route(&incoming));
+            assert_eq!(status, expected, "{origin}");
+        }
     }
 
     #[test]

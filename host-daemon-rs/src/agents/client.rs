@@ -1850,30 +1850,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn external_codex_models_skip_subscription_usage_before_admission() {
-        let model = "copilot/gpt-6.1-sol";
-        let (result, requests) = spawn_with_usage(model, 100.0, false).await;
-        assert_eq!(
-            result.unwrap_err().downcast_ref::<RpcFailure>().unwrap().0["kind"],
-            "fixtureAdmission"
-        );
-        assert!(
-            !requests
-                .iter()
-                .any(|request| request["method"] == "account/rateLimits/read")
-        );
-        let admitted = requests
-            .iter()
-            .find(|request| request["method"] == "agent/jobs/start")
-            .unwrap();
-        assert_eq!(
-            admitted["params"]["spec"]["settings"]["modelProvider"],
-            "copilot"
-        );
-        assert_eq!(admitted["params"]["spec"]["settings"]["model"], model);
-    }
-
-    #[tokio::test]
     async fn native_codex_models_refuse_low_usage_unless_explicitly_overridden() {
         let (result, requests) = spawn_with_usage("gpt-6.1-sol", 100.0, false).await;
         let error = result.unwrap_err();
@@ -1885,9 +1861,12 @@ mod tests {
                 .iter()
                 .any(|request| request["method"] == "agent/jobs/start")
         );
-        for (used_percent, override_usage) in [(89.0, false), (100.0, true)] {
-            let (result, requests) =
-                spawn_with_usage("gpt-6.1-sol", used_percent, override_usage).await;
+        for (model, provider, used_percent, override_usage, reads_usage) in [
+            ("gpt-6.1-sol", "openai", 89.0, false, true),
+            ("gpt-6.1-sol", "openai", 100.0, true, false),
+            ("copilot/gpt-6.1-sol", "copilot", 100.0, false, false),
+        ] {
+            let (result, requests) = spawn_with_usage(model, used_percent, override_usage).await;
             assert_eq!(
                 result.unwrap_err().downcast_ref::<RpcFailure>().unwrap().0["kind"],
                 "fixtureAdmission"
@@ -1896,8 +1875,15 @@ mod tests {
                 requests
                     .iter()
                     .any(|request| request["method"] == "account/rateLimits/read"),
-                !override_usage
+                reads_usage
             );
+            let admitted = requests
+                .iter()
+                .find(|request| request["method"] == "agent/jobs/start")
+                .unwrap();
+            let settings = &admitted["params"]["spec"]["settings"];
+            assert_eq!(settings["modelProvider"], provider);
+            assert_eq!(settings["model"], model);
         }
     }
 
