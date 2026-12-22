@@ -309,6 +309,8 @@ final class PerfHarness {
         switchAddress = nil
     }
 
+    func transcriptTurned() { journeyRun?.meter.mark() }
+
     func transcriptAppeared(host: UUID, thread: String) {
         journeyRun?.meter.mark()
         let address = ConversationAddress(hostID: host, threadID: thread)

@@ -6,19 +6,38 @@ extension EnvironmentValues {
 }
 
 @MainActor
+protocol TranscriptPageTurning: AnyObject {
+    func turn(to destination: TranscriptCrossfade.Destination, fadingOutFor duration: TimeInterval) -> Bool
+    func turnBack()
+}
+
+@MainActor
 final class TranscriptCrossfade {
+    struct Destination {
+        let conversation: ConversationAddress
+        let items: [ChatStreamItem]
+    }
+
     private static let key = "conversation-crossfade"
     private static let leavingDuration: TimeInterval = 0.08
     private static let arrivingDuration: TimeInterval = 0.1
 
     private weak var messages: UIView?
+    weak var pages: (any TranscriptPageTurning)?
 
-    func leave() {
+    func leave(for destination: Destination?) {
+        if !PerfBuild.isDisabled("pageTurn"), let destination, pages?.turn(to: destination, fadingOutFor: Self.leavingDuration) == true {
+            #if RC_PERF_HARNESS
+            PerfHarness.shared.transcriptTurned()
+            #endif
+            return CATransaction.flush()
+        }
         fade(from: messages?.layer.presentation()?.opacity ?? 1, to: 0, duration: Self.leavingDuration, holds: true)
         CATransaction.flush()
     }
 
     func stay() {
+        pages?.turnBack()
         messages?.layer.removeAnimation(forKey: Self.key)
     }
 

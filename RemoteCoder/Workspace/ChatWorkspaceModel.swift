@@ -1514,7 +1514,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         let span = PerfBuild.span("switch.request"); defer { span.end() }
         let isShowing = isShowingConversation(at: address, on: targetWindow.selectedScreen)
         if (!isShowing || opening != nil || draft != nil), refusesSwitchWhileDictating(in: targetWindow) { return .refusedWhileDictating }
-        commitSwitch(in: targetWindow, requiredAttachment: window?.attachmentGeneration) { [weak targetWindow] workspace in
+        commitSwitch(to: address, in: targetWindow, requiredAttachment: window?.attachmentGeneration) { [weak targetWindow] workspace in
             guard let targetWindow else { return }
             guard !workspace.refusesSwitchWhileDictating(in: targetWindow)
                 || (opening == nil && draft == nil && workspace.isShowingConversation(at: address, on: targetWindow.selectedScreen)) else { return }
@@ -1538,7 +1538,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         return .changed
     }
 
-    private func commitSwitch(in window: ChatWindowModel, requiredAttachment: UUID? = nil,
+    private func commitSwitch(to address: ConversationAddress? = nil, in window: ChatWindowModel, requiredAttachment: UUID? = nil,
                               _ commit: @escaping @MainActor (ChatWorkspaceModel) -> Void) {
         supersedePendingNavigation()
         let generation = navigationGeneration
@@ -1547,7 +1547,10 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
                   attachmentIsCurrent(requiredAttachment, for: window) else { return }
             #if os(iOS)
             let leaving = window.selectedScreen?.transcriptReadingPosition
-            window.crossfade.leave()
+            window.crossfade.leave(for: address.flatMap { address in
+                window.screen(for: address.target)?.showablePresentation(threadID: address.threadID)
+                    .map { TranscriptCrossfade.Destination(conversation: address, items: $0.items) }
+            })
             defer { if window.selectedScreen?.transcriptReadingPosition === leaving { window.crossfade.stay() } }
             #endif
             let span = PerfBuild.span("switch.commit"); defer { span.end() }

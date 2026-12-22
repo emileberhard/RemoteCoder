@@ -43,6 +43,7 @@ final class TranscriptPosition {
 
     var canPrepareHistory: Bool { phase == .idle && pendingRow == nil }
     private var atRest: Bool { canPrepareHistory && !interaction.isTrackingOrMoving }
+    var restsAtLatest: Bool { atRest && isAtBottom && follow.isFollowingLatest }
 
     func changed(to phase: ScrollPhase, atBottom: Bool, items: [ChatStreamItem], reduceMotion: Bool) {
         isAtBottom = atBottom

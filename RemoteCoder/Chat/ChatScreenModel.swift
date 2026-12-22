@@ -394,12 +394,16 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         showsRecentPresentation = false
     }
 
-    private func showRecentPresentation(threadID: String) {
-        guard let presentation = target.recentPresentation(threadID: threadID) else { return }
+    func showablePresentation(threadID: String) -> RecentConversationCache.Presentation? {
+        guard let presentation = target.recentPresentation(threadID: threadID) else { return nil }
         #if os(iOS)
-        guard !presentation.items.endsAtNewerHistoryEdge else { return }
+        guard !presentation.items.endsAtNewerHistoryEdge else { return nil }
         #endif
-        guard renderedMessages.hasOpeningRendered(presentation.messages) else { return }
+        return renderedMessages.hasOpeningRendered(presentation.messages) ? presentation : nil
+    }
+
+    private func showRecentPresentation(threadID: String) {
+        guard let presentation = showablePresentation(threadID: threadID) else { return }
         messages = presentation.messages
         projectedForkBoundaries = presentation.forkBoundaries
         projectedEditBases = presentation.editBases
