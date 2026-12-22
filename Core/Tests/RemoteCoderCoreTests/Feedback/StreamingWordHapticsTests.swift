@@ -14,6 +14,8 @@ struct StreamingWordHapticsTests {
             } else {
                 #expect(punch == nil)
             }
+            haptics.update(begins: Array(starts.prefix(index + 2)))
+            #expect(haptics.next(at: starts[index] + 0.02) == nil)
         }
         #expect(!haptics.hasPending)
         haptics.update(begins: [20])
@@ -26,15 +28,6 @@ struct StreamingWordHapticsTests {
         #expect(haptics.next(at: 10.2).map { abs($0 - 0.68) < 0.00001 } == true)
         #expect(haptics.next(at: 10.23) == nil)
         #expect(!haptics.hasPending)
-    }
-
-    @Test func continuationFragmentsAndReadersCannotRearmAPlayedWord() {
-        var haptics = StreamingWordHaptics()
-        haptics.update(begins: [10, 10.07])
-        #expect(haptics.next(at: 10.01) == 1)
-        haptics.update(begins: [10, 10.07])
-        #expect(haptics.next(at: 10.04) == nil)
-        #expect(haptics.next(at: 10.08).map { abs($0 - 0.84) < 0.00001 } == true)
     }
 
     @Test func staleOrSuppressedStartsNeverReplayButFreshStartsUseTheRemainingBudget() {

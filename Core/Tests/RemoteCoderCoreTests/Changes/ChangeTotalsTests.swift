@@ -16,22 +16,16 @@ struct ChangeTotalsTests {
                        files: files, unlistedFiles: unlistedFiles, complete: complete)
     }
 
-    @Test func anyUncountedFileLeavesTheLineTotalsUnknown() {
-        #expect(ChangeTotals(snapshot([modified, unmerged])).lines == nil)
-        #expect(ChangeTotals(snapshot([modified], complete: false)).lines == nil)
-
-        let unlisted = ChangeTotals(snapshot([modified], unlistedFiles: 3))
-        #expect(unlisted.files == 4)
-        #expect(unlisted.lines == nil)
-    }
-
     @Test func summingAddsKnownFilesAndRequiresEveryLineCount() {
         let known = ChangeTotals(snapshot([modified, binary]))
         let other = ChangeTotals(snapshot([modified]))
         let summed = ChangeTotals(summing: [known, other])
         #expect(summed.files == 3)
         #expect(summed.lines == ChangeTotals.Lines(additions: 4, deletions: 2))
-        for unknown in [nil, ChangeTotals(snapshot([unmerged])), ChangeTotals(snapshot([modified], complete: false))] {
+        let unlisted = ChangeTotals(snapshot([modified], unlistedFiles: 3))
+        #expect(unlisted.files == 4)
+        for unknown in [nil, unlisted, ChangeTotals(snapshot([modified, unmerged])), ChangeTotals(snapshot([modified], complete: false))] {
+            #expect(unknown?.lines == nil)
             let sum = ChangeTotals(summing: [known, unknown])
             #expect(sum.files == 2 + (unknown?.files ?? 0))
             #expect(sum.lines == nil)
