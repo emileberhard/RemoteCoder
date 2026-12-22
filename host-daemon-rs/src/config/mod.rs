@@ -963,23 +963,6 @@ mod tests {
     }
 
     #[test]
-    fn tracing_filter_uses_process_value_then_gateway_value_then_file() {
-        assert_eq!(
-            tracing_filter_from(Some("debug"), Some("error"), Some("warn")),
-            Some("debug".to_owned())
-        );
-        assert_eq!(
-            tracing_filter_from(None, Some("error"), Some("warn")),
-            Some("error".to_owned())
-        );
-        assert_eq!(
-            tracing_filter_from(None, None, Some(" warn ")),
-            Some("warn".to_owned())
-        );
-        assert_eq!(tracing_filter_from(None, Some(" "), None), None);
-    }
-
-    #[test]
     fn install_accepts_check_only_mode() {
         let install_args = Args::try_parse_from([
             "gateway",

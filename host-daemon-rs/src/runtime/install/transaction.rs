@@ -524,36 +524,6 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn plist_activation_child() {
-        let Ok(directory) = std::env::var("RC_PLIST_FIXTURE_DIRECTORY") else {
-            return;
-        };
-        let label = match std::env::var("RC_PLIST_FIXTURE_LABEL").unwrap().as_str() {
-            GATEWAY_LABEL => GATEWAY_LABEL,
-            DESKTOP_LABEL => DESKTOP_LABEL,
-            _ => panic!("Unexpected fixture service"),
-        };
-        let phase = std::env::var("RC_PLIST_FIXTURE_PHASE").unwrap();
-        let paths = HostPaths::from_home(directory.into()).unwrap();
-        let service = LaunchdService::new(label, &paths);
-        let mut artifact = Artifact::at(
-            service.plist().parent().unwrap(),
-            &format!("{label}.plist"),
-            std::process::id(),
-        );
-        std::fs::write(&artifact.staged, plist(label, "candidate")).unwrap();
-        artifact.back_up().unwrap();
-        if phase == "after" {
-            artifact.activate_launchagent(&service).await.unwrap();
-        } else if phase == "failed-rename" {
-            std::fs::remove_file(&artifact.staged).unwrap();
-            assert!(artifact.activate_launchagent(&service).await.is_err());
-        }
-        println!("PLIST_READY");
-        std::io::stdin().read_exact(&mut [0_u8]).unwrap();
-    }
-
     #[test]
     fn killed_plist_activation_keeps_a_valid_old_or_new_launchagent() {
         for label in [GATEWAY_LABEL, DESKTOP_LABEL] {

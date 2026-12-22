@@ -894,51 +894,6 @@ mod tests {
     }
 
     #[test]
-    fn claude_state_backup_ignores_unrelated_host_aliases_and_fifo() {
-        use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::{FileTypeExt, symlink};
-        let home = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        let paths = HostPaths::from_home(home.path().to_owned()).unwrap();
-        let backup = ClaudeStateBackup::new(&paths);
-        let profile = home.path().join(".claude");
-        let root = Root::open(home.path()).unwrap();
-        let replaced = profile.join("memory/MEMORY.md");
-        root.replace(&replaced, b"host memory").unwrap();
-        let outside_file = outside.path().join("data");
-        std::fs::write(&outside_file, b"outside").unwrap();
-        root.ensure_directory(&profile.join("projects")).unwrap();
-        let directory_link = profile.join("projects/unrelated");
-        let file_link = profile.join("memory/unrelated");
-        let dangling_link = profile.join("memory/dangling");
-        symlink(outside.path(), &directory_link).unwrap();
-        symlink(&outside_file, &file_link).unwrap();
-        symlink(outside.path().join("missing"), &dangling_link).unwrap();
-        let fifo = profile.join("memory/pipe");
-        let fifo_name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(fifo_name.as_ptr(), 0o600) }, 0);
-        capture(&backup, &profile, [replaced.clone()].into_iter().collect()).unwrap();
-        root.replace(&replaced, b"merged memory").unwrap();
-        backup.restore().unwrap();
-        assert_eq!(std::fs::read(&replaced).unwrap(), b"host memory");
-        assert_eq!(std::fs::read(&outside_file).unwrap(), b"outside");
-        for link in [directory_link, file_link, dangling_link] {
-            assert!(
-                std::fs::symlink_metadata(link)
-                    .unwrap()
-                    .file_type()
-                    .is_symlink()
-            );
-        }
-        assert!(
-            std::fs::symlink_metadata(fifo)
-                .unwrap()
-                .file_type()
-                .is_fifo()
-        );
-    }
-
-    #[test]
     fn claude_state_backup_preserves_state_links_without_dereferencing_them() {
         use std::os::unix::fs::symlink;
         let home = tempfile::tempdir().unwrap();

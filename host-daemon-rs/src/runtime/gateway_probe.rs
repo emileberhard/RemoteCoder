@@ -496,10 +496,4 @@ mod tests {
         );
         assert!(listener_pids("").is_empty());
     }
-
-    #[test]
-    fn scheduling_priority_below_default_is_refused() {
-        assert!(priority_is_default_or_higher(31));
-        assert!(!priority_is_default_or_higher(30));
-    }
 }

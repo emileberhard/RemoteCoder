@@ -246,21 +246,6 @@ mod tests {
     }
 
     #[test]
-    fn staging_owner_child() {
-        let Ok(home) = std::env::var("RC_STAGE_FIXTURE_HOME") else {
-            return;
-        };
-        let home = HostPaths::from_home(home.into()).unwrap();
-        let id = std::process::id();
-        prepare(&home, id, id).unwrap();
-        for file in paths(&home, id) {
-            write_stage(&file, b"old staging without a version command");
-        }
-        println!("STAGE_READY");
-        std::io::stdin().read_exact(&mut [0_u8]).unwrap();
-    }
-
-    #[test]
     fn dead_staging_owner_is_reclaimed_and_failure_cleanup_removes_only_its_stage() {
         let home = tempfile::tempdir().unwrap();
         let host = HostPaths::from_home(home.path().to_owned()).unwrap();

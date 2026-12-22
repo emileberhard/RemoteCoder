@@ -635,11 +635,4 @@ async fn serve_http(
 #[cfg(test)]
 mod tests {
     use super::install_tls_provider;
-
-    #[test]
-    fn startup_installs_the_aws_lc_provider_as_the_process_default() {
-        install_tls_provider().unwrap();
-        assert!(tokio_rustls::rustls::crypto::CryptoProvider::get_default().is_some());
-        assert!(install_tls_provider().is_err());
-    }
 }

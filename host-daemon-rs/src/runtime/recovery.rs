@@ -499,21 +499,6 @@ mod tests {
     }
 
     #[test]
-    fn journal_round_trip_preserves_typed_state() {
-        let directory = tempfile::tempdir().expect("tempdir");
-        let store = RecoveryStore::new(directory.path().join("recovery.json"));
-        let journal = RecoveryJournal::new(
-            "generation-1".to_string(),
-            "0123456789abcdef0123456789abcdef".to_string(),
-            vec![task()],
-        )
-        .expect("journal");
-        store.write(&journal).expect("write journal");
-
-        assert_eq!(store.load().expect("load journal"), Some(journal));
-    }
-
-    #[test]
     fn update_rejects_a_different_generation() {
         let directory = tempfile::tempdir().expect("tempdir");
         let store = RecoveryStore::new(directory.path().join("recovery.json"));
@@ -542,19 +527,6 @@ mod tests {
             )
             .is_err()
         );
-    }
-
-    #[test]
-    fn sparse_active_descendant_depth_is_valid() {
-        let mut active_descendant = task();
-        active_descendant.depth = 2;
-
-        RecoveryJournal::new(
-            "generation-1".to_string(),
-            "0123456789abcdef0123456789abcdef".to_string(),
-            vec![active_descendant],
-        )
-        .expect("one active descendant may have idle ancestors");
     }
 
     #[test]

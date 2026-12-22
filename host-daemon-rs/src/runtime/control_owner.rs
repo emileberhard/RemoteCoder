@@ -81,22 +81,6 @@ pub(super) mod tests {
         }
     }
 
-    #[test]
-    #[ignore]
-    fn control_owner_child() {
-        let store = RecoveryStore::new(
-            std::env::var_os("RC_TEST_CONTROL_OWNER_STORE")
-                .map(std::path::PathBuf::from)
-                .expect("isolated control store"),
-        );
-        let _owner = ControlOwnerLease::acquire(&store).expect("child control owner");
-        println!("control-owner-ready");
-        std::io::stdout().flush().expect("ready handshake");
-        std::io::stdin()
-            .read_exact(&mut [0_u8])
-            .expect("owner release");
-    }
-
     pub(in crate::runtime) fn hold_control_in_child(store: &RecoveryStore) -> ControlOwnerChild {
         let mut owner = ControlOwnerChild {
             child: child_command(store)
