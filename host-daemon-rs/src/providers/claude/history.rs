@@ -1,7 +1,7 @@
 use indexmap::IndexMap;
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -553,7 +553,8 @@ struct Block {
     text: Option<String>,
 }
 
-fn read_header(file: &File, length: u64) -> Result<Header> {
+fn read_header(mut file: &File, length: u64) -> Result<Header> {
+    file.rewind()?;
     let mut header = Header::default();
     let mut reader = BufReader::new(file.take(length));
     let mut line = Vec::new();

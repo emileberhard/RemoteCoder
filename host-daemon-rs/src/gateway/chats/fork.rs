@@ -78,12 +78,15 @@ impl Gateway {
             .map(|cut| &cut.member)
             .find(|member| member.native == point.member)
             .ok_or_else(|| super::missing_turn(chat, &point.turn))?;
-        let author = if point.newest {
+        let author = if point.newest && request.last_item_id.is_none() {
             None
         } else {
             self.turn_selection(chat, owner, &point.turn, &rows).await
         };
-        let selects_author = author.is_some();
+        let revision = match (&author, &stored) {
+            (None, Some(stored)) => Some(stored.revision),
+            _ => None,
+        };
         let target = match (&author, &stored) {
             (Some(author), _) if author.provider == Harness::Antigravity => Some(GEMINI.to_owned()),
             (None, Some(stored)) => stored.target.clone(),
@@ -119,7 +122,7 @@ impl Gateway {
                 cwd,
                 selection: author.unwrap_or(current),
                 target,
-                selects_author,
+                revision,
                 members: copies
                     .iter()
                     .map(|copy| ForkedMember {
@@ -779,6 +782,32 @@ mod tests {
             ["claude-turn-a", "t2", "claude-turn-b"]
         );
 
+        let items = gateway
+            .chat_history_rpc(
+                SOURCE_THREAD,
+                "thread/items/list",
+                &json!({"threadId":SOURCE_THREAD,"turnId":"claude-turn-b","limit":10,"sortDirection":"asc"}),
+            )
+            .await
+            .unwrap();
+        let message = items["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["item"]["type"] == "agentMessage")
+            .unwrap();
+        let inside = gateway
+            .fork_chat(
+                SOURCE_THREAD,
+                json!({"lastTurnId": "claude-turn-b", "lastItemId": message["item"]["id"]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            inside["thread"]["rcConversation"]["selection"]["model"],
+            "opus"
+        );
+
         let forks = sent(&requests, "thread/fork").len();
         let before_the_switch = gateway
             .fork_chat(SOURCE_THREAD, json!({"lastTurnId": "claude-turn-a"}))
@@ -793,6 +822,18 @@ mod tests {
             ["claude-turn-a"]
         );
         responder.abort();
+    }
+
+    #[tokio::test]
+    async fn a_claude_turn_names_its_model_before_its_history_was_read() {
+        let fixture = Fixture::new().await;
+        let selection = fixture
+            .gateway
+            .claude_history
+            .turn_selection(SOURCE_THREAD, "claude-turn-a")
+            .await
+            .unwrap();
+        assert_eq!(selection.map(|(model, _)| model), Some("opus".into()));
     }
 
     #[tokio::test]

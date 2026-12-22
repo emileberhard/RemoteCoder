@@ -77,7 +77,7 @@ pub(crate) struct ForkRequest {
     pub cwd: String,
     pub selection: Selection,
     pub target: Option<String>,
-    pub selects_author: bool,
+    pub revision: Option<u64>,
     pub members: Vec<ForkedMember>,
     pub fork: Fork,
 }
@@ -747,7 +747,7 @@ impl ChatStore {
     pub(crate) async fn fork(&self, request: ForkRequest) -> Result<()> {
         let index = Arc::clone(&self.index);
         self.run(move |db| {
-            let ForkRequest { source, id, cwd, selection, target, selects_author, members, fork } =
+            let ForkRequest { source, id, cwd, selection, target, revision, members, fork } =
                 request;
             let position = fork.position as i64;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -759,15 +759,7 @@ impl ChatStore {
                 params![source, position],
                 |row| row.get(0),
             )?;
-            let revision = if selects_author {
-                accepted
-            } else {
-                tx.query_row("SELECT revision FROM chats WHERE id=?", [&source], |row| {
-                    row.get(0)
-                })
-                .optional()?
-                .unwrap_or_default()
-            };
+            let revision = revision.map_or(accepted, |revision| revision as i64);
             tx.execute(
                 "INSERT INTO chats(id,cwd,revision,selection,target,switched,position,accepted_revision,created_at,updated_at)
                  VALUES(?,?,?,?,?,1,?,?,?,?)",
@@ -1778,13 +1770,13 @@ mod tests {
             .save_selection(save("c", "r2", 1, true))
             .await
             .unwrap();
-        let fork = |source: &str, id: &str, position, selects_author| ForkRequest {
+        let fork = |source: &str, id: &str, position, revision| ForkRequest {
             source: source.into(),
             id: id.into(),
             cwd: "/work".into(),
             selection: selection(Harness::Claude, "opus"),
             target: Some("claude:claude".into()),
-            selects_author,
+            revision,
             members: vec![ForkedMember {
                 source: source.into(),
                 native: id.into(),
@@ -1798,14 +1790,14 @@ mod tests {
                 inside_turn: false,
             },
         };
-        store.fork(fork("c", "older", 1, true)).await.unwrap();
-        store.fork(fork("c", "latest", 2, false)).await.unwrap();
-        store.fork(fork("older", "again", 1, true)).await.unwrap();
+        store.fork(fork("c", "older", 1, None)).await.unwrap();
+        store.fork(fork("c", "latest", 2, Some(2))).await.unwrap();
+        store.fork(fork("older", "again", 1, None)).await.unwrap();
         store
             .update_input(&start("c", "i3", "t3", 2))
             .await
             .unwrap();
-        store.fork(fork("c", "during", 2, false)).await.unwrap();
+        store.fork(fork("c", "during", 2, Some(2))).await.unwrap();
         store.forget("older").await.unwrap();
         assert_eq!(store.forked("older").await.unwrap(), None);
         for (chat, revision, kept, marked) in [
