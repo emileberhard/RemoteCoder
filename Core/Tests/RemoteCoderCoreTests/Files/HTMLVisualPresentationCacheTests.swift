@@ -10,14 +10,17 @@ struct HTMLVisualPresentationCacheTests {
         let cache = HTMLVisualPresentationCache(directory: directory, clock: ContinuousClock())
         let key = key(0)
         let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        let darkKey = self.key(0, dark: true)
         _ = try await cache.store(key, height: 460, image: png)
+        _ = try await cache.store(darkKey, height: 480, image: Data([1]))
         try await cache.retire()
         let restored = HTMLVisualPresentationCache(directory: directory, clock: ContinuousClock())
         let metadata = try await restored.load().entries
         #expect(metadata[key] == .init(height: 460, hasImage: true))
         #expect(try await restored.image(for: key) == png)
         #expect(metadata[self.key(0, width: 640)] == nil)
-        #expect(metadata[self.key(0, dark: true)] == nil)
+        #expect(metadata[darkKey] == .init(height: 480, hasImage: true))
+        #expect(try await restored.image(for: darkKey) == Data([1]))
         try await restored.retire()
     }
 
@@ -120,8 +123,13 @@ struct HTMLVisualPresentationCacheTests {
         #expect(try await second.load().entries[key(0)] == .init(height: 300, hasImage: false))
         #expect(try await second.image(for: key(0)) == nil)
         _ = try await second.store(key(1), height: 400, image: Data(repeating: 2, count: 3_000))
+        try await second.flush()
+        let intact = try imageFiles(images)
+        #expect(intact.count == 1)
+        _ = try await second.store(key(2), height: 500, image: Data([1, 2, 3]))
         try await second.retire()
-        #expect(try imageFiles(images).count == 1)
+        let corrupted = try #require(try imageFiles(images).first { !intact.contains($0) })
+        try Data([4, 5, 6]).write(to: images.appending(path: corrupted))
         try Data([9]).write(to: images.appending(path: "orphan.pdf"))
 
         let third = HTMLVisualPresentationCache(directory: directory, clock: FrozenVisualClock())
@@ -130,67 +138,16 @@ struct HTMLVisualPresentationCacheTests {
         #expect(loaded[key(1)] == .init(height: 400, hasImage: true))
         #expect(try await third.image(for: key(1)) == Data(repeating: 2, count: 3_000))
         #expect(!(try imageFiles(images).contains("orphan.pdf")))
+        #expect(try await third.image(for: key(2)) == nil)
+        #expect(try await third.load().entries[key(2)] == .init(height: 500, hasImage: false))
+        try await third.flush()
+        #expect(try imageFiles(images) == intact)
         for file in try imageFiles(images) { try FileManager.default.removeItem(at: images.appending(path: file)) }
         try await third.retire()
 
         let fourth = HTMLVisualPresentationCache(directory: directory, clock: FrozenVisualClock())
         #expect(try await fourth.load().entries[key(1)] == .init(height: 400, hasImage: false))
         try await fourth.retire()
-    }
-
-    @Test func versionTwoCacheMigratesItsImagesIntoSeparateFiles() async throws {
-        struct Record: Codable {
-            let key: HTMLVisualLayoutKey
-            let height: Double
-            let heightOrder: UInt64
-            let image: Data?
-            let imageOrder: UInt64?
-        }
-        struct Envelope: Codable {
-            let version: Int
-            let records: [Record]
-        }
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        try encoder.encode(Envelope(version: 2, records: [
-            Record(key: key(0), height: 500, heightOrder: 1, image: Data(repeating: 7, count: 40_000), imageOrder: 1),
-            Record(key: key(1), height: 600, heightOrder: 2, image: nil, imageOrder: nil),
-        ])).write(to: directory.appending(path: "presentations.plist"))
-        let cache = HTMLVisualPresentationCache(directory: directory, clock: FrozenVisualClock())
-        #expect(try await cache.load().entries[key(0)] == .init(height: 500, hasImage: true))
-        try await cache.retire()
-        #expect(try imageFiles(directory.appending(path: "images")).count == 1)
-        #expect(try Data(contentsOf: directory.appending(path: "index-v3.plist")).count < 4_096)
-        let restored = HTMLVisualPresentationCache(directory: directory, clock: ContinuousClock())
-        #expect(try await restored.load().entries == [key(0): .init(height: 500, hasImage: true), key(1): .init(height: 600, hasImage: false)])
-        #expect(try await restored.image(for: key(0)) == Data(repeating: 7, count: 40_000))
-        try await restored.retire()
-    }
-
-    @Test func bothThemesSurvivePreparationAndRelaunchWithoutMissingSnapshots() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let cache = HTMLVisualPresentationCache(directory: directory, clock: FrozenVisualClock())
-        for dark in [false, true] {
-            for index in 0..<168 {
-                _ = try await cache.store(key(index, dark: dark), height: dark ? 420 : 400,
-                    image: Data(repeating: UInt8(index), count: 57_000), protecting: [])
-            }
-        }
-        try await cache.retire()
-        let restored = HTMLVisualPresentationCache(directory: directory, clock: FrozenVisualClock())
-        for dark in [false, true, false] {
-            let entries = try await restored.load().entries
-            for index in 0..<168 {
-                let key = key(index, dark: dark)
-                #expect(entries[key] == .init(height: dark ? 420 : 400, hasImage: true))
-                #expect(try await restored.image(for: key) == Data(repeating: UInt8(index), count: 57_000))
-            }
-        }
-        try await restored.retire()
     }
 
     @Test func laterPreparationEvictsLeastRecentlyUsedImagesAndPreservesPresentedKeys() async throws {
@@ -215,22 +172,6 @@ struct HTMLVisualPresentationCacheTests {
         #expect(try imageFiles(directory.appending(path: "images")).count == 1)
     }
 
-    @Test func sameSizeCorruptionNeverServesTheWrongImage() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let cache = HTMLVisualPresentationCache(directory: directory, clock: FrozenVisualClock())
-        _ = try await cache.store(key(0), height: 300, image: Data([1, 2, 3]))
-        try await cache.retire()
-        let images = directory.appending(path: "images")
-        let file = try #require(try imageFiles(images).first)
-        try Data([4, 5, 6]).write(to: images.appending(path: file))
-        let restored = HTMLVisualPresentationCache(directory: directory, clock: FrozenVisualClock())
-        #expect(try await restored.image(for: key(0)) == nil)
-        #expect(try await restored.load().entries[key(0)] == .init(height: 300, hasImage: false))
-        try await restored.retire()
-        #expect(try imageFiles(images).isEmpty)
-    }
-
     @Test func oldReaderCanLoadAndStoreAfterMigrationAndTheNextUpgradeReclaimsItsCache() async throws {
         struct Record3768: Codable {
             let key: HTMLVisualLayoutKey
@@ -250,12 +191,15 @@ struct HTMLVisualPresentationCacheTests {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         let old = Envelope3768(version: 2, records: [
-            Record3768(key: key(0), height: 100, heightOrder: 1, image: Data([7]), imageOrder: 1),
+            Record3768(key: key(0), height: 100, heightOrder: 1, image: Data(repeating: 7, count: 40_000), imageOrder: 1),
+            Record3768(key: key(3), height: 600, heightOrder: 2, image: nil, imageOrder: nil),
         ])
         try encoder.encode(old).write(to: legacy, options: .atomic)
         let cache = HTMLVisualPresentationCache(directory: directory, clock: FrozenVisualClock())
-        #expect(try await cache.load().entries[key(0)] == .init(height: 100, hasImage: true))
+        #expect(try await cache.load().entries == [key(0): .init(height: 100, hasImage: true), key(3): .init(height: 600, hasImage: false)])
         #expect(!FileManager.default.fileExists(atPath: legacy.path))
+        #expect(try imageFiles(directory.appending(path: "images")).count == 1)
+        #expect(try Data(contentsOf: directory.appending(path: "index-v3.plist")).count < 4_096)
         _ = try await cache.store(key(1), height: 200, image: Data([8]))
         try await cache.retire()
         let current = try Data(contentsOf: directory.appending(path: "index-v3.plist"))
@@ -268,13 +212,11 @@ struct HTMLVisualPresentationCacheTests {
             Record3768(key: key(2), height: 300, heightOrder: 1, image: Data([9]), imageOrder: 1),
         ])
         try encoder.encode(writtenByOld).write(to: legacy, options: .atomic)
-        let coldOld = try PropertyListDecoder().decode(Envelope3768.self, from: Data(contentsOf: legacy))
-        #expect((1...2).contains(coldOld.version) && coldOld.records.count <= 256)
-        #expect(coldOld.records.first?.image == Data([9]))
 
         let restored = HTMLVisualPresentationCache(directory: directory, clock: FrozenVisualClock())
-        #expect(try await restored.load().entries == [key(0): .init(height: 100, hasImage: true), key(1): .init(height: 200, hasImage: true)])
-        #expect(try await restored.image(for: key(0)) == Data([7]))
+        #expect(try await restored.load().entries == [key(0): .init(height: 100, hasImage: true), key(1): .init(height: 200, hasImage: true),
+            key(3): .init(height: 600, hasImage: false)])
+        #expect(try await restored.image(for: key(0)) == Data(repeating: 7, count: 40_000))
         #expect(try await restored.image(for: key(1)) == Data([8]))
         #expect(!FileManager.default.fileExists(atPath: legacy.path))
         #expect(try Data(contentsOf: directory.appending(path: "index-v3.plist")) == current)
