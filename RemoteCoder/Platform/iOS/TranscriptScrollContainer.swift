@@ -71,6 +71,7 @@ final class TranscriptScrollContainer: UIScrollView {
     private var hasPendingRows = false
     private var latest: (rowID: String, height: CGFloat)?
     private var reportedViewport = CGSize.zero
+    private weak var readingPosition: TranscriptReadingPosition?
     private lazy var frames = UIUpdateLink(view: self) { [weak self] _, _ in self?.beginFrame() }
 
     init() {
@@ -129,6 +130,7 @@ final class TranscriptScrollContainer: UIScrollView {
             for id in order where !ids.contains(id) { forget(id) }
             if animatesChanges, follow.isFollowingLatest, isAtRest, next.last != order.last, !order.isEmpty { motion = AppControlMotion.move }
             order = next
+            visibility.retainRows(ids)
         }
         for input in inputs {
             let id = input.row.id
@@ -159,6 +161,11 @@ final class TranscriptScrollContainer: UIScrollView {
             contentOffset.y = follow.isFollowingLatest ? maximumOffset : min(contentOffset.y, maximumOffset)
         }
         if let animation { UIView.animate(animation, changes: adjust) } else { adjust() }
+    }
+
+    func attach(_ position: TranscriptReadingPosition, scope: UUID) {
+        readingPosition = position
+        position.attach(self, scope: scope)
     }
 
     func beginVisit() {
@@ -599,6 +606,14 @@ final class TranscriptScrollContainer: UIScrollView {
         guard let view = notification.object as? UIView, view.isDescendant(of: rowsView) else { return }
         editedRow = nil
         setNeedsLayout()
+    }
+}
+
+extension TranscriptScrollContainer: TranscriptReadingPositionCapturing {
+    func captureReadingPosition() {
+        let anchor = follow.isFollowingLatest ? nil
+            : index?.preservationAnchor(in: readingViewport, among: mountedRowIDs, layout: nil)
+        readingPosition?.record(isFollowingLatest: follow.isFollowingLatest, anchor: anchor)
     }
 }
 

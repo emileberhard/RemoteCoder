@@ -12,7 +12,6 @@ protocol HistoryEdgeHost: AnyObject {
     func presentsTranscript(_ identity: String) -> Bool
     func applyConversationSnapshot(_ snapshot: GatewayHistoryService.ConversationSnapshot,
                                    read: ConversationState.HistoryRead, from owner: ConversationSession, source: String) async
-    func prepareRenderedMessages() async
     func historyReadFailed(_ message: String)
 }
 
@@ -209,7 +208,6 @@ final class HistoryEdgeReader {
                 }
                 try Task.checkCancellation()
                 await self.host?.applyConversationSnapshot(snapshot, read: read, from: session, source: "paging")
-                if PerfBuild.isDisabled("rowHosts"), self.host?.presentsTranscript(identity) == true { await self.host?.prepareRenderedMessages() }
                 if case .reload = kind, self.host?.hasHistoryEdge(kind) == true { outcome = failure }
                 loadedTail = request == .reload || request == .latest
             } catch {

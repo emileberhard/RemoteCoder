@@ -88,7 +88,7 @@ struct ChatScreenPreview<Transcript: View>: View {
     var body: some View {
         ScrollView {
             Group(subviews: transcript) { rows in
-                TranscriptLayout {
+                VStack(alignment: .leading, spacing: TranscriptLayout.spacing) {
                     ForEach(rows) { row in
                         row.padding(.vertical, TranscriptLayout.rowInset)
                     }

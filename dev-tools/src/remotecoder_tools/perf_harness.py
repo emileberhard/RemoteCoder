@@ -63,9 +63,7 @@ RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-0"
 NOTIFICATION = "com.remotecoder.perf.command"
 PERF_DIR = "Library/Caches/perf"
 SWITCHES = {
-    "reveal", "readingFrames", "geometryProjections", "visibility",
-    "scrollTargets", "scrollPosition", "geometryGroup", "latestEdge",
-    "contextMenu", "textSelection", "tooltips", "resourceSampler",
+    "reveal", "geometryGroup", "contextMenu", "textSelection", "tooltips", "resourceSampler",
 }
 TRACE_INSTRUMENTS = ("Hitches", "GPU", "Display", "Points of Interest")
 TRACE_WARMUP = 2

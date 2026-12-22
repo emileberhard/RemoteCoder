@@ -54,7 +54,6 @@ final class PerfFinger {
             var began: TimeInterval?
             var finished = false
             let link = UIUpdateLink(view: window)
-            link.requiresContinuousUpdates = true
             link.addAction { [self] link, info in
                 guard !finished else { return }
                 guard let first = began else {
@@ -70,6 +69,7 @@ final class PerfFinger {
                 link.isEnabled = false
                 continuation.resume()
             }
+            link.requiresContinuousUpdates = true
             link.isEnabled = true
         }
     }

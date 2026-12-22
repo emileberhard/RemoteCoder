@@ -57,8 +57,8 @@ final class PerfScrollProbe {
     func start() {
         PerfBuild.resetSpans()
         let link = UIUpdateLink(view: scrollView)
-        link.requiresContinuousUpdates = true
         link.addAction(to: .beforeCADisplayLinkDispatch) { [weak self] _, info in self?.sample(at: info.modelTime) }
+        link.requiresContinuousUpdates = true
         link.isEnabled = true
         self.link = link
     }

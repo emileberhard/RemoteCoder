@@ -641,10 +641,6 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         transcriptIdentity == identity
     }
 
-    func prepareRenderedMessages() async {
-        await renderedMessages.prepare(messages)
-    }
-
     func historyReadFailed(_ message: String) {
         present(.conversation(message))
     }
