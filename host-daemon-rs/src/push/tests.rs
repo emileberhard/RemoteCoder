@@ -225,39 +225,6 @@ const LOCAL: &str = "aaaaaaaa-0000-4000-8000-00000000000a";
 const PEER: &str = "bbbbbbbb-0000-4000-8000-00000000000b";
 const UNJOINED: &str = "cccccccc-0000-4000-8000-00000000000c";
 
-#[tokio::test]
-async fn live_activity_updates_reach_every_registered_activity() {
-    let broker = MockBroker::new(Duration::ZERO, Vec::new());
-    let (service, server) = service(&broker).await;
-    service
-        .devices()
-        .register(device(2, "AAAAAAAA-0000-0000-0000-000000000001"))
-        .await
-        .unwrap();
-
-    service.report_live_activity(None, content(1, &[])).await;
-
-    let requests = broker.requests();
-    assert!(
-        requests
-            .iter()
-            .all(|request| request.get("relevance_score").is_none())
-    );
-    let tokens: Vec<_> = requests
-        .iter()
-        .map(|request| request["device_token"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(tokens.len(), 2);
-    assert!(tokens.iter().all(|token| token.starts_with("a2")));
-    assert_eq!(requests[0]["content_state"]["activeTaskCount"], 1);
-    assert!(
-        requests[0]["content_state"]
-            .get("unavailableHostIDs")
-            .is_none()
-    );
-    server.abort();
-}
-
 fn content(running: usize, rows: &[(&str, i64)]) -> SourceProjection {
     SourceProjection {
         content: LiveActivityContent {
@@ -545,6 +512,9 @@ async fn delegated_trees_count_once_under_their_owning_root() {
         *service.referenced_thread_changes().borrow(),
         std::collections::BTreeSet::new()
     );
+    let unreported = fleet(&service, &[LOCAL, PEER]);
+    assert_eq!(unreported.content.active_task_count, 1);
+    assert_eq!(unreported.unavailable_host_ids, vec![PEER.to_owned()]);
     peer(&service, 1, Some(delegated(&[], &[])));
     let unresolved = fleet(&service, &hosts);
     assert_eq!(unresolved.content.active_task_count, 1);
@@ -592,20 +562,25 @@ async fn fleet_subagent_counts_follow_ordered_trees_and_include_remote_children(
     ]);
     local.content.active_task_count = 4;
     service.report_live_activity(Some(LOCAL), local).await;
-    peer(
-        &service,
-        1,
-        Some(delegated(
-            &["remote-child", "root"],
-            &[("remote-child", LOCAL, "a"), ("root", LOCAL, "root")],
-        )),
+    let mut remote = delegated(
+        &["remote-child", "root"],
+        &[
+            ("remote-child", LOCAL, "a"),
+            ("root", LOCAL, "root"),
+            ("peer-root", LOCAL, "c"),
+        ],
     );
+    remote
+        .running_roots
+        .insert("peer-child".into(), "peer-root".into());
+    remote.content.active_task_count = 3;
+    assert_eq!(peer(&service, 1, Some(remote)), PeerOutcome::Accepted);
     let result = serde_json::to_value(fleet(&service, &hosts)).unwrap();
     assert_eq!(
         result,
         json!({
             "activeTaskCount": 4,
-            "activeTaskSubagentCounts": [3, 0, 1, 1],
+            "activeTaskSubagentCounts": [3, 0, 2, 1],
             "attention": [],
             "attentionCount": 0,
             "unavailableHostIDs": []
@@ -679,7 +654,14 @@ async fn a_new_activity_token_receives_the_current_content_once() {
     service.report_live_activity(None, content(1, &[])).await;
     service.report_live_activity(None, content(1, &[])).await;
 
-    assert_eq!(broker.requests().len(), 2);
+    let requests = broker.requests();
+    assert_eq!(requests.len(), 2);
+    assert_ne!(requests[0]["device_token"], requests[1]["device_token"]);
+    for request in &requests {
+        assert!(request["device_token"].as_str().unwrap().starts_with("a2"));
+        assert!(request.get("relevance_score").is_none());
+        assert_eq!(request["content_state"]["activeTaskCount"], 1);
+    }
     server.abort();
 }
 
@@ -1033,49 +1015,6 @@ async fn a_superseded_local_projection_keeps_its_rows_but_never_ends() {
         .await;
     assert_eq!(fleet_requests(&broker, 2).last().unwrap()["event"], "end");
     server.abort();
-}
-
-#[tokio::test]
-async fn a_running_child_counts_under_its_idle_local_root() {
-    let service = PushService::fixture_disabled(Journal::disabled());
-    let mut local = delegated(&[], &[]);
-    local
-        .running_roots
-        .insert("local-child".into(), "parent".into());
-    local.content.active_task_count = 1;
-    service.report_live_activity(Some(LOCAL), local).await;
-    let mut remote = delegated(&[], &[]);
-    remote
-        .running_roots
-        .insert("peer-child".into(), "peer-root".into());
-    remote.content.active_task_count = 1;
-    peer(&service, 1, Some(remote.clone()));
-    let separate = fleet(&service, &[LOCAL, PEER]);
-    assert_eq!(separate.content.active_task_count, 2);
-    assert!(separate.unavailable_host_ids.is_empty());
-
-    remote.remote_parents.insert(
-        "peer-root".into(),
-        crate::wire::cluster::AgentAddress {
-            host_id: LOCAL.into(),
-            thread_id: "parent".into(),
-        },
-    );
-    peer(&service, 2, Some(remote));
-    let shared = fleet(&service, &[LOCAL, PEER]);
-    assert_eq!(shared.content.active_task_count, 1);
-    assert!(shared.unavailable_host_ids.is_empty());
-}
-
-#[tokio::test]
-async fn an_unresolved_declared_owner_is_listed_unavailable_once() {
-    let service = PushService::fixture_disabled(Journal::disabled());
-    service
-        .report_live_activity(Some(LOCAL), delegated(&["child"], &[("child", PEER, "b")]))
-        .await;
-    let view = fleet(&service, &[LOCAL, PEER]);
-    assert_eq!(view.content.active_task_count, 1);
-    assert_eq!(view.unavailable_host_ids, vec![PEER.to_owned()]);
 }
 
 #[tokio::test]
