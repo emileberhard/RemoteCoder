@@ -30,6 +30,7 @@ struct RealtimeVoiceHistoryStoreTests {
         let file = directory.appending(path: "voice-history.json")
         let store = RealtimeVoiceHistoryStore(fileURL: file)
         await store.append(role: .assistant, text: "Admitted voice text", date: .now, threadID: "thread")
+        await store.append(role: .assistant, text: " Admitted voice text ", date: .now, threadID: "thread")
         try Data("Blocking directory".utf8).write(to: directory)
         #expect(!(await store.flush()))
         try FileManager.default.removeItem(at: directory)
@@ -75,19 +76,5 @@ struct RealtimeVoiceHistoryStoreTests {
         #expect(try Data(contentsOf: setAside) == unreadable)
         let restored = RealtimeVoiceHistoryStore(fileURL: fileURL)
         #expect(await restored.entries(for: "thread-2").map(\.text) == ["After recovery"])
-    }
-
-    @Test func transcriptHistoryDropsConsecutiveDuplicates() async {
-        let fileURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("voice-history-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: fileURL) }
-        let store = RealtimeVoiceHistoryStore(fileURL: fileURL)
-
-        await store.append(role: .assistant, text: "Understood", date: .now, threadID: "thread-1")
-        await store.append(role: .assistant, text: " Understood ", date: .now, threadID: "thread-1")
-
-        let entries = await store.entries(for: "thread-1")
-        #expect(entries.count == 1)
-        await store.flush()
     }
 }

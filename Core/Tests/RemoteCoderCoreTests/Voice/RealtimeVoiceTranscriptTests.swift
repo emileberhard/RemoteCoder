@@ -17,10 +17,11 @@ struct RealtimeVoiceTranscriptTests {
             #expect(transcript.liveUserText == "Caller partial")
 
             _ = transcript.append(delta: nextText, role: .assistant)
+            _ = transcript.append(delta: nextText, role: .assistant)
             let completion = transcript.complete(text: "Uncorrelated final revision", role: .assistant)
             let completed = try #require(completion)
             #expect(completed.id != interrupted.id)
-            #expect(transcript.entries.map(\.text) == ["Generated A", nextText])
+            #expect(transcript.entries.map(\.text) == ["Generated A", nextText + nextText])
             #expect(transcript.liveAssistantText.isEmpty)
             #expect(transcript.liveUserText == "Caller partial")
         }
@@ -92,16 +93,6 @@ struct RealtimeVoiceTranscriptTests {
         _ = transcript.complete(text: "Final-only answer", role: .assistant)
         #expect(transcript.entries.map(\.text) == ["Initial final revision", "Final-only answer"])
         #expect(transcript.liveUserText == "Caller partial")
-    }
-
-    @Test func identicalDeltasContributeOnceEachAfterInterruption() {
-        var transcript = RealtimeVoiceTranscriptState()
-        _ = transcript.append(delta: "Same", role: .assistant)
-        _ = transcript.interruptAssistant()
-        _ = transcript.append(delta: "Same", role: .assistant)
-        _ = transcript.append(delta: "Same", role: .assistant)
-        _ = transcript.complete(text: "Same", role: .assistant)
-        #expect(transcript.entries.map(\.text) == ["Same", "SameSame"])
     }
 
     @Test func sameProviderReceiptAndRecoveryPreserveDeltaOnlyPolicyAndOpenOutput() {

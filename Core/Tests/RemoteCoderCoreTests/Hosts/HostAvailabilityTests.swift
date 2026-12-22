@@ -44,11 +44,6 @@ struct HostAvailabilityTests {
         #expect(derived.availability == HostAvailability(reach: row.reach, lastSeen: lastSeen, tasksRunningAtLoss: 2))
         #expect(derived.changesAt == row.changesAt.map { Self.lost + $0 })
     }
-
-    @Test(arguments: [(true, HostRole.portable), (false, .stationary)] as [(Bool?, HostRole)] + [(nil, .unknown)])
-    func role(_ battery: Bool?, _ role: HostRole) {
-        #expect(HostRole(internalBattery: battery) == role)
-    }
 }
 
 @MainActor

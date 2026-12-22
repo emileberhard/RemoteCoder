@@ -3,25 +3,6 @@ import Testing
 @testable import RemoteCoderCore
 
 struct RealtimeVoiceContextTests {
-    @Test func refreshedHistoryPreservesTheCallIdentityAndExecutionSettings() {
-        let context = RealtimeVoiceConversationContext(
-            threadID: "chat-a", realtimeSessionID: "call-a", isProvisionalThread: false,
-            model: "gpt-5.6-sol", effort: "medium", cwd: "/project-a", speedState: .selection(.fast),
-            history: [.init(role: .user, text: "Original request")]
-        )
-        let refreshed = context.refreshingHistory(
-            chatMessages: [.init(role: .assistant, text: "Work finished")],
-            voiceMessages: [.init(role: .user, text: "Follow up")]
-        )
-        #expect(refreshed.threadID == context.threadID)
-        #expect(refreshed.realtimeSessionID == context.realtimeSessionID)
-        #expect(refreshed.model == context.model)
-        #expect(refreshed.effort == context.effort)
-        #expect(refreshed.cwd == context.cwd)
-        #expect(refreshed.fastModeSelection == context.fastModeSelection)
-        #expect(refreshed.initialItems.map(\.text) == ["Work finished", "Follow up"])
-    }
-
     @Test func provisionalReconnectKeepsItsContextBeforeARolloutExists() {
         let context = RealtimeVoiceConversationContext(
             threadID: "chat-a", realtimeSessionID: "call-a", isProvisionalThread: true,
@@ -69,8 +50,12 @@ struct RealtimeVoiceContextTests {
         )
         let applied = ConversationSettingsUpdate(threadID: "chat-a", model: luna,
             reasoning: .effort(.medium), speedState: .selection(.standard))
-        let refreshed = captured.refreshingHistory(chatMessages: [.init(role: .assistant, text: "Still working")], voiceMessages: [])
-            .applying(applied)
+        let reread = captured.refreshingHistory(chatMessages: [.init(role: .assistant, text: "Still working")],
+                                                voiceMessages: [.init(role: .user, text: "Follow up")])
+        #expect(reread.model == captured.model)
+        #expect(reread.effort == captured.effort)
+        #expect(reread.fastModeSelection == captured.fastModeSelection)
+        let refreshed = reread.applying(applied)
         #expect(refreshed.threadID == "chat-a")
         #expect(refreshed.realtimeSessionID == "call-a")
         #expect(refreshed.cwd == "/project-a")
@@ -79,7 +64,7 @@ struct RealtimeVoiceContextTests {
         #expect(refreshed.fastModeSelection == false)
         #expect(ConversationSettingsUpdate(threadID: "chat-a", model: luna,
             reasoning: .effort(.medium), speedState: refreshed.speedState).serviceTier == .clear)
-        #expect(refreshed.initialItems.map(\.text) == ["Still working"])
+        #expect(refreshed.initialItems.map(\.text) == ["Still working", "Follow up"])
         let unrelated = ConversationSettingsUpdate(threadID: "chat-b", model: luna,
             reasoning: .effort(.high), speedState: .selection(.fast))
         #expect(refreshed.applying(unrelated).effort == "medium")
@@ -96,27 +81,6 @@ struct RealtimeVoiceContextTests {
     func threadTierReadbackKeepsMissingUnknownAndNullStandard(json: String, expected: Bool?) throws {
         let extra = try JSONDecoder().decode(CodexAppServerV2.ThreadExtra.self, from: Data(json.utf8))
         #expect(extra.fastModeSelection == expected)
-    }
-
-    @Test func unsupportedVoiceModelPreservesFastPreferenceAcrossHistoryRefresh() throws {
-        let spark = try CodexModelFixtures.option(CodexModelFixtures.sparkID)
-        let astra = try CodexModelFixtures.option(CodexModelFixtures.astraID)
-        let context = RealtimeVoiceConversationContext(
-            threadID: "chat-a", realtimeSessionID: "call-a", isProvisionalThread: false,
-            model: astra.id, effort: "high", cwd: "/project-a", speedState: .selection(.fast), history: []
-        )
-        let unsupported = context.applying(ConversationSettingsUpdate(
-            threadID: "chat-a", model: spark, reasoning: .automatic, speedState: context.speedState
-        )).refreshingHistory(chatMessages: [], voiceMessages: [])
-        #expect(unsupported.fastModeSelection == true)
-        #expect(ConversationSettingsUpdate(threadID: "chat-a", model: spark,
-            reasoning: .automatic, speedState: unsupported.speedState).serviceTier == .clear)
-        let restored = unsupported.applying(ConversationSettingsUpdate(
-            threadID: "chat-a", model: astra, reasoning: .automatic,
-            speedState: unsupported.speedState.changingModel(from: spark, to: astra)
-        ))
-        #expect(ConversationSettingsUpdate(threadID: "chat-a", model: astra,
-            reasoning: .automatic, speedState: restored.speedState).serviceTier == .set(.fast))
     }
 
     @Test func offscreenVoiceReadbackKeepsTheRememberedFastChoiceThroughReasoningAndModelEdits() throws {

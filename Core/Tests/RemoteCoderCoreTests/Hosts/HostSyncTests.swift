@@ -55,6 +55,14 @@ struct HostSyncTests {
         #expect(macStore.invalidHosts.map(\.id) == [bookID])
         #expect(tokens(macStore) == [miniID: "rc1.mac.mini", bookID: ""])
         #expect(macStore.syncFailure == nil)
+
+        var renamed = try #require(phoneStore.hosts.first).configuration
+        renamed.name = "Living Room Mini"
+        #expect(phoneStore.upsert(renamed))
+        await phoneStore.synchronize()
+        await macStore.synchronize()
+        #expect(macStore.hosts.first?.name == "Living Room Mini")
+        #expect(macStore.hosts.first?.authToken == "rc1.mac.mini")
     }
 
     @Test func addingOnlyAnInstallationTokenEnrollsOtherDevicesWithoutSharingDeviceIdentity() async throws {
@@ -192,20 +200,6 @@ struct HostSyncTests {
         #expect(tokens(tabletStore)[bookID] == "synthetic-operator")
     }
 
-    @Test func aRolloutTieKeepsTheOperatorCredentialOneDeviceStillHolds() async throws {
-        let shared = MemoryGatewayCredentials()
-        let phone = try Device()
-        let mac = try Device()
-        try phone.savePreSyncHosts([host(miniID, "Mini", token: "rc1.phone.mini")])
-        try mac.savePreSyncHosts([host(miniID, "Mini", token: "synthetic-operator")])
-
-        _ = await phone.open(sharing: shared)
-        _ = await mac.open(sharing: shared)
-        let tabletStore = await (try Device()).open(sharing: shared)
-
-        #expect(tokens(tabletStore) == [miniID: "synthetic-operator"])
-    }
-
     @Test func anEndpointChangeNeverCarriesACredentialToTheNewEndpoint() async throws {
         let shared = MemoryGatewayCredentials()
         let phone = try Device()
@@ -214,6 +208,9 @@ struct HostSyncTests {
         try mac.savePreSyncHosts([host(miniID, "Mini", token: "synthetic-operator")])
         let phoneStore = await phone.open(sharing: shared)
         let macStore = await mac.open(sharing: shared)
+
+        let tabletStore = await (try Device()).open(sharing: shared)
+        #expect(tokens(tabletStore) == [miniID: "synthetic-operator"])
 
         var moved = try #require(phoneStore.hosts.first).configuration
         moved.hostname = "moved.example"
@@ -269,25 +266,6 @@ struct HostSyncTests {
         #expect(stale.entries.map(\.modifiedAt) == [.distantPast])
         #expect(stale.merged(with: deleting).entries.isEmpty)
         #expect(deleting.merged(with: stale).entries.isEmpty)
-    }
-
-    @Test func theNewestEditWinsAndKeepsEachDevicesInstallationCredential() async throws {
-        let shared = MemoryGatewayCredentials()
-        let phone = try Device()
-        let mac = try Device()
-        try phone.savePreSyncHosts([host(miniID, "Mini", token: "rc1.phone.mini")])
-        try mac.savePreSyncHosts([host(miniID, "Mini", token: "rc1.mac.mini")])
-        let phoneStore = await phone.open(sharing: shared)
-        let macStore = await mac.open(sharing: shared)
-
-        var renamed = try #require(phoneStore.hosts.first).configuration
-        renamed.name = "Living Room Mini"
-        #expect(phoneStore.upsert(renamed))
-        await phoneStore.synchronize()
-        await macStore.synchronize()
-
-        #expect(macStore.hosts.first?.name == "Living Room Mini")
-        #expect(macStore.hosts.first?.authToken == "rc1.mac.mini")
     }
 
     @Test func aDirectoryFromANewerAppIsNeitherMergedNorOverwritten() async throws {

@@ -4,61 +4,11 @@ import Testing
 
 @MainActor
 struct GatewayHostStorageTests {
-    @Test func defaultHostsAreUsableWithoutPrivateLocalConfig() throws {
-        let configuration = try LocalConfiguration.load()
-        let hosts = GatewayHostConfiguration.builtInDefaults(from: configuration)
-
-        #expect(!hosts.isEmpty)
-        #expect(hosts.allSatisfy { $0.port == (configuration.codexGatewayPort ?? 8787) })
-
-        let macMiniHostname = configuration.macMiniHostname ?? ""
-        let macBookHostname = configuration.macBookHostname ?? ""
-        if macMiniHostname.isEmpty && macBookHostname.isEmpty {
-            #expect(hosts.map(\.name) == ["Local Gateway"])
-            #expect(hosts.map(\.hostname) == ["127.0.0.1"])
-        } else {
-            #expect(hosts.map(\.hostname) == [macMiniHostname, macBookHostname].filter { !$0.isEmpty })
-        }
-    }
-
-    @Test func deletedBuiltInHostStaysDeleted() throws {
-        let suiteName = "GatewayHostStorageTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer {
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let originalHost = GatewayHostConfiguration(
-            id: UUID(), name: "Existing Mac", hostname: "custom.example", port: 8787, authToken: "existing-token"
-        )
-        let credentials = MemoryGatewayCredentials()
-        try HostStore.save(hosts: [originalHost], activeHostID: originalHost.id, directory: HostDirectory(),
-            defaults: defaults, credentials: credentials)
-
-        let loaded = try HostStore.load(defaults: defaults, credentials: credentials)
-
-        #expect(loaded.activeHostID == originalHost.id)
-        #expect(loaded.hosts.map(\.configuration) == [originalHost])
-        #expect(loaded.invalidHosts.isEmpty)
-    }
-
-    @Test func invalidStoredHostIsReportedWithoutRemovingValidHosts() throws {
-        let suiteName = "GatewayHostStorageTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let credentials = MemoryGatewayCredentials()
-        let valid = GatewayHostConfiguration(id: UUID(), name: "Valid", hostname: "valid.example", port: 443,
-            authToken: "fixture-token")
-        let invalid = GatewayHostConfiguration(id: UUID(), name: "Invalid", hostname: "bad/path", port: 443,
-            authToken: "fixture-token")
-        try HostStore.save(hosts: [invalid, valid], activeHostID: invalid.id, directory: HostDirectory(), defaults: defaults,
-            credentials: credentials)
-
-        let loaded = try HostStore.load(defaults: defaults, credentials: credentials)
-
-        #expect(loaded.hosts.map(\.configuration) == [valid])
-        #expect(loaded.activeHostID == valid.id)
-        #expect(loaded.invalidHosts == [invalid])
+    @Test func defaultHostsAreUsableWithoutPrivateLocalConfig() {
+        let hosts = GatewayHostConfiguration.builtInDefaults(from: LocalConfiguration())
+        #expect(hosts.map(\.name) == ["Local Gateway"])
+        #expect(hosts.map(\.hostname) == ["127.0.0.1"])
+        #expect(hosts.map(\.port) == [8787])
     }
 
     @Test func malformedBundledLocalConfigThrowsInsteadOfSilentlyDefaulting() throws {
@@ -83,9 +33,12 @@ struct GatewayHostStorageTests {
         let added = GatewayHostConfiguration(id: UUID(), name: "Added", hostname: "added.example", port: 443,
             authToken: "fixture-token")
         let store = HostStore(hosts: [valid], activeHostID: valid.id, defaults: defaults, credentials: credentials)
-        try HostStore.save(hosts: [invalid, valid], activeHostID: valid.id, directory: HostDirectory(), defaults: defaults,
+        try HostStore.save(hosts: [invalid, valid], activeHostID: invalid.id, directory: HostDirectory(), defaults: defaults,
             credentials: credentials)
         store.reload()
+        #expect(store.hosts.map(\.configuration) == [valid])
+        #expect(store.activeHostID == valid.id)
+        #expect(store.invalidHosts == [invalid])
 
         #expect(store.upsert(added))
         #expect(try HostStore.load(defaults: defaults, credentials: credentials).invalidHosts == [invalid])

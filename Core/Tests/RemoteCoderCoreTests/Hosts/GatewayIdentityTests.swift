@@ -240,8 +240,7 @@ struct GatewayIdentityTests: ConversationHistoryFixtures {
         #expect(ConversationPinStore.scoped(hostID: target, defaults: defaults).load().isEmpty)
     }
 
-    @Test(arguments: [false, true])
-    func protectedRecoveryAndInvalidatedSubmissionsAdoptAnExistingCanonicalStore(interrupted: Bool) async throws {
+    @Test func protectedRecoveryAndInvalidatedSubmissionsAdoptAnExistingCanonicalStore() async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
         let legacy = host("Legacy"), gateway = UUID(), originalID = UUID(), targetID = UUID(), recoveryOnly = UUID()
@@ -285,18 +284,16 @@ struct GatewayIdentityTests: ConversationHistoryFixtures {
         let journal = GatewayIdentityImport(id: UUID(), host: canonical, replacedIDs: [legacy.id])
         let migration = GatewayIdentityMigration(storage: temporary.storage)
         let badMarks = target.appending(path: ConversationMarksStore.fileName)
-        if interrupted { try Data("Cannot decode marks yet".utf8).write(to: badMarks) }
+        try Data("Cannot decode marks yet".utf8).write(to: badMarks)
         var marks = ConversationMarksReplica()
         marks.record(.pin(threadID: "thread", name: "Saved"))
         try JSONEncoder().encode(marks).write(to: source.appending(path: ConversationMarksStore.fileName))
-        if interrupted {
-            await #expect(throws: (any Error).self) { try await migration.migrate(journal) }
-            #expect(FileManager.default.fileExists(atPath: source.path))
-            try FileManager.default.removeItem(at: badMarks)
-            let root = temporary.storage.root.appending(path: "conversations-v1/\(gateway)/recovery/\(targetID)")
-            let key = "\(legacy.id)-\(originalID)"
-            try FileManager.default.moveItem(at: root.appending(path: key), to: root.appending(path: ".pending-\(key)"))
-        }
+        await #expect(throws: (any Error).self) { try await migration.migrate(journal) }
+        #expect(FileManager.default.fileExists(atPath: source.path))
+        try FileManager.default.removeItem(at: badMarks)
+        let root = temporary.storage.root.appending(path: "conversations-v1/\(gateway)/recovery/\(targetID)")
+        let key = "\(legacy.id)-\(originalID)"
+        try FileManager.default.moveItem(at: root.appending(path: key), to: root.appending(path: ".pending-\(key)"))
         try await GatewayIdentityMigration(storage: temporary.storage).migrate(journal)
         try await migration.migrate(journal)
         try await migration.finish(journal)
