@@ -183,8 +183,8 @@ class Device:
     and notifications cost device work, so result polling backs off during a
     measured window."""
 
-    def __init__(self, name: str, launch_arguments: list[str], signing: str, compilation: str) -> None:
-        self.udid = self.resolve(name)
+    def __init__(self, udid: str, launch_arguments: list[str], signing: str, compilation: str) -> None:
+        self.udid = udid
         self.launch_arguments = launch_arguments
         self.signing = signing
         self.compilation = compilation
@@ -192,7 +192,7 @@ class Device:
         self.app = self.derived / "Build/Products/Release-iphoneos/RemoteCoder.app"
 
     @staticmethod
-    def resolve(name: str) -> str:
+    def admitted(name: str) -> str:
         from maintainer_config import load
 
         allowed = load().get("testDeviceUDIDs", [])
@@ -200,6 +200,11 @@ class Device:
             raise SystemExit("physical perf targets require a nonempty testDeviceUDIDs list in the maintainer configuration")
         if name not in allowed:
             raise SystemExit("--device must be an exact UDID from the maintainer configuration's testDeviceUDIDs")
+        return name
+
+    @classmethod
+    def resolve(cls, name: str) -> str:
+        cls.admitted(name)
         with tempfile.NamedTemporaryFile(suffix=".json") as handle:
             run(["xcrun", "devicectl", "list", "devices", "--json-output", handle.name, "--quiet"])
             devices = json.loads(Path(handle.name).read_text())["result"]["devices"]
@@ -307,8 +312,10 @@ def target(args) -> Simulator | Device:
         raise SystemExit("touch-video requires --device with an enrolled test UDID")
     if getattr(args, "command", None) in ("scenario", "footprint", "drawer", "touch-video"):
         launch_arguments += ["-rcPerfOffline"]
-    return (Device(args.device, launch_arguments, getattr(args, "signing", "distribution"), args.compilation)
-            if args.device else Simulator(launch_arguments))
+    if not args.device:
+        return Simulator(launch_arguments)
+    find = Device.admitted if getattr(args, "command", None) == "build" else Device.resolve
+    return Device(find(args.device), launch_arguments, getattr(args, "signing", "distribution"), args.compilation)
 
 
 def build_commands(device: Simulator | Device) -> list[list[str]]:
