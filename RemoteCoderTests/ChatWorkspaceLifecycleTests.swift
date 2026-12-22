@@ -1186,7 +1186,7 @@ struct ChatWorkspaceLifecycleTests {
 
         let received = Int64(Date.now.timeIntervalSince1970) + 1_000
         try await finish(mini, "claude_thread", at: received)
-        #expect(await waitUntil { mini.target.conversationList.marks.marks(for: "claude_thread")?.seenThrough == received })
+        #expect(await waitUntil { mini.target.conversationList.marks.threads["claude_thread"]?.seenThrough == received })
         await mini.target.conversationList.recordTurnCompletion(threadID: "claude_thread", completedAt: received - 1)
         let row = try #require(mini.target.conversationList.threads.first)
         #expect(row.lastTurnCompletedAt == received - 1)

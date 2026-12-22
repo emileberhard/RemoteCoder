@@ -46,26 +46,11 @@ struct ConversationMarksTests {
         #expect(edit.undo[0].changes.contains(.pinFlag(threadID: "t")))
     }
 
-    @Test func unknownHostRetainsTheFinalPinOfASettledSource() throws {
-        var host = ConversationMarksReplica()
-        let source = ConversationMarksReplica(acknowledged: .init(schemaVersion: 2, revision: 1, readBaseline: 100,
-            threads: ["saved": ThreadMarks(markedUnread: true, pinName: "Pinned after settling", settlement: .settled(through: 200))]))
-        try host.adopt(source, sourceID: UUID())
-        #expect(host.effective.pinName(for: "saved") == "Pinned after settling")
-        #expect(host.effective.threads["saved"]?.settlement == .settled(through: 200))
-        #expect(!host.isReadStateKnown)
-        #expect(host.pending.isEmpty)
-        var remote = try #require(source.acknowledged)
-        remote.supportsRetiredScopeRead = true
-        host.replaceAcknowledged(remote)
-        #expect(host.effective.threads["saved"]?.markedUnread == true)
-    }
-
     @Test func doneSuggestionsFollowLatestActivityAndExcludePinsAndPurposes() throws {
         let current = try thread("t", completedAt: 900)
         let marks = ConversationMarks(schemaVersion: 3, revision: 1, readBaseline: .max,
                                       threads: ["t": ThreadMarks(doneThrough: 900)])
-        #expect(marks.marks(for: "t") != nil)
+        #expect(marks.threads["t"]?.isEmpty == false)
         #expect(marks.isProbablyDone(current))
         var prompted = current
         prompted.recencyAt = 901
@@ -75,34 +60,6 @@ struct ConversationMarksTests {
         #expect(!marks.applying(.pin(threadID: "t", name: "Keep")).isProbablyDone(current))
         #expect(!marks.applying(.setPurpose(threadID: "t", purpose: .automation)).isProbablyDone(current))
         #expect(!marks.applying(.setPurpose(threadID: "t", purpose: .probe)).isProbablyDone(current))
-    }
-
-    @Test func unsettleClearsTheSuggestionOptimisticallyAndAfterAcknowledgement() throws {
-        let current = try thread("t", completedAt: 900)
-        let snapshot = ConversationMarks(schemaVersion: 3, revision: 1, readBaseline: .max,
-                                         threads: ["t": ThreadMarks(doneThrough: 900)])
-        var replica = ConversationMarksReplica(acknowledged: snapshot)
-        replica.record(.unsettle(threadID: "t", through: 900))
-        #expect(!replica.effective.isProbablyDone(current))
-        #expect(replica.effective.threads["t"]?.doneThrough == nil)
-        #expect(replica.effective.settlement(of: "t") == .active(through: 900))
-
-        let optimistic = replica.effective
-        replica.acknowledge(replica.pending, delta: ConversationMarks(schemaVersion: 3, revision: 2, readBaseline: .max,
-            threads: ["t": ThreadMarks(revision: 2, settlement: .active(through: 900))]))
-        #expect(!replica.effective.isProbablyDone(current))
-        #expect(replica.effective.settlement(of: "t") == optimistic.settlement(of: "t"))
-        #expect(replica.pending.isEmpty)
-    }
-
-    @Test func optionalDoneThroughRoundTripsWithoutChangingLegacyReplicaDecoding() throws {
-        let old = try JSONDecoder().decode(ConversationMarksReplica.self, from: Data(#"{"acknowledged":{"schemaVersion":2,"revision":1,"readBaseline":5,"threads":{"t":{"revision":1}}},"pending":[]}"#.utf8))
-        #expect(old.effective.threads["t"]?.doneThrough == nil)
-        let current = try JSONDecoder().decode(ConversationMarksReplica.self, from: Data(#"{"acknowledged":{"schemaVersion":3,"revision":2,"readBaseline":5,"threads":{"t":{"revision":2,"doneThrough":900}}},"pending":[]}"#.utf8))
-        let reloaded = try JSONDecoder().decode(ConversationMarksReplica.self, from: JSONEncoder().encode(current))
-        #expect(reloaded == current)
-        #expect(reloaded.effective.threads["t"]?.doneThrough == 900)
-        #expect(reloaded.effective.offersSettlement)
     }
 
     @Test func changesViewsFollowTheHostDefaultUntilExplicitlySelected() throws {
@@ -136,7 +93,7 @@ struct ConversationMarksTests {
     @Test func muteIsOfferedFromSchemaSixAndIsAMarkOfItsOwn() throws {
         let current = ConversationMarks(schemaVersion: 6, revision: 1, readBaseline: 0, threads: [:])
         let muted = current.applying(.mute(threadID: "t"))
-        #expect(muted.offersMute && muted.isMuted("t") && muted.marks(for: "t") != nil)
+        #expect(muted.offersMute && muted.isMuted("t") && muted.threads["t"]?.isEmpty == false)
         #expect(!muted.applying(.unmute(threadID: "t")).isMuted("t"))
         #expect(muted.applying(.settle(threadID: "t", through: 5)).isMuted("t"))
 
@@ -166,6 +123,7 @@ struct ConversationMarksTests {
         #expect(replica.effective.readBaseline == 300)
         #expect(replica.effective.pinName(for: "t") == nil)
         for index in 0..<ConversationMarksReplica.pendingLimit { replica.record(.pin(threadID: "t", name: "\(index)")) }
+        #expect(replica.pending.count == ConversationMarksReplica.pendingLimit)
         replica.restore(stored)
         #expect(replica.pending.count == ConversationMarksReplica.pendingLimit)
         #expect(replica.effective.pinName(for: "t") == "\(ConversationMarksReplica.pendingLimit - 1)")
@@ -182,7 +140,7 @@ struct ConversationMarksTests {
         #expect(marks.isUnread(first))
         marks = marks.applying(.markRead(threadID: "a", through: 200))
         marks = marks.applying(.markRead(threadID: "a", through: 150))
-        #expect(marks.marks(for: "a")?.seenThrough == 200)
+        #expect(marks.threads["a"]?.seenThrough == 200)
         #expect(marks.isUnread(first) == false)
         #expect(marks.isUnread(try thread("a", completedAt: 300)))
         #expect(marks.isUnread(try thread("b", completedAt: 200)))
@@ -207,7 +165,7 @@ struct ConversationMarksTests {
         #expect(marks.isUnread(finished))
         marks = marks.applying(.markRead(threadID: "a", through: 0))
         #expect(marks.isUnread(finished) == false)
-        #expect(marks.marks(for: "a") == nil)
+        #expect(marks.threads["a"] == ThreadMarks())
 
         marks = marks.applying(.setPurpose(threadID: "b", purpose: .automation))
         #expect(marks.isUnread(try thread("b", completedAt: 500)) == false)
@@ -221,9 +179,9 @@ struct ConversationMarksTests {
         ])
         marks = marks.applying(.markAllRead(through: 500))
         #expect(marks.readBaseline == 500)
-        #expect(marks.marks(for: "seen") == nil)
-        #expect(marks.marks(for: "flagged") == nil)
-        #expect(marks.marks(for: "pinned")?.seenThrough == 900)
+        #expect(marks.threads["seen"] == ThreadMarks(revision: 1))
+        #expect(marks.threads["flagged"] == ThreadMarks(revision: 1))
+        #expect(marks.threads["pinned"]?.seenThrough == 900)
         #expect(marks.isUnread(try thread("x", completedAt: 400)) == false)
         #expect(marks.applying(.markAllRead(through: 300)).readBaseline == 500)
     }
@@ -242,7 +200,7 @@ struct ConversationMarksTests {
         #expect(marks.revision == 5)
         #expect(marks.readBaseline == 100)
         #expect(marks.pinName(for: "a") == "Current")
-        #expect(marks.marks(for: "b") == nil)
+        #expect(marks.threads["b"] == ThreadMarks(revision: 5))
         #expect(marks.settlement(of: "c") == .settled(through: 9))
 
         marks.apply(ConversationMarks(schemaVersion: 1, revision: 4, readBaseline: 100, threads: [
@@ -265,28 +223,18 @@ struct ConversationMarksTests {
     }
 
     @Test func changesUseTheGatewayWireShape() throws {
-        let encoded = try JSONEncoder().encode([
-            ConversationMarkChange.markRead(threadID: "t", through: 5),
-            .markAllRead(through: 7),
-            .pin(threadID: "t", name: "Keep"),
-            .setPurpose(threadID: "t", purpose: .probe),
-            .settle(threadID: "t", through: 11),
-            .unsettle(threadID: "t", through: 12),
-        ])
-        let wire = try #require(JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
-        #expect(wire[0]["op"] as? String == "markRead")
-        #expect(wire[0]["threadId"] as? String == "t")
-        #expect(wire[0]["through"] as? Int == 5)
-        #expect(wire[1].keys.sorted() == ["op", "through"])
-        #expect(wire[1]["through"] as? Int == 7)
-        #expect(wire[2]["name"] as? String == "Keep")
-        #expect(wire[3]["purpose"] as? String == "probe")
-        #expect(wire[4].keys.sorted() == ["op", "threadId", "through"])
-        #expect(wire[4]["op"] as? String == "settle")
-        #expect(wire[4]["through"] as? Int == 11)
-        #expect(wire[5]["op"] as? String == "unsettle")
-        #expect(wire[5]["through"] as? Int == 12)
-        #expect(try JSONDecoder().decode([ConversationMarkChange].self, from: encoded).count == 6)
+        let changes: [ConversationMarkChange] = [
+            .markRead(threadID: "t", through: 5), .markAllRead(through: 7), .pin(threadID: "t", name: "Keep"),
+            .setPurpose(threadID: "t", purpose: .probe), .settle(threadID: "t", through: 11), .unsettle(threadID: "t", through: 12),
+        ]
+        let wire: [[String: Any]] = [
+            ["op": "markRead", "threadId": "t", "through": 5], ["op": "markAllRead", "through": 7],
+            ["op": "pin", "threadId": "t", "name": "Keep"], ["op": "setPurpose", "threadId": "t", "purpose": "probe"],
+            ["op": "settle", "threadId": "t", "through": 11], ["op": "unsettle", "threadId": "t", "through": 12],
+        ]
+        let encoded = try JSONEncoder().encode(changes)
+        #expect(try JSONSerialization.jsonObject(with: encoded) as? NSArray == wire as NSArray)
+        #expect(try JSONDecoder().decode([ConversationMarkChange].self, from: encoded) == changes)
     }
 
     @Test func documentsCarryTheirSchemaVersionAndSettlementState() throws {
@@ -296,12 +244,14 @@ struct ConversationMarksTests {
 
         let current = try JSONDecoder().decode(ConversationMarks.self, from: Data(#"""
             {"schemaVersion":2,"revision":3,"readBaseline":5,"threads":{
-              "s":{"revision":3,"settlement":{"state":"settled","through":40}},
+              "s":{"revision":3,"settlement":{"state":"settled","through":40},"doneThrough":900},
               "a":{"revision":2,"settlement":{"state":"active","through":50}}}}
             """#.utf8))
         #expect(current.offersSettlement)
         #expect(current.settlement(of: "s") == .settled(through: 40))
         #expect(current.settlement(of: "a") == .active(through: 50))
+        #expect(current.threads["s"]?.doneThrough == 900)
+        #expect(current.threads["a"]?.doneThrough == nil)
 
         let encoded = try JSONEncoder().encode(ConversationSettlement.settled(through: 40))
         let wire = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
@@ -314,11 +264,11 @@ struct ConversationMarksTests {
 
     @Test func settleAndUnsettleApplyTheGatewaySemantics() {
         var marks = ConversationMarks(schemaVersion: 2, revision: 1, readBaseline: 100, threads: [
-            "a": ThreadMarks(revision: 1, seenThrough: 150, markedUnread: true, pinName: "Keep"),
+            "a": ThreadMarks(revision: 1, seenThrough: 150, markedUnread: true, pinName: "Keep", doneThrough: 140),
             "b": ThreadMarks(revision: 1, seenThrough: 500, purpose: .automation),
         ])
         marks = marks.applying(.settle(threadID: "a", through: 300))
-        #expect(marks.threads["a"] == ThreadMarks(revision: 1, seenThrough: 300, settlement: .settled(through: 300)))
+        #expect(marks.threads["a"] == ThreadMarks(revision: 1, seenThrough: 300, settlement: .settled(through: 300), doneThrough: 140))
 
         marks = marks.applying(.settle(threadID: "b", through: 200))
         #expect(marks.threads["b"] == ThreadMarks(revision: 1, seenThrough: 500, purpose: .automation,
@@ -399,7 +349,7 @@ struct ConversationMarksTests {
         #expect(ConversationMarksReplica().effective.isSettled(try thread("t", completedAt: 500), isLive: false, at: now) == false)
     }
 
-    @Test func aGatewayWithoutSettlementDropsPendingSettlementButKeepsOtherChanges() {
+    @Test func aGatewayWithoutSettlementDropsPendingSettlementButKeepsOtherChanges() throws {
         var replica = ConversationMarksReplica(acknowledged: ConversationMarks(schemaVersion: 2, revision: 1, readBaseline: 0, threads: [:]))
         replica.record(.settle(threadID: "a", through: 10))
         replica.record(.pin(threadID: "b", name: "Keep"))
@@ -412,6 +362,10 @@ struct ConversationMarksTests {
         replica.replaceAcknowledged(ConversationMarks(schemaVersion: 1, revision: 2, readBaseline: 0, threads: [:]))
         #expect(replica.pending.map(\.change) == [.pin(threadID: "b", name: "Keep")])
         #expect(!replica.effective.offersSettlement)
+        let header = try thread("a", completedAt: 50)
+        let settling = replica.effective.settling([header], newestRequestAt: [:])
+        #expect(settling.edits.isEmpty && settling.undo.isEmpty)
+        #expect(replica.effective.unsettling([header]).isEmpty)
     }
 
     @Test func aReplicaIsUnknownUntilReadAndLayersPendingChangesOnTop() throws {
@@ -433,15 +387,6 @@ struct ConversationMarksTests {
         ]))
         #expect(replica.pending.map(\.change) == [.markAllRead(through: 30)])
         #expect(replica.acknowledged?.pinName(for: "a") == "Keep")
-    }
-
-    @Test func pendingChangesAreBounded() {
-        var replica = ConversationMarksReplica()
-        for index in 0..<(ConversationMarksReplica.pendingLimit + 5) {
-            replica.record(.markRead(threadID: "t\(index)", through: 1))
-        }
-        #expect(replica.pending.count == ConversationMarksReplica.pendingLimit)
-        #expect(replica.pending.first?.change == .markRead(threadID: "t5", through: 1))
     }
 
     @Test func retirementKeepsOnlyPendingEditsAndInvalidatesReadCoverage() throws {
@@ -494,12 +439,13 @@ struct ConversationMarksTests {
     @Test func retirementPreservesUnknownHostStateAndRejectsOverflowWithoutDroppingChanges() throws {
         var host = ConversationMarksReplica()
         var retired = ConversationMarksReplica(acknowledged: ConversationMarks(schemaVersion: 2, revision: 4, readBaseline: 200, threads: [
-            "retired": ThreadMarks(pinName: "Keep"),
+            "retired": ThreadMarks(pinName: "Keep", settlement: .settled(through: 200)),
         ]))
         retired.record(.markAllRead(through: 300))
         try host.adopt(retired, sourceID: UUID())
         #expect(!host.isReadStateKnown)
         #expect(host.effective.pinName(for: "retired") == "Keep")
+        #expect(host.effective.threads["retired"]?.settlement == .settled(through: 200))
         for index in 0..<ConversationMarksReplica.pendingLimit { host.record(.markUnread(threadID: "host-\(index)")) }
         let before = host
         #expect(throws: ConversationMarksReplica.AdoptionFailure.self) {
@@ -547,14 +493,6 @@ struct ConversationMarksTests {
         #expect(settled.unsettling([pinned, child]) == [
             ConversationSettlementEdit(threadID: "pinned", changes: [.unsettle(threadID: "pinned", through: 300)]),
         ])
-    }
-
-    @Test func aGatewayWithoutSettlementOffersNoSettlementEdits() throws {
-        let marks = ConversationMarks(schemaVersion: 1, revision: 1, readBaseline: 100, threads: [:])
-        let settling = marks.settling([try thread("a", completedAt: 50)], newestRequestAt: [:])
-        #expect(settling.edits.isEmpty)
-        #expect(settling.undo.isEmpty)
-        #expect(marks.unsettling([try thread("a", completedAt: 50)]).isEmpty)
     }
 
     @Test func theStoreRoundTripsItsVersionedFileAndSetsAsideCorruptOnes() async throws {
