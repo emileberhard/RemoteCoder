@@ -1523,6 +1523,10 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         return isShowing ? .unchanged : .changed
     }
 
+    func startNewConversation(on screen: ChatScreenModel, in window: ChatWindowModel) {
+        commitSwitch(in: window, requiredAttachment: window.attachmentGeneration) { _ in screen.startNewConversation() }
+    }
+
     func switchToNewConversation(onHostID hostID: UUID, in window: ChatWindowModel,
                                  opened: @escaping @MainActor (ChatScreenModel) -> Void = { _ in }) -> ConversationSwitchOutcome {
         if refusesSwitchWhileDictating(in: window) { return .refusedWhileDictating }

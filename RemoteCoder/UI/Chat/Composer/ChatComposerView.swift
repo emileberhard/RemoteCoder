@@ -707,23 +707,29 @@ struct ChatComposerView: View {
         }
     }
 
+    private func dispatchBlockStatus(_ block: ConversationActivity.DispatchBlock) -> some View {
+        HStack {
+            if let activity = screen.currentConversationActivity {
+                ConversationActivityIndicator(state: activity, style: .labeled)
+            }
+            Spacer()
+            Text(block.label)
+                .scaledFont(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
     private var unlockedComposerBar: some View {
         VStack(spacing: 0) {
             if let block = screen.currentConversationDispatchBlock {
-                LateContent(after: .seconds(1)) {
-                    HStack {
-                        if let activity = screen.currentConversationActivity {
-                            ConversationActivityIndicator(state: activity, style: .labeled)
-                        }
-                        Spacer()
-                        Text(block.label)
-                            .scaledFont(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                if block == .unknown {
+                    LateContent(after: .seconds(1)) { dispatchBlockStatus(block) }
+                        .id(screen.transcriptIdentity)
+                } else {
+                    dispatchBlockStatus(block)
                 }
-                .id(screen.transcriptIdentity)
             }
             ComposerSlashCommandArea(screen: screen, focus: focus)
             if let document = screen.composerDocument {

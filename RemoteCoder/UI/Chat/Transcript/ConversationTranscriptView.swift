@@ -49,7 +49,7 @@ struct ConversationTranscriptView: View {
                     ConversationAddress(hostID: screen.hostID, threadID: $0)
                 })
                 #endif
-            if screen.loadingTranscriptID != nil, screen.streamItems.isEmpty {
+            if screen.isLoadingPresentedTranscript {
                 LateContent { ProgressView().accessibilityLabel("Loading conversation") }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .allowsHitTesting(false)

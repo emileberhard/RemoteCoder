@@ -2768,7 +2768,8 @@ Applying and failed settings are scoped to the conversation they
 belong to, including when another chat or voice call is visible. Both pickers
 restore the same remembered reasoning choice when changing models. Opening a
 conversation shows the settings its switch header or saved header names at once,
-as `confirming`, and submission waits until the host confirms them. A loading
+as `confirming`. The picker, queue and submission wait until the host confirms
+them, so a saved choice never overwrites a newer one. A loading
 line, here or in place of the workspace, transcript or history list, goes through
 `LateContent`, which stays empty for the first half second.
 

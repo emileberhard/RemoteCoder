@@ -45,7 +45,7 @@ struct ConversationHistoryView: View {
                 if isVisible { await workspace.accountDirectory.router.refreshConversationProviders() }
             }
             .safeAreaInset(edge: .top) {
-                if isVisible {
+                if isUncovered, !cover.drawer.isSettledClosed {
                     VStack(spacing: 2) {
                         ForEach(workspace.models, id: \.hostID) { HostAvailabilityLines(target: $0, lines: \.strip) }
                     }
