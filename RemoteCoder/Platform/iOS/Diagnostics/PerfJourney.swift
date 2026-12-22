@@ -24,7 +24,7 @@ struct PerfJourney: Decodable {
 
 @MainActor
 final class PerfJourneyRun {
-    private enum Failure: Error { case notLoaded(String), noComposer }
+    private enum Failure: Error { case notLoaded(String), noComposer, drewNoFrame(String) }
 
     private let journey: PerfJourney
     private let harness: PerfHarness
@@ -42,6 +42,7 @@ final class PerfJourneyRun {
 
     func run() async {
         do {
+            for arm in journey.arms + [""] { try PerfBuild.apply(arm) }
             try await measure { try await meter.measureLaunch(limit: .seconds(10)) {
                 guard await meter.marked(limit: .seconds(20)) else { throw Failure.notLoaded("the conversation at launch; leave one open on the phone first") }
             } }
@@ -54,7 +55,7 @@ final class PerfJourneyRun {
                 for arm in round.isMultiple(of: 2) ? journey.arms.reversed() : journey.arms {
                     if arm != self.arm {
                         self.arm = arm
-                        PerfBuild.apply(arm)
+                        try PerfBuild.apply(arm)
                         try await show(journey.threads[1])
                         try await show(journey.threads[0])
                     }
@@ -78,15 +79,17 @@ final class PerfJourneyRun {
     private func perform(_ step: PerfJourney.Step) async throws {
         switch step {
         case .drawer:
-            try await measure { try await meter.measure("drawer-open") { _ = try await harness.performSidebarOpen(true) } }
-            try await measure { try await meter.measure("drawer-close") { _ = try await harness.performSidebarOpen(false) } }
+            let startsOpen = harness.isSidebarOpen
+            try await moveSidebar(open: !startsOpen)
+            try await moveSidebar(open: startsOpen)
         case .open:
             for thread in journey.threads.dropFirst() + [journey.threads[0]] {
-                try await measure { try await meter.measure("drawer-open") { _ = try await harness.performSidebarOpen(true) } }
+                if !harness.isSidebarOpen { try await moveSidebar(open: true) }
                 try await measure { try await meter.measure("open", detail: String(thread.suffix(8))) { _ = try await harness.performRowSelection(address(thread)) } }
             }
         case .newChat:
-            try await measure { try await meter.measure("new-chat") { workspace.selectedScreen?.startNewConversation() } }
+            if !harness.isSidebarOpen { try await moveSidebar(open: true) }
+            try await measure { try await meter.measure("new-chat") { try await harness.performNewChat(on: journey.host) } }
             try await show(journey.threads[0])
         case .type:
             guard let composer = composer() else { throw Failure.noComposer }
@@ -101,6 +104,10 @@ final class PerfJourneyRun {
             for _ in text { composer.deleteBackward() }
             composer.resignFirstResponder()
         }
+    }
+
+    private func moveSidebar(open: Bool) async throws {
+        try await measure { try await meter.measure(open ? "drawer-open" : "drawer-close") { _ = try await harness.performSidebarOpen(open) } }
     }
 
     private func address(_ thread: String) -> ConversationAddress {
@@ -127,7 +134,9 @@ final class PerfJourneyRun {
     }
 
     private func measure(_ take: () async throws -> PerfMeter.Sample) async throws {
-        let line = Line(round: round, arm: arm, sample: try await take())
+        let sample = try await take()
+        guard sample.respondMs != nil else { throw Failure.drewNoFrame(sample.step) }
+        let line = Line(round: round, arm: arm, sample: sample)
         print("PERF " + String(decoding: try JSONEncoder().encode(line), as: UTF8.self))
         fflush(stdout)
     }
