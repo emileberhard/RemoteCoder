@@ -26,7 +26,6 @@ pub(super) enum Delivery {
 
 pub(super) struct Handoff {
     pub coverage: Coverage,
-    pub through: u64,
     pub delivery: Delivery,
 }
 
@@ -66,7 +65,7 @@ impl Gateway {
         &self,
         chat: &Chat,
         target: &Target,
-    ) -> Result<Option<Handoff>> {
+    ) -> Result<(u64, Option<Handoff>)> {
         let members = self.chat_members(&chat.id).await?;
         if target.harness != Harness::Claude
             && let Some(agent) = self.claude_agent()
@@ -89,6 +88,7 @@ impl Gateway {
             .store
             .timeline(&chat.id, None, None, i64::MAX as usize, false)
             .await?;
+        let through = rows.last().map_or(0, |row| row.position);
         let fork = self.starting_fork_note(&chat.id, native, &rows).await?;
         let is_origin = native == Some(chat.id.as_str());
         let origin_missed = covered == 0 && !is_origin;
@@ -97,7 +97,6 @@ impl Gateway {
         let nothing_missed = |fork: Option<String>| {
             fork.map(|note| Handoff {
                 coverage: Coverage::Native,
-                through: covered,
                 delivery: match target.harness {
                     Harness::Codex => Delivery::Items(vec![developer_message(&note)]),
                     Harness::Claude | Harness::Antigravity => Delivery::Note(note),
@@ -105,7 +104,7 @@ impl Gateway {
             })
         };
         if !origin_missed && !rows.iter().any(|row| missed(&row)) {
-            return Ok(nothing_missed(fork));
+            return Ok((through, nothing_missed(fork)));
         }
         let whole = target.harness == Harness::Antigravity;
         let mut wanted: Vec<&str> = Vec::new();
@@ -157,7 +156,7 @@ impl Gateway {
             .collect();
         reads.sort_by_key(|read| std::cmp::Reverse(read.position));
         if reads.is_empty() && !unreadable {
-            return Ok(nothing_missed(fork));
+            return Ok((through, nothing_missed(fork)));
         }
         let budget = range.budget;
         let (carried, branch) = tokio::task::spawn_blocking(move || {
@@ -198,12 +197,13 @@ impl Gateway {
             unreadable,
             running: self.running_agents(&members).await,
         };
-        let through = rows.last().map_or(0, |row| row.position);
-        Ok(Some(Handoff {
-            coverage: carried.coverage(unreadable),
+        Ok((
             through,
-            delivery: deliver(&carried, &takeover, branch.as_deref(), fork),
-        }))
+            Some(Handoff {
+                coverage: carried.coverage(unreadable),
+                delivery: deliver(&carried, &takeover, branch.as_deref(), fork),
+            }),
+        ))
     }
 
     pub(in crate::gateway) async fn carried_history(

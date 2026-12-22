@@ -533,6 +533,10 @@ pub(crate) mod test_support {
 
     impl StubClaude {
         pub fn new() -> Self {
+            Self::with_mode(crate::test_support::ClaudeCliMode::RestartAbortedStreaming)
+        }
+
+        pub(crate) fn with_mode(mode: crate::test_support::ClaudeCliMode) -> Self {
             let root = ClaudeSettings::isolated_for_test();
             let cwd = root.root_path().join("work");
             let claude_home = root.root_path().join("claude");
@@ -541,10 +545,7 @@ pub(crate) mod test_support {
             std::fs::create_dir_all(&state).unwrap();
             let cwd = cwd.to_string_lossy().into_owned();
             let executable = root.root_path().join("claude-stub");
-            crate::test_support::write_claude_cli_stub(
-                &executable,
-                crate::test_support::ClaudeCliMode::RestartAbortedStreaming,
-            );
+            crate::test_support::write_claude_cli_stub(&executable, mode);
             let wrapper = root.root_path().join("claude-wrapper");
             std::fs::write(
                 &wrapper,

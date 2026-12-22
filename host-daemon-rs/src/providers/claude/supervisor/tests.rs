@@ -201,6 +201,12 @@ fn an_echo_or_a_frame_that_lists_an_input_marks_it_consumed() {
         ["prompt"]
     );
     assert!(consumed_input_ids(&json!({"type":"assistant", "uuid":"reply"})).is_empty());
+    assert!(
+        consumed_input_ids(
+            &json!({"type":"system", "subtype":"init", "user_message_uuids":["steer"]})
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -727,6 +733,7 @@ async fn placeholder_runtime(
         active_turn: None,
         authorized_compaction_after: None,
         background_tasks: Vec::new(),
+        session_working: false,
         lifecycle_generation: 1,
         _mcp: None,
         idle: None,
@@ -762,6 +769,34 @@ async fn an_unconsumed_steer_keeps_the_chat_busy_between_results() {
     );
     assert_eq!(input.unconsumed().take(&["steer"]), ["steer"]);
     assert_eq!(agent.input_activity("claude_a").await, InputActivity::Idle);
+    child.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_working_session_keeps_the_chat_busy_until_it_reports_idle() {
+    let (tx, mut events) = mpsc::channel(16);
+    let (_home, agent) = isolated_agent(tx);
+    let (runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
+    let group = runtime.process_group_id;
+    agent
+        .runtimes
+        .lock()
+        .await
+        .insert("claude_a".into(), runtime);
+    agent.track_session_state("claude_a", group, true).await;
+    assert_eq!(
+        agent.input_activity("claude_a").await,
+        InputActivity::Pending
+    );
+    assert!(events.try_recv().is_err());
+    agent.track_session_state("claude_a", group, false).await;
+    assert_eq!(agent.input_activity("claude_a").await, InputActivity::Idle);
+    assert!(agent.runtimes.lock().await["claude_a"].idle.is_some());
+    assert!(matches!(
+        events.try_recv(),
+        Ok(ClaudeNotification::InputReleased { thread, unhandled })
+            if thread == "claude_a" && unhandled.is_empty()
+    ));
     child.kill().await.unwrap();
 }
 

@@ -500,6 +500,30 @@ impl ChatStore {
         .await
     }
 
+    pub(crate) async fn delivered_steers(
+        &self,
+        chat: &str,
+        member: &str,
+        client_ids: Vec<String>,
+    ) -> Result<Vec<InputRecord>> {
+        let (chat, member) = (chat.to_owned(), member.to_owned());
+        self.run(move |db| {
+            let mut statement = db.prepare(&format!(
+                "SELECT {INPUT_COLUMNS} FROM inputs WHERE chat=? AND member=? AND mode='steer' AND disposition='delivered'"
+            ))?;
+            let records = statement
+                .query_map([&chat, &member], input_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .collect::<Result<Vec<_>>>()?;
+            Ok(records
+                .into_iter()
+                .filter(|record| client_ids.contains(&record.native_client_id()))
+                .collect())
+        })
+        .await
+    }
+
     pub(crate) async fn unresolved_inputs(&self) -> Result<Vec<InputRecord>> {
         self.run(|db| {
             let mut statement = db.prepare(&format!(
@@ -727,7 +751,7 @@ impl ChatStore {
         let (chat, native) = (chat.to_owned(), native.to_owned());
         self.run(move |db| {
             let mut statement = db.prepare(
-                "SELECT t.position,t.member=?2,i.input,i.attempt,i.coverage<>'\"native\"',t.switch IS NOT NULL FROM timeline t
+                "SELECT t.position,t.member=?2,i.input,i.attempt,i.coverage<>'\"native\"',t.switch IS NOT NULL,i.through FROM timeline t
                  LEFT JOIN inputs i ON i.chat=t.chat AND i.turn=t.turn AND i.member=t.member
                    AND i.mode='start'
                  WHERE t.chat=?1 AND (?3 IS NULL OR t.position<=?3) ORDER BY t.position",
@@ -736,10 +760,11 @@ impl ChatStore {
                 statement.query(params![chat, native, through.map(|value| value as i64)])?;
             let mut carrying: Vec<CarryingTurn> = Vec::new();
             let mut covered = 0;
-            let mut missed = false;
+            let mut missed = 0;
             while let Some(row) = rows.next()? {
+                let position = row.get::<_, i64>(0)? as u64;
                 if !row.get::<_, bool>(1)? {
-                    missed = true;
+                    missed = position;
                     continue;
                 }
                 let input = row.get::<_, Option<String>>(2)?;
@@ -756,9 +781,11 @@ impl ChatStore {
                     _ if started => carrying.clear(),
                     _ => {}
                 }
-                if started || !missed {
-                    covered = row.get::<_, i64>(0)? as u64;
-                    missed = false;
+                if started {
+                    covered = covered.max(row.get::<_, Option<i64>>(6)?.map_or(position, |read| read as u64));
+                }
+                if missed <= covered {
+                    covered = position;
                 }
             }
             carrying.reverse();
@@ -908,7 +935,7 @@ fn open(directory: Option<&Path>) -> Result<Connection> {
            chat TEXT NOT NULL, producer TEXT NOT NULL, input TEXT NOT NULL, fingerprint TEXT NOT NULL,
            disposition TEXT NOT NULL, attempt INTEGER NOT NULL, revision INTEGER, member TEXT,
            provider TEXT, mode TEXT, turn TEXT, reason TEXT, request TEXT,
-           retryable INTEGER NOT NULL DEFAULT 0, access TEXT, account TEXT, selection TEXT, coverage TEXT,
+           retryable INTEGER NOT NULL DEFAULT 0, access TEXT, account TEXT, selection TEXT, coverage TEXT, through INTEGER,
            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
            PRIMARY KEY(chat,producer,input));
          CREATE INDEX IF NOT EXISTS inputs_unresolved ON inputs(disposition,chat);
@@ -926,13 +953,18 @@ fn open(directory: Option<&Path>) -> Result<Connection> {
            chat TEXT PRIMARY KEY, position INTEGER NOT NULL, note TEXT NOT NULL, inside_turn INTEGER NOT NULL);"
     ))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let has_coverage: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('inputs') WHERE name='coverage')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !has_coverage {
-        tx.execute("ALTER TABLE inputs ADD COLUMN coverage TEXT", [])?;
+    for (column, kind) in [("coverage", "TEXT"), ("through", "INTEGER")] {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('inputs') WHERE name=?)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            tx.execute(
+                &format!("ALTER TABLE inputs ADD COLUMN {column} {kind}"),
+                [],
+            )?;
+        }
     }
     tx.commit()?;
     Ok(db)
@@ -1031,12 +1063,17 @@ fn bind_turn(
         }
     };
     let count = db.execute(
-        "UPDATE members SET state='resumable',coverage=CASE
-           WHEN ?4 OR NOT EXISTS(SELECT 1 FROM timeline t
-             WHERE t.chat=?1 AND t.member<>?2 AND t.position>members.coverage AND t.position<?3)
-           THEN max(coverage,?3) ELSE coverage END
+        "UPDATE members SET state='resumable',coverage=max(coverage,CASE
+           WHEN EXISTS(SELECT 1 FROM timeline t WHERE t.chat=?1 AND t.member<>?2
+             AND t.position>max(members.coverage,?4) AND t.position<?3)
+           THEN ?4 ELSE ?3 END)
          WHERE chat=?1 AND native=?2",
-        params![chat, member, position, claim.is_some()],
+        params![
+            chat,
+            member,
+            position,
+            claim.and_then(|claim| claim.through).unwrap_or(0) as i64
+        ],
     )?;
     ensure!(count == 1, "the conversation member is absent");
     let Some(claim) = claim else {
@@ -1198,7 +1235,7 @@ fn timeline_row(row: &Row<'_>) -> rusqlite::Result<Result<TimelineTurn>> {
         }))
 }
 
-const INPUT_COLUMNS: &str = "chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,turn,reason,coverage,retryable,access,account,selection";
+const INPUT_COLUMNS: &str = "chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,turn,reason,coverage,retryable,access,account,selection,through";
 
 fn input_row(row: &Row<'_>) -> rusqlite::Result<Result<InputRecord>> {
     let columns = (
@@ -1219,6 +1256,7 @@ fn input_row(row: &Row<'_>) -> rusqlite::Result<Result<InputRecord>> {
         row.get::<_, Option<String>>(14)?,
         row.get::<_, Option<String>>(15)?,
         row.get::<_, Option<String>>(16)?,
+        row.get::<_, Option<i64>>(17)?,
     );
     let (
         chat,
@@ -1238,6 +1276,7 @@ fn input_row(row: &Row<'_>) -> rusqlite::Result<Result<InputRecord>> {
         access,
         account,
         selection,
+        through,
     ) = columns;
     Ok((|| {
         Ok(InputRecord {
@@ -1262,6 +1301,7 @@ fn input_row(row: &Row<'_>) -> rusqlite::Result<Result<InputRecord>> {
                 .map(|coverage| serde_json::from_str(&coverage))
                 .transpose()
                 .context("stored handoff coverage is unreadable")?,
+            through: through.map(|through| through as u64),
             retryable,
             access,
             account,
@@ -1301,10 +1341,10 @@ fn write_input(db: &Connection, record: &InputRecord) -> Result<()> {
         .transpose()?;
     let now = now();
     db.execute(
-        "INSERT INTO inputs(chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,turn,reason,coverage,retryable,access,account,selection,created_at,updated_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?15,?16,?17,?18,?14,?14)
+        "INSERT INTO inputs(chat,producer,input,fingerprint,disposition,attempt,revision,member,provider,mode,turn,reason,coverage,retryable,access,account,selection,through,created_at,updated_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?15,?16,?17,?18,?19,?14,?14)
          ON CONFLICT(chat,producer,input) DO UPDATE SET fingerprint=?4,disposition=?5,attempt=?6,revision=?7,member=?8,
-           provider=?9,mode=?10,turn=?11,reason=?12,coverage=?13,request=NULL,retryable=?15,access=?16,account=?17,selection=?18,updated_at=?14",
+           provider=?9,mode=?10,turn=?11,reason=?12,coverage=?13,request=NULL,retryable=?15,access=?16,account=?17,selection=?18,through=?19,updated_at=?14",
         params![
             record.chat,
             record.producer,
@@ -1323,7 +1363,8 @@ fn write_input(db: &Connection, record: &InputRecord) -> Result<()> {
             record.retryable,
             record.access,
             record.account,
-            selection
+            selection,
+            record.through.map(|through| through as i64)
         ],
     )?;
     Ok(())
@@ -1401,6 +1442,7 @@ mod tests {
             turn_id: None,
             reason: None,
             coverage: None,
+            through: None,
             retryable: false,
             access: None,
             account: None,
@@ -1697,6 +1739,7 @@ mod tests {
         start.mode = Some(InputMode::Start);
         start.turn_id = Some("t5".into());
         start.coverage = Some(Coverage::Complete);
+        start.through = Some(4);
         store.update_input(&start).await.unwrap();
         assert_eq!(coverage().await, 5);
         store.observe_turn("c", "c", "wake3").await.unwrap();
@@ -1708,6 +1751,49 @@ mod tests {
                 previous_position: 2,
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_lands_after_the_handoff_was_read_is_never_covered() {
+        use super::super::Coverage;
+        let store = ChatStore::new(None);
+        store.save_selection(save("c", "r", 0, true)).await.unwrap();
+        store
+            .add_member(Member {
+                native: "other".into(),
+                chat: "c".into(),
+                harness: Harness::Codex,
+                model_provider: None,
+                state: MemberState::Minted,
+                coverage: 0,
+            })
+            .await
+            .unwrap();
+        let coverage = async || {
+            let members = store.members("c").await.unwrap();
+            members
+                .iter()
+                .find(|member| member.native == "other")
+                .unwrap()
+                .coverage
+        };
+        let start = |input: &str, through| {
+            let mut start = record("c", input, Disposition::Accepted);
+            start.member = Some("other".into());
+            start.mode = Some(InputMode::Start);
+            start.turn_id = Some(format!("turn-{input}"));
+            start.coverage = Some(Coverage::Complete);
+            start.through = Some(through);
+            start
+        };
+        store.observe_turn("c", "c", "t1").await.unwrap();
+        store.observe_turn("c", "c", "late").await.unwrap();
+        store.update_input(&start("i3", 1)).await.unwrap();
+        assert_eq!(coverage().await, 1);
+        assert_eq!(store.seen("c", "other", None).await.unwrap().through, 1);
+        store.update_input(&start("i4", 3)).await.unwrap();
+        assert_eq!(coverage().await, 4);
+        assert_eq!(store.seen("c", "other", None).await.unwrap().through, 4);
     }
 
     #[tokio::test]

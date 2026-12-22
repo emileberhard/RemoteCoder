@@ -418,6 +418,7 @@ struct ClaudeRuntime {
     active_turn: Option<RuntimeTurn>,
     authorized_compaction_after: Option<String>,
     background_tasks: Vec<suspend::BackgroundTask>,
+    session_working: bool,
     lifecycle_generation: u64,
     stderr_ring: Arc<Mutex<Vec<String>>>,
     warn_unrecognized_model: bool,
@@ -510,7 +511,19 @@ impl ClaudeRuntime {
     }
 
     fn is_idle(&self) -> bool {
-        self.active_turn.is_none() && self.background_tasks.is_empty()
+        self.active_turn.is_none() && self.background_tasks.is_empty() && !self.session_working
+    }
+
+    fn activity(&self) -> InputActivity {
+        if let Some(active) = &self.active_turn {
+            InputActivity::Running(active.translator.turn_id().to_owned())
+        } else if self.session_working || !self.input.unconsumed().is_empty() {
+            InputActivity::Pending
+        } else if self.background_tasks.is_empty() {
+            InputActivity::Idle
+        } else {
+            InputActivity::Background
+        }
     }
 
     fn running_turn(&self) -> Option<&RuntimeTurn> {
@@ -530,6 +543,10 @@ pub(crate) enum ClaudeNotification {
     Event(Value),
     IngressBarrier(tokio::sync::oneshot::Sender<()>),
     CompactionRequested(crate::turns::TurnKey),
+    InputReleased {
+        thread: String,
+        unhandled: Vec<String>,
+    },
 }
 
 pub(crate) struct ClaudeSupervisor {
@@ -677,24 +694,19 @@ impl ClaudeSupervisor {
 
     pub(crate) async fn input_activity(&self, thread_id: &str) -> InputActivity {
         let runtimes = self.runtimes.lock().await;
-        let runtime = runtimes.get(thread_id);
-        if let Some(active) = runtime.and_then(|runtime| runtime.active_turn.as_ref()) {
-            return InputActivity::Running(active.translator.turn_id().to_owned());
-        }
-        if self
-            .starting
-            .lock()
-            .expect("Claude start reservations poisoned")
-            .contains(thread_id)
-            || runtime.is_some_and(|runtime| !runtime.input.unconsumed().is_empty())
+        let activity = runtimes
+            .get(thread_id)
+            .map_or(InputActivity::Idle, ClaudeRuntime::activity);
+        if activity.accepts_start()
+            && self
+                .starting
+                .lock()
+                .expect("Claude start reservations poisoned")
+                .contains(thread_id)
         {
             return InputActivity::Pending;
         }
-        if runtime.is_some_and(|runtime| !runtime.background_tasks.is_empty()) {
-            InputActivity::Background
-        } else {
-            InputActivity::Idle
-        }
+        activity
     }
 
     pub(crate) async fn lock_lifecycle(&self, thread_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
@@ -965,6 +977,9 @@ fn other_turn(turn_id: &str, current: &str) -> TurnStartError {
 }
 
 fn consumed_input_ids(value: &Value) -> Vec<&str> {
+    if value["type"] == "system" {
+        return Vec::new();
+    }
     let echoed = value["uuid"].as_str().filter(|_| value["type"] == "user");
     let listed = match value["user_message_uuids"].as_array() {
         Some(ids) => ids.iter().filter_map(Value::as_str).collect(),
