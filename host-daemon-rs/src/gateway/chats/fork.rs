@@ -602,6 +602,7 @@ mod tests {
             turn_id: Some(turn.into()),
             reason: None,
             coverage: Some(Coverage::Complete),
+            through: None,
             retryable: false,
             access: None,
             account: None,

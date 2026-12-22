@@ -511,6 +511,7 @@ impl Gateway {
             turn_id: None,
             reason: None,
             coverage: None,
+            through: None,
             retryable: false,
             access: request
                 .constraints
@@ -876,7 +877,10 @@ impl Gateway {
         let switched = stored.as_ref().is_some_and(|chat| chat.switched);
         let handoff = if switched && let Some(stored) = &stored {
             match self.gather_handoff(stored, &target).await {
-                Ok(handoff) => handoff,
+                Ok((through, handoff)) => {
+                    record.through = Some(through);
+                    handoff
+                }
                 Err(error) => {
                     return self
                         .settle(
@@ -972,7 +976,7 @@ impl Gateway {
                 .await;
         }
         let note = match handoff {
-            Some(handoff) => match self.place_handoff(&member, handoff).await {
+            Some(handoff) => match self.place_handoff(&member, handoff, record.through).await {
                 Ok(note) => note,
                 Err(error) => {
                     return self
@@ -1004,6 +1008,7 @@ impl Gateway {
         &self,
         member: &Member,
         handoff: Handoff,
+        through: Option<u64>,
     ) -> anyhow::Result<Option<String>> {
         match handoff.delivery {
             Delivery::Items(items) => {
@@ -1012,11 +1017,10 @@ impl Gateway {
                     json!({"threadId": member.native, "items": items}),
                 )
                 .await?;
-                if member.state == MemberState::Resumable {
-                    self.chats
-                        .store
-                        .cover(&member.native, handoff.through)
-                        .await?;
+                if member.state == MemberState::Resumable
+                    && let Some(through) = through
+                {
+                    self.chats.store.cover(&member.native, through).await?;
                 }
                 Ok(None)
             }
@@ -1648,6 +1652,45 @@ impl Gateway {
         Ok(true)
     }
 
+    pub(in crate::gateway) fn release_chat_input(
+        self: &Arc<Self>,
+        thread: String,
+        unhandled: Vec<String>,
+    ) {
+        let switched = self.switched_chat(&thread);
+        if unhandled.is_empty() || self.is_draining() {
+            if let Some(chat) = switched {
+                self.request_chat_drain(&chat);
+            }
+            return;
+        }
+        let gateway = Arc::clone(self);
+        let chat = switched.unwrap_or_else(|| thread.clone());
+        self.command_tasks.spawn("chat input release", async move {
+            let settled = gateway.settle_unhandled(&chat, &thread, unhandled).await;
+            gateway.request_chat_drain(&chat);
+            settled
+        });
+    }
+
+    async fn settle_unhandled(
+        &self,
+        chat: &str,
+        member: &str,
+        client_ids: Vec<String>,
+    ) -> anyhow::Result<()> {
+        let _guard = self.chats.lock(chat).await;
+        for record in self
+            .chats
+            .store
+            .delivered_steers(chat, member, client_ids)
+            .await?
+        {
+            self.reconcile_chat_input(record).await?;
+        }
+        Ok(())
+    }
+
     async fn find_input_turn(
         &self,
         native: &str,
@@ -2031,6 +2074,7 @@ mod tests {
             turn_id: None,
             reason: Some("gatewayDraining".into()),
             coverage: None,
+            through: None,
             retryable: true,
             access: None,
             account: None,
@@ -2119,6 +2163,7 @@ mod tests {
                     turn_id: Some("turn-1".into()),
                     reason: None,
                     coverage: None,
+                    through: None,
                     retryable: false,
                     access: None,
                     account: None,
@@ -2179,6 +2224,7 @@ mod tests {
                 turn_id: Some("turn-1".into()),
                 reason: None,
                 coverage: None,
+                through: None,
                 retryable: false,
                 access: None,
                 account: None,
@@ -2332,12 +2378,12 @@ mod tests {
             applies_route: false,
         };
 
-        let fresh = gateway
+        let (through, fresh) = gateway
             .gather_handoff(&chat, &target(Harness::Claude, "opus", None).await)
             .await
-            .unwrap()
             .unwrap();
-        assert_eq!((fresh.coverage, fresh.through), (Coverage::Complete, 2));
+        let fresh = fresh.unwrap();
+        assert_eq!((fresh.coverage, through), (Coverage::Complete, 2));
         let Delivery::Note(note) = fresh.delivery else {
             panic!("Claude reads the conversation as a quoted note");
         };
@@ -2352,9 +2398,15 @@ mod tests {
         assert!(!note.contains("never indexed"));
 
         let back = target(Harness::Codex, "gpt-b", Some(OTHER)).await;
-        let handoff = gateway.gather_handoff(&chat, &back).await.unwrap().unwrap();
+        let (through, handoff) = gateway.gather_handoff(&chat, &back).await.unwrap();
         let member = back.member.clone().unwrap();
-        assert_eq!(gateway.place_handoff(&member, handoff).await.unwrap(), None);
+        assert_eq!(
+            gateway
+                .place_handoff(&member, handoff.unwrap(), Some(through))
+                .await
+                .unwrap(),
+            None
+        );
         let sent = injected.lock().unwrap().pop().unwrap();
         assert_eq!(sent["threadId"], OTHER);
         let sent = sent["items"].to_string();
@@ -2368,21 +2420,21 @@ mod tests {
                 .gather_handoff(&chat, &again)
                 .await
                 .unwrap()
+                .1
                 .is_none()
         );
 
-        let gemini = gateway
+        let (_, gemini) = gateway
             .gather_handoff(
                 &chat,
                 &target(Harness::Antigravity, "gemini-4-neon", None).await,
             )
             .await
-            .unwrap()
             .unwrap();
         let mut member = member;
         member.native = "antigravity_x".into();
         let note = gateway
-            .place_handoff(&member, gemini)
+            .place_handoff(&member, gemini.unwrap(), None)
             .await
             .unwrap()
             .unwrap();

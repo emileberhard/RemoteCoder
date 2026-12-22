@@ -72,7 +72,7 @@ class BuildAdmissionTests(unittest.TestCase):
         caps = {
             "EMIL_BUILD_JOBS": "4",
             "CARGO_BUILD_JOBS": "4",
-            "RUST_TEST_THREADS": "4",
+            "NEXTEST_TEST_THREADS": "4",
         }
         with tempfile.TemporaryDirectory() as temporary:
             environment = build_environment(

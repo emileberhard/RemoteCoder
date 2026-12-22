@@ -20,6 +20,9 @@ use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 use tracing::warn;
 
+const SESSION_STATE_EVENTS_ENV: &str = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS";
+const BACKGROUND_TASKS_REPORT_RUNNING_ENV: &str = "CLAUDE_CODE_BG_TASKS_REPORT_RUNNING";
+
 pub(super) struct PreparedRuntime {
     command: ClaudeCommand,
     history: Option<PathBuf>,
@@ -292,6 +295,8 @@ impl ClaudeSupervisor {
             command.envs(vars);
         }
         command.env(SEND_USER_MESSAGE_ENV, "1");
+        command.env(SESSION_STATE_EVENTS_ENV, "1");
+        command.env(BACKGROUND_TASKS_REPORT_RUNNING_ENV, "0");
         if !self.settings.mcp_endpoint.is_empty() {
             let endpoint =
                 reqwest::Url::parse(&self.settings.mcp_endpoint).map_err(std::io::Error::other)?;
@@ -418,6 +423,7 @@ impl ClaudeSupervisor {
                 active_turn: None,
                 authorized_compaction_after: None,
                 background_tasks: Vec::new(),
+                session_working: false,
                 lifecycle_generation: 1,
                 stderr_ring,
                 warn_unrecognized_model,

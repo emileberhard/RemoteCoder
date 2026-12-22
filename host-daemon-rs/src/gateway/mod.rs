@@ -839,6 +839,10 @@ impl Gateway {
                 crate::providers::claude::ClaudeNotification::CompactionRequested(key) => {
                     self.schedule_requested_compaction(key);
                 }
+                crate::providers::claude::ClaudeNotification::InputReleased {
+                    thread,
+                    unhandled,
+                } => self.release_chat_input(thread, unhandled),
             }
         }
     }

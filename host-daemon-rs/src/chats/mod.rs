@@ -227,6 +227,7 @@ pub(crate) struct InputRecord {
     pub turn_id: Option<String>,
     pub reason: Option<String>,
     pub coverage: Option<Coverage>,
+    pub through: Option<u64>,
     pub retryable: bool,
     pub access: Option<String>,
     pub account: Option<String>,
