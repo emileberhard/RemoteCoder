@@ -56,12 +56,10 @@ private final class HostedPager {
                 ConversationSnapshot(conversationID: UUID(), ownerID: UUID(), threadID: thread, revision: 1, messages: [message],
                                      timelines: [], items: [.message(message)], lastTurnCompletedAt: nil), session: nil)
         }
-        let content = TranscriptPageContent { [unowned self] in
-            PageProbeView(screen: screen, makeProbe: { self.pagesBuilt += 1; return PageProbe() }, appeared: { self.shown = $0 })
-        }
-        hosted.show(UIHostingController(rootView: PagerScreen(screen: screen, store: { [unowned self] in store }, content: content)
-            .environment(AppThemeStore())
-            .environment(\.transcriptCrossfade, crossfade)))
+        hosted.show(UIHostingController(rootView: PagerScreen(
+            screen: screen, store: { [unowned self] in store },
+            makeProbe: { [unowned self] in pagesBuilt += 1; return PageProbe() }, appeared: { [unowned self] in shown = $0 }
+        ).environment(AppThemeStore()).environment(\.transcriptCrossfade, crossfade)))
     }
 
     func replaceStore() {
@@ -89,17 +87,22 @@ private final class PageProbe { var shownMessages: [String] = [] }
 private struct PagerScreen: View {
     let screen: ChatScreenModel
     let store: () -> RenderedMessageStore
-    let content: TranscriptPageContent<PageProbeView>
+    let makeProbe: () -> PageProbe
+    let appeared: (PageProbe) -> Void
 
     var body: some View {
+        let items = screen.presentedTranscriptItems
         TranscriptPager(conversation: ConversationAddress(hostID: screen.hostID, threadID: screen.transcriptIdentity),
-                        visit: screen.transcriptReadingPosition, items: screen.presentedTranscriptItems,
-                        renderedMessages: store(), content: content)
+                        visit: screen.transcriptReadingPosition, items: items, renderedMessages: store(),
+                        content: TranscriptPageContent { [screen, makeProbe, appeared] in
+                            PageProbeView(items: items, renderedMessages: screen.target.renderedMessages, makeProbe: makeProbe, appeared: appeared)
+                        })
     }
 }
 
 private struct PageProbeView: View {
-    let screen: ChatScreenModel
+    let items: [ChatStreamItem]
+    let renderedMessages: RenderedMessageStore
     let makeProbe: () -> PageProbe
     let appeared: (PageProbe) -> Void
     @Environment(\.transcriptScroll) private var transcript
@@ -107,7 +110,7 @@ private struct PageProbeView: View {
     @State private var probe: PageProbe?
 
     private var messages: [String] {
-        screen.presentedTranscriptItems.compactMap { if case .message(let message) = $0 { message.text } else { nil } }
+        items.compactMap { if case .message(let message) = $0 { message.text } else { nil } }
     }
 
     var body: some View {
@@ -121,8 +124,8 @@ private struct PageProbeView: View {
             .onChange(of: messages) { probe?.shownMessages = messages }
             .background {
                 if let transcript, let probe {
-                    TranscriptScrollSurface(container: transcript, rows: TranscriptRow.make(screen.presentedTranscriptItems).map(inputs), items: [],
-                                            presentations: presentations, renderedMessages: screen.target.renderedMessages, reservedBottom: 0,
+                    TranscriptScrollSurface(container: transcript, rows: TranscriptRow.make(items).map(inputs), items: items,
+                                            presentations: presentations, renderedMessages: renderedMessages, reservedBottom: 0,
                                             hasHistoryRoom: false, events: TranscriptScrollEvents()) { _ in AnyView(Text(probe.shownMessages.joined())) }
                 }
             }
