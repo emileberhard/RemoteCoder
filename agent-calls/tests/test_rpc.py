@@ -139,7 +139,7 @@ async def test_call_worker_handoff_verifies_the_origin_pin_before_bearer_or_rpc(
 
     async with serve(gateway, "127.0.0.1", 0, ssl=context) as server:
         port = next(iter(server.sockets)).getsockname()[1]
-        payload = {"wsUrl": f"wss://127.0.0.1:{port}/ws?accountId=owned&accountGeneration=7",
+        payload = {"wsUrl": f"wss://127.0.0.1:{port}/ws",
                    "bearer": "synthetic", "tlsIdentity": {"serverName": "origin.fixture.local",
                    "spkiSha256": base64.b64encode(bytes(32)).decode()}}
         wrong = GatewayConnection.model_validate_json(json.dumps(payload)).gateway_config()
@@ -156,5 +156,5 @@ async def test_call_worker_handoff_verifies_the_origin_pin_before_bearer_or_rpc(
         payload["wsUrl"] = payload["wsUrl"].replace("wss:", "ws:")
         with pytest.raises(GatewayIdentityError, match="pinned WSS"):
             GatewayConnection.model_validate_json(json.dumps(payload)).gateway_config()
-    assert received == [("/ws?accountId=owned&accountGeneration=7", "Bearer synthetic")]
+    assert received == [("/ws", "Bearer synthetic")]
     assert server_names == ["origin.fixture.local", "origin.fixture.local"]

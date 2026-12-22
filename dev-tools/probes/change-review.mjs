@@ -100,10 +100,6 @@ try {
         [lab.path("notes"), "diff --git a/todo.md b/todo.md\nnew file mode 100644\n--- /dev/null\n+++ b/todo.md\n@@ -0,0 +1 @@\n+# Todo\n"],
     ]);
     assert.deepEqual([turn.result.commands, turn.result.omittedAgents, turn.result.complete], [1, 0, true]);
-    const checkouts = await call("changes/checkouts", { threadId: thread, directory: lab.root });
-    assert.deepEqual(checkouts.result, {
-        workedIn: [{ root: repository, evidence: ["edited"] }], inFolder: [other], complete: true,
-    }, JSON.stringify(checkouts));
     const listed = await call("thread/turns/list", { threadId: thread, sortDirection: "desc", limit: 1, itemsView: "notLoaded" });
     const turnId = listed.result?.data?.[0]?.id;
     assert(turnId, JSON.stringify(listed));

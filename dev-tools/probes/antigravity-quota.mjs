@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { IsolatedGateway } from "./isolated-gateway.mjs";
-import { completion, connect, neonRow, ok, opted, reply, turn } from "./antigravity-client.mjs";
+import { completion, connect, neonRow, ok, reply, turn } from "./antigravity-client.mjs";
 
 const [binary, agy] = process.argv.slice(2);
 assert(binary && agy, "usage: bun antigravity-quota.mjs <gateway-binary> <absolute-agy-binary>");
@@ -27,7 +27,7 @@ try {
     await lab.writeGatewayEnv(["RC_CLAUDE_ENABLED=false", `RC_CLAUDE_HOME=${lab.path(".claude")}`, `RC_ANTIGRAVITY_BIN=${agy}`]);
     await lab.start();
     gateway = lab.child.pid;
-    const client = await connect(lab, opted);
+    const client = await connect(lab);
     const firstReady = await readyOf(client);
     record("connect", { readyAntigravity: firstReady?.params?.antigravity ?? null });
     assert(firstReady?.params?.antigravity, "daemon/ready carried no Antigravity snapshot");
@@ -61,17 +61,10 @@ try {
         quota: { windows: windows(activityPush.params.quota), error: activityPush.params.quota.error } });
     assert(activityPush.params.quota.windows?.length, `the activity read failed: ${activityPush.params.quota.error}`);
 
-    const reconnected = await connect(lab, opted);
+    const reconnected = await connect(lab);
     const ready = await readyOf(reconnected);
     record("ready-snapshot", { antigravity: ready?.params?.antigravity });
     assert.deepEqual(ready?.params?.antigravity?.quota, activityPush.params.quota);
-
-    const legacy = await connect(lab);
-    const legacyReady = await readyOf(legacy);
-    assert(!("antigravity" in (legacyReady?.params ?? {})), "an old client received the Antigravity snapshot");
-    const legacyRefresh = await legacy.rpc("antigravity/quota/refresh");
-    assert(legacyRefresh.error, "an old client reached the quota refresh");
-    record("old-client", { readyHasAntigravity: false, refreshRefused: legacyRefresh.error.message });
 } finally {
     await lab.stop().catch(() => lab.forceStop());
     const leftovers = processes().filter(entry => !agyBefore.has(entry.pid) && (entry.ppid === gateway || entry.ppid === 1));

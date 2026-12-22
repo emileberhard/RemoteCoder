@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
-export const opted = { "X-RemoteCoder-Agent-Providers": "antigravity" };
-
-export async function connect(lab, headers = {}) {
+export async function connect(lab) {
     const ws = new WebSocket(lab.base.replace("http:", "ws:") + "/ws", {
-        headers: { Authorization: `Bearer ${lab.token}`, ...headers },
+        headers: { Authorization: `Bearer ${lab.token}` },
     });
     const frames = [];
     const pending = new Map();

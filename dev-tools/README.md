@@ -29,7 +29,7 @@ each works from any directory. Run the tests with `just tools-test`;
 ./dev-tools/realtime-voice-probe --media
 ```
 
-`claude-turn --claude-account ID` sets the [Claude router preference](../docs/provider-accounts.md#claude-router-and-profile-migration), including with `--resume`.
+`claude-turn --claude-account ID` sets the [Claude router preference](../docs/provider-accounts.md#claude-router), including with `--resume`.
 
 `rc-gateway` defaults to this machine and reads its gateway environment and TLS
 identity directly, without SSH or a hostname selection from the local JSON.
