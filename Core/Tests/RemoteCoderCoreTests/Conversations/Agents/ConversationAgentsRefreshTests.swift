@@ -88,8 +88,8 @@ struct ConversationAgentsRefreshTests {
 
     @Test func remoteRowsReplaceIntentsAndFailedReadsRetainCoverage() async throws {
         let parentHost = UUID(), childHost = UUID()
-        let parentFixture = try DeviceToolSocketFixture(declarationReply: .accepted)
-        let childFixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let parentFixture = try DeviceToolSocketFixture()
+        let childFixture = try DeviceToolSocketFixture()
         let parentPort = try await parentFixture.start()
         let childPort = try await childFixture.start()
         let parentGateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(parentPort)")),
@@ -150,7 +150,7 @@ struct ConversationAgentsRefreshTests {
         now: @escaping @Sendable () -> Date = { .now },
         _ body: (DeviceToolSocketFixture, GatewayClient, ConversationAgentsModel) async throws -> Void
     ) async throws {
-        let fixture = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let fixture = try DeviceToolSocketFixture()
         await fixture.holdRequests("conversation/agents/list")
         let port = try await fixture.start()
         let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),

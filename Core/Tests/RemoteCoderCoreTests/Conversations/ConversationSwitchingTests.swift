@@ -13,7 +13,7 @@ struct ConversationSwitchingTests {
 
     @Test(arguments: [false, true])
     func coldOpenNegotiatesSwitchingBeforeTheEventPumpStarts(supported: Bool) async throws {
-        let socket = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let socket = try DeviceToolSocketFixture()
         if supported { await socket.advertiseSwitching() }
         await socket.setResult(try JSONDecoder().decode(JSONValue.self, from: Data(Self.header().utf8)),
                                method: "conversation/resolve")

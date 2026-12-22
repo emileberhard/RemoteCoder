@@ -609,8 +609,6 @@ private struct UnusedUploader: GatewayFileUploading {
 }
 
 actor DeviceToolSocketFixture {
-    enum DeclarationReply: Sendable { case accepted }
-
     static let largeFramePadding = 110_000
     static let completedMessage = JSONValue.object(["method": .string("item/completed"),
         "params": .object(["threadId": .string("claude_b"), "turnId": .string("turn-b"),
@@ -652,7 +650,7 @@ actor DeviceToolSocketFixture {
     private let notificationStream = AsyncStream<CodexAppServerV2.JSONRPC.Notification>.makeStream(bufferingPolicy: .bufferingNewest(16))
     nonisolated var notifications: AsyncStream<CodexAppServerV2.JSONRPC.Notification> { notificationStream.stream }
 
-    init(declarationReply: DeclarationReply = .accepted, repliesToPings: Bool = true) throws {
+    init(repliesToPings: Bool = true) throws {
         answersPings = repliesToPings
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)

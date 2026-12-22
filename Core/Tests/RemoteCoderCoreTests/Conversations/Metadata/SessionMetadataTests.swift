@@ -4,7 +4,7 @@ import Testing
 
 struct SessionMetadataTests {
     @Test func gatewayTransportSendsTheValidatorAndAcceptsBothLegacyAndConditionalReplies() async throws {
-        let peer = try DeviceToolSocketFixture(declarationReply: .accepted)
+        let peer = try DeviceToolSocketFixture()
         let port = try await peer.start()
         let gateway = GatewayClient(config: .init(url: try #require(URL(string: "ws://127.0.0.1:\(port)")),
             authToken: "fixture", hostLabel: "Metadata fixture"), routes: nil)
