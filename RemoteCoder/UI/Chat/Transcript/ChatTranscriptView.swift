@@ -181,9 +181,10 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
     private var rowProjection: TranscriptRowProjection { nativePresentation.rowProjection }
     #else
     @Environment(TranscriptPosition.self) private var position
-    private var follow: TranscriptFollow { position.follow }
-    private var visibility: TranscriptVisibility { position.visibility }
-    private var rowProjection: TranscriptRowProjection { position.rowProjection }
+    @Environment(\.transcriptScroll) private var container
+    private var follow: TranscriptFollow { container?.follow ?? position.follow }
+    private var visibility: TranscriptVisibility { container?.visibility ?? position.visibility }
+    private var rowProjection: TranscriptRowProjection { container?.rowProjection ?? position.rowProjection }
     @State private var animatedScrollEnd: Task<Void, Never>?
     #endif
     @Environment(\.htmlVisualSource) private var htmlVisualSource
@@ -250,6 +251,8 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             #else
             if items.isEmpty {
                 Color.clear.contentShape(Rectangle()).onTapGesture(perform: onBackgroundTap)
+            } else if let container {
+                hostedTranscript(container)
             } else {
                 transcript
             }
@@ -259,6 +262,63 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
         .transcriptCodeExportPresentation(presenter: nativePresentation.codeExport)
         #endif
     }
+
+    #if os(iOS)
+    private func hostedTranscript(_ container: TranscriptScrollContainer) -> some View {
+        let rows = rowProjection.rows(for: items)
+        return TranscriptScrollSurface(container: container, rows: rows.map(rowInputs), items: items, presentations: rowPresentations,
+            renderedMessages: renderedMessages, reservedBottom: bottomBarHeight, hasHistoryRoom: canPrefetchOlderHistory, events: hostedEvents(container)) { inputs in
+                AnyView(rowView(inputs.row))
+            }
+            .ignoresSafeArea()
+            .modifier(TranscriptPreparation(container: container))
+            .onChange(of: scrollToRow?.token, initial: true) { revealHostedRow(in: container) }
+            .onChange(of: historyEdgeStatus) { container.setNeedsLayout() }
+            .onChange(of: canLoadHistory) { container.setNeedsLayout() }
+            .onChange(of: ObjectIdentifier(readingPosition), initial: true) {
+                onFirstContent()
+                demandNearVisuals()
+            }
+            .overlay(alignment: .bottom) { transcriptBottomBar }
+            .overlay(alignment: .bottomTrailing) {
+                ScrollToBottomButton(visibility: visibility) { showHostedLatest(in: container) }
+            }
+    }
+
+    private func hostedEvents(_ container: TranscriptScrollContainer) -> TranscriptScrollEvents {
+        TranscriptScrollEvents(
+            needsHistory: { kind in
+                guard canLoadHistory, historyEdgeStatus[kind] == nil else { return }
+                _ = onLoadHistory(kind)
+            },
+            visibleRowsChanged: { _, appeared in
+                if animatesDecorations, !PerfBuild.isDisabled("reveal"), appeared.contains(where: { row in
+                    guard let message = row.message, message.role == .codex else { return false }
+                    return renderedMessages[message.id]?.isStreaming == true || renderedMessages.hasPendingWordHaptics(for: message.id)
+                }) { HapticService.shared.prepareStreaming() }
+                if appeared.contains(where: \.isMessage) { onFirstContent() }
+                demandNearVisuals()
+            },
+            phaseChanged: { [htmlVisualSource] phase in htmlVisualSource?.preparation.setInteracting(phase != .idle) },
+            viewportChanged: { [htmlVisualSource] size in
+                htmlVisualSource?.preparation.transcriptFit.observe(height: size.height, width: size.width)
+            },
+            followedGrowth: { showHostedLatest(in: container) },
+            backgroundTapped: onBackgroundTap)
+    }
+
+    private func showHostedLatest(in container: TranscriptScrollContainer) {
+        container.showLatest(animated: !reduceMotion)
+        onShowLatest()
+    }
+
+    private func revealHostedRow(in container: TranscriptScrollContainer) {
+        guard let request = scrollToRow, request.token != appliedRowRequest else { return }
+        appliedRowRequest = request.token
+        guard request.rowID != TranscriptAnchor.bottom else { return showHostedLatest(in: container) }
+        container.reveal(request.rowID, anchor: request.anchor, animated: request.motion == .animated && !reduceMotion)
+    }
+    #endif
 
     private var transcript: some View {
         let allRows = rowProjection.rows(for: items)
@@ -904,7 +964,7 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
             #else
             let load = { (edge: HistoryEdge) in
                 follow.readHistory()
-                loadHistory(edge)
+                if container == nil { loadHistory(edge) } else { _ = onLoadHistory(edge.kind) }
             }
             #endif
             TranscriptHistoryEdgeRow(edge: edge, status: historyEdgeStatus[edge.kind]) {
@@ -931,9 +991,9 @@ private struct TranscriptContentView<QuestionContent: View, BottomBar: View>: Vi
                 actions.toggleTimeline(timeline.id, rowID: item.id)
             }
             #else
-            let toggle = { [read = $historyRead, position, onToggleTimeline] in
+            let toggle = { [read = $historyRead, position, container, onToggleTimeline] in
                 read.wrappedValue = nil
-                position.showTimeline(item.id)
+                if container == nil { position.showTimeline(item.id) }
                 onToggleTimeline(timeline.id)
             }
             #endif
@@ -1374,7 +1434,7 @@ final class TranscriptVisibility {
 
     #endif
 
-    fileprivate func setFarFromLatest(_ isFar: Bool) {
+    func setFarFromLatest(_ isFar: Bool) {
         if isFar != isFarFromLatest { isFarFromLatest = isFar }
     }
 }

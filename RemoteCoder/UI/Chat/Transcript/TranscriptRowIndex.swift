@@ -1,4 +1,3 @@
-#if os(macOS)
 import OSLog
 import SwiftUI
 
@@ -134,6 +133,13 @@ struct TranscriptRowIndex {
         return viewport.minY
     }
 
+    var first: Row? { rows.first }
+    var last: Row? { rows.last }
+    func row(after y: CGFloat) -> Row? {
+        let position = firstRow(endingAfter: y)
+        return rows.indices.contains(position + 1) ? rows[position + 1] : nil
+    }
+
     func row(for id: String) -> Row? { positions[id].map { rows[$0] } }
     func rows(in viewport: CGRect) -> ArraySlice<Row> { intersecting(viewport) }
 
@@ -160,4 +166,3 @@ struct TranscriptRowIndex {
         return rows[start..<end]
     }
 }
-#endif

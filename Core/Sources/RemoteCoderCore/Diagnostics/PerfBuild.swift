@@ -107,7 +107,7 @@ enum PerfBuild {
     private static let launchOnly: Set = ["resourceSampler"]
     private static let switchable: Set = [
         "reveal", "readingFrames", "geometryProjections", "visibility", "scrollTargets", "scrollPosition",
-        "geometryGroup", "latestEdge", "contextMenu", "textSelection", "tooltips",
+        "geometryGroup", "latestEdge", "contextMenu", "textSelection", "tooltips", "rowHosts",
     ]
 
     /// Named event counts reported as deltas per measurement window.

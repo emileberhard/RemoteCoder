@@ -56,7 +56,7 @@ actor GatewayHistoryService {
     private var nextPageLimits: [String: Int] = [:]
     private var oversizedPages: [String: any Error] = [:]
     private var pendingTailCommits: [String: Task<Void, Never>] = [:]
-    private static let prefetchCommitDelay = Duration.seconds(2)
+    private static let pageCommitDelay = Duration.seconds(2)
     private struct AgentClassification {
         let ancestry: ConversationAgentClassification
         let warnings: [String]
@@ -683,14 +683,7 @@ actor GatewayHistoryService {
             guard epoch == readEpoch, generations[header.id] == generation else { throw HistoryReadFailure.invalidated }
             let snapshot = ConversationSnapshot(header: header, window: window, update: update, fetchedAt: page.fetchedAt, source: page.source)
             let startedAt = min(readStartedAt, page.readStartedAt)
-            if priority == .prefetch {
-                deferTailCommit(snapshot, startedAt: startedAt, readStartedAt: readStartedAt, readEpoch: readEpoch, generation: generation)
-            } else {
-                pendingTailCommits.removeValue(forKey: header.id)?.cancel()
-                try await persist(snapshot, startedAt: startedAt, readStartedAt: readStartedAt, readEpoch: readEpoch, generation: generation)
-            }
-            try Task.checkCancellation()
-            guard epoch == readEpoch, generations[header.id] == generation else { throw HistoryReadFailure.invalidated }
+            deferTailCommit(snapshot, startedAt: startedAt, readStartedAt: readStartedAt, readEpoch: readEpoch, generation: generation)
             return snapshot
         } catch let failure as GatewayRPCFailure where failure.kind == .historyCursorInvalid {
             try Task.checkCancellation()
@@ -858,7 +851,7 @@ actor GatewayHistoryService {
         let threadID = snapshot.header.id
         pendingTailCommits[threadID]?.cancel()
         pendingTailCommits[threadID] = Task { [weak self] in
-            guard (try? await Task.sleep(for: Self.prefetchCommitDelay)) != nil else { return }
+            guard (try? await Task.sleep(for: Self.pageCommitDelay)) != nil else { return }
             await self?.commitTail(snapshot, startedAt: startedAt, readStartedAt: readStartedAt, readEpoch: readEpoch, generation: generation)
         }
     }

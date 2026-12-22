@@ -209,7 +209,7 @@ final class HistoryEdgeReader {
                 }
                 try Task.checkCancellation()
                 await self.host?.applyConversationSnapshot(snapshot, read: read, from: session, source: "paging")
-                if self.host?.presentsTranscript(identity) == true { await self.host?.prepareRenderedMessages() }
+                if PerfBuild.isDisabled("rowHosts"), self.host?.presentsTranscript(identity) == true { await self.host?.prepareRenderedMessages() }
                 if case .reload = kind, self.host?.hasHistoryEdge(kind) == true { outcome = failure }
                 loadedTail = request == .reload || request == .latest
             } catch {

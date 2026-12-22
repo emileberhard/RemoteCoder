@@ -1,0 +1,687 @@
+import SwiftUI
+import UIKit
+
+struct TranscriptScrollEvents {
+    var needsHistory: (HistoryEdge.Kind) -> Void = { _ in }
+    var visibleRowsChanged: (_ visible: Set<String>, _ appeared: [TranscriptRow]) -> Void = { _, _ in }
+    var phaseChanged: (ScrollPhase) -> Void = { _ in }
+    var viewportChanged: (CGSize) -> Void = { _ in }
+    var followedGrowth: () -> Void = {}
+    var backgroundTapped: () -> Void = {}
+}
+
+@MainActor
+final class TranscriptScrollContainer: UIScrollView {
+    private enum Destination {
+        case latest
+        case row(String, UnitPoint?)
+    }
+
+    private enum Reach {
+        static let ahead: CGFloat = 2.5
+        static let behind: CGFloat = 1
+        static let retained: CGFloat = 1
+        static let rendered: CGFloat = 6
+        static let loaded: CGFloat = 10
+        static let loadedConservingEnergy: CGFloat = 4
+        static let loadedSeconds: CGFloat = 3
+        static let hostLimit = 96
+        static let movingBudget: CFTimeInterval = 0.004
+        static let restingBudget: CFTimeInterval = 0.006
+    }
+
+    let visibility = TranscriptVisibility()
+    let follow = TranscriptFollow(isFollowingLatest: true)
+    let rowProjection = TranscriptRowProjection()
+    var events = TranscriptScrollEvents()
+    var hasHistoryRoom = true {
+        didSet { if hasHistoryRoom != oldValue { setNeedsLayout() } }
+    }
+    var preparesAhead = true {
+        didSet { if preparesAhead != oldValue { setNeedsLayout() } }
+    }
+
+    private let rowsView = TranscriptRowsView()
+    private var items: [ChatStreamItem] = []
+    private var order: [String] = []
+    private var rows: [String: TranscriptLogicalRow] = [:]
+    private var hosts: [String: TranscriptRowHost] = [:]
+    private(set) var index: TranscriptRowIndex?
+    private var pinnedRows: Set<String> = []
+    private var editedRow: String?
+    private var staleHosts: Set<String> = []
+    private var environment: EnvironmentValues?
+    private var environmentInputs: TranscriptHostEnvironment?
+    private var presentationOwner: ObjectIdentifier?
+    private var renderedMessages: RenderedMessageStore?
+    private var rowContent: ((TranscriptRowInputs) -> AnyView)?
+    private var preparation: Task<Void, Never>?
+    private var preparing: Set<UUID> = []
+    private var reservedBottom: CGFloat = 0
+    private var insets = UIEdgeInsets.zero
+    private var columnWidth: CGFloat = 0
+    private var geometryIsStale = false
+    private var motion: Animation?
+    private var destination: Destination?
+    private var phase = ScrollPhase.idle
+    private var travel: CGFloat = 0
+    private var lastSample: (offset: CGFloat, time: CFTimeInterval)?
+    private var speed: CGFloat = 0
+    private var frameSpent: CFTimeInterval = 0
+    private var hasPendingRows = false
+    private var latest: (rowID: String, height: CGFloat)?
+    private var reportedViewport = CGSize.zero
+    private lazy var frames = UIUpdateLink(view: self) { [weak self] _, _ in self?.beginFrame() }
+
+    init() {
+        super.init(frame: .zero)
+        delegate = self
+        contentInsetAdjustmentBehavior = .never
+        automaticallyAdjustsScrollIndicatorInsets = false
+        alwaysBounceVertical = true
+        showsHorizontalScrollIndicator = false
+        keyboardDismissMode = .interactive
+        backgroundColor = .clear
+        topEdgeEffect.style = .soft
+        bottomEdgeEffect.style = .soft
+        addSubview(rowsView)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        addGestureRecognizer(tap)
+        for name in [UITextField.textDidBeginEditingNotification, UITextView.textDidBeginEditingNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(editingBegan), name: name, object: nil)
+        }
+        for name in [UITextField.textDidEndEditingNotification, UITextView.textDidEndEditingNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(editingEnded), name: name, object: nil)
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    var messagesView: UIView { rowsView }
+    var mountedRowIDs: Set<String> { Set(hosts.keys) }
+    private var isMovingByHand: Bool { isTracking || isDragging || isDecelerating }
+    private var isAtRest: Bool { phase == .idle && !isMovingByHand }
+    private var minimumOffset: CGFloat { -contentInset.top }
+    private var maximumOffset: CGFloat { max(minimumOffset, contentSize.height + contentInset.bottom - bounds.height) }
+    private var isAtBottom: Bool { maximumOffset - contentOffset.y <= 1 }
+    private var readingViewport: CGRect { bounds.inset(by: insets) }
+
+    func setRows(_ inputs: [TranscriptRowInputs], items: [ChatStreamItem], presentations: TranscriptRowPresentations,
+                 renderedMessages: RenderedMessageStore, reservedBottom: CGFloat, animatesChanges: Bool,
+                 environment: EnvironmentValues, environmentInputs: TranscriptHostEnvironment,
+                 content: @escaping (TranscriptRowInputs) -> AnyView) {
+        let span = PerfBuild.span("rows.update"); defer { span.end() }
+        let refreshesHosts = self.environmentInputs != environmentInputs || self.renderedMessages !== renderedMessages
+            || presentationOwner != ObjectIdentifier(presentations)
+        self.items = items
+        self.environment = environment
+        self.environmentInputs = environmentInputs
+        self.renderedMessages = renderedMessages
+        presentationOwner = ObjectIdentifier(presentations)
+        rowContent = content
+        let next = inputs.map(\.row.id)
+        let reorders = next != order
+        let estimateWidth = columnWidth > 0 ? columnWidth : 360
+        if reorders {
+            let ids = Set(next)
+            for id in order where !ids.contains(id) { forget(id) }
+            if animatesChanges, follow.isFollowingLatest, isAtRest, next.last != order.last, !order.isEmpty { motion = AppControlMotion.move }
+            order = next
+        }
+        for input in inputs {
+            let id = input.row.id
+            guard let row = rows[id] else {
+                rows[id] = logicalRow(input, presentations: presentations, width: estimateWidth, environment: environmentInputs)
+                continue
+            }
+            row.presentation.bind(to: presentations)
+            guard refreshesHosts || row.inputs != input else { continue }
+            if animatesChanges, changesFold(from: row.inputs.row, to: input.row) { motion = AppControlMotion.move }
+            if hosts[id] == nil { row.update(input, width: estimateWidth, environment: environmentInputs) } else { row.inputs = input }
+            staleHosts.insert(id)
+        }
+        guard reorders || !staleHosts.isEmpty || self.reservedBottom != reservedBottom else { return }
+        self.reservedBottom = reservedBottom
+        geometryIsStale = true
+        setNeedsLayout()
+    }
+
+    func setInsets(_ next: UIEdgeInsets, animation: Animation?) {
+        guard insets != next else { return }
+        insets = next
+        verticalScrollIndicatorInsets = next
+        guard index != nil else { return }
+        let adjust = { [self] in
+            applyRange()
+            guard isAtRest else { return }
+            contentOffset.y = follow.isFollowingLatest ? maximumOffset : min(contentOffset.y, maximumOffset)
+        }
+        if let animation { UIView.animate(animation, changes: adjust) } else { adjust() }
+    }
+
+    func beginVisit() {
+        stopScrollingAndZooming()
+        destination = nil
+        change(to: .idle)
+        follow.followLatest()
+        geometryIsStale = true
+        setNeedsLayout()
+    }
+
+    func showLatest(animated: Bool) {
+        stopScrollingAndZooming()
+        follow.followLatest()
+        go(to: .latest, animated: animated)
+    }
+
+    func reveal(_ rowID: String, anchor: UnitPoint?, animated: Bool) {
+        stopScrollingAndZooming()
+        follow.revealRow()
+        go(to: .row(rowID, anchor), animated: animated)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window == nil else {
+            setNeedsLayout()
+            return
+        }
+        frames.isEnabled = false
+        preparation?.cancel()
+        preparation = nil
+        preparing = []
+        let kept = bounds.insetBy(dx: 0, dy: -bounds.height)
+        for id in Array(hosts.keys) where index?.row(for: id).map({ $0.maxY < kept.minY || $0.minY > kept.maxY }) ?? true {
+            removeHost(id)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard window != nil, bounds.width > 0, bounds.height > 0, rowContent != nil else { return }
+        let span = PerfBuild.span("rows.layout"); defer { span.end() }
+        sampleTravel()
+        adoptWidth()
+        refreshStaleHosts()
+        if geometryIsStale { commitGeometry() }
+        fillViewport()
+        prepareAhead()
+        placeHosts(motion)
+        motion = nil
+        publish()
+    }
+
+    private func logicalRow(_ input: TranscriptRowInputs, presentations: TranscriptRowPresentations, width: CGFloat,
+                            environment: TranscriptHostEnvironment) -> TranscriptLogicalRow {
+        let id = input.row.id
+        let row = TranscriptLogicalRow(inputs: input, presentations: presentations, width: width, scale: environment.interfaceScale,
+                                       htmlVisualTheme: environment.htmlVisualTheme, htmlVisualSource: environment.htmlVisualSource)
+        row.presentation.onPinChange = { [weak self] pinned in
+            guard let self else { return }
+            if pinned { pinnedRows.insert(id) } else { pinnedRows.remove(id) }
+            setNeedsLayout()
+        }
+        return row
+    }
+
+    private func forget(_ id: String) {
+        rows.removeValue(forKey: id)?.presentation.onPinChange = { _ in }
+        pinnedRows.remove(id)
+        removeHost(id)
+    }
+
+    private func removeHost(_ id: String) {
+        hosts.removeValue(forKey: id)?.remove()
+        staleHosts.remove(id)
+    }
+
+    private func changesFold(from previous: TranscriptRow, to next: TranscriptRow) -> Bool {
+        guard case .content(.timeline(let old)) = previous.kind, case .content(.timeline(let new)) = next.kind else { return false }
+        return old.isExpanded != new.isExpanded
+    }
+
+    private func adoptWidth() {
+        let scale = environmentInputs?.interfaceScale ?? 1
+        let width = max(1, min(bounds.width - TranscriptColumn.horizontalMargin * 2, ReadableContentWidth.transcript * scale))
+        guard width != columnWidth else { return }
+        columnWidth = width
+        for (id, host) in hosts { rows[id]?.height = host.measure(width: width) }
+        geometryIsStale = true
+    }
+
+    private func refreshStaleHosts() {
+        guard !staleHosts.isEmpty else { return }
+        for id in staleHosts {
+            guard let host = hosts[id], let row = rows[id] else { continue }
+            host.show(content(of: row))
+            row.height = host.measure(width: columnWidth)
+        }
+        staleHosts.removeAll(keepingCapacity: true)
+        geometryIsStale = true
+    }
+
+    private func content(of row: TranscriptLogicalRow) -> some View {
+        PerfBuild.count("transcriptRowBody")
+        return rowContent?(row.inputs)
+            .modifier(TranscriptSearchHighlight(isHighlighted: row.inputs.isSearchHighlighted))
+            .environment(\.transcriptRowPresentation, row.presentation)
+            .environment(\.transcriptRowVisibility, TranscriptRowVisibility(rowID: row.inputs.row.id, visibility: visibility))
+            .environment(\.self, environment ?? EnvironmentValues())
+    }
+
+    private func mount(_ id: String) -> Bool {
+        guard let row = rows[id], hosts[id] == nil else { return false }
+        let started = CACurrentMediaTime()
+        let span = PerfBuild.span("rows.mount"); defer { span.end() }
+        let host = TranscriptRowHost(in: rowsView, parent: owner)
+        hosts[id] = host
+        host.show(content(of: row))
+        let height = host.measure(width: columnWidth)
+        host.onHeightChange = { [weak self] height in self?.rowGrew(id, to: height) }
+        frameSpent += CACurrentMediaTime() - started
+        guard row.height != height else { return false }
+        row.height = height
+        geometryIsStale = true
+        return true
+    }
+
+    private var owner: UIViewController? {
+        sequence(first: self as UIResponder, next: \.next).first { $0 is UIViewController } as? UIViewController
+    }
+
+    private func rowGrew(_ id: String, to height: CGFloat) {
+        guard let row = rows[id], row.height != height else { return }
+        let isStreaming = row.inputs.row.message.map { renderedMessages?[$0.id]?.isStreaming == true } ?? false
+        if !isStreaming, isAtRest, environmentInputs?.reduceMotion == false, hosts[id]?.isPlaced == true { motion = AppControlMotion.move }
+        row.height = height
+        geometryIsStale = true
+        setNeedsLayout()
+    }
+
+    private func isEdge(_ id: String) -> Bool { rows[id]?.inputs.row.isHistoryEdge == true }
+
+    private func isReady(_ id: String) -> Bool {
+        guard let message = rows[id]?.inputs.row.message else { return true }
+        return renderedMessages?.hasRendered([message]) == true
+    }
+
+    private var hasOlderEdge: Bool { order.first.map(isEdge) == true }
+
+    private func pixelAligned(_ value: CGFloat) -> CGFloat {
+        let scale = traitCollection.displayScale
+        return (value * scale).rounded(.up) / scale
+    }
+
+    private func stillRow() -> TranscriptRowIndex.Row? {
+        guard let index else { return nil }
+        func survives(_ row: TranscriptRowIndex.Row) -> Bool { rows[row.id] != nil && !isEdge(row.id) }
+        if case .row(let id, _) = destination, let row = index.row(for: id), survives(row) { return row }
+        let visible = index.rows(in: bounds)
+        if let row = visible.first(where: { hosts[$0.id]?.isPlaced == true && survives($0) }) { return row }
+        if travel < 0, let row = index.row(after: bounds.maxY), survives(row) { return row }
+        return visible.first(where: survives)
+    }
+
+    private func commitGeometry() {
+        let span = PerfBuild.span("rows.geometry"); defer { span.end() }
+        geometryIsStale = false
+        let still = stillRow()
+        let heights = order.map { pixelAligned(rows[$0]?.height ?? 0) }
+        var top = index?.first?.minY ?? 0
+        var above: CGFloat = 0
+        for (position, id) in order.enumerated() {
+            if let still {
+                if id == still.id {
+                    top = still.minY - above
+                    break
+                }
+            } else if !isEdge(id), let previous = index?.row(for: id) {
+                top = previous.minY - above
+                break
+            }
+            above += heights[position] + TranscriptLayout.spacing
+        }
+        var placements: [TranscriptRowIndex.Row] = []
+        placements.reserveCapacity(order.count)
+        var y = top
+        for (position, id) in order.enumerated() {
+            guard let row = rows[id]?.inputs.row else { continue }
+            placements.append(.init(id: id, role: row.isReadingTarget ? .reading : .content, startsTurn: row.startsTurn,
+                                    mountCost: row.mountCost, minY: y, maxY: y + heights[position]))
+            y += heights[position] + TranscriptLayout.spacing
+        }
+        guard let last = placements.last,
+              let next = TranscriptRowIndex(rows: placements, bounds: CGRect(x: 0, y: top, width: bounds.width, height: last.maxY - top)) else {
+            index = nil
+            return
+        }
+        index = next
+        applyRange()
+        settle(after: last)
+    }
+
+    private func applyRange() {
+        guard let first = index?.first, let last = index?.last else { return }
+        let end = last.maxY + TranscriptLayout.spacing + 20 + reservedBottom
+        let open = hasOlderEdge ? bounds.height : 0
+        let shortTop = bounds.height - end - insets.bottom
+        let inset = UIEdgeInsets(top: max(insets.top + 12 - first.minY + open, shortTop), left: 0, bottom: insets.bottom + min(0, end), right: 0)
+        let size = CGSize(width: bounds.width, height: max(0, end))
+        let offset = contentOffset
+        if contentSize != size { contentSize = size }
+        if contentInset != inset { contentInset = inset }
+        if contentOffset != offset { contentOffset = offset }
+    }
+
+    private func settle(after last: TranscriptRowIndex.Row) {
+        let height = last.maxY - last.minY
+        let grew = latest.map { last.id != $0.rowID || height > $0.height } ?? false
+        latest = (last.id, height)
+        guard destination == nil, isAtRest else { return }
+        if grew, follow.waitsForGrowth {
+            events.followedGrowth()
+            return
+        }
+        let target = follow.isFollowingLatest ? maximumOffset : min(maximumOffset, max(minimumOffset, contentOffset.y))
+        guard abs(target - contentOffset.y) > 0.01 else { return }
+        if let motion { UIView.animate(motion) { self.contentOffset.y = target } } else { contentOffset.y = target }
+    }
+
+    private func fillViewport() {
+        hasPendingRows = false
+        for _ in 0..<16 {
+            guard let index else { return }
+            let missing = index.rows(in: bounds).map(\.id).filter { hosts[$0] == nil && isReady($0) }
+            guard !missing.isEmpty else { return }
+            for id in follow.isFollowingLatest || travel < 0 ? missing.reversed() : missing {
+                guard isAtRest || frameSpent < Reach.movingBudget else {
+                    hasPendingRows = true
+                    break
+                }
+                _ = mount(id)
+            }
+            if geometryIsStale { commitGeometry() }
+            if hasPendingRows { return }
+        }
+    }
+
+    private func prepareAhead() {
+        guard let index else { return }
+        let height = bounds.height
+        let movesDown = travel > 0 && !isAtRest
+        let above = height * (movesDown ? Reach.behind : Reach.ahead)
+        let below = follow.isFollowingLatest ? 0 : height * (movesDown ? Reach.ahead : Reach.behind)
+        let wanted = CGRect(x: 0, y: bounds.minY - above, width: bounds.width, height: above + height + below)
+        let retained = wanted.insetBy(dx: 0, dy: -height * Reach.retained)
+        let kept = Set(index.rows(in: retained).map(\.id)).union(pinnedRows).union(editedRow.map { [$0] } ?? [])
+        for id in Array(hosts.keys) where !kept.contains(id) { removeHost(id) }
+        let nearest = index.rows(in: wanted).sorted { distance(to: $0) < distance(to: $1) }
+        let budget = isAtRest ? Reach.restingBudget : Reach.movingBudget
+        for row in nearest where preparesAhead && hosts[row.id] == nil && isReady(row.id) {
+            guard frameSpent < budget, hosts.count < Reach.hostLimit else {
+                hasPendingRows = hosts.count < Reach.hostLimit
+                break
+            }
+            _ = mount(row.id)
+        }
+        if geometryIsStale { commitGeometry() }
+        frames.isEnabled = hasPendingRows || !isAtRest
+        frames.requiresContinuousUpdates = hasPendingRows
+        prepareRenders(CGRect(x: 0, y: bounds.minY - height * Reach.rendered, width: bounds.width, height: height * (Reach.rendered + 2)))
+    }
+
+    private func distance(to row: TranscriptRowIndex.Row) -> CGFloat {
+        max(0, bounds.minY - row.maxY, row.minY - bounds.maxY)
+    }
+
+    private func prepareRenders(_ region: CGRect) {
+        guard preparation == nil, let index, let renderedMessages else { return }
+        let missing = index.rows(in: region).sorted { distance(to: $0) < distance(to: $1) }.lazy
+            .filter { !self.isReady($0.id) }.compactMap { self.rows[$0.id]?.inputs.row.message }.prefix(32)
+        guard !missing.isEmpty else { return }
+        let messages = Array(missing)
+        preparation = Task { [weak self] in
+            await renderedMessages.prepareMounting(messages)
+            guard let self, !Task.isCancelled else { return }
+            preparation = nil
+            setNeedsLayout()
+        }
+    }
+
+    private func placeHosts(_ motion: Animation?) {
+        guard let index else { return }
+        let x = ((bounds.width - columnWidth) / 2 * traitCollection.displayScale).rounded() / traitCollection.displayScale
+        var arriving: [(TranscriptRowHost, CGRect)] = []
+        var moving: [(TranscriptRowHost, CGRect)] = []
+        for (id, host) in hosts {
+            guard let row = index.row(for: id) else { continue }
+            var frame = CGRect(x: x, y: row.minY, width: columnWidth, height: row.maxY - row.minY)
+            if row.id == index.first?.id, isEdge(row.id) { frame.origin.y = min(frame.minY, bounds.midY) }
+            if host.isPlaced { moving.append((host, frame)) } else { arriving.append((host, frame)) }
+        }
+        UIView.performWithoutAnimation { for (host, frame) in arriving { host.place(in: frame) } }
+        guard let motion else {
+            UIView.performWithoutAnimation { for (host, frame) in moving { host.place(in: frame) } }
+            return
+        }
+        for (host, _) in arriving { host.view.alpha = 0 }
+        UIView.animate(motion) {
+            for (host, frame) in moving { host.place(in: frame) }
+            for (host, _) in arriving { host.view.alpha = 1 }
+        }
+    }
+
+    private func publish() {
+        guard let index else { return }
+        let viewport = CGSize(width: bounds.width, height: readingViewport.height)
+        if viewport != reportedViewport {
+            reportedViewport = viewport
+            events.viewportChanged(viewport)
+        }
+        visibility.setFarFromLatest(TranscriptLayout.isFarFromLatest(latestEnd: index.last?.maxY ?? 0, visibleBottom: readingViewport.maxY,
+                                                                     viewportHeight: readingViewport.height))
+        PerfBuild.gauge("transcriptSubviews", hosts.count)
+        let visible = index.visibility(in: bounds).ids.filter { hosts[$0]?.isPlaced == true }
+        if visible != visibility.visibleRowIDs {
+            let appeared = visible.subtracting(visibility.visibleRowIDs).compactMap { rows[$0]?.inputs.row }
+            visibility.setVisibleRowIDs(visible)
+            events.visibleRowsChanged(visible, appeared)
+        }
+        demandHistory()
+    }
+
+    private func demandHistory() {
+        guard let first = index?.first, let last = index?.last else { return }
+        let screens = environment?.appEnergyPolicy.conservesEnergy == true ? Reach.loadedConservingEnergy : Reach.loaded
+        let reach = max(bounds.height * screens, speed * Reach.loadedSeconds)
+        let above = bounds.minY - first.minY
+        let below = last.maxY - bounds.maxY
+        func isShort(_ runway: CGFloat, opposite: CGFloat, isTowards: Bool) -> Bool {
+            runway < reach && (hasHistoryRoom || opposite > reach || (isTowards && runway < bounds.height))
+        }
+        if hasOlderEdge, !follow.isFollowingLatest, isShort(above, opposite: below, isTowards: travel <= 0) {
+            events.needsHistory(.older)
+        }
+        if isEdge(last.id), isShort(below, opposite: above, isTowards: travel >= 0) { events.needsHistory(.newer) }
+    }
+
+    private func go(to destination: Destination, animated: Bool) {
+        self.destination = destination
+        layoutIfNeeded()
+        guard let start = offset(of: destination) else {
+            self.destination = nil
+            return
+        }
+        let limit = bounds.height / 2
+        if abs(start - contentOffset.y) > limit {
+            contentOffset.y = animated ? start + (start > contentOffset.y ? -limit : limit) : start
+            layoutIfNeeded()
+        }
+        guard let end = offset(of: destination), animated, abs(end - contentOffset.y) > 1 else {
+            if let end = offset(of: destination) { contentOffset.y = end }
+            self.destination = nil
+            setNeedsLayout()
+            return
+        }
+        change(to: .animating)
+        setContentOffset(CGPoint(x: 0, y: end), animated: true)
+    }
+
+    private func offset(of destination: Destination) -> CGFloat? {
+        switch destination {
+        case .latest: return maximumOffset
+        case .row(let id, let anchor):
+            guard let origin = index?.origin(for: id, anchor: anchor, viewport: readingViewport) else { return nil }
+            return min(maximumOffset, max(minimumOffset, origin - insets.top))
+        }
+    }
+
+    private func beginFrame() {
+        frameSpent = 0
+        if hasPendingRows { setNeedsLayout() }
+    }
+
+    private func sampleTravel() {
+        let now = CACurrentMediaTime()
+        if let last = lastSample, last.offset != contentOffset.y, now > last.time {
+            travel = contentOffset.y - last.offset
+            if !isAtRest { speed = max(abs(travel) / (now - last.time), speed * 0.9) }
+        }
+        if isAtRest { speed = 0 }
+        lastSample = (contentOffset.y, now)
+    }
+
+    private func change(to next: ScrollPhase) {
+        guard phase != next else { return }
+        phase = next
+        visibility.setScrollPhase(next)
+        events.phaseChanged(next)
+    }
+
+    private func settled() {
+        destination = nil
+        let away: TranscriptFollowState.Rest = visibility.isFarFromLatest ? .reading : .nearby
+        _ = follow.endUserScroll(at: isAtBottom ? .latest : away, of: items)
+        change(to: .idle)
+        geometryIsStale = true
+        setNeedsLayout()
+    }
+
+    #if RC_PERF_HARNESS
+    var loadedAboveForBench: CGFloat {
+        guard let first = order.first(where: { !isEdge($0) }).flatMap({ index?.row(for: $0) }) else { return 0 }
+        return bounds.minY + insets.top - first.minY
+    }
+
+    var blankHeightForBench: CGFloat {
+        guard let index else { return bounds.height }
+        let unplaced = index.rows(in: readingViewport).filter { hosts[$0.id]?.isPlaced != true }
+            .reduce(0) { $0 + min($1.maxY, readingViewport.maxY) - max($1.minY, readingViewport.minY) }
+        return unplaced + max(0, -loadedAboveForBench)
+    }
+
+    var placedRowsForBench: [String: CGFloat] {
+        guard let index else { return [:] }
+        return Dictionary(uniqueKeysWithValues: index.rows(in: bounds).filter { hosts[$0.id]?.isPlaced == true && !isEdge($0.id) }.map { ($0.id, $0.minY) })
+    }
+    #endif
+
+    @objc private func tapped() { events.backgroundTapped() }
+
+    @objc private func editingBegan(_ notification: Notification) {
+        guard let view = notification.object as? UIView, view.isDescendant(of: rowsView) else { return }
+        editedRow = hosts.first { view.isDescendant(of: $0.value.view) }?.key
+    }
+
+    @objc private func editingEnded(_ notification: Notification) {
+        guard let view = notification.object as? UIView, view.isDescendant(of: rowsView) else { return }
+        editedRow = nil
+        setNeedsLayout()
+    }
+}
+
+extension TranscriptScrollContainer: UIScrollViewDelegate {
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        destination = nil
+        follow.beginUserScroll()
+        change(to: .interacting)
+        follow.userScrollMoved(atBottom: isAtBottom)
+        frames.isEnabled = true
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if isMovingByHand { follow.userScrollMoved(atBottom: isAtBottom) }
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if decelerate { change(to: .decelerating) } else { settled() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settled() }
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { settled() }
+
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        guard let first = order.first(where: { !isEdge($0) }) else { return false }
+        reveal(first, anchor: .top, animated: true)
+        return false
+    }
+}
+
+extension TranscriptScrollContainer: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
+private final class TranscriptRowsView: UIView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { true }
+}
+
+struct TranscriptPreparation: ViewModifier {
+    let container: TranscriptScrollContainer
+    @Environment(DrawerPresentation.self) private var drawer: DrawerPresentation?
+
+    func body(content: Content) -> some View {
+        content.onChange(of: drawer?.isSettledClosed != false, initial: true) { _, isUncovered in container.preparesAhead = isUncovered }
+    }
+}
+
+struct TranscriptScrollSurface: UIViewRepresentable {
+    let container: TranscriptScrollContainer
+    let rows: [TranscriptRowInputs]
+    let items: [ChatStreamItem]
+    let presentations: TranscriptRowPresentations
+    let renderedMessages: RenderedMessageStore
+    let reservedBottom: CGFloat
+    let hasHistoryRoom: Bool
+    let events: TranscriptScrollEvents
+    let content: (TranscriptRowInputs) -> AnyView
+    @Environment(AppThemeStore.self) private var themeStore
+
+    func makeUIView(context: Context) -> TranscriptScrollContainer {
+        context.environment.transcriptCrossfade?.arrive(container.messagesView)
+        return container
+    }
+
+    func updateUIView(_ container: TranscriptScrollContainer, context: Context) {
+        let environment = context.environment
+        container.events = events
+        container.hasHistoryRoom = hasHistoryRoom
+        container.setRows(rows, items: items, presentations: presentations, renderedMessages: renderedMessages,
+                          reservedBottom: reservedBottom,
+                          animatesChanges: environment.appEnergyPolicy.animatesDecorations(sceneActive: environment.scenePhase == .active,
+                              visible: environment.surfaceVisibility.isVisible, reduceMotion: environment.accessibilityReduceMotion),
+                          environment: environment,
+                          environmentInputs: TranscriptHostEnvironment(environment, themeStore: themeStore, codeExportPresenter: nil),
+                          content: content)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: TranscriptScrollContainer, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var transcriptScroll: TranscriptScrollContainer?
+}
