@@ -488,12 +488,15 @@ private struct ChatBubbleContextPreview: View {
             message
         }
         .clipped()
-        .mask(alignment: .top) {
-            VStack(spacing: 0) {
-                Color.black
-                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 28)
+        .mask {
+            GeometryReader { preview in
+                VStack(spacing: 0) {
+                    Color.black
+                    if preview.size.height >= ContextPreviewLayout.limit.height {
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 28)
+                    }
+                }
             }
-            .frame(height: ContextPreviewLayout.limit.height)
         }
         .padding(12)
     }

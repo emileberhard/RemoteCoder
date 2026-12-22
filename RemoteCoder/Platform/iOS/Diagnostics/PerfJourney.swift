@@ -27,7 +27,7 @@ struct PerfJourney: Decodable {
 
 @MainActor
 final class PerfJourneyRun {
-    private enum Failure: Error { case notLoaded(String), noComposer, noRecording, drewNoFrame(String) }
+    private enum Failure: Error { case notLoaded(String), noComposer, composerHasDraft, noRecording, drewNoFrame(String) }
 
     private let journey: PerfJourney
     private let harness: PerfHarness
@@ -95,7 +95,7 @@ final class PerfJourneyRun {
             try await measure { try await meter.measure("new-chat") { try await harness.performNewChat(on: journey.host) } }
             try await show(journey.threads[0])
         case .type:
-            guard let composer = composer() else { throw Failure.noComposer }
+            let composer = try emptyComposer()
             try await measure { try await meter.measure("keyboard") { composer.becomeFirstResponder() } }
             try await measure { try await meter.measure("type") { try await type("How does this feel now", into: composer) } }
             clear(composer)
@@ -111,7 +111,7 @@ final class PerfJourneyRun {
             let frames = try await recordedFrames()
             try await measure { try await meter.measure("watch", limit: .seconds(8)) { try await play(frames) } }
         case .watchType:
-            guard let composer = composer() else { throw Failure.noComposer }
+            let composer = try emptyComposer()
             composer.becomeFirstResponder()
             let frames = try await recordedFrames()
             try await measure { try await meter.measure("watch-type", limit: .seconds(8)) {
@@ -131,6 +131,12 @@ final class PerfJourneyRun {
             composer.insertText(String(character))
             try await Task.sleep(for: .milliseconds(80))
         }
+    }
+
+    private func emptyComposer() throws -> UITextView {
+        guard let composer = composer() else { throw Failure.noComposer }
+        guard !composer.hasText else { throw Failure.composerHasDraft }
+        return composer
     }
 
     private func clear(_ composer: UITextView) {
