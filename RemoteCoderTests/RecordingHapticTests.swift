@@ -25,7 +25,7 @@ struct RecordingHapticTests {
             #expect(fixture.service.canPlay)
             fixture.service.play(.commit)
         }
-        #expect(called)
+        try #require(await waitUntil { called })
         #expect(fixture.native.events.last == HapticEvent.commit.recipe)
         #expect(!controller.isTranscribing)
     }
@@ -62,9 +62,9 @@ struct RecordingHapticTests {
         try await controller.startAsync()
         var acknowledged = false
         try await controller.stopRecording { acknowledged = true }
+        #expect(try await controller.transcribe().transcript.text == "retained")
         #expect(!acknowledged)
         #expect(fixture.native.events.isEmpty)
-        #expect(try await controller.transcribe().transcript.text == "retained")
     }
 
     @Test func failedAudioActivationReleasesSuppressionWithoutFalseReadiness() async throws {

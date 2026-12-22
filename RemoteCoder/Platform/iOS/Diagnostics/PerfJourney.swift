@@ -3,7 +3,7 @@ import Foundation
 import UIKit
 
 struct PerfJourney: Decodable {
-    enum Step: String, Decodable { case drawer, open, newChat, type, watch, watchType, history }
+    enum Step: String, Decodable { case drawer, open, newChat, type, dictate, watch, watchType, history }
 
     let host: UUID
     let threads: [String]
@@ -27,7 +27,7 @@ struct PerfJourney: Decodable {
 
 @MainActor
 final class PerfJourneyRun {
-    private enum Failure: Error { case notLoaded(String), noComposer, noRecording, drewNoFrame(String) }
+    private enum Failure: Error { case notLoaded(String), noComposer, composerHasDraft, noRecording, drewNoFrame(String) }
 
     private let journey: PerfJourney
     private let harness: PerfHarness
@@ -95,15 +95,23 @@ final class PerfJourneyRun {
             try await measure { try await meter.measure("new-chat") { try await harness.performNewChat(on: journey.host) } }
             try await show(journey.threads[0])
         case .type:
-            guard let composer = composer() else { throw Failure.noComposer }
+            let composer = try emptyComposer()
             try await measure { try await meter.measure("keyboard") { composer.becomeFirstResponder() } }
             try await measure { try await meter.measure("type") { try await type("How does this feel now", into: composer) } }
+            clear(composer)
             composer.resignFirstResponder()
+        case .dictate:
+            guard let voice = workspace.selectedScreen?.target.voice else { throw Failure.noComposer }
+            try await measure { try await meter.measure("dictate-start") { voice.markRecordingRequested() } }
+            try await measure { try await meter.measure("dictate-stop") {
+                voice.markStopRequested()
+                voice.markTranscriptionEnded()
+            } }
         case .watch:
             let frames = try await recordedFrames()
             try await measure { try await meter.measure("watch", limit: .seconds(8)) { try await play(frames) } }
         case .watchType:
-            guard let composer = composer() else { throw Failure.noComposer }
+            let composer = try emptyComposer()
             composer.becomeFirstResponder()
             let frames = try await recordedFrames()
             try await measure { try await meter.measure("watch-type", limit: .seconds(8)) {
@@ -111,6 +119,7 @@ final class PerfJourneyRun {
                 try await type(String(repeating: "How does this feel now ", count: 4), into: composer)
                 try await playing
             } }
+            clear(composer)
             composer.resignFirstResponder()
         case .history:
             for thread in journey.threads.dropFirst() + [journey.threads[0]] { try await scrollBack(in: thread) }
@@ -122,7 +131,17 @@ final class PerfJourneyRun {
             composer.insertText(String(character))
             try await Task.sleep(for: .milliseconds(80))
         }
-        for _ in text { composer.deleteBackward() }
+    }
+
+    private func emptyComposer() throws -> UITextView {
+        guard let composer = composer() else { throw Failure.noComposer }
+        guard !composer.hasText else { throw Failure.composerHasDraft }
+        return composer
+    }
+
+    private func clear(_ composer: UITextView) {
+        composer.selectAll(nil)
+        composer.deleteBackward()
     }
 
     private func recordedFrames() async throws -> [PerfReplayFrame] {

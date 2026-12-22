@@ -337,8 +337,9 @@ haptics, the scene is active and no capture or call suppresses it; system
 controls and notifications keep their own settings.
 
 Dictation suppression begins before audio activation suspends. Recording stop
-acknowledgement follows actual capture stop and successful audio-session release,
-before remote transcription finalization. A failure to release the session does
+acknowledgement follows actual capture stop and successful audio-session release.
+Transcription starts beside that release, which takes about 0.1 s, and never
+delivers its text or its failure before the release has ended. A failure to release the session does
 not discard the recording or claim a tactile stop. A stop without an active
 recording also tears down capture and releases haptic ownership without acknowledging success. Permission/start failures do
 not claim recording readiness. A recovered-recording tile plays `success` when its

@@ -489,6 +489,32 @@ struct DictationRecordingTests {
         #expect(transcriber.batchRecordingIDs == [dictation.recordingID])
     }
 
+    @Test func transcriptionRunsBesideTheSessionReleaseThatTheTextAndTheNextRecordingAwait() async throws {
+        let recordings = try TemporaryDictationRecordings()
+        defer { recordings.cleanUp() }
+        let recorder = GatedVoiceRecorder(gate: .sessionRelease)
+        let transcriber = ScriptedTranscriber(realtime: nil, batchText: "said before release")
+        let controller = VoiceInputController(access: .fixture, owner: owner, transcriber: transcriber,
+                                              recorder: recorder, recordings: recordings.store, voices: recordings.voiceProfiles)
+        controller.markRecordingRequested()
+        try await controller.startAsync()
+        try await controller.stopRecording()
+        var text: String?
+        let transcription = Task { text = try await controller.transcribe().transcript.text }
+        controller.markRecordingRequested()
+        let next = Task { try await controller.startAsync() }
+        try #require(await waitUntil { recorder.isHeld && !transcriber.batchRecordingIDs.isEmpty })
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(text == nil)
+        #expect(recorder.activations == 1)
+
+        recorder.release()
+        try await transcription.value
+        try await next.value
+        #expect(text == "said before release")
+        #expect(recorder.activations == 2)
+    }
+
     @Test func failedCaptureStartKeepsARecordingOnlyWhenItCapturedAudio() async throws {
         let recordings = try TemporaryDictationRecordings()
         defer { recordings.cleanUp() }
@@ -667,11 +693,13 @@ private final class GatedVoiceRecorder: VoiceInputRecording {
     enum Gate {
         case activation
         case captureStart
+        case sessionRelease
     }
 
     private let gate: Gate
     private let cancelled = Mutex(false)
     private var held: CheckedContinuation<Void, Never>?
+    private(set) var activations = 0
     private(set) var didStart = false
     private(set) var didStop = false
 
@@ -691,9 +719,12 @@ private final class GatedVoiceRecorder: VoiceInputRecording {
 
     func activateSession() async throws {
         if gate == .activation { await hold() }
+        activations += 1
     }
 
-    func deactivateSession() async throws {}
+    func deactivateSession() async throws {
+        if gate == .sessionRelease { await hold() }
+    }
 
     func start(output: PCM16CaptureOutput) async throws {
         didStart = true
