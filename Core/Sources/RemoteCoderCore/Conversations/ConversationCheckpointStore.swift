@@ -113,11 +113,14 @@ actor ConversationCheckpointStore {
     private var fences: [UUID: Fence] = [:]
     private var nextGeneration: UInt64 = 0
     private var records: [UUID: DiskRecord] = [:]
-    private struct Scan: Sendable {
-        var records: [UUID: DiskRecord]
-        var walCheckpoints: Set<UUID>
+    private struct ScannedConversation: Sendable {
+        var record: DiskRecord?
+        var reclaimsWAL = false
+        var hasSubmissionFolder = false
     }
-    private var indexTask: Task<Scan, Error>?
+    private var indexTask: Task<[UUID: ScannedConversation], Error>?
+    private var backgroundIndexing: Task<Void, Never>?
+    private var submissionFolders: Set<UUID> = []
     private var walReclamationTask: Task<Void, Never>?
     private var pendingWALCheckpoints: Set<UUID> = []
     private var indexed = false
@@ -499,8 +502,11 @@ actor ConversationCheckpointStore {
     func restore(_ id: UUID, threadID: String?, generation: UInt64?) async throws -> LoadResult {
         let generation = try beginOperation(id, generation: generation)
         records[id]?.historyExhausted = false
-        defer { finishOperation(id) }
-        try await index()
+        defer {
+            finishOperation(id)
+            indexInBackground()
+        }
+        try await inspect(id)
         try validate(id, generation: generation)
         do {
             if try prepareInvalidation(id) {
@@ -647,6 +653,7 @@ actor ConversationCheckpointStore {
             try admitPrimaryPayload(&admission, replacing: conversationID)
             let payloadBytes = try admissionBytes(admission, id: conversationID)
             try prepareDirectory()
+            submissionFolders.insert(conversationID)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             records[conversationID] = DiskRecord(bytes: (records[conversationID]?.bytes ?? 0) - replacedBytes + data.count,
@@ -1033,12 +1040,15 @@ actor ConversationCheckpointStore {
             }
             if records[id] == nil { return false }
         }
-        let folder = submissionDirectory(id)
-        if FileManager.default.fileExists(atPath: folder.path) {
-            do {
-                guard try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).isEmpty else { return true }
-                try FileManager.default.removeItem(at: folder)
-            } catch { return true }
+        if submissionFolders.contains(id) {
+            let folder = submissionDirectory(id)
+            if FileManager.default.fileExists(atPath: folder.path) {
+                do {
+                    guard try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).isEmpty else { return true }
+                    try FileManager.default.removeItem(at: folder)
+                } catch { return true }
+            }
+            submissionFolders.remove(id)
         }
         if let protected = records[id]?.protected { return protected }
         if FileManager.default.fileExists(atPath: directory.appending(path: "\(id).sqlite").path) {
@@ -1306,6 +1316,27 @@ actor ConversationCheckpointStore {
             persistenceRevision: revision, lastTurnCompletedAt: merged.lastTurnCompletedAt, accountImports: merged.accountImports)
     }
 
+    private func inspect(_ id: UUID) async throws {
+        guard !indexed, records[id] == nil, fences[id]?.invalidated != true else { return }
+        let scanned = try await Self.scan(id, directory: directory)
+        guard !indexed, records[id] == nil, fences[id]?.invalidated != true else { return }
+        records[id] = scanned.record
+        if scanned.hasSubmissionFolder { submissionFolders.insert(id) }
+    }
+
+    private func indexInBackground() {
+        guard !indexed, backgroundIndexing == nil else { return }
+        backgroundIndexing = Task(priority: .utility) { [weak self] in
+            do { try await self?.index() }
+            catch { await self?.backgroundIndexingFailed(error) }
+        }
+    }
+
+    private func backgroundIndexingFailed(_ error: any Error) {
+        backgroundIndexing = nil
+        logger.error("Conversation checkpoint indexing failed: \(error.localizedDescription)")
+    }
+
     private func index() async throws {
         guard !indexed else { return }
         let task = indexTask ?? Task { try await Self.scan(directory) }
@@ -1313,8 +1344,9 @@ actor ConversationCheckpointStore {
         do {
             let scanned = try await task.value
             guard !indexed else { return }
-            let candidates = scanned.walCheckpoints.filter { records[$0] == nil && fences[$0] == nil }
-            records.merge(scanned.records.filter { fences[$0.key]?.invalidated != true }) { current, _ in current }
+            let candidates = Set(scanned.filter { $0.value.reclaimsWAL && records[$0.key] == nil && fences[$0.key] == nil }.keys)
+            submissionFolders.formUnion(scanned.filter(\.value.hasSubmissionFolder).keys)
+            records.merge(scanned.compactMapValues(\.record).filter { fences[$0.key]?.invalidated != true }) { current, _ in current }
             for (id, record) in records where record.invalidation == .complete && fences[id]?.invalidated != true {
                 if try !Self.hasRollbackSource(id, directory: directory, legacyDirectory: legacyDirectory) { try reclaimMarker(id) }
             }
@@ -1339,78 +1371,97 @@ actor ConversationCheckpointStore {
         }
     }
 
-    @concurrent private static func scan(_ directory: URL) async throws -> Scan {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return Scan(records: [:], walCheckpoints: []) }
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])
-        var invalidated: [UUID: Invalidation] = [:]
-        for file in files where file.pathExtension == "sqlite" {
-            guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
-                  let state = try? readInvalidation(file) else { continue }
-            invalidated[id] = state
-        }
-        var records: [UUID: DiskRecord] = [:]
-        var walCheckpoints: Set<UUID> = []
-        for file in files where file.pathExtension == "json" || file.pathExtension == "sqlite" {
+    @concurrent private static func scan(_ directory: URL) async throws -> [UUID: ScannedConversation] {
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [:] }
+        var files: [UUID: [URL]] = [:]
+        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: scanKeys)
+        where ["json", "sqlite", "submissions"].contains(file.pathExtension) {
             guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { continue }
-            let resource = try file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-            let wal = URL(fileURLWithPath: file.path + "-wal")
-            let bytes = (resource.fileSize ?? 0) + ((try? wal.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            let payloadBytes: Int
-            var protected: Bool?
-            var contents: CheckpointInventory.Contents?
-            if file.pathExtension == "sqlite", invalidated[id] != nil && invalidated[id] != .history {
-                payloadBytes = 0
-                protected = true
-            } else if file.pathExtension == "sqlite" {
-                do {
-                    let checkpoint = try decodeDatabase(CheckpointDatabase(url: file, access: .inspection).read())
-                    payloadBytes = try primaryBytes(checkpoint)
-                    contents = checkpoint.map(CheckpointInventory.Contents.init)
-                    protected = payloadBytes > 0 || invalidated[id] == .history
-                    if ((try? Self.fileBytes(wal)) ?? 0) > 0,
-                       !FileManager.default.fileExists(atPath: directory.appending(path: "\(id).json").path) {
-                        walCheckpoints.insert(id)
-                    }
-                } catch { payloadBytes = bytes; protected = true }
-            } else if invalidated[id] != nil {
-                payloadBytes = try fileBytes(file)
-                protected = true
-            } else {
-                do {
-                    let checkpoint = try decodeJSON(Data(contentsOf: file))
-                    payloadBytes = try primaryBytes(checkpoint)
-                    contents = CheckpointInventory.Contents(checkpoint)
-                    protected = payloadBytes > 0
-                } catch { payloadBytes = bytes; protected = true }
-            }
-            let previous = records[id]
-            records[id] = DiskRecord(bytes: (previous?.bytes ?? 0) + bytes,
-                payloadBytes: (previous?.payloadBytes ?? 0) + payloadBytes,
-                modified: max(previous?.modified ?? .distantPast, resource.contentModificationDate ?? .distantPast),
-                protected: protected == true || previous?.protected == true, invalidation: invalidated[id],
-                inventoryContents: previous == nil ? contents : nil)
-        }
-        for folder in files where folder.pathExtension == "submissions" {
-            guard let id = UUID(uuidString: folder.deletingPathExtension().lastPathComponent) else { continue }
-            let bytes = try submissionBytes(folder)
-            guard bytes > 0 else { continue }
-            let previous = records[id]
-            records[id] = DiskRecord(bytes: (previous?.bytes ?? 0) + bytes,
-                payloadBytes: (previous?.payloadBytes ?? 0) + bytes, modified: previous?.modified ?? .distantPast,
-                protected: true, invalidation: previous?.invalidation)
+            files[id, default: []].append(file)
         }
         let recovery = directory.appending(path: "recovery")
         if FileManager.default.fileExists(atPath: recovery.path) {
             for folder in try FileManager.default.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil) {
                 guard let id = UUID(uuidString: folder.lastPathComponent) else { continue }
-                let bytes = try recursiveBytes(folder)
-                let previous = records[id]
-                records[id] = DiskRecord(bytes: (previous?.bytes ?? 0) + bytes,
-                    payloadBytes: (previous?.payloadBytes ?? 0) + bytes, modified: previous?.modified ?? .distantPast,
-                    protected: true, invalidation: previous?.invalidation, recoveryBytes: bytes)
+                files[id, default: []].append(folder)
             }
         }
-        return Scan(records: records, walCheckpoints: walCheckpoints)
+        var pending = Array(files)[...]
+        return try await withThrowingTaskGroup(of: (UUID, ScannedConversation).self) { group in
+            func scanNext() {
+                guard let (id, files) = pending.popFirst() else { return }
+                group.addTask { (id, try scan(files)) }
+            }
+            for _ in 0..<max(2, ProcessInfo.processInfo.activeProcessorCount - 2) { scanNext() }
+            var scanned: [UUID: ScannedConversation] = [:]
+            while let (id, conversation) = try await group.next() {
+                scanned[id] = conversation
+                scanNext()
+            }
+            return scanned
+        }
+    }
+
+    @concurrent private static func scan(_ id: UUID, directory: URL) async throws -> ScannedConversation {
+        let files = ["\(id).sqlite", "\(id).json", "\(id).submissions", "recovery/\(id)"].map { directory.appending(path: $0) }
+        return try scan(files.filter { FileManager.default.fileExists(atPath: $0.path) })
+    }
+
+    private static let scanKeys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+
+    private static func scan(_ files: [URL]) throws -> ScannedConversation {
+        var scanned = ScannedConversation()
+        let database = files.first { $0.pathExtension == "sqlite" }
+        let json = files.first { $0.pathExtension == "json" }
+        let invalidation = database.flatMap { try? readInvalidation($0) }
+        for file in [database, json].compactMap(\.self) {
+            let resource = try file.resourceValues(forKeys: Set(scanKeys))
+            let wal = URL(fileURLWithPath: file.path + "-wal")
+            let walBytes = (try? wal.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            let bytes = (resource.fileSize ?? 0) + walBytes
+            let payloadBytes: Int
+            var protected: Bool
+            var contents: CheckpointInventory.Contents?
+            if file == database, invalidation != nil, invalidation != .history {
+                payloadBytes = 0
+                protected = true
+            } else if file == json, invalidation != nil {
+                payloadBytes = try fileBytes(file)
+                protected = true
+            } else {
+                do {
+                    let checkpoint = file == database
+                        ? try decodeDatabase(CheckpointDatabase(url: file, access: .inspection).read())
+                        : try decodeJSON(Data(contentsOf: file))
+                    payloadBytes = try primaryBytes(checkpoint)
+                    contents = checkpoint.map(CheckpointInventory.Contents.init)
+                    protected = payloadBytes > 0 || invalidation == .history
+                    if file == database, walBytes > 0, json == nil { scanned.reclaimsWAL = true }
+                } catch { payloadBytes = bytes; protected = true }
+            }
+            let previous = scanned.record
+            scanned.record = DiskRecord(bytes: (previous?.bytes ?? 0) + bytes,
+                payloadBytes: (previous?.payloadBytes ?? 0) + payloadBytes,
+                modified: max(previous?.modified ?? .distantPast, resource.contentModificationDate ?? .distantPast),
+                protected: protected || previous?.protected == true, invalidation: invalidation,
+                inventoryContents: previous == nil ? contents : nil)
+        }
+        if let folder = files.first(where: { $0.pathExtension == "submissions" }) {
+            scanned.hasSubmissionFolder = true
+            let bytes = try submissionBytes(folder)
+            if bytes > 0 { scanned.record = charging(bytes, to: scanned.record) }
+        }
+        if let folder = files.first(where: { $0.pathExtension.isEmpty }) {
+            let bytes = try recursiveBytes(folder)
+            scanned.record = charging(bytes, recovery: bytes, to: scanned.record)
+        }
+        return scanned
+    }
+
+    private static func charging(_ bytes: Int, recovery: Int = 0, to previous: DiskRecord?) -> DiskRecord {
+        DiskRecord(bytes: (previous?.bytes ?? 0) + bytes, payloadBytes: (previous?.payloadBytes ?? 0) + bytes,
+            modified: previous?.modified ?? .distantPast, protected: true, invalidation: previous?.invalidation,
+            recoveryBytes: recovery)
     }
 
     private static func readInvalidation(_ file: URL) throws -> Invalidation? {
@@ -1422,6 +1473,7 @@ actor ConversationCheckpointStore {
     }
 
     isolated deinit {
+        backgroundIndexing?.cancel()
         walReclamationTask?.cancel()
         for (id, database) in databases {
             do { try database.checkpointWAL() }

@@ -14,7 +14,10 @@ struct CheckpointInventoryTests: ConversationHistoryFixtures {
         state.submit(ChatMessage(role: .user, text: "Private content must never appear in telemetry"))
         try await store.save(state.checkpoint, conversationID: state.conversationID)
         let observer = cold ? ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 1_000_000) : store
-        if cold { _ = try await observer.load(state.conversationID) }
+        if cold {
+            _ = try await observer.load(state.conversationID)
+            _ = try await observer.conversationIDs()
+        }
         let before = try #require(await observer.inventory(threadIDs: [:]))
         let entry = try #require(before.entries.first)
         #expect(before.hostID == host)

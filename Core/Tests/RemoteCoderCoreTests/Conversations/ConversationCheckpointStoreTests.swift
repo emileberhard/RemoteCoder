@@ -76,7 +76,7 @@ struct ConversationCheckpointStoreTests: ConversationHistoryFixtures {
         }
         let store = ConversationCheckpointStore(hostID: host, directory: directory, primaryBudgetBytes: 512 * 1_024 * 1_024)
         func loadBeforeYieldingToTheSweep(_ store: isolated ConversationCheckpointStore) async throws -> (ConversationState.Checkpoint?, UInt64) {
-            _ = try await store.load(UUID())
+            _ = try await store.conversationIDs()
             let generation = store.generation(for: fencedID)
             if flushDuringSweep { await store.checkpointWALs() }
             return (try await store.load(loadedID), generation)
