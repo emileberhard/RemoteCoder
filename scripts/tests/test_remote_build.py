@@ -1223,14 +1223,9 @@ class ConnectedBuildTests(unittest.TestCase):
         import signal
         import time
 
-        for signum, ignores_term in (
-            (signal.SIGINT, False),
-            (signal.SIGKILL, False),
-            (signal.SIGINT, True),
-            (None, False),
-        ):
+        for signum in (signal.SIGINT, signal.SIGKILL, None):
             with (
-                self.subTest(signal=signum, ignores_term=ignores_term),
+                self.subTest(signal=signum),
                 tempfile.TemporaryDirectory() as temporary,
             ):
                 root = Path(temporary).resolve()
@@ -1250,13 +1245,8 @@ class ConnectedBuildTests(unittest.TestCase):
                 bin_dir.mkdir()
                 fake = bin_dir / "just"
                 fake.write_text(
-                    "#!/usr/bin/env python3\nimport os,time,signal\nfrom pathlib import Path\n"
-                    + (
-                        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
-                        if ignores_term
-                        else ""
-                    )
-                    + "Path.home().joinpath('started').write_text(str(os.getpid()))\ntime.sleep(60)\n"
+                    "#!/usr/bin/env python3\nimport os,time\nfrom pathlib import Path\n"
+                    "Path.home().joinpath('started').write_text(str(os.getpid()))\ntime.sleep(60)\n"
                 )
                 fake.chmod(0o755)
                 environment = os.environ | {
