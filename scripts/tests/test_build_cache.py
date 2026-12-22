@@ -326,6 +326,47 @@ class CacheAdmissionTests(unittest.TestCase):
                 if case == "evidence":
                     self.assertEqual((products / "receipt.json").read_text(), "retained proof")
 
+    def test_pressure_reclaims_swift_build_outputs_and_preserves_product_evidence(self):
+        import json
+
+        from build_cache import (
+            CompilationDirectory,
+            compilation_admission,
+            compilation_record,
+            record_compilation,
+        )
+
+        for case in ("rebuildable", "modified", "evidence"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                repository = Path(temporary).resolve() / "repository"
+                commit = init_repository(repository)
+                root = repository / "cache"
+                path = root / "worktrees/tree/ios/swift-build"
+                intermediates = path / "out/Intermediates.noindex"
+                products = path / "out/Products"
+                for directory in (intermediates, products / "Release/App.app"):
+                    directory.mkdir(parents=True)
+                    (directory / "output").write_bytes(b"o" * 4096)
+                if case == "evidence":
+                    (products / "receipt.json").write_text("retained proof")
+                entry = CompilationDirectory(
+                    path, "tree", (lease_path(root, "worktrees", "tree"),), repository, "swift"
+                )
+                record_compilation(root, [path], "finished", False, {
+                    "sourceCommit": commit,
+                    "sourceModified": case == "modified",
+                })
+                record = compilation_record(root, path)
+                completion = json.loads(record.read_text())
+                completion["completedAt"] = completion["lastUsed"] = time.time() - 10800
+                record.write_text(json.dumps(completion))
+                with patch("build_cache._open_file_snapshot", return_value=([], None)):
+                    compilation_admission(root, self.policy(), [entry], set(), preview=False)
+                self.assertFalse(intermediates.exists())
+                self.assertEqual(products.exists(), case != "rebuildable")
+                if case == "evidence":
+                    self.assertEqual((products / "receipt.json").read_text(), "retained proof")
+
     def test_rebuildable_products_remain_without_cache_pressure(self):
         import json
         from dataclasses import replace
@@ -414,6 +455,8 @@ class CacheAdmissionTests(unittest.TestCase):
                 deps = target / "aarch64-apple-darwin/release/deps"
                 deps.mkdir(parents=True)
                 (deps / "compiler.o").write_bytes(b"c" * 64 * 1024)
+                binary = deps.parent / "codex"
+                binary.write_bytes(b"linked")
                 package = root / owner / "packages/retained"
                 package.parent.mkdir()
                 package.write_bytes(b"product")
@@ -435,6 +478,7 @@ class CacheAdmissionTests(unittest.TestCase):
                 result = compilation_admission(root, self.policy(), entries, set(), preview=False, root_bytes=cache_allocated_bytes(root))
                 self.assertEqual(len(result["evicted"]), 1)
                 self.assertFalse(deps.exists())
+                self.assertEqual(binary.exists(), owner == "codex-runtime")
                 self.assertEqual(package.read_bytes(), b"product")
 
     def test_each_protection_guard_preserves_its_own_eligible_cache(self):

@@ -752,7 +752,7 @@ def _idle_compiler_use(root: Path, entry: CompilationDirectory) -> float | None:
     owner = entry.worktree.removeprefix("shared:")
     if owner in {"codex-fork-check", "codex-runtime"} and entry.path == root / owner / "target":
         try:
-            paths = [entry.path, *entry.leases, *_compiler_payloads(entry)]
+            paths = [entry.path, *entry.leases, *_cargo_intermediates(entry.path)]
             return max(path.stat().st_mtime for path in paths if path.exists())
         except OSError:
             return None
@@ -836,16 +836,39 @@ def _compiler_payloads(entry: CompilationDirectory) -> list[Path]:
             )
         ]
     if entry.kind == "cargo":
-        profiles = [path / mode for mode in ("debug", "release")]
-        profiles += [*path.glob("*/debug"), *path.glob("*/release")]
-        return [
-            profile / name
-            for profile in dict.fromkeys(profiles)
-            for name in ("incremental", "build", "deps", ".fingerprint")
-        ]
+        if entry.worktree == "shared:codex-fork-check":
+            return _cargo_profiles(path)
+        return _cargo_intermediates(path)
     if entry.kind == "swift":
-        return list(path.glob("*/*/*.build"))
+        outputs = [
+            item
+            for item in path.glob("out/*")
+            if item.name != "Products" and _real_directory(item)
+        ]
+        return [*path.glob("*/*/*.build"), *outputs]
     return []
+
+
+def _cargo_profiles(target: Path) -> list[Path]:
+    profiles = [target / mode for mode in ("debug", "release")]
+    profiles += [*target.glob("*/debug"), *target.glob("*/release")]
+    return list(dict.fromkeys(profiles))
+
+
+def _cargo_intermediates(target: Path) -> list[Path]:
+    return [
+        profile / name
+        for profile in _cargo_profiles(target)
+        for name in ("incremental", "build", "deps", ".fingerprint")
+    ]
+
+
+def _products_directory(entry: CompilationDirectory) -> Path | None:
+    if entry.kind == "xcode":
+        return entry.path / "Build/Products"
+    if entry.kind == "swift":
+        return entry.path / "out/Products"
+    return None
 
 
 def purge_xcode_environments(root: Path, worktrees: list[Path]) -> dict:
@@ -971,10 +994,12 @@ def _remove_contents(directory: int, device: int, preserve):
 
 
 def _evict_payload(entry: CompilationDirectory, path: Path, device: int):
-    products = entry.path / "Build/Products"
+    products = _products_directory(entry)
     owned = _compiler_payloads(entry)
+    if products is not None:
+        owned.append(products)
     if entry.kind == "xcode":
-        owned.extend((products, entry.path / "SourcePackages"))
+        owned.append(entry.path / "SourcePackages")
     if path not in owned or not path.is_relative_to(entry.path):
         raise ValueError(f"Unowned compilation payload: {path}")
     with _directory_descriptor(entry.path) as directory:
@@ -1030,7 +1055,7 @@ def compilation_admission(
 def _products_rebuildable(entry: CompilationDirectory, completion: dict, deadline: float) -> bool:
     commit = completion.get("sourceCommit")
     if (
-        entry.kind != "xcode"
+        _products_directory(entry) is None
         or completion.get("sourceModified") is not False
         or not isinstance(commit, str)
         or len(commit) != 40
@@ -1617,7 +1642,7 @@ def _compilation_admission(
                 root, entry, check_remote=not pressure
             )
             payloads = _compiler_payloads(entry)
-            products = entry.path / "Build/Products"
+            products = _products_directory(entry)
             if pressure and _products_rebuildable(entry, completion, deadline):
                 payloads.append(products)
             if entry.path in package_resolutions and entry.path not in retained_packages and _package_resolution(entry.path, deadline) == package_resolutions[entry.path]:
