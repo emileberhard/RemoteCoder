@@ -200,18 +200,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_absent_document_reads_empty_without_being_created() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = DirectoryFavoritesStore::new(directory.path());
-        let favorites = store.read().await.unwrap();
-        assert_eq!((favorites.revision, favorites.paths.len()), (0, 0));
-        assert!(!directory.path().join(FILE_NAME).exists());
-    }
-
-    #[tokio::test]
     async fn adds_go_first_and_only_real_changes_advance_the_revision() {
         let directory = tempfile::tempdir().unwrap();
         let store = DirectoryFavoritesStore::new(directory.path());
+        assert_eq!(
+            store.read().await.unwrap(),
+            Favorites {
+                revision: 0,
+                paths: vec![]
+            }
+        );
+        assert!(!directory.path().join(FILE_NAME).exists());
         let added = store.update(vec![add("/a"), add("/b")]).await.unwrap();
         assert!(added.changed);
         assert_eq!(
