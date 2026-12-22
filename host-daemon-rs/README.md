@@ -367,14 +367,6 @@ selection. Codex may report `targetUnavailable` if the exact turn ended during
 the change; its future defaults are still updated. Voice startup returns the
 current model and effort, and a voice toggle never changes agent lifetime.
 
-The ignored Rust test
-`live_settings_switch_preserves_the_process_and_completes_real_input_once`
-uses Sonnet at high/medium effort to verify unchanged process identity, actual
-next-query model, exactly one completion per real input, automatic effort reset,
-and idle settings changes without phantom turns. Run it with `cargo test
---locked live_settings_switch_preserves_the_process_and_completes_real_input_once
--- --ignored --nocapture` from `host-daemon-rs`.
-
 ### Manual conversation compaction
 
 `thread/compact/start` accepts `{threadId}` on the conversation's exact account

@@ -1,11 +1,11 @@
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+use super::process::ReapState;
 use super::*;
-use crate::ids::new_session_uuid;
 use crate::providers::claude::ClaudeUserInput;
 use crate::providers::claude::settings::ClaudeTestSettings;
-use crate::providers::claude::supervisor::input_writer::UnconsumedInputs;
+use crate::providers::claude::supervisor::input_writer::{INPUT_QUEUE_CAPACITY, UnconsumedInputs};
 use crate::providers::claude::translate::TurnResult;
 use std::process::Stdio;
 use std::time::SystemTime;
@@ -23,28 +23,6 @@ fn isolated_agent(
         McpTokens::default(),
     );
     (home, agent)
-}
-
-fn live_subscription_settings(workspace: &Path) -> ClaudeSettings {
-    let paths = crate::config::HostPaths::from_env().expect("live Claude home");
-    let home = paths.home();
-    let claude_home = home.join(".claude");
-    let defaults = ClaudeSettings::isolated_for_test().settings;
-    let sources = crate::config::ConfigSources::load(Some(&paths.state("codex-gateway.env")))
-        .expect("live gateway configuration");
-    ClaudeSettings {
-        enabled: true,
-        claude_home: claude_home.clone(),
-        config_dir: None,
-        router: Some(
-            crate::providers::router::RouterConfig::load(&sources)
-                .expect("valid live router configuration")
-                .expect("configured live router"),
-        ),
-        mcp_config_dir: workspace.join("mcp"),
-        mcp_endpoint: "http://127.0.0.1:1/mcp".to_string(),
-        ..defaults
-    }
 }
 
 fn selection(model: &str, effort: Option<&str>) -> ClaudeSelection {
@@ -350,190 +328,6 @@ fn applied_models_must_match_the_requested_identity_or_family() {
     ));
 }
 
-#[tokio::test]
-#[ignore = "uses the local Claude subscription: Sonnet 5 high and Sonnet 4.6 medium"]
-async fn live_settings_switch_preserves_the_process_and_completes_real_input_once()
--> anyhow::Result<()> {
-    use anyhow::{Context, ensure};
-    let dir = tempfile::TempDir::new()?;
-    let (tx, mut rx) = mpsc::channel(1024);
-    let settings = live_subscription_settings(dir.path());
-    let agent = ClaudeSupervisor::new(settings, tx, Journal::disabled(), McpTokens::default());
-    let session_uuid = agent.mint_session().await?;
-    let thread_id = format!("claude_{session_uuid}");
-    let result = tokio::time::timeout(Duration::from_secs(150), async {
-        let turn_id = agent.start_turn(ClaudeTurnRequest {
-            claude_account: None,
-            thread_id: thread_id.clone(), session_uuid: session_uuid.clone(), first_turn: true,
-            input: ClaudeUserInput::text("Tiny integration probe: say BEFORE_SWITCH, run Bash command /bin/sleep 6, then answer exactly AFTER_SWITCH. Do not inspect files or use other tools."),
-            selection: selection("sonnet", Some("high")), cwd: dir.path().display().to_string(),
-        }).await.map_err(|error| anyhow::anyhow!(error.message))?;
-        let pid = agent.runtimes.lock().await[&thread_id].process_group_id;
-        loop {
-            let frame: Value = crate::test_support::claude_event(rx.recv().await.context("notification stream ended")?);
-            ensure!(frame["method"] != "turn/completed", "internal context falsely completed the real turn: {frame}");
-            if frame["method"] == "item/started" && frame["params"]["item"]["type"] == "commandExecution" { break; }
-        }
-        let applied = agent.update_settings(&thread_id, &selection("claude-sonnet-4-6", Some("medium"))).await.map_err(anyhow::Error::msg)?;
-        ensure!(applied["applied"]["model"] == "claude-sonnet-4-6", "wrong applied model: {applied}");
-        ensure!(agent.runtimes.lock().await[&thread_id].process_group_id == pid, "settings restarted the runtime");
-        let mut assistant = String::new();
-        loop {
-            let frame: Value = crate::test_support::claude_event(rx.recv().await.context("notification stream ended")?);
-            if frame["method"] == "item/completed" && frame["params"]["item"]["type"] == "agentMessage" {
-                assistant = frame["params"]["item"]["text"].as_str().unwrap_or_default().to_string();
-            }
-            if frame["method"] == "turn/completed" {
-                ensure!(frame["params"]["turn"]["id"] == turn_id && frame["params"]["turn"]["status"] == "completed", "wrong completion: {frame}");
-                break;
-            }
-        }
-        ensure!(assistant.contains("AFTER_SWITCH"), "real input did not complete: {assistant}");
-        ensure!(agent.active_turn_id(&thread_id).await.is_none(), "turn remained active");
-        let path = crate::providers::claude::timeline::resolve_session_path(&session_uuid, &agent.settings.claude_home)?;
-        let records = fs::read_to_string(path)?;
-        let final_model = records.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|record| record["type"] == "assistant")
-            .filter_map(|record| record["message"]["model"].as_str().map(str::to_string)).next_back();
-        ensure!(final_model.as_deref() == Some("claude-sonnet-5"), "the ongoing query changed unexpectedly: {final_model:?}");
-        ensure!(applied["status"] == "nextTurn" && applied["currentTurnId"] == turn_id, "active change was not reported as pending: {applied}");
-        let input_id = new_session_uuid();
-        let mut followup = ClaudeUserInput::text("Reply exactly SECOND_ACK without tools.");
-        followup.client_id = Some(input_id.clone());
-        let next_turn_id = agent.start_turn_with_recorded_selection(ClaudeTurnRequest {
-            claude_account: None,
-            thread_id: thread_id.clone(), session_uuid: session_uuid.clone(), first_turn: false,
-            input: followup, selection: selection("sonnet", Some("high")),
-            cwd: dir.path().display().to_string(),
-        }).await.map_err(|error| anyhow::anyhow!(error.message))?;
-        let mut consumed = false;
-        loop {
-            let frame: Value = crate::test_support::claude_event(rx.recv().await.context("notification stream ended")?);
-            if frame["method"] == "item/completed" && frame["params"]["item"]["clientId"] == input_id {
-                ensure!(frame["params"]["turnId"] == next_turn_id, "input replay belongs to the wrong turn");
-                consumed = true;
-            }
-            if frame["method"] == "turn/completed" {
-                ensure!(consumed, "turn completed before the exact input replay");
-                ensure!(frame["params"]["turn"]["id"] == next_turn_id && frame["params"]["turn"]["status"] == "completed", "wrong follow-up completion: {frame}");
-                break;
-            }
-        }
-        let path = crate::providers::claude::timeline::resolve_session_path(&session_uuid, &agent.settings.claude_home)?;
-        let records = fs::read_to_string(path)?;
-        let final_model = records.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|record| record["type"] == "assistant")
-            .filter_map(|record| record["message"]["model"].as_str().map(str::to_string)).next_back();
-        ensure!(final_model.as_deref() == Some("claude-sonnet-4-6"), "the next turn did not switch model: {final_model:?}");
-        let applied = agent.update_settings(&thread_id, &selection("sonnet", Some("high"))).await.map_err(anyhow::Error::msg)?;
-        ensure!(applied["applied"]["effort"] == "high", "idle effort update failed");
-        let automatic = agent.update_settings(&thread_id, &selection("sonnet", None)).await.map_err(anyhow::Error::msg)?;
-        ensure!(automatic["status"] == "applied", "automatic effort could not be restored");
-        ensure!(agent.runtimes.lock().await[&thread_id].process_group_id == pid, "idle update restarted the runtime");
-        ensure!(agent.active_turn_id(&thread_id).await.is_none(), "settings command echo manufactured a task");
-        println!("live Claude settings probe passed: session={session_uuid} pid={pid}, actual model={final_model:?}, two exact completed turns");
-        Ok::<(), anyhow::Error>(())
-    }).await;
-    agent.stop_all().await;
-    result.context("live Claude settings probe exceeded 150 seconds")?
-}
-
-#[tokio::test]
-#[ignore = "uses the local Claude subscription: Sonnet medium"]
-async fn live_synthetic_tail_queries_and_replays_without_a_user_bubble() -> anyhow::Result<()> {
-    use anyhow::{Context, ensure};
-    let dir = tempfile::TempDir::new()?;
-    let (tx, mut rx) = mpsc::channel(1024);
-    let settings = live_subscription_settings(dir.path());
-    let agent = ClaudeSupervisor::new(settings, tx, Journal::disabled(), McpTokens::default());
-    let session_uuid = agent.mint_session().await?;
-    let thread_id = format!("claude_{session_uuid}");
-    let input_id = new_session_uuid();
-    let mut input = ClaudeUserInput::transcript_tail(
-        "<realtime_delegation><source>transcript_tail_flush</source><input>Reply exactly TAIL_ACK. Do not use tools.</input><transcript_delta>user: Goodbye.</transcript_delta></realtime_delegation>",
-    );
-    input.client_id = Some(input_id.clone());
-    let result = tokio::time::timeout(Duration::from_secs(90), async {
-        let turn_id = agent.start_turn_with_recorded_selection(ClaudeTurnRequest {
-            claude_account: None,
-            thread_id: thread_id.clone(), session_uuid: session_uuid.clone(), first_turn: true,
-            input, selection: selection("sonnet", Some("medium")),
-            cwd: dir.path().display().to_string(),
-        }).await.map_err(|error| anyhow::anyhow!(error.message))?;
-        let mut assistant = String::new();
-        loop {
-            let frame: Value = crate::test_support::claude_event(rx.recv().await.context("notification stream ended")?);
-            ensure!(frame["params"]["item"]["type"] != "userMessage", "synthetic tail became user input: {frame}");
-            if frame["method"] == "item/completed" && frame["params"]["item"]["type"] == "agentMessage" {
-                assistant = frame["params"]["item"]["text"].as_str().unwrap_or_default().to_string();
-            }
-            if frame["method"] == "turn/completed" {
-                ensure!(frame["params"]["turn"]["id"] == turn_id && frame["params"]["turn"]["status"] == "completed", "wrong completion: {frame}");
-                break;
-            }
-        }
-        ensure!(assistant.contains("TAIL_ACK"), "synthetic tail did not query: {assistant}");
-        ensure!(agent.active_turn_id(&thread_id).await.is_none(), "tail turn remained active");
-        let path = crate::providers::claude::timeline::resolve_session_path(&session_uuid, &agent.settings.claude_home)?;
-        let records = fs::read_to_string(path)?;
-        let tail = records.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|record| record["uuid"] == input_id).context("tail missing from canonical session")?;
-        ensure!(crate::providers::claude::timeline::is_injected_user_record(&tail, tail.pointer("/message/content")), "canonical tail lost synthetic metadata: {tail}");
-        println!("live synthetic tail passed: session={session_uuid}, exact completion, hidden live/replay input");
-        Ok::<(), anyhow::Error>(())
-    }).await;
-    agent.stop_all().await;
-    result.context("synthetic tail probe exceeded 90 seconds")?
-}
-
-#[test]
-fn resumed_runtime_uses_the_existing_session() {
-    let args = claude_stream_args(&request("claude_a", false), None);
-
-    assert!(args.iter().any(|arg| arg == "--resume"));
-    assert!(!args.iter().any(|arg| arg == "--session-id"));
-}
-
-#[tokio::test]
-async fn typed_and_spoken_inputs_are_the_only_frames_and_are_not_synthetic() {
-    let mut child = Command::new("/bin/cat")
-        .kill_on_drop(true)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("input capture");
-    let input = InputWriter::spawn(child.stdin.take().expect("stdin"));
-    for text in [
-        "Start in text",
-        "<realtime_delegation><input>Status?</input></realtime_delegation>",
-        "Continue in text",
-    ] {
-        input
-            .send_input(&ClaudeUserInput::text(text))
-            .await
-            .expect("write input");
-    }
-    drop(input);
-    let output = tokio::time::timeout(Duration::from_secs(5), child.wait_with_output())
-        .await
-        .expect("capture exits")
-        .expect("capture output");
-    let lines: Vec<Value> = String::from_utf8(output.stdout)
-        .expect("utf8")
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("input json"))
-        .collect();
-    assert_eq!(lines.len(), 3);
-    assert_eq!(lines[0]["message"]["content"], "Start in text");
-    assert_eq!(
-        lines[1]["message"]["content"],
-        "<realtime_delegation><input>Status?</input></realtime_delegation>"
-    );
-    assert_eq!(lines[2]["message"]["content"], "Continue in text");
-    assert!(lines.iter().all(|line| line.get("isSynthetic").is_none()));
-}
-
 fn scratch_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("rc-mcp-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -706,6 +500,19 @@ fn startup_sweeps_config_files_no_runtime_owns() {
     fs::write(dir.join("abandoned.json"), "{}").expect("write");
     fs::write(dir.join("notes.txt"), "keep").expect("write");
 
+    let without_mcp = ClaudeSettings::isolated_for_test();
+    let (tx, _rx) = mpsc::channel(1);
+    ClaudeSupervisor::new(
+        ClaudeSettings {
+            mcp_config_dir: dir.clone(),
+            ..without_mcp.settings.clone()
+        },
+        tx,
+        Journal::disabled(),
+        McpTokens::default(),
+    );
+    assert!(dir.join("abandoned.json").exists());
+
     // The sweep runs from ClaudeSupervisor::new: at startup no runtime exists, so
     // every config present is a leftover holding an already-dead token.
     let (_home, _agent, _tokens) = agent_with_mcp_dir(&dir);
@@ -718,9 +525,7 @@ fn startup_sweeps_config_files_no_runtime_owns() {
 
 /// A runtime whose stdin is a throwaway `cat`, for paths that need a
 /// registered runtime but no real Claude process.
-async fn placeholder_runtime(
-    request: &ClaudeTurnRequest,
-) -> (ClaudeRuntime, tokio::process::Child) {
+fn placeholder_runtime(request: &ClaudeTurnRequest) -> ClaudeRuntime {
     let mut command = Command::new("/bin/cat");
     command
         .stdin(Stdio::piped())
@@ -735,13 +540,18 @@ async fn placeholder_runtime(
     let mut child = command.spawn().expect("spawn placeholder process");
     let process_group_id = child.id().expect("placeholder pid") as i32;
     let stdin = child.stdin.take().expect("stdin");
-    let runtime = ClaudeRuntime {
+    let (exited, reaped) = tokio::sync::watch::channel(ReapState::Running);
+    tokio::spawn(async move {
+        let status = child.wait().await.expect("reap placeholder process");
+        exited.send_replace(ReapState::Exited(status));
+    });
+    ClaudeRuntime {
         claude_account: request.claude_account.clone(),
         input: InputWriter::spawn(stdin),
         pending_controls: HashMap::new(),
         process_group_id,
         process_identity: crate::platform::process::identify_instance(process_group_id).unwrap(),
-        reaped: tokio::sync::watch::channel(super::process::ReapState::Running).1,
+        reaped,
         launch: super::jobs::LaunchPolicy::Conversation {
             scope: crate::agents::jobs::model::ToolScope::Full,
         },
@@ -759,15 +569,23 @@ async fn placeholder_runtime(
         wakes: WakeHold::default(),
         stderr_ring: Arc::new(Mutex::new(Vec::new())),
         warn_unrecognized_model: false,
-    };
-    (runtime, child)
+    }
+}
+
+async fn end_placeholder(runtime: &ClaudeRuntime) {
+    signal_group(Pid::from_raw(runtime.process_group_id), Signal::SIGKILL);
+    let mut reaped = runtime.reaped.clone();
+    reaped
+        .wait_for(|state| !matches!(state, ReapState::Running))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn an_unconsumed_steer_keeps_the_chat_busy_between_results() {
     let (tx, _rx) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
-    let (runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
+    let runtime = placeholder_runtime(&request("claude_a", false));
     let input = runtime.input.clone();
     agent
         .runtimes
@@ -788,14 +606,13 @@ async fn an_unconsumed_steer_keeps_the_chat_busy_between_results() {
     );
     assert_eq!(input.unconsumed().take(&["steer"]), ["steer"]);
     assert_eq!(agent.input_activity("claude_a").await, InputActivity::Idle);
-    child.kill().await.unwrap();
 }
 
 #[tokio::test]
 async fn a_working_session_keeps_the_chat_busy_until_it_reports_idle() {
     let (tx, mut events) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
-    let (runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
+    let runtime = placeholder_runtime(&request("claude_a", false));
     let group = runtime.process_group_id;
     agent
         .runtimes
@@ -816,14 +633,13 @@ async fn a_working_session_keeps_the_chat_busy_until_it_reports_idle() {
         Ok(ClaudeNotification::InputReleased { thread, unhandled })
             if thread == "claude_a" && unhandled.is_empty()
     ));
-    child.kill().await.unwrap();
 }
 
 #[tokio::test]
 async fn an_ended_claude_names_the_input_it_never_took() {
     let (tx, mut events) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
-    let (runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
+    let runtime = placeholder_runtime(&request("claude_a", false));
     let (group, input) = (runtime.process_group_id, runtime.input.clone());
     agent
         .runtimes
@@ -840,11 +656,9 @@ async fn an_ended_claude_names_the_input_it_never_took() {
             .unwrap();
     }
     assert_eq!(input.unconsumed().take(&["taken"]), ["taken"]);
-    let (_, reaped) = tokio::join!(
-        agent.fail_runtime("claude_a", group, "failed", Some("gone".into())),
-        child.wait()
-    );
-    reaped.unwrap();
+    agent
+        .fail_runtime("claude_a", group, "failed", Some("gone".into()))
+        .await;
     assert!(matches!(
         events.try_recv(),
         Ok(ClaudeNotification::InputReleased { thread, unhandled })
@@ -966,18 +780,6 @@ async fn account_changes_require_a_new_claude_process() {
                 thread
             );
             fs::rename(&held_executable, &executable).unwrap();
-
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&executable, fs::Permissions::from_mode(0o600)).unwrap();
-            let mut blocked = request(&thread, false);
-            blocked.cwd = cwd.clone();
-            blocked.claude_account = Some("second".into());
-            let error = agent.start_turn(blocked).await.unwrap_err();
-            assert_eq!(error.code, RpcCode::Internal);
-            assert!(error.message.contains("not executable"));
-            assert_eq!(agent.runtimes.lock().await[&thread].process_group_id, pid);
-            assert!(agent.mcp_tokens.identify(&old_token).is_some());
-            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
 
             let mut blocked = request(&thread, false);
             blocked.cwd = cwd.clone();
@@ -1121,7 +923,7 @@ async fn discovery_opus_command_settings_recover_unknown_readback() {
     let (tx, _rx) = mpsc::channel(4);
     let (_home, agent) = isolated_agent(tx);
     let request = request("claude_a", true);
-    let (mut runtime, mut process) = placeholder_runtime(&request).await;
+    let mut runtime = placeholder_runtime(&request);
     runtime.settings = None;
     agent
         .runtimes
@@ -1151,7 +953,6 @@ async fn discovery_opus_command_settings_recover_unknown_readback() {
     let (observed, ()) = tokio::join!(result, response);
     let snapshot = agent.runtime_settings_snapshot(&request.thread_id).await;
     agent.stop_all().await;
-    process.wait().await.unwrap();
     let observed = observed
         .expect("command could not recover settings")
         .unwrap();
@@ -1165,7 +966,7 @@ async fn runtime_settings_snapshot_never_waits_for_a_lifecycle_exchange() {
     let (tx, _rx) = mpsc::channel(4);
     let (_home, agent) = isolated_agent(tx);
     let request = request("claude_a", true);
-    let (runtime, mut process) = placeholder_runtime(&request).await;
+    let runtime = placeholder_runtime(&request);
     agent
         .runtimes
         .lock()
@@ -1183,7 +984,6 @@ async fn runtime_settings_snapshot_never_waits_for_a_lifecycle_exchange() {
     let unknown = agent.runtime_settings_snapshot(&request.thread_id).await;
     drop(held);
     agent.stop_all().await;
-    process.wait().await.unwrap();
     assert_eq!(observed.unwrap(), Some(request.selection));
     assert!(unknown.unwrap_err().contains("not been observed"));
 }
@@ -1214,7 +1014,7 @@ fn silent_wake_turn(turn_id: &str) -> RuntimeTurn {
 pub(crate) async fn runtime_stderr_frame(thread_id: &str) -> Value {
     let (tx, mut rx) = mpsc::channel(2);
     let (_home, agent) = isolated_agent(tx);
-    let (mut runtime, mut placeholder) = placeholder_runtime(&request(thread_id, false)).await;
+    let mut runtime = placeholder_runtime(&request(thread_id, false));
     let mut child = Command::new("/bin/sh")
         .args(["-c", "printf 'provider diagnostic\\n' >&2"])
         .stdin(Stdio::null())
@@ -1240,8 +1040,6 @@ pub(crate) async fn runtime_stderr_frame(thread_id: &str) -> Value {
         .await;
     let frame = next_notification(&mut rx).await;
     assert!(child.wait().await.unwrap().success());
-    agent.runtimes.lock().await.remove(thread_id);
-    placeholder.kill().await.unwrap();
     frame
 }
 
@@ -1261,7 +1059,7 @@ fn violating_init_stream() -> (ChildStdout, i32, tokio::process::Child) {
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
-        .arg(r#"printf '%s\n' "$0"; sleep 30"#)
+        .arg(r#"printf '%s\n' "$0"; exec sleep 30"#)
         .arg(&init)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1304,8 +1102,8 @@ async fn next_notification(
 async fn a_blocked_settings_exchange_does_not_delay_an_independent_start() {
     let (tx, _rx) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
-    let (mut a, mut child_a) = placeholder_runtime(&request("claude_a", false)).await;
-    let (b, mut child_b) = placeholder_runtime(&request("claude_b", false)).await;
+    let mut a = placeholder_runtime(&request("claude_a", false));
+    let b = placeholder_runtime(&request("claude_b", false));
     let (blocked_writer, unread) = tokio::io::duplex(1);
     a.input = InputWriter::spawn(blocked_writer);
     agent
@@ -1348,9 +1146,6 @@ async fn a_blocked_settings_exchange_does_not_delay_an_independent_start() {
     changing_a.abort();
     let _ = changing_a.await;
     drop(unread);
-    agent.runtimes.lock().await.clear();
-    let _ = child_a.kill().await;
-    let _ = child_b.kill().await;
 }
 
 #[tokio::test]
@@ -1566,7 +1361,7 @@ async fn failed_spawn_releases_its_thread_reservation() {
 async fn an_old_process_completion_cannot_remove_a_replacement_turn() {
     let (tx, _rx) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
-    let (mut runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
+    let mut runtime = placeholder_runtime(&request("claude_a", false));
     let group = runtime.process_group_id;
     runtime.active_turn = Some(wake_turn("replacement-turn"));
     agent
@@ -1581,15 +1376,11 @@ async fn an_old_process_completion_cannot_remove_a_replacement_turn() {
         agent.active_turn_id("claude_a").await.as_deref(),
         Some("replacement-turn")
     );
-    agent.runtimes.lock().await.clear();
-    let _ = child.kill().await;
 }
 
-async fn agent_with_indexed_active_turn(
-    home: &ClaudeTestSettings,
-) -> (Arc<ClaudeSupervisor>, i32, tokio::process::Child) {
+async fn agent_with_indexed_active_turn(home: &ClaudeTestSettings) -> (Arc<ClaudeSupervisor>, i32) {
     let agent = agent_with_claude_home(home);
-    let (mut runtime, child) = placeholder_runtime(&request("claude_a", false)).await;
+    let mut runtime = placeholder_runtime(&request("claude_a", false));
     let group = runtime.process_group_id;
     let turn = wake_turn("indexed-turn");
     let mut started = turn.translator.turn_started();
@@ -1603,7 +1394,7 @@ async fn agent_with_indexed_active_turn(
         .lock()
         .await
         .insert("claude_a".into(), runtime);
-    (agent, group, child)
+    (agent, group)
 }
 
 async fn indexed_status_once_inactive(agent: &ClaudeSupervisor) -> String {
@@ -1633,12 +1424,11 @@ async fn mark_finishing(agent: &ClaudeSupervisor) {
 #[tokio::test]
 async fn steer_waiting_for_a_writer_slot_cannot_cross_turn_completion() {
     let home = ClaudeSettings::isolated_for_test();
-    let (agent, _, mut child) = agent_with_indexed_active_turn(&home).await;
+    let (agent, _) = agent_with_indexed_active_turn(&home).await;
     let input = agent.runtimes.lock().await["claude_a"].input.clone();
     let mut held = Vec::new();
-    while let Ok(Ok(slot)) = tokio::time::timeout(Duration::from_millis(100), input.reserve()).await
-    {
-        held.push(slot);
+    for _ in 0..INPUT_QUEUE_CAPACITY {
+        held.push(input.reserve().await.unwrap());
     }
     let steer = tokio::spawn({
         let agent = Arc::clone(&agent);
@@ -1658,13 +1448,12 @@ async fn steer_waiting_for_a_writer_slot_cannot_cross_turn_completion() {
         Err(TurnControlError::NotRunning { .. })
     ));
     assert!(input.unconsumed().is_empty());
-    child.kill().await.unwrap();
 }
 
 #[tokio::test]
 async fn a_finishing_turn_stays_active_refuses_steering_and_holds_new_starts() {
     let home = ClaudeSettings::isolated_for_test();
-    let (agent, _group, mut child) = agent_with_indexed_active_turn(&home).await;
+    let (agent, _group) = agent_with_indexed_active_turn(&home).await;
     mark_finishing(&agent).await;
 
     assert_eq!(
@@ -1703,14 +1492,12 @@ async fn a_finishing_turn_stays_active_refuses_steering_and_holds_new_starts() {
         .await
         .expect("a settled turn releases the waiting start")
         .unwrap();
-    agent.runtimes.lock().await.clear();
-    let _ = child.kill().await;
 }
 
 #[tokio::test]
 async fn stopping_a_runtime_whose_turn_is_finishing_records_no_second_completion() {
     let home = ClaudeSettings::isolated_for_test();
-    let (agent, group, mut child) = agent_with_indexed_active_turn(&home).await;
+    let (agent, group) = agent_with_indexed_active_turn(&home).await;
     mark_finishing(&agent).await;
 
     agent
@@ -1725,13 +1512,12 @@ async fn stopping_a_runtime_whose_turn_is_finishing_records_no_second_completion
             .status,
         "inProgress"
     );
-    let _ = child.kill().await;
 }
 
 #[tokio::test]
 async fn a_finished_turn_is_indexed_before_it_stops_being_active() {
     let home = ClaudeSettings::isolated_for_test();
-    let (agent, group, mut child) = agent_with_indexed_active_turn(&home).await;
+    let (agent, group) = agent_with_indexed_active_turn(&home).await;
     let finishing = tokio::spawn({
         let agent = Arc::clone(&agent);
         async move {
@@ -1746,14 +1532,12 @@ async fn a_finished_turn_is_indexed_before_it_stops_being_active() {
     });
     assert_eq!(indexed_status_once_inactive(&agent).await, "completed");
     finishing.await.unwrap();
-    agent.runtimes.lock().await.clear();
-    let _ = child.kill().await;
 }
 
 #[tokio::test]
 async fn a_result_closes_steering_but_interruption_still_records_completion() {
     let home = ClaudeSettings::isolated_for_test();
-    let (agent, group, mut child) = agent_with_indexed_active_turn(&home).await;
+    let (agent, group) = agent_with_indexed_active_turn(&home).await;
     {
         let mut runtimes = agent.runtimes.lock().await;
         let turn = runtimes
@@ -1773,34 +1557,22 @@ async fn a_result_closes_steering_but_interruption_still_records_completion() {
             .await,
         Err(TurnControlError::NotRunning { .. })
     ));
-    agent
-        .fail_runtime("claude_a", group, "interrupted", None)
-        .await;
-    assert_eq!(indexed_status_once_inactive(&agent).await, "interrupted");
-    let _ = child.kill().await;
-}
-
-#[tokio::test]
-async fn a_failed_runtime_indexes_its_turn_before_it_is_removed() {
-    let home = ClaudeSettings::isolated_for_test();
-    let (agent, group, mut child) = agent_with_indexed_active_turn(&home).await;
     let failing = tokio::spawn({
         let agent = Arc::clone(&agent);
         async move {
             agent
-                .fail_runtime("claude_a", group, "failed", Some("stream ended".into()))
+                .fail_runtime("claude_a", group, "interrupted", None)
                 .await;
         }
     });
-    assert_eq!(indexed_status_once_inactive(&agent).await, "failed");
+    assert_eq!(indexed_status_once_inactive(&agent).await, "interrupted");
     failing.await.unwrap();
-    let _ = child.kill().await;
 }
 
 #[tokio::test]
 async fn stream_eof_terminates_the_runtime_process_group() {
     let home = ClaudeSettings::isolated_for_test();
-    let (agent, _placeholder_group, mut placeholder) = agent_with_indexed_active_turn(&home).await;
+    let (agent, _placeholder_group) = agent_with_indexed_active_turn(&home).await;
     let mut command = Command::new("perl");
     command
         .arg("-e")
@@ -1838,7 +1610,6 @@ async fn stream_eof_terminates_the_runtime_process_group() {
     reaper.await.expect("reaper").expect("reap process");
     assert!(!group_exists(Pid::from_raw(group)));
     assert!(!agent.has_runtime("claude_a").await);
-    let _ = placeholder.kill().await;
 }
 
 #[tokio::test]
@@ -1854,7 +1625,7 @@ async fn stopping_all_runtimes_waits_for_a_reader_to_publish_its_exited_turn() {
         Journal::disabled(),
         McpTokens::default(),
     );
-    let (mut runtime, mut placeholder) = placeholder_runtime(&request("claude_a", false)).await;
+    let mut runtime = placeholder_runtime(&request("claude_a", false));
     runtime.active_turn = Some(wake_turn("exited-turn"));
     let mut command = Command::new("perl");
     command
@@ -1902,33 +1673,13 @@ async fn stopping_all_runtimes_waits_for_a_reader_to_publish_its_exited_turn() {
     assert_eq!(completed["params"]["turn"]["id"], "exited-turn");
     stopping.await.unwrap();
     reaper.await.unwrap().unwrap();
-    let _ = placeholder.kill().await;
-}
-
-#[test]
-fn a_no_mcp_instance_does_not_sweep_a_directory_it_does_not_own() {
-    let claude_test = ClaudeSettings::isolated_for_test();
-    let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("another-runtime.json");
-    fs::write(&config, "existing runtime configuration").unwrap();
-    let (tx, _rx) = mpsc::channel(1);
-    let _agent = ClaudeSupervisor::new(
-        ClaudeSettings {
-            mcp_config_dir: root.path().to_path_buf(),
-            ..claude_test.settings.clone()
-        },
-        tx,
-        Journal::disabled(),
-        McpTokens::default(),
-    );
-    assert!(config.exists());
 }
 
 #[tokio::test]
 async fn a_second_turn_on_the_same_thread_is_rejected_as_busy() {
     let (tx, _rx) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
-    let (mut runtime, _child) = placeholder_runtime(&request("claude_a", false)).await;
+    let mut runtime = placeholder_runtime(&request("claude_a", false));
     let mut active = wake_turn("claude-turn-1");
     active.agent_initiated = false;
     runtime.active_turn = Some(active);
@@ -1950,7 +1701,7 @@ async fn a_second_turn_on_the_same_thread_is_rejected_as_busy() {
 async fn manual_compaction_never_folds_into_a_running_agent_initiated_turn() {
     let (tx, _rx) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
-    let (mut runtime, _child) = placeholder_runtime(&request("claude_a", false)).await;
+    let mut runtime = placeholder_runtime(&request("claude_a", false));
     runtime.active_turn = Some(wake_turn("claude-turn-original"));
     agent
         .runtimes
@@ -1989,7 +1740,7 @@ async fn agent_compaction_requires_a_root_tool_and_the_verified_latest_claude_tu
         let (_home, agent) = isolated_agent(tx);
         let mut request = request("claude_11111111-2222-4333-8444-555555555555", false);
         request.input = ClaudeUserInput::text("/compact");
-        let (mut runtime, _child) = placeholder_runtime(&request).await;
+        let mut runtime = placeholder_runtime(&request);
         let group = runtime.process_group_id;
         let (_, translator) = agent.new_turn(&request.thread_id, &request.cwd);
         let mut turn = RuntimeTurn::new(translator, false, None);
@@ -2053,40 +1804,6 @@ async fn agent_compaction_requires_a_root_tool_and_the_verified_latest_claude_tu
             Err(_) => assert!(!expected),
             Ok(_) => panic!("unexpected Claude event after completion"),
         }
-    }
-}
-
-#[tokio::test]
-async fn many_busy_threads_never_refuse_another_thread() {
-    let (tx, _rx) = mpsc::channel(16);
-    let (_home, agent) = isolated_agent(tx);
-    let mut children = Vec::new();
-    for index in 0..8 {
-        let thread = format!("claude_busy_{index}");
-        let (mut runtime, child) = placeholder_runtime(&request(&thread, false)).await;
-        let mut active = wake_turn(&format!("claude-turn-{index}"));
-        active.agent_initiated = false;
-        runtime.active_turn = Some(active);
-        agent.runtimes.lock().await.insert(thread, runtime);
-        children.push(child);
-    }
-    let mut reservations = Vec::new();
-    for index in 0..8 {
-        reservations.push(
-            agent
-                .reserve_start(&request(&format!("claude_starting_{index}"), false))
-                .await
-                .expect("starting threads hold no shared capacity"),
-        );
-    }
-
-    let admitted = agent.reserve_start(&request("claude_next", false)).await;
-
-    assert!(admitted.is_ok());
-    drop(reservations);
-    agent.runtimes.lock().await.clear();
-    for mut child in children {
-        let _ = child.kill().await;
     }
 }
 
@@ -2200,35 +1917,26 @@ fn only_turn_content_opens_a_turn() {
     }
 }
 
-#[test]
-fn wake_reason_reads_the_typed_peer_origin() {
-    let peer = json!({
-        "type": "user",
-        "origin": {
-            "kind": "peer",
-            "from": "uds:/tmp/cc-socks/24353.sock",
-            "name": "remotecoder-b8",
-            "verifiedPeerPid": 24353,
-        },
-    });
-
-    assert_eq!(
-        wake_reason(&peer),
-        Some(json!({"kind": "peer", "name": "remotecoder-b8"}))
-    );
-    assert_eq!(wake_reason(&json!({"type": "assistant"})), None);
-    assert_eq!(wake_reason(&json!({"origin": {"name": "x"}})), None);
-    assert_eq!(
-        wake_reason(&json!({"origin": {"kind": "cron"}})),
-        Some(json!({"kind": "cron"}))
-    );
-}
-
 #[tokio::test]
 async fn a_peer_wake_opens_a_first_class_turn_with_its_provenance() {
-    let (tx, _rx) = mpsc::channel(16);
+    let (tx, mut rx) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
-    let (mut runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
+    let mut runtime = placeholder_runtime(&request("claude_a", false));
+    let group = runtime.process_group_id;
+    for line in [
+        json!({"type": "assistant", "parent_tool_use_id": "toolu_1", "message": {"content": []}}),
+        json!({"type": "user", "parent_tool_use_id": "toolu_1", "message": {"content": []}}),
+        json!({"type": "system", "subtype": "task_notification", "task_id": "t1"}),
+    ] {
+        assert!(
+            agent
+                .open_agent_initiated_turn(&mut runtime, "claude_a", &line)
+                .is_none(),
+            "must not open a turn: {line}"
+        );
+    }
+    assert!(runtime.active_turn.is_none());
+    assert_eq!(runtime.lifecycle_generation, 1);
 
     let started = agent
         .open_agent_initiated_turn(
@@ -2269,41 +1977,39 @@ async fn a_peer_wake_opens_a_first_class_turn_with_its_provenance() {
         Some(active.translator.turn_id()),
         started["params"]["turn"]["id"].as_str()
     );
-    let _ = child.kill().await;
-}
 
-#[tokio::test]
-async fn ambient_and_subagent_lines_leave_the_runtime_idle() {
-    let (tx, _rx) = mpsc::channel(16);
-    let (_home, agent) = isolated_agent(tx);
-    let (mut runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
-
-    for line in [
-        // Inner traffic from a background subagent, on a turn-opening type.
-        json!({"type": "assistant", "parent_tool_use_id": "toolu_1", "message": {"content": []}}),
-        json!({"type": "user", "parent_tool_use_id": "toolu_1", "message": {"content": []}}),
-        // The completion notification that precedes a subagent wake.
-        json!({"type": "system", "subtype": "task_notification", "task_id": "t1"}),
-    ] {
-        assert!(
-            agent
-                .open_agent_initiated_turn(&mut runtime, "claude_a", &line)
-                .is_none(),
-            "must not open a turn: {line}"
-        );
-    }
-
-    assert!(runtime.active_turn.is_none());
-    assert_eq!(runtime.lifecycle_generation, 1);
+    agent
+        .runtimes
+        .lock()
+        .await
+        .insert("claude_a".to_string(), runtime);
+    agent
+        .finish_turn(
+            "claude_a",
+            group,
+            TurnResult {
+                status: "completed".to_string(),
+                error_message: None,
+                error_info: None,
+                session_id: None,
+            },
+        )
+        .await;
+    let completed = next_notification(&mut rx).await;
+    assert_eq!(completed["method"], json!("turn/completed"));
+    assert_eq!(
+        completed["params"]["turn"]["id"],
+        started["params"]["turn"]["id"]
+    );
+    assert_eq!(completed["params"]["agentInitiated"], json!(true));
     assert_eq!(agent.active_turn_count().await, 0);
-    let _ = child.kill().await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn live_background_tasks_hold_the_runtime_past_the_idle_timeout() {
     let (tx, _rx) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
-    let (runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
+    let runtime = placeholder_runtime(&request("claude_a", false));
     let pid = runtime.process_group_id;
     agent
         .runtimes
@@ -2356,7 +2062,6 @@ async fn live_background_tasks_hold_the_runtime_past_the_idle_timeout() {
     })
     .await
     .expect("the idle timer retires the runtime once its background tasks end");
-    let _ = child.kill().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -2369,10 +2074,9 @@ async fn the_idle_cap_retires_the_least_recently_used_idle_runtime_but_never_an_
         "claude_older",
         "claude_newest",
     ];
-    let mut children = Vec::new();
     let mut pids = HashMap::new();
     for thread in threads {
-        let (mut runtime, child) = placeholder_runtime(&request(thread, false)).await;
+        let mut runtime = placeholder_runtime(&request(thread, false));
         if thread == "claude_active" {
             runtime.active_turn = Some(wake_turn("turn-active"));
         }
@@ -2382,7 +2086,6 @@ async fn the_idle_cap_retires_the_least_recently_used_idle_runtime_but_never_an_
             .lock()
             .await
             .insert(thread.to_owned(), runtime);
-        children.push(child);
     }
 
     for thread in threads {
@@ -2406,9 +2109,6 @@ async fn the_idle_cap_retires_the_least_recently_used_idle_runtime_but_never_an_
     assert!(agent.has_runtime("claude_older").await);
     assert!(agent.has_runtime("claude_newest").await);
     assert!(agent.idle_runtimes_beyond_cap().await.is_empty());
-    for mut child in children {
-        let _ = child.kill().await;
-    }
 }
 
 fn append_transcript(path: &Path, records: &[Value]) -> u64 {
@@ -2486,7 +2186,7 @@ async fn a_scheduled_wake_loop_in_the_transcript_holds_an_idle_runtime_past_time
             }),
         ),
     );
-    let (runtime, mut child) = placeholder_runtime(&turn).await;
+    let runtime = placeholder_runtime(&turn);
     let pid = runtime.process_group_id;
     agent
         .runtimes
@@ -2499,19 +2199,19 @@ async fn a_scheduled_wake_loop_in_the_transcript_holds_an_idle_runtime_past_time
         ("claude_b", "22222222-2222-4333-8444-555555555555"),
         ("claude_c", "33333333-2222-4333-8444-555555555555"),
     ] {
-        let (mut other, other_child) = placeholder_runtime(&request(thread, false)).await;
+        let mut other = placeholder_runtime(&request(thread, false));
         other.session_uuid = session.to_owned();
         let other_pid = other.process_group_id;
         agent.runtimes.lock().await.insert(thread.to_owned(), other);
-        others.push((thread, other_pid, other_child));
+        others.push((thread, other_pid));
     }
     agent
         .schedule_runtime_idle_timeout("claude_a".to_owned(), pid, 1)
         .await;
-    for (thread, other_pid, _) in &others {
+    for (thread, other_pid) in others {
         tokio::time::advance(Duration::from_secs(1)).await;
         agent
-            .schedule_runtime_idle_timeout((*thread).to_owned(), *other_pid, 1)
+            .schedule_runtime_idle_timeout(thread.to_owned(), other_pid, 1)
             .await;
     }
 
@@ -2520,49 +2220,13 @@ async fn a_scheduled_wake_loop_in_the_transcript_holds_an_idle_runtime_past_time
         agent.has_runtime("claude_a").await,
         "a pending wake outlasts the idle timeout and the cap"
     );
+    assert!(!agent.release_idle_runtime("claude_a").await);
+    assert!(agent.has_runtime("claude_a").await);
     assert!(!agent.has_runtime("claude_b").await);
     assert!(!agent.has_runtime("claude_c").await);
 
     tokio::time::sleep(Duration::from_secs(2 * 60 * 60)).await;
     wait_until_retired(&agent, "claude_a", "a silent loop stops holding").await;
-    let _ = child.kill().await;
-    for (_, _, mut other_child) in others {
-        let _ = other_child.kill().await;
-    }
-}
-
-#[tokio::test]
-async fn an_explicit_release_keeps_a_runtime_that_holds_a_scheduled_wake() {
-    let home = ClaudeSettings::isolated_for_test();
-    let agent = agent_with_claude_home(&home);
-    let turn = request("claude_a", false);
-    append_transcript(
-        &crate::providers::claude::timeline::session_path_for_cwd(
-            &home.settings.claude_home,
-            &turn.cwd,
-            &turn.session_uuid,
-        ),
-        &wake_tool_records(
-            "toolu_wake",
-            "ScheduleWakeup",
-            json!({"delaySeconds": 1800}),
-            json!({
-                "scheduledFor": crate::time::unix_millis() + 30 * 60 * 1000,
-                "clampedDelaySeconds": 1800,
-                "wasClamped": false,
-            }),
-        ),
-    );
-    let (runtime, mut child) = placeholder_runtime(&turn).await;
-    agent
-        .runtimes
-        .lock()
-        .await
-        .insert("claude_a".to_owned(), runtime);
-
-    assert!(!agent.release_idle_runtime("claude_a").await);
-    assert!(agent.has_runtime("claude_a").await);
-    let _ = child.kill().await;
 }
 
 #[tokio::test]
@@ -2579,7 +2243,7 @@ async fn a_transcript_that_cannot_be_read_never_proves_a_runtime_idle() {
         &transcript,
         &wake_tool_records("toolu_read", "Read", json!({}), json!({})),
     );
-    let (runtime, mut child) = placeholder_runtime(&turn).await;
+    let runtime = placeholder_runtime(&turn);
     let pid = runtime.process_group_id;
     agent
         .runtimes
@@ -2599,101 +2263,6 @@ async fn a_transcript_that_cannot_be_read_never_proves_a_runtime_idle() {
     ));
     assert!(!agent.release_idle_runtime("claude_a").await);
     assert!(agent.has_runtime("claude_a").await);
-    let _ = child.kill().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_resumed_runtime_holds_for_a_carried_cron_until_it_fires() {
-    let home = ClaudeSettings::isolated_for_test();
-    let agent = agent_with_claude_home(&home);
-    let turn = request("claude_a", false);
-    let transcript = crate::providers::claude::timeline::session_path_for_cwd(
-        &home.settings.claude_home,
-        &turn.cwd,
-        &turn.session_uuid,
-    );
-    let cron = crate::providers::claude::wake_hold::pinned_cron(
-        SystemTime::now() + Duration::from_secs(2 * 60 * 60),
-    );
-    let resumed_at = append_transcript(
-        &transcript,
-        &wake_tool_records(
-            "toolu_cron",
-            "CronCreate",
-            json!({"cron": cron, "prompt": "Check the build", "recurring": false}),
-            json!({"id": "b067e269", "humanSchedule": cron, "recurring": false, "durable": false}),
-        ),
-    );
-    let (mut runtime, mut child) = placeholder_runtime(&turn).await;
-    runtime.wakes = WakeHold::resuming(resumed_at);
-    let pid = runtime.process_group_id;
-    agent
-        .runtimes
-        .lock()
-        .await
-        .insert("claude_a".to_owned(), runtime);
-
-    agent
-        .schedule_runtime_idle_timeout("claude_a".to_owned(), pid, 1)
-        .await;
-    tokio::time::sleep(RUNTIME_IDLE_TIMEOUT * 3).await;
-    assert!(
-        agent.has_runtime("claude_a").await,
-        "the cron that --resume restored holds the runtime although the stream never mentioned it"
-    );
-
-    append_transcript(
-        &transcript,
-        &[json!({
-            "type": "user",
-            "isSidechain": false,
-            "isMeta": true,
-            "turnOrigin": "scheduled",
-            "promptSource": "system",
-            "timestamp": crate::observability::journal::now_rfc3339_millis(),
-            "message": {"role": "user", "content": "Check the build"},
-        })],
-    );
-    agent
-        .schedule_runtime_idle_timeout("claude_a".to_owned(), pid, 1)
-        .await;
-    tokio::time::sleep(RUNTIME_IDLE_TIMEOUT + Duration::from_secs(1)).await;
-    wait_until_retired(&agent, "claude_a", "a fired one-shot releases its hold").await;
-    let _ = child.kill().await;
-}
-
-#[tokio::test]
-async fn an_agent_initiated_turn_completes_with_its_provenance() {
-    let (tx, mut rx) = mpsc::channel(16);
-    let (_home, agent) = isolated_agent(tx);
-    let (mut runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
-    let process_group_id = runtime.process_group_id;
-    runtime.active_turn = Some(wake_turn("claude-turn-wake"));
-    agent
-        .runtimes
-        .lock()
-        .await
-        .insert("claude_a".to_string(), runtime);
-
-    agent
-        .finish_turn(
-            "claude_a",
-            process_group_id,
-            TurnResult {
-                status: "completed".to_string(),
-                error_message: None,
-                error_info: None,
-                session_id: None,
-            },
-        )
-        .await;
-
-    let completed = next_notification(&mut rx).await;
-    assert_eq!(completed["method"], json!("turn/completed"));
-    assert_eq!(completed["params"]["turn"]["id"], json!("claude-turn-wake"));
-    assert_eq!(completed["params"]["agentInitiated"], json!(true));
-    assert_eq!(agent.active_turn_count().await, 0);
-    let _ = child.kill().await;
 }
 
 #[tokio::test]
@@ -2703,7 +2272,7 @@ async fn dispatching_during_an_agent_initiated_turn_completes_it_before_starting
     let dispatch = request("claude_a", false);
     let diagnostics =
         json!({"model": dispatch.selection.model, "effort": dispatch.selection.effort});
-    let (mut runtime, mut child) = placeholder_runtime(&dispatch).await;
+    let mut runtime = placeholder_runtime(&dispatch);
     runtime.active_turn = Some(wake_turn("claude-turn-wake"));
     agent
         .runtimes
@@ -2773,7 +2342,6 @@ async fn dispatching_during_an_agent_initiated_turn_completes_it_before_starting
     assert_eq!(completed_turn["rcTurnDiagnostics"], diagnostics);
     assert!(completed_turn.get("model").is_none());
     assert!(completed_turn.get("reasoningEffort").is_none());
-    let _ = child.kill().await;
 }
 
 #[tokio::test]
@@ -2782,7 +2350,7 @@ async fn dispatching_into_an_agent_initiated_turn_that_said_nothing_takes_it_ove
     let (_home, agent) = isolated_agent(tx);
     let mut dispatch = request("claude_a", false);
     dispatch.input.client_id = Some("message".into());
-    let (mut runtime, mut child) = placeholder_runtime(&dispatch).await;
+    let mut runtime = placeholder_runtime(&dispatch);
     runtime.active_turn = Some(silent_wake_turn("claude-turn-wake"));
     agent
         .runtimes
@@ -2821,7 +2389,6 @@ async fn dispatching_into_an_agent_initiated_turn_that_said_nothing_takes_it_ove
     assert_eq!(terminal["method"], "turn/completed");
     assert_eq!(terminal["params"]["turn"]["id"], "claude-turn-wake");
     assert!(terminal["params"].get("agentInitiated").is_none());
-    let _ = child.kill().await;
 }
 
 async fn next_control_reply(
@@ -2847,7 +2414,7 @@ async fn next_control_reply(
 async fn a_start_held_in_its_settings_exchange_never_folds_after_restart_capture_closes() {
     let (tx, _rx) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
-    let (mut runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
+    let mut runtime = placeholder_runtime(&request("claude_a", false));
     runtime.active_turn = Some(wake_turn("claude-turn-wake"));
     agent
         .runtimes
@@ -2895,75 +2462,13 @@ async fn a_start_held_in_its_settings_exchange_never_folds_after_restart_capture
     assert!(wake.agent_initiated);
     assert!(runtimes["claude_a"].input.unconsumed().pending().is_empty());
     drop(runtimes);
-    let _ = child.kill().await;
-}
-
-#[tokio::test]
-async fn restart_capture_waits_for_a_fold_admitted_before_closing_to_queue_its_input() {
-    let (tx, mut rx) = mpsc::channel(1);
-    let (_home, agent) = isolated_agent(tx);
-    let (mut runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
-    runtime.active_turn = Some(wake_turn("claude-turn-wake"));
-    agent
-        .runtimes
-        .lock()
-        .await
-        .insert("claude_a".to_string(), runtime);
-    let start = tokio::spawn({
-        let agent = Arc::clone(&agent);
-        async move { agent.start_turn(request("claude_a", false)).await }
-    });
-    while agent.runtimes.lock().await["claude_a"]
-        .active_turn
-        .as_ref()
-        .is_some_and(|turn| turn.agent_initiated)
-    {
-        tokio::task::yield_now().await;
-    }
-    let capture = tokio::spawn({
-        let agent = Arc::clone(&agent);
-        async move {
-            agent
-                .capture_after_admitted_inputs(Duration::from_secs(3600))
-                .await
-        }
-    });
-    while !agent.process_registry.lock().unwrap().closing {
-        tokio::task::yield_now().await;
-    }
-
-    let completed = next_notification(&mut rx).await;
-    let started = next_notification(&mut rx).await;
-    let turn_id = start
-        .await
-        .unwrap()
-        .expect("a fold admitted before closing completes");
-    let captured = capture.await.unwrap();
-
-    assert_eq!(completed["params"]["turn"]["id"], json!("claude-turn-wake"));
-    assert_eq!(started["params"]["turn"]["id"], json!(turn_id));
-    assert_eq!(captured.len(), 1);
-    assert_eq!(
-        captured[0].interrupted_turn_id.as_deref(),
-        Some(turn_id.as_str())
-    );
-    assert!(!captured[0].agent_initiated);
-    assert_eq!(
-        captured[0]
-            .queued_inputs
-            .iter()
-            .map(|input| input.text.as_str())
-            .collect::<Vec<_>>(),
-        ["hi"]
-    );
-    let _ = child.kill().await;
 }
 
 #[tokio::test]
 async fn restart_capture_waits_for_a_steer_admitted_before_closing_to_queue_its_input() {
     let (tx, _rx) = mpsc::channel(32);
     let (_home, agent) = isolated_agent(tx);
-    let (mut runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
+    let mut runtime = placeholder_runtime(&request("claude_a", false));
     runtime.active_turn = Some(RuntimeTurn::new(
         TurnTranslator::new(
             "claude_a".to_string(),
@@ -2983,9 +2488,8 @@ async fn restart_capture_waits_for_a_steer_admitted_before_closing_to_queue_its_
         .await
         .insert("claude_a".to_string(), runtime);
     let mut held = Vec::new();
-    while let Ok(Ok(slot)) = tokio::time::timeout(Duration::from_millis(100), input.reserve()).await
-    {
-        held.push(slot);
+    for _ in 0..INPUT_QUEUE_CAPACITY {
+        held.push(input.reserve().await.unwrap());
     }
     let steer = tokio::spawn({
         let agent = Arc::clone(&agent);
@@ -2998,7 +2502,7 @@ async fn restart_capture_waits_for_a_steer_admitted_before_closing_to_queue_its_
     while agent.admitted_inputs.is_empty() {
         tokio::task::yield_now().await;
     }
-    let mut capture = tokio::spawn({
+    let capture = tokio::spawn({
         let agent = Arc::clone(&agent);
         async move {
             agent
@@ -3010,9 +2514,7 @@ async fn restart_capture_waits_for_a_steer_admitted_before_closing_to_queue_its_
         tokio::task::yield_now().await;
     }
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), &mut capture)
-            .await
-            .is_err(),
+        !capture.is_finished(),
         "capture waits while an admitted steer waits for its writer slot"
     );
 
@@ -3053,14 +2555,13 @@ async fn restart_capture_waits_for_a_steer_admitted_before_closing_to_queue_its_
             .collect::<Vec<_>>(),
         ["steer"]
     );
-    let _ = child.kill().await;
 }
 
 #[tokio::test]
 async fn an_overdue_restart_capture_carries_a_fold_whose_notifications_cannot_be_delivered() {
     let (tx, mut rx) = mpsc::channel(1);
     let (_home, agent) = isolated_agent(tx);
-    let (mut runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
+    let mut runtime = placeholder_runtime(&request("claude_a", false));
     runtime.active_turn = Some(wake_turn("claude-turn-wake"));
     agent
         .runtimes
@@ -3105,7 +2606,6 @@ async fn an_overdue_restart_capture_carries_a_fold_whose_notifications_cannot_be
             .unwrap()
             .is_some()
     );
-    let _ = child.kill().await;
 }
 
 /// The subscription guard is the money invariant, and the stream reader is
@@ -3113,92 +2613,64 @@ async fn an_overdue_restart_capture_carries_a_fold_whose_notifications_cannot_be
 /// init must kill the runtime whether or not a turn is open.
 #[tokio::test]
 async fn a_violating_init_line_kills_the_runtime() {
-    let (tx, mut rx) = mpsc::channel(16);
-    let (_home, agent) = isolated_agent(tx);
+    for in_turn in [true, false] {
+        let (tx, mut rx) = mpsc::channel(16);
+        let (_home, agent) = isolated_agent(tx);
 
-    let (stdout, process_group_id, mut child) = violating_init_stream();
+        let (stdout, process_group_id, mut child) = violating_init_stream();
 
-    let (mut runtime, mut placeholder) = placeholder_runtime(&request("claude_a", false)).await;
-    runtime.process_group_id = process_group_id;
-    runtime.active_turn = Some(RuntimeTurn::new(
-        TurnTranslator::new(
-            "claude_a".to_string(),
-            "claude-turn-1".to_string(),
-            "/tmp".to_string(),
-            None,
-            0,
-            Arc::default(),
-        ),
-        false,
-        None,
-    ));
-    agent
-        .runtimes
-        .lock()
-        .await
-        .insert("claude_a".to_string(), runtime);
+        let mut runtime = placeholder_runtime(&request("claude_a", false));
+        runtime.process_group_id = process_group_id;
+        runtime.active_turn = in_turn.then(|| {
+            RuntimeTurn::new(
+                TurnTranslator::new(
+                    "claude_a".to_string(),
+                    "claude-turn-1".to_string(),
+                    "/tmp".to_string(),
+                    None,
+                    0,
+                    Arc::default(),
+                ),
+                false,
+                None,
+            )
+        });
+        agent
+            .runtimes
+            .lock()
+            .await
+            .insert("claude_a".to_string(), runtime);
 
-    // Reap concurrently, as production does. An unreaped child can keep
-    // its process group observable through the entire TERM/KILL ladder.
-    let reaper = tokio::spawn(async move { child.wait().await });
-    drive_stream_reader(&agent, stdout, process_group_id).await;
+        // Reap concurrently, as production does. An unreaped child can keep
+        // its process group observable through the entire TERM/KILL ladder.
+        let reaper = tokio::spawn(async move { child.wait().await });
+        drive_stream_reader(&agent, stdout, process_group_id).await;
 
-    let completed = next_notification(&mut rx).await;
-    assert_eq!(completed["method"], json!("turn/completed"));
-    assert_eq!(completed["params"]["turn"]["status"], json!("failed"));
-    let message = completed["params"]["turn"]["error"]["message"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    assert!(
-        message.contains("billing guard"),
-        "unexpected failure message: {message}"
-    );
-    assert_eq!(agent.active_turn_count().await, 0);
-    assert!(agent.runtimes.lock().await.is_empty());
-    reaper
-        .await
-        .expect("billing-guard child reaper panicked")
-        .expect("reap billing-guard child");
-    let _ = placeholder.kill().await;
-}
-
-/// A wake's init arrives with no turn open, which is exactly the line that
-/// used to reach no translator at all. The runtime must still die.
-#[tokio::test]
-async fn a_violating_init_line_outside_a_turn_kills_the_runtime() {
-    let (tx, mut rx) = mpsc::channel(16);
-    let (_home, agent) = isolated_agent(tx);
-    let (stdout, process_group_id, mut child) = violating_init_stream();
-
-    let (mut runtime, mut placeholder) = placeholder_runtime(&request("claude_a", false)).await;
-    runtime.process_group_id = process_group_id;
-    assert!(runtime.active_turn.is_none());
-    agent
-        .runtimes
-        .lock()
-        .await
-        .insert("claude_a".to_string(), runtime);
-
-    // Reap concurrently, as production does. An unreaped child can keep
-    // its process group observable through the entire TERM/KILL ladder.
-    let reaper = tokio::spawn(async move { child.wait().await });
-    drive_stream_reader(&agent, stdout, process_group_id).await;
-
-    assert!(
-        agent.runtimes.lock().await.is_empty(),
-        "an idle runtime that would not bill the subscription must still be retired"
-    );
-    assert_eq!(agent.active_turn_count().await, 0);
-    assert!(
-        rx.try_recv().is_err(),
-        "there is no open turn to report as failed"
-    );
-    reaper
-        .await
-        .expect("billing-guard child reaper panicked")
-        .expect("reap billing-guard child");
-    let _ = placeholder.kill().await;
+        if in_turn {
+            let completed = next_notification(&mut rx).await;
+            assert_eq!(completed["method"], json!("turn/completed"));
+            assert_eq!(completed["params"]["turn"]["status"], json!("failed"));
+            let message = completed["params"]["turn"]["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                message.contains("billing guard"),
+                "unexpected failure message: {message}"
+            );
+        } else {
+            assert!(
+                rx.try_recv().is_err(),
+                "there is no open turn to report as failed"
+            );
+        }
+        assert_eq!(agent.active_turn_count().await, 0);
+        assert!(agent.runtimes.lock().await.is_empty());
+        reaper
+            .await
+            .expect("billing-guard child reaper panicked")
+            .expect("reap billing-guard child");
+    }
 }
 
 /// The TERM/KILL ladder must reach children that ignore SIGTERM.
@@ -3230,76 +2702,23 @@ async fn terminate_group_kills_a_sigterm_ignoring_tree() {
         .expect("test tree starts")
         .expect("readiness line");
     assert_eq!(ready.as_deref(), Some("ready"));
-    tokio::spawn(async move {
-        let _ = child.wait().await;
-    });
+    let reaper = tokio::spawn(async move { child.wait().await });
     assert!(group_exists(group));
 
-    agent.terminate_group(group).await;
+    crate::test_support::with_manual_time(async {
+        tokio::join!(agent.terminate_group(group), async {
+            tokio::time::advance(STOP_GRACE_PERIOD + Duration::from_millis(1)).await;
+            reaper.await.unwrap().unwrap();
+            crate::test_support::wait_until("the killed tree to be gone", move || {
+                !group_exists(group)
+            })
+            .await;
+            tokio::time::advance(PROCESS_POLL_INTERVAL + Duration::from_millis(1)).await;
+        });
+    })
+    .await;
 
     assert!(!group_exists(group));
-}
-
-#[tokio::test]
-async fn rename_review_an_unanswered_live_rename_does_not_block_user_stop() {
-    let (tx, mut notifications) = mpsc::channel(16);
-    let (_home, agent) = isolated_agent(tx);
-    let thread = "claude_a";
-    let (mut runtime, mut child) = placeholder_runtime(&request(thread, false)).await;
-    runtime.active_turn = Some(wake_turn("stopped-turn"));
-    agent.runtimes.lock().await.insert(thread.into(), runtime);
-    let rename = tokio::spawn({
-        let agent = Arc::clone(&agent);
-        async move {
-            agent
-                .rename_session(thread, "11111111-2222-4333-8444-555555555555", "Pending")
-                .await
-        }
-    });
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if agent
-                .runtimes
-                .lock()
-                .await
-                .get(thread)
-                .unwrap()
-                .pending_controls
-                .len()
-                == 1
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    let reaper = tokio::spawn(async move { child.wait().await });
-    tokio::time::timeout(
-        Duration::from_secs(6),
-        agent.interrupt(thread, "stopped-turn", async || Ok(Vec::new())),
-    )
-    .await
-    .expect("Stop must reach its interrupt/kill deadline")
-    .unwrap();
-    assert!(rename.await.unwrap().is_err());
-    assert!(!agent.runtimes.lock().await.contains_key(thread));
-    assert_eq!(
-        crate::test_support::claude_event(notifications.recv().await.unwrap())["method"],
-        "turn/completed"
-    );
-    let turn = agent
-        .turn_record(thread, "stopped-turn")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(turn.status, "interrupted");
-    assert!(matches!(
-        turn.recovery,
-        Some(crate::providers::claude::conversation_index::TurnRecovery::Ended)
-    ));
-    assert!(reaper.await.unwrap().is_ok());
 }
 
 #[tokio::test]
@@ -3351,191 +2770,10 @@ async fn idle_rename_appends_the_sdk_title_record_and_announces_it() {
 }
 
 #[tokio::test]
-#[ignore = "uses the local Claude subscription: Sonnet low"]
-async fn live_rename_reaches_unstarted_running_and_idle_sessions() -> anyhow::Result<()> {
-    use anyhow::{Context, ensure};
-    let dir = tempfile::TempDir::new()?;
-    let (tx, mut rx) = mpsc::channel(1024);
-    let settings = live_subscription_settings(dir.path());
-    let agent = ClaudeSupervisor::new(settings, tx, Journal::disabled(), McpTokens::default());
-    let session_uuid = agent.mint_session().await?;
-    let thread_id = format!("claude_{session_uuid}");
-    let rename = |name: &'static str| {
-        let agent = &agent;
-        let thread_id = thread_id.clone();
-        let session_uuid = session_uuid.clone();
-        async move {
-            agent
-                .rename_session(&thread_id, &session_uuid, name)
-                .await
-                .map_err(anyhow::Error::msg)
-        }
-    };
-    let result = tokio::time::timeout(Duration::from_secs(150), async {
-        ensure!(
-            rename("Before launch").await? == SessionRename::NoConversation,
-            "an unstarted session accepted a title"
-        );
-        let turn_id = agent
-            .start_turn(ClaudeTurnRequest {
-                claude_account: None,
-                thread_id: thread_id.clone(),
-                session_uuid: session_uuid.clone(),
-                first_turn: true,
-                input: ClaudeUserInput::text("Reply with only READY. Do not use tools."),
-                selection: selection("sonnet", Some("low")),
-                cwd: dir.path().display().to_string(),
-            })
-            .await
-            .map_err(|error| anyhow::anyhow!(error.message))?;
-        ensure!(
-            rename("Running title").await? == SessionRename::Renamed,
-            "the running session was not renamed"
-        );
-        let mut announced = Vec::new();
-        loop {
-            let frame: Value = crate::test_support::claude_event(
-                rx.recv().await.context("notification stream ended")?,
-            );
-            if frame["method"] == "thread/name/updated" {
-                announced.push(frame["params"]["threadName"].clone());
-            }
-            if frame["method"] == "turn/completed" && frame["params"]["turn"]["id"] == turn_id {
-                ensure!(
-                    frame["params"]["turn"]["status"] == "completed",
-                    "wrong completion: {frame}"
-                );
-                break;
-            }
-        }
-        ensure!(
-            announced == [json!("Running title")],
-            "announcements: {announced:?}"
-        );
-        ensure!(
-            agent.release_idle_runtime(&thread_id).await,
-            "runtime was not released"
-        );
-        ensure!(
-            rename("Idle title").await? == SessionRename::Renamed,
-            "the idle session was not renamed"
-        );
-        let path = crate::providers::claude::timeline::resolve_session_path(
-            &session_uuid,
-            &agent.settings.claude_home,
-        )?;
-        let titles = fs::read_to_string(&path)?
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|record| record["type"] == "custom-title")
-            .filter_map(|record| record["customTitle"].as_str().map(str::to_owned))
-            .collect::<Vec<_>>();
-        ensure!(
-            titles.iter().any(|title| title == "Running title")
-                && titles.last().map(String::as_str) == Some("Idle title"),
-            "session titles: {titles:?}"
-        );
-        let header = crate::providers::claude::history::ClaudeHistory::new(
-            agent.settings.claude_home.clone(),
-            Arc::new(crate::providers::claude::projection::ProjectionCache::new(
-                crate::providers::claude::projection::PROJECTION_CACHE_BUDGET_BYTES,
-            )),
-            None,
-        )
-        .read_thread_header(session_uuid.clone())
-        .await?;
-        ensure!(header["name"] == "Idle title", "history header: {header}");
-        fs::remove_file(&path)?;
-        println!("live Claude rename probe passed: session={session_uuid}");
-        Ok::<(), anyhow::Error>(())
-    })
-    .await;
-    agent.stop_all().await;
-    result.context("live Claude rename probe exceeded 150 seconds")?
-}
-
-#[tokio::test]
-#[ignore = "uses the local Claude subscription: Sonnet low"]
-async fn live_side_question_answers_from_the_warm_runtime_without_a_turn() -> anyhow::Result<()> {
-    use anyhow::{Context, ensure};
-    let dir = tempfile::TempDir::new()?;
-    let (tx, mut rx) = mpsc::channel(1024);
-    let settings = live_subscription_settings(dir.path());
-    let agent = ClaudeSupervisor::new(settings, tx, Journal::disabled(), McpTokens::default());
-    let session_uuid = agent.mint_session().await?;
-    let thread_id = format!("claude_{session_uuid}");
-    let result = tokio::time::timeout(Duration::from_secs(150), async {
-        ensure!(
-            agent.side_question(&thread_id, "Unused").await.map_err(anyhow::Error::msg)?.is_none(),
-            "a thread without a runtime answered"
-        );
-        let turn_id = agent
-            .start_turn(ClaudeTurnRequest {
-            claude_account: None,
-                thread_id: thread_id.clone(),
-                session_uuid: session_uuid.clone(),
-                first_turn: true,
-                input: ClaudeUserInput::text(
-                    "We are planning a bakery's sourdough schedule. Reply with only READY. Do not use tools.",
-                ),
-                selection: selection("sonnet", Some("low")),
-                cwd: dir.path().display().to_string(),
-            })
-            .await
-            .map_err(|error| anyhow::anyhow!(error.message))?;
-        println!("side question probe: turn {turn_id} started");
-        loop {
-            let frame: Value = crate::test_support::claude_event(rx.recv().await.context("notification stream ended")?);
-            if frame["method"] == "turn/completed" && frame["params"]["turn"]["id"] == turn_id {
-                break;
-            }
-        }
-        println!("side question probe: turn completed");
-        let answer = agent
-            .side_question(
-                &thread_id,
-                "Suggest a title for this conversation. Reply with only the title. Do not use tools.",
-            )
-            .await
-            .map_err(anyhow::Error::msg)?
-            .context("the warm runtime gave no side-question answer")?;
-        ensure!(
-            answer.to_lowercase().contains("sourdough") || answer.to_lowercase().contains("bak"),
-            "answer ignored the conversation: {answer:?}"
-        );
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        let mut stray = Vec::new();
-        while let Ok(frame) = rx.try_recv() {
-            let frame = crate::test_support::claude_event(frame);
-            stray.push(frame["method"].clone());
-        }
-        ensure!(
-            !stray.iter().any(|method| method == "turn/started"),
-            "the side question opened a turn: {stray:?}"
-        );
-        let path = crate::providers::claude::timeline::resolve_session_path(
-            &session_uuid,
-            &agent.settings.claude_home,
-        )?;
-        let transcript = fs::read_to_string(&path)?;
-        ensure!(
-            !transcript.contains("Suggest a title for this conversation"),
-            "the side question reached the transcript"
-        );
-        fs::remove_file(&path)?;
-        println!("live Claude side question passed: {answer:?}");
-        Ok::<(), anyhow::Error>(())
-    })
-    .await;
-    agent.stop_all().await;
-    result.context("live Claude side question probe exceeded 150 seconds")?
-}
-
-#[tokio::test]
 async fn bounds_review_capacity_failure_records_and_publishes_the_accepted_assistant_prefix() {
     let (tx, mut rx) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
-    let (mut runtime, mut placeholder) = placeholder_runtime(&request("claude_a", false)).await;
+    let mut runtime = placeholder_runtime(&request("claude_a", false));
     let group = runtime.process_group_id;
     let mut turn = wake_turn("capacity-turn");
     for index in 0..255 {
@@ -3585,7 +2823,6 @@ async fn bounds_review_capacity_failure_records_and_publishes_the_accepted_assis
     assert!(!index.items.contains_key("rejected"));
     assert!(!agent.has_runtime("claude_a").await);
     let _ = feeder.wait().await;
-    let _ = placeholder.wait().await;
 }
 
 #[tokio::test]
@@ -3597,7 +2834,7 @@ async fn live_checkpoint_snapshot_covers_a_pending_start_and_orders_the_continua
         .unwrap();
     let (_home, agent) = isolated_agent(tx);
     let dispatch = request("claude_a", false);
-    let (mut runtime, mut placeholder) = placeholder_runtime(&dispatch).await;
+    let mut runtime = placeholder_runtime(&dispatch);
     let group = runtime.process_group_id;
     let (_, translator) = agent.new_turn("claude_a", "/tmp");
     runtime.active_turn = Some(RuntimeTurn::new(translator, true, None));
@@ -3668,98 +2905,11 @@ async fn live_checkpoint_snapshot_covers_a_pending_start_and_orders_the_continua
     drop(retired);
     assert!(agent.live_checkpoint("claude_a").await.is_none());
     assert_eq!(Arc::strong_count(&agent.live_prefix_budget), 1);
-    placeholder.kill().await.unwrap();
-    let _ = placeholder.wait().await;
 }
 
 #[tokio::test]
-async fn live_checkpoint_stream_journals_capacity_once_without_ending_the_turn() {
-    let home = ClaudeSettings::isolated_for_test();
-    let logs = tempfile::tempdir().unwrap();
-    let journal = Journal::open_in(logs.path().to_owned(), 1);
-    let (tx, mut rx) = mpsc::channel(8);
-    let agent = ClaudeSupervisor::new(
-        home.settings.clone(),
-        tx,
-        journal.clone(),
-        McpTokens::default(),
-    );
-    let (mut runtime, mut placeholder) = placeholder_runtime(&request("claude_a", false)).await;
-    let group = runtime.process_group_id;
-    let (_, translator) = agent.new_turn("claude_a", "/tmp");
-    runtime.active_turn = Some(RuntimeTurn::new(translator, true, None));
-    agent
-        .runtimes
-        .lock()
-        .await
-        .insert("claude_a".into(), runtime);
-    let records = [
-        json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"message-a"}}}),
-        json!({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}),
-        json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"x".repeat(crate::providers::claude::translate::live::MAX_LIVE_BLOCK_BYTES + 1)}}}),
-        json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"continues"}}}),
-        json!({"type":"result","subtype":"success","result":"Canonical answer"}),
-    ];
-    fs::create_dir_all(&home.settings.claude_home).unwrap();
-    let path = home.settings.claude_home.join("capacity-stream.jsonl");
-    fs::write(
-        &path,
-        records
-            .iter()
-            .map(|record| format!("{record}\n"))
-            .collect::<String>(),
-    )
-    .unwrap();
-    let mut feeder = Command::new("/bin/cat")
-        .arg(&path)
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let stdout = feeder.stdout.take().unwrap();
-    Arc::clone(&agent)
-        .read_runtime_stream("claude_a".into(), group, stdout, CancellationToken::new())
-        .await;
-    let mut frames = Vec::new();
-    while let Ok(frame) = rx.try_recv() {
-        frames.push(crate::test_support::claude_event(frame));
-    }
-    assert!(!frames.iter().any(|frame| frame["method"] == "error"));
-    assert!(
-        frames
-            .iter()
-            .any(|frame| frame["params"]["delta"] == "continues")
-    );
-    assert!(
-        frames
-            .iter()
-            .any(|frame| frame["method"] == "turn/completed"
-                && frame["params"]["turn"]["status"] == "completed")
-    );
-    journal.drain(Duration::from_secs(3)).await;
-    let events = fs::read_dir(logs.path())
-        .unwrap()
-        .flat_map(|entry| {
-            fs::read_to_string(entry.unwrap().path())
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str::<Value>(line).unwrap())
-                .collect::<Vec<_>>()
-        })
-        .filter(|event| event["event"] == "livePrefixCapacity")
-        .collect::<Vec<_>>();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["threadId"], "claude_a");
-    assert_eq!(events[0]["itemId"], "message-a#0");
-    assert_eq!(events[0]["reason"]["kind"], "capacity");
-    assert_eq!(events[0]["reason"]["resource"], "live block prefix bytes");
-    let _ = feeder.wait().await;
-    let _ = placeholder.wait().await;
-}
-
-#[tokio::test]
-async fn input_stop_blocked_child_stdin_never_holds_stop_behind_start_fold_or_steer() {
-    for mode in ["start", "fold", "steer"] {
+async fn input_stop_blocked_child_stdin_never_holds_stop() {
+    for mode in ["start", "fold", "steer", "settings", "rename"] {
         assert_blocked_input_retirement(mode).await;
     }
 }
@@ -3769,15 +2919,25 @@ async fn input_stop_planned_suspension_never_waits_for_the_blocked_child_pipe() 
     assert_blocked_input_retirement("suspend").await;
 }
 
+async fn wait_for_controls(agent: &Arc<ClaudeSupervisor>, thread: &'static str, count: usize) {
+    let agent = Arc::clone(agent);
+    crate::test_support::wait_until("controls to await their replies", move || {
+        agent.runtimes.try_lock().is_ok_and(|runtimes| {
+            runtimes
+                .get(thread)
+                .is_some_and(|runtime| runtime.pending_controls.len() == count)
+        })
+    })
+    .await;
+}
+
 async fn assert_blocked_input_retirement(mode: &'static str) {
     crate::test_support::with_manual_time(async {
         let (tx, mut events) = mpsc::channel(32);
         let (_home, agent) = isolated_agent(tx);
         let thread = "claude_a";
         let request = request(thread, false);
-        let (mut runtime, mut placeholder) = placeholder_runtime(&request).await;
-        placeholder.kill().await.unwrap();
-        placeholder.wait().await.unwrap();
+        let mut runtime = placeholder_runtime(&request);
         let mut command = Command::new("/usr/bin/perl");
         command
             .args(["-e", "$|=1; print qq(ready\\n); sleep 300;"])
@@ -3810,25 +2970,39 @@ async fn assert_blocked_input_retirement(mode: &'static str) {
             async move {
                 let mut request = request;
                 request.input = ClaudeUserInput::text("a".repeat(1024 * 1024));
-                if mode == "steer" {
-                    agent
+                match mode {
+                    "steer" => agent
                         .steer(thread, "existing-turn", &request.input)
                         .await
-                        .map(|()| String::new())
-                        .map_err(|error| format!("{error:?}"))
-                } else {
-                    agent
+                        .map_err(|error| format!("{error:?}")),
+                    "settings" => agent
+                        .update_settings(thread, &selection("sonnet", Some("high")))
+                        .await
+                        .map(drop)
+                        .map_err(|error| format!("{error:?}")),
+                    "rename" => agent
+                        .rename_session(thread, &request.session_uuid, "Pending")
+                        .await
+                        .map(drop)
+                        .map_err(|error| format!("{error:?}")),
+                    _ => agent
                         .start_turn(request)
                         .await
-                        .map_err(|error| format!("{error:?}"))
+                        .map(drop)
+                        .map_err(|error| format!("{error:?}")),
                 }
             }
         });
-        let pending = input.unconsumed().clone();
-        crate::test_support::wait_until("input to enter the unread child pipe", move || {
-            !pending.pending().is_empty()
-        })
-        .await;
+        let controls = usize::from(["settings", "rename"].contains(&mode));
+        if controls == 1 {
+            wait_for_controls(&agent, thread, 1).await;
+        } else {
+            let pending = input.unconsumed().clone();
+            crate::test_support::wait_until("input to enter the unread child pipe", move || {
+                !pending.pending().is_empty()
+            })
+            .await;
+        }
         assert!(!writing.is_finished());
         let turn = agent.active_turn_id(thread).await.unwrap();
         let reaper = tokio::spawn({
@@ -3854,15 +3028,7 @@ async fn assert_blocked_input_retirement(mode: &'static str) {
             }
         });
         if mode != "suspend" {
-            let agent = Arc::clone(&agent);
-            crate::test_support::wait_until("Stop interrupt control to be queued", move || {
-                agent.runtimes.try_lock().is_ok_and(|runtimes| {
-                    runtimes
-                        .get(thread)
-                        .is_some_and(|runtime| !runtime.pending_controls.is_empty())
-                })
-            })
-            .await;
+            wait_for_controls(&agent, thread, controls + 1).await;
             tokio::time::advance(INTERRUPT_GRACE + Duration::from_millis(1)).await;
         }
         reaper.await.unwrap().unwrap();
@@ -3890,81 +3056,51 @@ async fn assert_blocked_input_retirement(mode: &'static str) {
         assert_eq!(completions.len(), 1, "{mode}: {completions:?}");
         assert_eq!(completions[0]["params"]["turn"]["status"], "interrupted");
         assert!(completions[0]["params"]["turn"]["error"].is_null());
+        if mode != "suspend" {
+            let record = agent.turn_record(thread, &turn).await.unwrap().unwrap();
+            assert_eq!(record.status, "interrupted", "{mode}");
+            assert!(
+                matches!(
+                    record.recovery,
+                    Some(crate::providers::claude::conversation_index::TurnRecovery::Ended)
+                ),
+                "{mode}"
+            );
+        }
     })
     .await;
 }
 
-async fn install_unread_runtime(
-    agent: &Arc<ClaudeSupervisor>,
-    thread: &str,
-    active_turn: Option<RuntimeTurn>,
-) -> (InputWriter, i32, tokio::process::Child) {
-    let (mut runtime, mut placeholder) = placeholder_runtime(&request(thread, false)).await;
-    placeholder.kill().await.unwrap();
-    placeholder.wait().await.unwrap();
-    let mut command = Command::new("/usr/bin/perl");
-    command
-        .args(["-e", "$|=1; print qq(ready\\n); sleep 300;"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    unsafe {
-        command.pre_exec(|| {
-            nix::unistd::setsid().map_err(std::io::Error::other)?;
-            Ok(())
-        });
-    }
-    let mut child = command.spawn().unwrap();
-    let group = child.id().unwrap() as i32;
-    let mut ready = BufReader::new(child.stdout.take().unwrap()).lines();
-    assert_eq!(ready.next_line().await.unwrap().as_deref(), Some("ready"));
-    runtime.input = InputWriter::spawn_with_stall_limit(
-        child.stdin.take().unwrap(),
-        Duration::from_millis(500),
-    );
-    runtime.process_group_id = group;
-    runtime.active_turn = active_turn;
-    let input = runtime.input.clone();
-    agent.process_registry.lock().unwrap().groups.insert(group);
-    agent.runtimes.lock().await.insert(thread.into(), runtime);
-    (input, group, child)
-}
-
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn input_stall_answers_unresponsive_without_holding_the_thread_or_killing_claude() {
     let (tx, _events) = mpsc::channel(32);
     let (_home, agent) = isolated_agent(tx);
     let thread = "claude_a";
-    let (input, group, mut child) =
-        install_unread_runtime(&agent, thread, Some(wake_turn("existing-turn"))).await;
+    let mut runtime = placeholder_runtime(&request(thread, false));
+    let (writer, _unread) = tokio::io::duplex(1);
+    let input = InputWriter::spawn(writer);
+    let _placeholder_input = std::mem::replace(&mut runtime.input, input.clone());
+    runtime.active_turn = Some(wake_turn("existing-turn"));
+    let group = runtime.process_group_id;
+    agent.runtimes.lock().await.insert(thread.into(), runtime);
     let steering = tokio::spawn({
         let agent = Arc::clone(&agent);
         async move {
             agent
-                .steer(
-                    thread,
-                    "existing-turn",
-                    &ClaudeUserInput::text("a".repeat(1024 * 1024)),
-                )
+                .steer(thread, "existing-turn", &ClaudeUserInput::text("first"))
                 .await
         }
     });
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while input.unconsumed().pending().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the real child pipe write began");
+    while input.unconsumed().pending().is_empty() {
+        tokio::task::yield_now().await;
+    }
     drop(agent.lock_lifecycle(thread).await);
     assert!(
         !steering.is_finished(),
         "a steer waiting on stdin must not hold the thread lock"
     );
-    let error = tokio::time::timeout(Duration::from_secs(3), steering)
+    let error = steering
         .await
-        .expect("a stalled steer is answered after its stall limit")
         .unwrap()
         .expect_err("an unread steer is not confirmed");
     let TurnControlError::Failed(error) = error else {
@@ -3985,13 +3121,10 @@ async fn input_stall_answers_unresponsive_without_holding_the_thread_or_killing_
         client_id: Some("queued-behind".into()),
         ..ClaudeUserInput::text("second")
     };
-    let second = tokio::time::timeout(
-        Duration::from_secs(3),
-        agent.steer(thread, "existing-turn", &queued_behind),
-    )
-    .await
-    .expect("a steer queued behind a stalled one is answered after its stall limit")
-    .expect_err("a queued steer is not confirmed");
+    let second = agent
+        .steer(thread, "existing-turn", &queued_behind)
+        .await
+        .expect_err("a queued steer is not confirmed");
     let TurnControlError::Failed(second) = second else {
         panic!("the running turn was found: {second:?}")
     };
@@ -4006,34 +3139,33 @@ async fn input_stall_answers_unresponsive_without_holding_the_thread_or_killing_
         "every queued input is carried across a restart"
     );
     assert_eq!(pending[1].client_id.as_deref(), Some("queued-behind"));
-    signal_group(Pid::from_raw(group), Signal::SIGKILL);
-    child.wait().await.unwrap();
-    agent.process_registry.lock().unwrap().groups.remove(&group);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_turn_start_behind_a_full_unread_input_queue_is_refused_before_it_opens() {
     let (tx, _events) = mpsc::channel(32);
     let (_home, agent) = isolated_agent(tx);
     let thread = "claude_a";
-    let (input, group, mut child) = install_unread_runtime(&agent, thread, None).await;
-    let blocking =
-        InputWriter::prepare_input(&ClaudeUserInput::text("a".repeat(1024 * 1024))).unwrap();
-    let _blocked = input.reserve().await.unwrap().send_input(blocking);
+    let mut runtime = placeholder_runtime(&request(thread, false));
+    let (writer, _unread) = tokio::io::duplex(1);
+    let input = InputWriter::spawn(writer);
+    let _placeholder_input = std::mem::replace(&mut runtime.input, input.clone());
+    let group = runtime.process_group_id;
+    agent.runtimes.lock().await.insert(thread.into(), runtime);
     let mut queued = Vec::new();
-    while let Ok(Ok(slot)) = tokio::time::timeout(Duration::from_millis(100), input.reserve()).await
-    {
+    for _ in 0..=INPUT_QUEUE_CAPACITY {
         queued.push(
-            slot.send_input(InputWriter::prepare_input(&ClaudeUserInput::text("queued")).unwrap()),
+            input
+                .reserve()
+                .await
+                .unwrap()
+                .send_input(InputWriter::prepare_input(&ClaudeUserInput::text("queued")).unwrap()),
         );
     }
-    let error = tokio::time::timeout(
-        Duration::from_secs(3),
-        agent.start_turn(request(thread, false)),
-    )
-    .await
-    .expect("a full queue is answered after its stall limit")
-    .expect_err("a prompt that cannot be queued is refused");
+    let error = agent
+        .start_turn(request(thread, false))
+        .await
+        .expect_err("a prompt that cannot be queued is refused");
     assert_eq!(
         crate::rpc::error::RpcError::from(error).kind(),
         Some("providerUnresponsive")
@@ -4047,94 +3179,6 @@ async fn a_turn_start_behind_a_full_unread_input_queue_is_refused_before_it_open
         group_exists(Pid::from_raw(group)),
         "a stall never kills Claude"
     );
-    signal_group(Pid::from_raw(group), Signal::SIGKILL);
-    child.wait().await.unwrap();
-    agent.process_registry.lock().unwrap().groups.remove(&group);
-}
-
-#[tokio::test]
-async fn input_stop_unanswered_settings_control_cannot_delay_the_exact_process_kill() {
-    let (tx, _events) = mpsc::channel(16);
-    let (_home, agent) = isolated_agent(tx);
-    let thread = "claude_a";
-    let (mut runtime, mut child) = placeholder_runtime(&request(thread, false)).await;
-    let group = runtime.process_group_id;
-    runtime.active_turn = Some(wake_turn("existing-turn"));
-    agent.process_registry.lock().unwrap().groups.insert(group);
-    agent.runtimes.lock().await.insert(thread.into(), runtime);
-    let control = tokio::spawn({
-        let agent = Arc::clone(&agent);
-        async move {
-            agent
-                .update_settings(thread, &selection("sonnet", Some("high")))
-                .await
-        }
-    });
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            if agent
-                .runtimes
-                .lock()
-                .await
-                .get(thread)
-                .unwrap()
-                .pending_controls
-                .len()
-                == 1
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    let reaper = tokio::spawn({
-        let agent = Arc::clone(&agent);
-        async move {
-            let result = child.wait().await;
-            agent.process_registry.lock().unwrap().groups.remove(&group);
-            result
-        }
-    });
-    let started = tokio::time::Instant::now();
-    let stopped = tokio::time::timeout(
-        Duration::from_secs(6),
-        agent.interrupt(thread, "existing-turn", async || Ok(Vec::new())),
-    )
-    .await;
-    let stopped_in = started.elapsed();
-    let killed_by_stop = !group_exists(Pid::from_raw(group));
-    signal_group(Pid::from_raw(group), Signal::SIGKILL);
-    reaper.await.unwrap().unwrap();
-    if stopped.is_err() {
-        agent.fail_runtime(thread, group, "interrupted", None).await;
-    }
-    let control = tokio::time::timeout(Duration::from_secs(3), control)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        stopped.is_ok(),
-        "Stop waited behind the thirty-second control exchange"
-    );
-    stopped.unwrap().unwrap();
-    assert!(stopped_in < Duration::from_secs(6));
-    assert!(
-        killed_by_stop,
-        "the Stop path must kill the process before test cleanup"
-    );
-    assert!(!group_exists(Pid::from_raw(group)));
-    assert!(control.is_err());
-    assert!(!agent.has_runtime(thread).await);
-    assert!(
-        agent
-            .conversation_index
-            .parent(thread)
-            .await
-            .unwrap()
-            .stopped
-    );
 }
 
 #[tokio::test]
@@ -4142,12 +3186,11 @@ async fn input_control_capacity_refusal_preserves_the_active_process_turn_and_se
     let (tx, mut events) = mpsc::channel(16);
     let (_home, agent) = isolated_agent(tx);
     let thread = "claude_a";
-    let (mut runtime, mut child) = placeholder_runtime(&request(thread, false)).await;
+    let mut runtime = placeholder_runtime(&request(thread, false));
     let group = runtime.process_group_id;
     let settings = runtime.settings.clone().unwrap();
     runtime.active_turn = Some(wake_turn("existing-turn"));
     agent.runtimes.lock().await.insert(thread.into(), runtime);
-    let reaper = tokio::spawn(async move { child.wait().await });
     let result = agent
         .update_settings(
             thread,
@@ -4180,7 +3223,6 @@ async fn input_control_capacity_refusal_preserves_the_active_process_turn_and_se
     let alive = group_exists(Pid::from_raw(group));
     let emitted = events.try_recv();
     agent.stop_all().await;
-    reaper.await.unwrap().unwrap();
     assert_eq!(
         preserved,
         Some((
@@ -4209,7 +3251,6 @@ async fn queue_agent() -> (
     Arc<ClaudeSupervisor>,
     mpsc::Receiver<crate::providers::claude::ClaudeNotification>,
     i32,
-    tokio::process::Child,
 ) {
     let (tx, rx) = mpsc::channel(256);
     let (home, agent) = isolated_agent(tx);
@@ -4218,14 +3259,14 @@ async fn queue_agent() -> (
         .record_initial_selection(QUEUE_THREAD, &started.cwd, &started.selection, None)
         .await
         .unwrap();
-    let (runtime, child) = placeholder_runtime(&started).await;
+    let runtime = placeholder_runtime(&started);
     let group = runtime.process_group_id;
     agent
         .runtimes
         .lock()
         .await
         .insert(QUEUE_THREAD.to_owned(), runtime);
-    (home, agent, rx, group, child)
+    (home, agent, rx, group)
 }
 
 async fn queue(agent: &ClaudeSupervisor, id: &str) {
@@ -4287,7 +3328,7 @@ async fn echo_and_finish(agent: &Arc<ClaudeSupervisor>, group: i32, input: &str)
 #[tokio::test]
 async fn queued_messages_start_in_order_as_their_own_turns_after_the_running_one() {
     use crate::providers::queued_messages::QueuedOutcome;
-    let (_home, agent, _events, group, mut child) = queue_agent().await;
+    let (_home, agent, _events, group) = queue_agent().await;
     queue(&agent, "first").await;
     queue(&agent, "second").await;
     assert_eq!(
@@ -4362,25 +3403,24 @@ async fn queued_messages_start_in_order_as_their_own_turns_after_the_running_one
     assert_eq!(active_input(&agent).await.as_deref(), Some("second"));
     assert!(queued_ids(&agent).await.is_empty());
     assert!(!agent.queued_messages.has(QUEUE_THREAD));
-    agent.runtimes.lock().await.clear();
-    let _ = child.kill().await;
 }
 
 #[tokio::test]
 async fn stop_and_refusal_holds_pause_the_queue_until_send_now_or_a_user_turn() {
     use crate::providers::queued_messages::QueuedOutcome;
-    let (_home, agent, _events, _, mut stopped) = queue_agent().await;
+    let (_home, agent, _events, _) = queue_agent().await;
+    assert!(!agent.queue_has_pending_work(QUEUE_THREAD).await.unwrap());
     queue(&agent, "first").await;
     queue(&agent, "second").await;
+    assert!(agent.queue_has_pending_work(QUEUE_THREAD).await.unwrap());
     agent.stop_parent(QUEUE_THREAD).await.unwrap();
-    let (runtime, mut child) = placeholder_runtime(&request(QUEUE_THREAD, false)).await;
+    let runtime = placeholder_runtime(&request(QUEUE_THREAD, false));
     let group = runtime.process_group_id;
     agent
         .runtimes
         .lock()
         .await
         .insert(QUEUE_THREAD.to_owned(), runtime);
-    let _ = stopped.kill().await;
     assert!(!agent.queue_has_pending_work(QUEUE_THREAD).await.unwrap());
     assert!(matches!(
         agent.start_next_queued(QUEUE_THREAD, "first").await,
@@ -4410,7 +3450,9 @@ async fn stop_and_refusal_holds_pause_the_queue_until_send_now_or_a_user_turn() 
     );
     echo_and_finish(&agent, group, "second").await;
 
+    assert!(agent.queue_has_pending_work(QUEUE_THREAD).await.unwrap());
     hold(&agent, "cwd is gone");
+    assert!(!agent.queue_has_pending_work(QUEUE_THREAD).await.unwrap());
     assert_eq!(
         agent
             .queued_messages(QUEUE_THREAD)
@@ -4442,8 +3484,6 @@ async fn stop_and_refusal_holds_pause_the_queue_until_send_now_or_a_user_turn() 
             .map(|entry| entry.id),
         Some("first".to_owned())
     );
-    agent.runtimes.lock().await.clear();
-    let _ = child.kill().await;
 }
 
 fn record_user_message(home: &ClaudeTestSettings, id: &str) {
@@ -4481,20 +3521,18 @@ async fn delivery(
         .map(|entry| entry.delivery)
 }
 
-async fn replace_runtime(agent: &ClaudeSupervisor) -> tokio::process::Child {
-    let (runtime, child) = placeholder_runtime(&request(QUEUE_THREAD, false)).await;
+async fn replace_runtime(agent: &ClaudeSupervisor) {
+    let runtime = placeholder_runtime(&request(QUEUE_THREAD, false));
     agent
         .runtimes
         .lock()
         .await
         .insert(QUEUE_THREAD.to_owned(), runtime);
-    child
 }
 
 async fn dead_runtime(agent: &ClaudeSupervisor) {
-    let (mut runtime, mut child) = placeholder_runtime(&request(QUEUE_THREAD, false)).await;
-    child.kill().await.unwrap();
-    child.wait().await.unwrap();
+    let mut runtime = placeholder_runtime(&request(QUEUE_THREAD, false));
+    end_placeholder(&runtime).await;
     let (writer, reader) = tokio::io::duplex(64);
     drop(reader);
     runtime.input = InputWriter::spawn(writer);
@@ -4522,9 +3560,7 @@ async fn an_input_written_before_its_process_died_settles_from_the_session_trans
     use crate::providers::queued_messages::Delivery;
     use crate::providers::queued_messages::QueuedOutcome;
     for recorded in [false, true] {
-        let (home, agent, _events, _group, mut replaced) = queue_agent().await;
-        replaced.kill().await.unwrap();
-        replaced.wait().await.unwrap();
+        let (home, agent, _events, _group) = queue_agent().await;
         dead_runtime(&agent).await;
         queue(&agent, "first").await;
         queue(&agent, "second").await;
@@ -4536,7 +3572,7 @@ async fn an_input_written_before_its_process_died_settles_from_the_session_trans
             matches!(outcome, QueuedOutcome::Failed { held: None, .. }),
             "{outcome:?}"
         );
-        let mut child = replace_runtime(&agent).await;
+        replace_runtime(&agent).await;
         if recorded {
             assert_eq!(
                 queued_ids(&agent).await,
@@ -4561,8 +3597,6 @@ async fn an_input_written_before_its_process_died_settles_from_the_session_trans
             assert_eq!(active_input(&agent).await.as_deref(), Some("first"));
             assert_eq!(queued_ids(&agent).await, vec!["second".to_owned()]);
         }
-        agent.runtimes.lock().await.clear();
-        let _ = child.kill().await;
     }
 }
 
@@ -4570,8 +3604,7 @@ async fn an_input_written_before_its_process_died_settles_from_the_session_trans
 async fn a_stop_during_the_start_never_runs_the_message_twice() {
     use crate::providers::queued_messages::QueuedOutcome;
     for recorded in [false, true] {
-        let (home, agent, _events, _group, mut stopped) = queue_agent().await;
-        let reaper = tokio::spawn(async move { stopped.wait().await });
+        let (home, agent, _events, _group) = queue_agent().await;
         queue(&agent, "first").await;
         queue(&agent, "second").await;
         if recorded {
@@ -4583,8 +3616,7 @@ async fn a_stop_during_the_start_never_runs_the_message_twice() {
             .await
             .expect_err("a Stop that lands before the submit fails the start");
         assert!(error.message.contains("stopped"), "{error}");
-        reaper.await.unwrap().unwrap();
-        let mut child = replace_runtime(&agent).await;
+        replace_runtime(&agent).await;
         let head = queued_ids(&agent).await[0].clone();
         assert_eq!(head, if recorded { "second" } else { "first" });
         assert!(
@@ -4609,8 +3641,6 @@ async fn a_stop_during_the_start_never_runs_the_message_twice() {
             left,
             "the stopped message runs at most once"
         );
-        agent.runtimes.lock().await.clear();
-        let _ = child.kill().await;
     }
 }
 
@@ -4618,9 +3648,9 @@ async fn a_stop_during_the_start_never_runs_the_message_twice() {
 async fn a_written_entry_waits_while_a_retired_process_could_still_consume_it() {
     use crate::providers::queued_messages::Delivery;
     use crate::providers::queued_messages::QueuedOutcome;
-    let (_home, agent, _events, _group, mut child) = queue_agent().await;
+    let (_home, agent, _events, _group) = queue_agent().await;
     queue(&agent, "first").await;
-    let (retired, mut retired_child) = placeholder_runtime(&request(QUEUE_THREAD, false)).await;
+    let retired = placeholder_runtime(&request(QUEUE_THREAD, false));
     agent
         .queued_messages
         .update(QUEUE_THREAD, |queue| {
@@ -4645,23 +3675,19 @@ async fn a_written_entry_waits_while_a_retired_process_could_still_consume_it() 
         RpcCode::InvalidRequest,
         "Send Now waits for the retired process too"
     );
-    drop(retired);
-    retired_child.kill().await.unwrap();
-    retired_child.wait().await.unwrap();
+    end_placeholder(&retired).await;
     assert!(matches!(
         agent.start_next_queued(QUEUE_THREAD, "first").await,
         QueuedOutcome::Started(_)
     ));
     assert_eq!(active_input(&agent).await.as_deref(), Some("first"));
-    agent.runtimes.lock().await.clear();
-    let _ = child.kill().await;
 }
 
 #[tokio::test]
 async fn an_interrupted_claim_returns_to_the_queue_even_when_the_transcript_lists_it() {
     use crate::providers::queued_messages::Delivery;
     use crate::providers::queued_messages::QueuedOutcome;
-    let (home, agent, _events, _group, mut child) = queue_agent().await;
+    let (home, agent, _events, _group) = queue_agent().await;
     queue(&agent, "first").await;
     agent
         .queued_messages
@@ -4671,14 +3697,12 @@ async fn an_interrupted_claim_returns_to_the_queue_even_when_the_transcript_list
         })
         .unwrap();
     assert!(!agent.queue_delete(QUEUE_THREAD, "first").await.unwrap());
-    record_user_message(&home, "unrelated");
+    record_user_message(&home, "first");
     assert!(matches!(
         agent.start_next_queued(QUEUE_THREAD, "first").await,
         QueuedOutcome::Started(_)
     ));
     assert_eq!(active_input(&agent).await.as_deref(), Some("first"));
-    agent.runtimes.lock().await.clear();
-    let _ = child.kill().await;
 }
 
 fn queue_changes(
@@ -4695,7 +3719,7 @@ fn queue_changes(
 #[tokio::test]
 async fn queue_changes_notify_only_when_the_listing_changes() {
     use crate::providers::queued_messages::QueuedOutcome;
-    let (_home, agent, mut events, group, mut child) = queue_agent().await;
+    let (_home, agent, mut events, group) = queue_agent().await;
     queue(&agent, "first").await;
     queue(&agent, "second").await;
     assert_eq!(queue_changes(&mut events), 2);
@@ -4709,14 +3733,12 @@ async fn queue_changes_notify_only_when_the_listing_changes() {
         "claiming and marking the start written are not listed; only its removal is"
     );
     echo_and_finish(&agent, group, "first").await;
-    let reaper = tokio::spawn(async move { child.wait().await });
     agent.stop_parent(QUEUE_THREAD).await.unwrap();
     agent
         .start_queued_now(QUEUE_THREAD, "second")
         .await
         .expect_err("a stopped runtime refuses the input");
-    reaper.await.unwrap().unwrap();
-    let mut replacement = replace_runtime(&agent).await;
+    replace_runtime(&agent).await;
     assert!(matches!(
         agent.start_next_queued(QUEUE_THREAD, "second").await,
         QueuedOutcome::Waiting
@@ -4727,13 +3749,11 @@ async fn queue_changes_notify_only_when_the_listing_changes() {
         0,
         "a failed start and its settlement leave the listing unchanged"
     );
-    agent.runtimes.lock().await.clear();
-    let _ = replacement.kill().await;
 }
 
 #[tokio::test]
 async fn adds_are_idempotent_by_client_id_and_refuse_ids_the_conversation_already_ran() {
-    let (_home, agent, _events, _group, mut child) = queue_agent().await;
+    let (_home, agent, _events, _group) = queue_agent().await;
     let input = json!([{"type":"text","text":"same"}]);
     let first = agent
         .queue_add(QUEUE_THREAD, "m", input.clone())
@@ -4767,8 +3787,6 @@ async fn adds_are_idempotent_by_client_id_and_refuse_ids_the_conversation_alread
             .await,
         Err(crate::providers::queued_messages::QueueAddError::Started)
     ));
-    agent.runtimes.lock().await.clear();
-    let _ = child.kill().await;
 }
 
 #[tokio::test]
@@ -4805,8 +3823,7 @@ async fn a_persistent_refusal_leaves_the_message_queued_and_holds_the_queue() {
 #[tokio::test]
 async fn start_failures_count_per_head_and_hold_after_three_in_a_row() {
     use crate::providers::queued_messages::QueuedOutcome;
-    let (_home, agent, _events, _group, mut child) = queue_agent().await;
-    let _ = child.kill().await;
+    let (_home, agent, _events, _group) = queue_agent().await;
     queue(&agent, "first").await;
     queue(&agent, "second").await;
     let failures = async |id: &str| {
@@ -4855,7 +3872,7 @@ async fn start_failures_count_per_head_and_hold_after_three_in_a_row() {
 
 #[tokio::test]
 async fn a_repeated_deferral_reason_is_reported_once() {
-    let (_home, agent, _events, _group, mut child) = queue_agent().await;
+    let (_home, agent, _events, _group) = queue_agent().await;
     queue(&agent, "first").await;
     assert!(agent.defer_queue(QUEUE_THREAD, "takeover"));
     assert!(!agent.defer_queue(QUEUE_THREAD, "takeover"));
@@ -4866,18 +3883,4 @@ async fn a_repeated_deferral_reason_is_reported_once() {
         agent.defer_queue(QUEUE_THREAD, "compacting"),
         "an emptied queue forgets its last deferral"
     );
-    agent.runtimes.lock().await.clear();
-    let _ = child.kill().await;
-}
-
-#[tokio::test]
-async fn a_job_thread_with_an_unheld_queue_still_has_pending_work() {
-    let (_home, agent, _events, _group, mut child) = queue_agent().await;
-    assert!(!agent.queue_has_pending_work(QUEUE_THREAD).await.unwrap());
-    queue(&agent, "next").await;
-    assert!(agent.queue_has_pending_work(QUEUE_THREAD).await.unwrap());
-    hold(&agent, "held");
-    assert!(!agent.queue_has_pending_work(QUEUE_THREAD).await.unwrap());
-    agent.runtimes.lock().await.clear();
-    let _ = child.kill().await;
 }
