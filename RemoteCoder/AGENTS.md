@@ -893,6 +893,10 @@ entrypoint linked above.
     size-change follow and canonical-row restoration after layout. Its index
     and offsets remain unobserved. Composer paging uses `TranscriptScrollHalt`
     to reach that same container and notify policy once before moving.
+  - Never add a UIKit gesture recognizer to the iOS container that recognizes
+    alongside the rows' own. Each scroll then pressed the row control under the
+    finger and played its haptic. Taps on the transcript use SwiftUI's
+    `simultaneousGesture`.
   - iOS mounts rows by time, not by count: visible rows first, then the nearest
     ones, until a frame's budget is spent. Rows wait for their prepared render,
     never for scroll rest. A streaming publication updates its own row's host.
