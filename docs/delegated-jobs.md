@@ -151,6 +151,10 @@ backoff, while a full store or conversation, a storage failure, invalid input
 or an unavailable model finalizes the job failed before anything was sent. Antigravity jobs
 schedule no provider retries.
 
+A Claude start refused as invalid before the job owns a process, such as a
+removed working directory, also finalizes the job failed with that reason.
+Other failed starts stay unknown.
+
 The native queue remains the sole Codex queue. Its replay uses the same stable
 input identity, so a crash between native admission and queue-row removal does
 not execute a second turn. The gateway reconciles queue attribution with native
