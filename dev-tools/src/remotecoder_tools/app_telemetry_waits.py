@@ -10,6 +10,7 @@ WAITS = {
     "dictation": "from stopping a dictation to its text",
     "chatOpen": "from choosing a chat to its messages on screen, averaged over the openings in one sample",
 }
+DEVELOPMENT_VERSION = "0.0.0"
 FEWEST_READINGS = 20
 FEWEST_EARLIER_READINGS = 40
 SLOWER_RATIO = 1.3
@@ -49,9 +50,12 @@ def slowdowns(spans: Iterable[RunSpan], moments: Iterable[tuple[str, str, float]
     starts = [span.start for span in ordered]
     by_wait: dict[str, dict[str, list[tuple[str, float]]]] = {wait: {} for wait in WAITS}
     for stamp, wait, milliseconds in sorted(set(moments)):
-        if position := bisect(starts, parse_instant(stamp)):
-            version = ordered[position - 1].build.app_version
-            by_wait[wait].setdefault(version, []).append((stamp, milliseconds))
+        moment = parse_instant(stamp)
+        if not (position := bisect(starts, moment)):
+            continue
+        run = ordered[position - 1]
+        if moment <= run.end and run.build.app_version != DEVELOPMENT_VERSION:
+            by_wait[wait].setdefault(run.build.app_version, []).append((stamp, milliseconds))
     return [slowdown for wait, versions in by_wait.items() for slowdown in _slower(wait, versions)]
 
 

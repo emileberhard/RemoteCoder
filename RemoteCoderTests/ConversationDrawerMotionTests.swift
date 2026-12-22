@@ -153,6 +153,20 @@ struct ConversationDrawerMotionTests {
         withExtendedLifetime(drawer) {}
     }
 
+    @Test func aDragLeavesTheClosedRestAtOnceAndReturnsToItWithoutOpening() {
+        let presentation = DrawerPresentation(isOpen: false)
+        let drawer = DrawerViewController(presentation: presentation, motion: DrawerMotion(isOpen: false), content: UIViewController(), sidebar: UIHostingController(rootView: EmptyView()))
+        let finger = FingerStub()
+        for (state, x) in [(UIGestureRecognizer.State.began, 0.5), (.changed, 0)] {
+            finger.move(to: x, state)
+            drawer.perform(Selector(("panned:")), with: finger)
+            #expect(!presentation.isSettledClosed && !presentation.isOpen)
+        }
+        finger.move(to: 0, .ended)
+        drawer.perform(Selector(("panned:")), with: finger)
+        #expect(presentation.isSettledClosed && !presentation.isOpen)
+    }
+
     @Test func aDragMovesThePanelsAndTheirViewsLearnWhereTheyRest() throws {
         let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
@@ -229,6 +243,24 @@ struct ConversationDrawerMotionTests {
         presentation.rest(open: false)
         #expect(!notified.withLock { $0 })
     }
+}
+
+private final class FingerStub: UIPanGestureRecognizer {
+    private var x: CGFloat = 0
+    private var phase = State.possible
+
+    override var state: State {
+        get { phase }
+        set {}
+    }
+
+    func move(to x: CGFloat, _ phase: State) {
+        self.x = x
+        self.phase = phase
+    }
+
+    override func translation(in view: UIView?) -> CGPoint { CGPoint(x: x, y: 0) }
+    override func velocity(in view: UIView?) -> CGPoint { .zero }
 }
 
 @MainActor

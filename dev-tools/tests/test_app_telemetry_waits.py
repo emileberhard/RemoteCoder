@@ -37,6 +37,13 @@ def test_a_barely_used_release_is_compared_with_older_ones_too():
     assert [slow.earlier_versions for slow in found] == [("4.87.0", "4.86.0")]
 
 
+def test_development_builds_and_readings_outside_every_run_are_left_out():
+    usual, slow = ("4.87.0", [16, 17] * 30), ("4.88.0", [40] * 20)
+    assert [found.earlier_versions for found in slowdowns(*releases(usual, ("0.0.0", [40] * 60), slow))] == [("4.87.0",)]
+    spans, moments = releases(usual, slow)
+    assert slowdowns(spans[:1], moments) == []
+
+
 def test_only_the_waits_a_person_notices_are_read_from_the_logs():
     lines = [
         "from=open end=closed dragUs=33061 dragUpdates=4 dragGapUs=16700",

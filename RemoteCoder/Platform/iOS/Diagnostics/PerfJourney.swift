@@ -12,7 +12,6 @@ struct PerfJourney: Decodable {
     let arms: [String]
     let graphTraceLevel: UInt32?
     let lingerSeconds: Double?
-    let swipes: Int?
     let recording: String?
     let flicks: Int?
     let flickPauseMs: Int?
@@ -88,10 +87,8 @@ final class PerfJourneyRun {
             try await moveSidebar(open: startsOpen)
         case .swipe:
             if harness.isSidebarOpen { _ = try await harness.performSidebarOpen(false) }
-            for _ in 0..<(journey.swipes ?? 10) {
-                try await swipeSidebar(open: true)
-                try await swipeSidebar(open: false)
-            }
+            try await swipeSidebar(open: true)
+            try await swipeSidebar(open: false)
         case .open:
             for thread in journey.threads.dropFirst() + [journey.threads[0]] {
                 if !harness.isSidebarOpen { try await moveSidebar(open: true) }

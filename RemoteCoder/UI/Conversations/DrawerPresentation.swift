@@ -50,6 +50,8 @@ final class DrawerPresentation {
         }
     }
 
+    func leaveClosed() { isSettledClosed = false }
+
     func rest(open: Bool) {
         settle(resting: open == isOpen ? open : nil)
     }

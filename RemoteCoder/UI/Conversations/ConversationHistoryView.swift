@@ -90,7 +90,7 @@ struct ConversationHistoryView: View {
             }
             .task {
                 for await restsClosed in Observations({ @MainActor [drawer = cover.drawer] in drawer.isSettledClosed })
-                where restsClosed {
+                where restsClosed || !cover.drawer.isOpen {
                     prepareForOpening()
                 }
             }

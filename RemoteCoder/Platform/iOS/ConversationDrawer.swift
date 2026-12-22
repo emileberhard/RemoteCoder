@@ -348,6 +348,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         HapticService.shared.beginSelectionInteraction(owner: hapticOwner, in: view)
         dragBeganOpen = motion.headsOpen
         motion.beginTracking()
+        if !dragBeganOpen { presentation.leaveClosed() }
     }
 
     private func endDragging(velocity: CGFloat) {
