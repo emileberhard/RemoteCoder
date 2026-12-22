@@ -582,7 +582,10 @@ pub(super) async fn thread_routes(
             if let Some(provider) = provider {
                 provider.add_thread_routes(&mut value);
             }
-            routes_json(value)
+            match state.gateway.add_switched_routes(&mut value).await {
+                Ok(()) => routes_json(value),
+                Err(error) => route_error(error),
+            }
         }
         (Err(error), Some(provider)) => {
             let mut value = json!({"routes": {}});

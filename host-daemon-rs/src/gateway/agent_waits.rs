@@ -193,14 +193,12 @@ impl Gateway {
     pub(super) async fn attribute_wait(
         &self,
         record: &InputRecord,
-        member: &str,
         request: &SubmitRequest,
     ) -> Result<()> {
         if record.producer == PRODUCER {
             let store = self.jobs.store().await?;
             store
                 .wait_input(
-                    self.agent_conversation(member)?,
                     record,
                     request.input[0]["text"]
                         .as_str()

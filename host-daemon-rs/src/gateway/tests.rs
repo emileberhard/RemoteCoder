@@ -281,6 +281,7 @@ async fn host_info_reports_the_gateway_home_directory() {
     );
     assert_eq!(reply["result"]["claudeItemFork"], true);
     assert_eq!(reply["result"]["codexItemFork"], true);
+    assert_eq!(reply["result"]["antigravityItemFork"], true);
     assert_eq!(
         reply["result"]
             .get("internalBattery")

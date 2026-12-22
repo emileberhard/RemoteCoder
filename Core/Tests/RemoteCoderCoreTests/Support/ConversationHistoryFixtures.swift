@@ -16,8 +16,8 @@ extension ConversationHistoryFixtures {
         }
     }
 
-    func summary(_ id: String, status: CodexAppServerV2.TurnStatus = .inProgress) -> CodexAppServerV2.Turn {
-        CodexAppServerV2.Turn(id: id, items: [], startedAt: 1, completedAt: status == .inProgress ? nil : 2,
+    func summary(_ id: String, status: CodexAppServerV2.TurnStatus = .inProgress, startedAt: Int64 = 1) -> CodexAppServerV2.Turn {
+        CodexAppServerV2.Turn(id: id, items: [], startedAt: startedAt, completedAt: status == .inProgress ? nil : startedAt + 1,
                               status: status, error: nil)
     }
 

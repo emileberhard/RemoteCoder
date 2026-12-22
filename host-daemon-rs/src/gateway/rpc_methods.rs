@@ -605,7 +605,8 @@ impl Gateway {
             .map_err(|error| RpcError::new(RpcCode::InvalidParams, error.to_string()))?;
         let route = settings.route.clone();
         if let Some(route) = &route {
-            super::conversation_routes::set(self, &settings.thread_id, route.clone()).await?;
+            self.set_conversation_route(&settings.thread_id, route.clone())
+                .await?;
         }
         let mut result = if settings.model.is_empty() {
             json!({"status": "applied"})
@@ -2138,6 +2139,7 @@ async fn host_info(gateway: &Gateway) -> RpcResult {
         claude_item_fork: true,
         visual_state: gateway.visual_state.is_some(),
         codex_item_fork: true,
+        antigravity_item_fork: true,
         internal_battery: crate::platform::battery::internal_battery(),
     }))
 }

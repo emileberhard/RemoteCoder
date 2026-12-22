@@ -19,6 +19,7 @@ enum ServerNotification: Sendable {
     struct TurnCompletion: Sendable {
         let address: TurnAddress
         let status: CodexAppServerV2.TurnStatus?
+        let startedAt: Date?
         let completedAt: Int64?
         let errorMessage: String?
     }
@@ -66,7 +67,7 @@ enum ServerNotification: Sendable {
         let limitBytes: Int?
     }
 
-    case turnStarted(TurnAddress, harnessSwitch: TurnSwitch?)
+    case turnStarted(TurnAddress, startedAt: Date?, harnessSwitch: TurnSwitch?)
     case turnCompleted(TurnCompletion)
     case itemStarted(ItemEvent)
     case itemCompleted(ItemEvent)
@@ -108,7 +109,7 @@ enum ServerNotification: Sendable {
 extension ServerNotification {
     var turnAddress: TurnAddress? {
         switch self {
-        case .turnStarted(let address, _), .turnScoped(_, let address), .malformed(_, let address?, _): address
+        case .turnStarted(let address, _, _), .turnScoped(_, let address), .malformed(_, let address?, _): address
         case .turnCompleted(let completion): completion.address
         case .itemStarted(let event), .itemCompleted(let event): event.address
         case .agentMessageDelta(let delta), .reasoningSummaryDelta(let delta),
@@ -145,6 +146,7 @@ extension ServerNotification {
         struct Turn: Decodable {
             struct Failure: Decodable { let message: String? }
             let status: String?
+            let startedAt: Int64?
             let completedAt: Int64?
             let error: Failure?
         }
@@ -152,7 +154,7 @@ extension ServerNotification {
     }
 
     private struct TurnStartPayload: Decodable {
-        struct Turn: Decodable { let rcSwitch: TurnSwitch? }
+        struct Turn: Decodable { let startedAt: Int64?; let rcSwitch: TurnSwitch? }
         let turn: Turn?
     }
 
@@ -342,14 +344,15 @@ extension ServerNotification {
         do {
             switch method {
             case "turn/started":
-                let harnessSwitch: TurnSwitch?
+                let turn: TurnStartPayload.Turn?
                 do {
-                    harnessSwitch = try params(TurnStartPayload.self, in: frame).turn?.rcSwitch
+                    turn = try params(TurnStartPayload.self, in: frame).turn
                 } catch {
                     report(error, method: method)
-                    harnessSwitch = nil
+                    turn = nil
                 }
-                return .turnStarted(address, harnessSwitch: harnessSwitch)
+                return .turnStarted(address, startedAt: turn?.startedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) },
+                                    harnessSwitch: turn?.rcSwitch)
             case "turn/completed":
                 let turn: TurnPayload.Turn?
                 do {
@@ -360,6 +363,7 @@ extension ServerNotification {
                 }
                 return .turnCompleted(TurnCompletion(address: address,
                     status: turn?.status.flatMap(CodexAppServerV2.TurnStatus.init(rawValue:)),
+                    startedAt: turn?.startedAt.map { Date(timeIntervalSince1970: TimeInterval($0)) },
                     completedAt: turn?.completedAt, errorMessage: turn?.error?.message))
             case "item/started", "item/completed":
                 let payload = try params(ItemPayload.self, in: frame)

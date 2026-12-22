@@ -427,6 +427,22 @@ impl Gateway {
         .await?
     }
 
+    pub(super) async fn codex_turn_selection(
+        &self,
+        turn: &str,
+    ) -> Result<Option<(String, Option<String>)>> {
+        let runtime = self.sessions_runtime().await?;
+        let permit = runtime.readers.clone().acquire_owned().await?;
+        let store = runtime.store.clone();
+        let host = self.host_identity().await?.host_id;
+        let turn = turn.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            query::codex_turn_selection(&store.reader()?, &host, &turn)
+        })
+        .await?
+    }
+
     pub(super) async fn sessions_rpc(
         self: &Arc<Self>,
         grant: &crate::auth::installation_credentials::Grant,

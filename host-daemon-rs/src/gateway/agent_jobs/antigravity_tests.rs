@@ -679,3 +679,44 @@ async fn a_message_to_a_gemini_chat_starts_its_next_turn_once_or_steers_the_runn
     queue.abort();
     host.gateway.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_gemini_fork_keeps_the_agent_that_wrote_a_message() {
+    let host = Host::start().await;
+    let parent = host
+        .gateway
+        .agent_conversation("6e76341f-f81c-5418-b4cb-ebefa71be1c2")
+        .unwrap();
+    let id = host
+        .start_job_from(
+            "sender",
+            "Reply with exactly: pong",
+            Origin::Parent {
+                conversation: parent.clone(),
+            },
+        )
+        .await;
+    let binding = host.terminal(&id).await.execution.unwrap();
+    let source = binding.conversation.thread_id;
+    let gateway = host.gateway.jobs.gateway().unwrap();
+    let items = async |thread: &str| {
+        gateway
+            .chat_items(thread, None, "asc", None, 50)
+            .await
+            .unwrap()["data"]
+            .take()
+    };
+    let original = items(&source).await;
+    let sender = &original[0]["item"]["rcInput"];
+    assert_eq!(sender["agent"]["sender"]["threadId"], parent.thread_id);
+    let reply = &original.as_array().unwrap().last().unwrap()["item"]["id"];
+    for params in [
+        json!({"lastTurnId":binding.turn_id}),
+        json!({"lastTurnId":binding.turn_id,"lastItemId":reply}),
+    ] {
+        let fork = gateway.fork_chat(&source, params).await.unwrap();
+        let copied = items(fork["thread"]["id"].as_str().unwrap()).await;
+        assert_eq!(&copied[0]["item"]["rcInput"], sender);
+    }
+    host.gateway.stop().await.unwrap();
+}

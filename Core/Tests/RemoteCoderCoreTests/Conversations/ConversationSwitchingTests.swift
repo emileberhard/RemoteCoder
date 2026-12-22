@@ -74,7 +74,7 @@ struct ConversationSwitchingTests {
         guard case .conversationChanged(let header) = try notification(#"{"method":"conversation/changed","params":"# + Self.header() + "}") else {
             Issue.record("Expected conversation/changed"); return
         }
-        #expect(header.selection == .init(provider: .claude, model: "sonnet", effort: "high", route: nil, serviceTier: nil, summary: nil))
+        #expect(header.selection == .init(provider: .claude, model: "sonnet", effort: "high", serviceTier: nil, summary: nil))
         #expect(header.actions == [.switchModel, .start, .steer])
         #expect(header.allowsSwitching)
         #expect(header.allows(.queue) == false)
@@ -93,16 +93,37 @@ struct ConversationSwitchingTests {
         #expect(try decodeHeader(Self.header()).coverageHarnesses == [.claude, .codex])
     }
 
-    @Test func aSaveSendsTheCompleteChoiceWithExplicitNulls() throws {
+    @Test func aSaveSendsTheCompleteChoiceAndLeavesTheInferenceRouteToTheGateway() throws {
         let save = ConversationSelectionSave(threadId: "chat-1", requestId: "pick-1", expectedRevision: 4,
-            selection: .init(provider: .codex, model: "rcjob-mock", effort: "medium", route: nil, serviceTier: nil, summary: nil))
+            selection: .init(provider: .codex, model: "rcjob-mock", effort: "medium", serviceTier: nil, summary: nil))
         let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(save)) as? [String: Any])
         let selection = try #require(encoded["selection"] as? [String: Any])
         #expect(encoded["expectedRevision"] as? Int == 4)
         #expect(selection["provider"] as? String == "codex")
-        #expect(selection["route"] is NSNull)
+        #expect(selection["route"] == nil)
         #expect(selection["serviceTier"] is NSNull)
         #expect(selection["summary"] is NSNull)
+    }
+
+    @MainActor @Test func aSavedCopilotChoiceIsReadBackFromTheModelListWithItsProvider() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "ConversationSwitchingTests.\(UUID())"))
+        var relay = CodexModelFixtures.wireModel("copilot/gpt-6.2-sol", name: "GPT-6.2 Sol", efforts: ["low", "medium", "high"])
+        relay["modelProvider"] = "copilot"
+        relay["modelProviderName"] = "Copilot"
+        let models = try CodexModelFixtures.models(CodexModelFixtures.wireModels() + [relay])
+        let service = CodexModelCatalogService(directory: .temporaryDirectory.appending(path: UUID().uuidString)) { _ in
+            CodexAppServerV2.ModelListResponse(data: models, nextCursor: nil)
+        }
+        await service.refresh()
+        let catalog = TargetModelCatalog(service: service, preferences: ModelPickerPreferences(defaults: defaults), defaults: defaults)
+        let picked = try #require(catalog.service.catalog?.entry(for: "copilot/gpt-6.2-sol")?.option)
+        let current = try decodeHeader(Self.header()).selection
+        let update = ConversationSettingsUpdate(threadID: "chat-1", model: picked, reasoning: .effort(.high), speedState: .selection(nil))
+        let saved = ConversationSwitchHeader.Selection(update, model: picked, replacing: current)
+        let readBack = catalog.option(id: saved.model, provider: saved.provider, modelProvider: nil, effort: saved.effort,
+                                      reportedSpeed: saved.speed)
+        #expect(readBack == picked)
+        #expect(readBack?.modelProvider?.id == "copilot")
     }
 
     @Test func aReadyFrameAdvertisesConversationSwitchingUnderCapabilities() throws {
@@ -119,7 +140,7 @@ struct ConversationSwitchingTests {
 
     @Test func theFirstTurnAfterAChangeCarriesItsHarnessAndCoverageLiveAndInHistory() throws {
         let change = TurnSwitch(provider: .codex, model: "rcjob-mock", revision: 5, coverage: .partial)
-        guard case .turnStarted(_, let live) = try notification(#"""
+        guard case .turnStarted(_, _, let live) = try notification(#"""
         {"method":"turn/started","params":{"threadId":"chat-1","turn":{"id":"turn-2","items":[],"status":"inProgress","rcSwitch":{"provider":"codex","model":"rcjob-mock","revision":5,"coverage":"partial"}}}}
         """#) else {
             Issue.record("Expected turn/started"); return
@@ -211,7 +232,7 @@ struct ConversationSwitchingTests {
     @Test(arguments: [
         ("wait", "busy", ConversationInputReceipt.Outcome.notSent("The chat was busy, so this message wasn't sent.")),
         ("conflict", "revisionChanged", .notSent("The chat's model changed, so this message wasn't sent.")),
-        ("blocked", "legacySelectionIncompatible: the conversation no longer runs the rule's original harness",
+        ("blocked", "cwdMismatch: the conversation runs in another folder",
          .notSent("The gateway didn't send this message.")),
         ("notStarted", "{\"code\":-32603}", .notSent("The gateway didn't send this message.")),
         ("missing", "noEvidence", .uncertain("The gateway has no record of this message yet.")),
@@ -258,35 +279,5 @@ struct ConversationSwitchingTests {
         fields["reason"] = reason
         fields["message"] = message
         return try JSONDecoder().decode(ConversationInputReceipt.self, from: JSONEncoder().encode(fields))
-    }
-
-    private static let chat = #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":false,"override":true}"#
-
-    private func rule(_ id: String, revision: Int, chat: String = Self.chat) throws -> AutomationSummary {
-        try JSONDecoder().decode(AutomationSummary.self, from: Data(
-            #"{"id":"\#(id)","revision":\#(revision),"enabled":true,"chat":\#(chat)}"#.utf8))
-    }
-
-    @Test func aGroupAdoptionSendsTheWholeEnvelopeKeyedByThePrimaryRule() throws {
-        let link = try JSONDecoder().decode(AutomationChatLink.self, from: Data(Self.chat.utf8))
-        let rules = [try rule("nightly", revision: 3), try rule("weekly", revision: 7),
-                     try rule("other", revision: 1, chat: #"{"gateway_host":"host-b","thread_id":"chat-1","override":true}"#),
-                     try rule("follower", revision: 2, chat: #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":true}"#),
-                     try rule("legacy", revision: 5, chat: #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":false,"override":false}"#)]
-        let adoptable = rules.adoptable(linkedTo: link)
-        #expect(link.overridesChat && !link.followsChat)
-        #expect(adoptable.map(\.id) == ["nightly", "weekly", "legacy"])
-        let request = try #require(AutomationChatLink.adoption(of: try decodeHeader(Self.header(revision: 9)), gatewayHost: "host-a",
-                                                               rules: adoptable, requestID: "adopt-1"))
-        let encoded = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(request))
-        #expect(encoded == .object([
-            "id": .string("nightly"), "expectedRevision": .number(3), "requestId": .string("adopt-1"),
-            "data": .object(["follow_chat": .object([
-                "thread_id": .string("chat-1"), "gateway_host": .string("host-a"), "revision": .number(9),
-                "rules": .object(["nightly": .number(3), "weekly": .number(7), "legacy": .number(5)])
-            ])])
-        ]))
-        #expect(AutomationChatLink.adoption(of: try decodeHeader(Self.header()), gatewayHost: "host-a", rules: [],
-                                            requestID: "adopt-2") == nil)
     }
 }

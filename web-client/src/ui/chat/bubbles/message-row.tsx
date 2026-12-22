@@ -22,6 +22,7 @@ import type { Row } from "../../../workspace/conversation-session";
 import { userInputText } from "../../../workspace/sent-prompt-recall";
 import { displayDeliveries } from "../../../workspace/submission-input";
 import { userMessageCopyText, userMessageText } from "../../../workspace/user-message-text";
+import type { MessageEdit } from "../../../workspace/workspace";
 import { useContextMenu } from "../../design-system/context-menu";
 import { Dialog } from "../../design-system/dialog";
 import { IconButton } from "../../design-system/icon-button";
@@ -33,7 +34,6 @@ import { QuestionCard } from "../questions/question-card";
 import type { QuestionDelivery } from "../questions/question-flow";
 import type { CompactionPhase } from "../transcript/compaction";
 import { CompactionDivider } from "../transcript/compaction-divider";
-import type { EditBase } from "../transcript/fork-points";
 import { MarkdownBlock } from "../transcript/markdown-block";
 import { PublishedVisual } from "../transcript/published-visual";
 import { timelineEvent } from "../transcript/timeline-event";
@@ -80,7 +80,7 @@ export const MessageRow = memo(function MessageRow({
   changeRow?: React.ReactNode;
   row: Row;
   questionDeliveries?: readonly QuestionDelivery[];
-  edit?: EditBase;
+  edit?: MessageEdit;
   forkItem?: boolean;
   compaction?: CompactionPhase;
   reply: boolean;
@@ -153,7 +153,7 @@ export const MessageRow = memo(function MessageRow({
             input.type === "text" ? [userMessageCopyText(userMessageText(input.text))] : [],
           )
           .join("\n\n");
-    const editAsFork = edit ? () => workspace.editAsFork(address, edit.text, edit.lastTurnId) : undefined;
+    const editAsFork = edit ? () => workspace.editAsFork(address, edit) : undefined;
     const settled = row.delivery === undefined || row.delivery === "admitted";
     const dictationDelivery = displayDeliveries(
       item.rcDictationDelivery,

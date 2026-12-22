@@ -73,26 +73,23 @@ struct ConversationProviderChoices: Decodable, Equatable, Sendable {
     }
 
     func offersChoice(for thread: ConversationHeader) -> Bool {
-        guard thread.switching?.switched != true else { return false }
+        guard Self.followsRoute(thread) else { return false }
         if case .select? = selection(for: thread.id) { return true }
-        return ThreadModelProvider(thread.modelProvider, provider: thread.agentProvider)?.externalID == nil
-            && !options(for: thread.id).isEmpty
+        let usesHostProvider = thread.switching?.switched != true
+            && ThreadModelProvider(thread.modelProvider, provider: thread.agentProvider)?.externalID != nil
+        return !usesHostProvider && !options(for: thread.agentProvider).isEmpty
     }
 
-    func options(for threadID: String) -> [RouteOption] {
-        options(for: AgentProvider.provider(forThreadID: threadID))
+    private static func followsRoute(_ thread: ConversationHeader) -> Bool {
+        guard let switching = thread.switching, switching.switched else { return true }
+        return switching.actions.contains(.route)
     }
 
     func options(for provider: AgentProvider) -> [RouteOption] { options[provider, default: []] }
 
     func routeName(for thread: ConversationHeader) -> String? {
-        if let switching = thread.switching, switching.switched {
-            return switching.selection.route.map { route in
-                options(for: switching.selection.provider).first { $0.id == route }?.name ?? route
-            }
-        }
-        guard case .select(let route)? = selection(for: thread.id) else { return nil }
-        return options(for: thread.id).first { $0.id == route }?.name ?? route
+        guard Self.followsRoute(thread), case .select(let route)? = selection(for: thread.id) else { return nil }
+        return options(for: thread.agentProvider).first { $0.id == route }?.name ?? route
     }
 
     var editableBudgets: [RouteOption] {

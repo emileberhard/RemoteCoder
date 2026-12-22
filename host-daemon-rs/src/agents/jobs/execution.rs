@@ -189,7 +189,7 @@ impl JobOwner {
                             }
                         }
                         Provider::Claude => {
-                            gateway
+                            let Some(binding) = gateway
                                 .job_claude()?
                                 .start_job(
                                     JobHandle {
@@ -203,6 +203,11 @@ impl JobOwner {
                                     &self.coordination_socket()?,
                                 )
                                 .await
+                                .transpose()
+                            else {
+                                continue;
+                            };
+                            binding
                         }
                     };
                     match binding {
@@ -292,7 +297,7 @@ impl JobOwner {
                             let binding = match conversation.provider {
                                 Provider::Codex => super::codex::start(&gateway, &job).await?,
                                 Provider::Claude => {
-                                    gateway
+                                    let Some(binding) = gateway
                                         .job_claude()?
                                         .start_job(
                                             JobHandle {
@@ -306,6 +311,10 @@ impl JobOwner {
                                             &self.coordination_socket()?,
                                         )
                                         .await?
+                                    else {
+                                        continue;
+                                    };
+                                    binding
                                 }
                                 Provider::Antigravity => {
                                     bail!("Antigravity jobs have no prepared dispatch")

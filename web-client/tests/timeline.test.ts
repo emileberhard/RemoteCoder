@@ -44,6 +44,18 @@ test("a pending steer stays at its live turn's tail past later commentary", () =
   expect(shape(rows, true)).toEqual(["prompt", "[tool1]", "commentary", "[tool2 live]", "steer"]);
 });
 
+test("a message before a steer in its own turn is not the turn's reply", () => {
+  const rows = [
+    row("t1", "userMessage", "prompt"),
+    row("t1", "agentMessage", "before"),
+    row("t1", "userMessage", "steer"),
+    row("t1", "agentMessage", "after"),
+    row("t2", "userMessage", "next"),
+    row("t2", "agentMessage", "last"),
+  ];
+  expect(shape(rows, false)).toEqual(["prompt", "before", "steer", "after reply", "next", "last reply"]);
+});
+
 const viewed = (turnId: string, id: string, path = `/${id}.png`, rcMedia?: unknown[]) => {
   const value = row(turnId, "imageView", id);
   value.entry.item = item({ type: "imageView", id, path, ...(rcMedia ? { rcMedia } : {}) });

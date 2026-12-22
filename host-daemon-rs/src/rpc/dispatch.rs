@@ -1168,6 +1168,7 @@ pub(crate) fn chat_scope(method: &str) -> ChatScope {
         "thread/read" | "thread/turns/list" | "thread/items/list" | "turn/inspect"
         | "thread/queue/list" => ChatScope::Chat(RequestLifetime::Query),
         "thread/resume"
+        | "thread/fork"
         | "turn/steer"
         | "thread/queue/add"
         | "thread/queue/start"
@@ -1195,8 +1196,7 @@ pub(crate) fn chat_scope(method: &str) -> ChatScope {
         "conversation/questions/read" | "conversation/question/dismiss" | "calls/request" => {
             ChatScope::Resolving
         }
-        "thread/fork"
-        | "thread/compact/start"
+        "thread/compact/start"
         | "changes/read"
         | "changes/summary"
         | "changes/checkouts"
@@ -1475,7 +1475,7 @@ mod tests {
             ("voice/session/start", ChatScope::Public),
             ("calls/request", ChatScope::Resolving),
             ("conversation/question/dismiss", ChatScope::Resolving),
-            ("thread/fork", ChatScope::Origin),
+            ("thread/fork", ChatScope::Chat(RequestLifetime::Command)),
             ("thread/compact/start", ChatScope::Origin),
             ("changes/turn", ChatScope::Origin),
             ("thread/delete", ChatScope::Unsupported),

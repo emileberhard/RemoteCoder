@@ -66,19 +66,14 @@ impl Gateway {
 
     async fn attributed_inputs(
         &self,
-        thread: &str,
         queries: Vec<(Vec<String>, String)>,
     ) -> Option<Vec<Option<Value>>> {
         if queries.is_empty() {
             return None;
         }
-        let target = self.agent_conversation(thread).ok()?;
         let store = self.jobs.store().await.ok()?;
         let local = self.host_identity().await.ok()?;
-        store
-            .agent_inputs(target, local.host_id, queries)
-            .await
-            .ok()
+        store.agent_inputs(local.host_id, queries).await.ok()
     }
 
     pub(super) async fn project_inputs(&self, thread: &str, page: &mut Value) -> bool {
@@ -95,11 +90,7 @@ impl Gateway {
                 queries.push((ids, text.to_owned()));
             }
         });
-        let mut agents = self
-            .attributed_inputs(thread, queries)
-            .await
-            .into_iter()
-            .flatten();
+        let mut agents = self.attributed_inputs(queries).await.into_iter().flatten();
         let mut added = false;
         visit(page, &mut |item| {
             let Some(text) = text_input(item) else { return };

@@ -24,6 +24,13 @@ impl Gateway {
         turn: TitleTurn<'_>,
         question: &str,
     ) -> Result<SideAnswer> {
+        let tail = match (turn, self.switched_chat(thread)) {
+            (TitleTurn::Latest, Some(chat)) => self.chat_tail_member(&chat).await?,
+            _ => None,
+        };
+        let thread = tail
+            .as_ref()
+            .map_or(thread, |member| member.native.as_str());
         match ConversationProvider::for_thread(thread) {
             ConversationProvider::Codex => {
                 return self.codex_side_question(thread, turn, question).await;

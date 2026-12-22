@@ -21,13 +21,13 @@ struct BenchStream: Sendable {
             item: .agentMessage(id: "\(address.turnID)-reply", text: text), startedAtOrdinal: nil,
             startedAtMs: nil, completedAtMs: nil, encodedBytes: text.utf8.count)
         do {
-            try await send("turn/started", .turnStarted(address, harnessSwitch: nil), session: session, address: address)
+            try await send("turn/started", .turnStarted(address, startedAt: nil, harnessSwitch: nil), session: session, address: address)
             try await send("item/completed", .itemCompleted(item), session: session, address: address)
             try await send("turn/completed", .turnCompleted(.init(address: address, status: .completed,
-                completedAt: nil, errorMessage: nil)), session: session, address: address)
+                startedAt: nil, completedAt: nil, errorMessage: nil)), session: session, address: address)
         } catch {
             try? await send("turn/completed", .turnCompleted(.init(address: address, status: .interrupted,
-                completedAt: nil, errorMessage: nil)), session: session, address: address)
+                startedAt: nil, completedAt: nil, errorMessage: nil)), session: session, address: address)
             throw error
         }
         let snapshot = await session.snapshot()
@@ -56,7 +56,7 @@ struct BenchStream: Sendable {
                   startedAtMs: nil, completedAtMs: nil, encodedBytes: text.utf8.count)
         }
         do {
-            try await send(.turnStarted(address, harnessSwitch: nil), method: "turn/started")
+            try await send(.turnStarted(address, startedAt: nil, harnessSwitch: nil), method: "turn/started")
             try await send(.itemCompleted(reply("\(address.turnID)-table", text: table)), method: "item/completed")
             for index in 0..<40 {
                 try Task.checkCancellation()
@@ -69,10 +69,10 @@ struct BenchStream: Sendable {
                     text: "A short settled reply keeps the large table outside the retained viewport.")), method: "item/completed")
                 try await Task.sleep(for: .milliseconds(30))
             }
-            try await send(.turnCompleted(.init(address: address, status: .completed, completedAt: nil, errorMessage: nil)),
+            try await send(.turnCompleted(.init(address: address, status: .completed, startedAt: nil, completedAt: nil, errorMessage: nil)),
                            method: "turn/completed")
         } catch {
-            try? await send(.turnCompleted(.init(address: address, status: .interrupted, completedAt: nil, errorMessage: nil)),
+            try? await send(.turnCompleted(.init(address: address, status: .interrupted, startedAt: nil, completedAt: nil, errorMessage: nil)),
                             method: "turn/completed")
             throw error
         }
@@ -133,7 +133,7 @@ struct BenchStream: Sendable {
         var text = ""
         var itemID = self.itemID
         do {
-            try await send("turn/started", .turnStarted(address, harnessSwitch: nil))
+            try await send("turn/started", .turnStarted(address, startedAt: nil, harnessSwitch: nil))
             if plan.kind == .tableAppearance {
                 let table = Self.source(for: .table)
                 let text = table.0 + table.1
@@ -180,7 +180,7 @@ struct BenchStream: Sendable {
     private func finish(itemID: String, text: String, status: CodexAppServerV2.TurnStatus) async throws {
         try await send("item/completed", .itemCompleted(item(id: itemID, text: text)))
         try await send("turn/completed", .turnCompleted(.init(
-            address: address, status: status, completedAt: nil, errorMessage: nil)))
+            address: address, status: status, startedAt: nil, completedAt: nil, errorMessage: nil)))
     }
 
     private func item(id: String, text: String) -> ServerNotification.ItemEvent {

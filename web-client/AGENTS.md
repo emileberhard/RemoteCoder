@@ -84,7 +84,11 @@ through `ConversationSessions.rereadSwitchHeader`, where the latest read wins.
   action, true for a listed one on a switched chat, and otherwise leaves it to
   the harness. `Workspace.supports` maps fork, compaction, voice, changes and
   queue onto them, and a refused operation says `actionUnavailable`. A fork
-  takes its identity from the returned thread. Only an unswitched Codex chat
+  takes its identity from the returned thread. Turn and item forks of a switched
+  or Gemini chat need `host/info.antigravityItemFork`. Edit as Fork in a switched
+  chat drafts with the model that answered (`HostServices.answeringSelection`), and
+  `TurnDispatcher.chooseInFork` saves the draft's choice in the fork before its
+  first input. Only an unswitched Codex chat
   offers the desktop link.
 - The picker, including Voice Mode's for harnesses that support voice, lists
   every harness for a chat whose header allows `switch` and saves through
@@ -113,14 +117,9 @@ through `ConversationSessions.rereadSwitchHeader`, where the latest read wins.
   because replay carries no deltas.
 - Switched chats show a transcript divider before each turn carrying
   `rcSwitch`; partial or unavailable context coverage is called out.
-- An automation bound to a chat shows whether it follows, overrides or is only
-  attached to the chat. Every bound rule that does not follow can adopt it:
-  adoption resolves the chat header and sends `followChatRequest`,
-  `automations/set` keyed by the primary rule's id and revision, with
-  `data.follow_chat.rules` naming every adopted rule. The panel confirms one
-  rule or every rule of that chat that does not follow yet. Inventories it loads feed
-  `LinkedAutomationIndex`, so the composer names linked automations and offers
-  the same confirmed adoption. A follow-chat rule's editor shows the chat's
+- An automation bound to a chat runs with that chat's model. Inventories the
+  panel loads feed `LinkedAutomationIndex`, so the composer says how many
+  automations follow the chat. A bound rule's editor shows the chat's
   resolved model, its last known one or unavailable, and opens the chat.
 - The demo fixture advertises switching and has one switched chat.
 

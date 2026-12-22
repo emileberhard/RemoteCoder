@@ -94,6 +94,7 @@ pub(crate) struct TurnTranslator {
     live_epoch: String,
     live_sequence: u64,
     live_finished: bool,
+    published_item: bool,
     live_prefix_budget: Arc<LivePrefixBudget>,
     cwd: String,
     blocks: HashMap<u64, BlockKind>,
@@ -133,6 +134,7 @@ impl TurnTranslator {
             live_epoch: crate::ids::new_session_uuid(),
             live_sequence: 0,
             live_finished: false,
+            published_item: false,
             live_prefix_budget,
             cwd,
             blocks: HashMap::new(),
@@ -168,6 +170,10 @@ impl TurnTranslator {
 
     pub(crate) fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
+    }
+
+    pub(super) fn has_published_item(&self) -> bool {
+        self.published_item
     }
 
     pub(crate) fn expect_manual_compaction(&mut self) {
@@ -224,6 +230,7 @@ impl TurnTranslator {
         }
 
         for notification in &mut out.notifications {
+            self.published_item |= notification["params"].get("item").is_some();
             notification["rcClaudeLive"] =
                 json!({"epoch":self.live_epoch, "sequence":self.live_sequence});
         }

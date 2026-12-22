@@ -1826,6 +1826,64 @@ async fn thread_reads_preserve_untagged_bytes_and_project_a_promoted_parent() {
 }
 
 #[tokio::test]
+async fn a_codex_fork_keeps_the_agent_that_wrote_a_message() {
+    use crate::agents::jobs::store::inputs::{Form, Source};
+    let gateway = TestGateway::new();
+    let source = "019e0b6a-b5cb-7b62-bd89-4c58f82fd1a7";
+    let fork = "019e0b6a-b5cb-7b62-bd89-4c58f82fd1a8";
+    gateway
+        .jobs
+        .store()
+        .await
+        .unwrap()
+        .remote_input(
+            &gateway.agent_conversation(source).unwrap(),
+            "delivery",
+            "Review",
+            "peer",
+            Source {
+                thread_id: "sender".into(),
+                form: Form::Prompt,
+            },
+        )
+        .await;
+    let pending: PendingRequests = Arc::default();
+    pending.lock().await.insert(
+        "1".into(),
+        PendingRequest::new("thread/items/list", Some(&json!({"threadId":fork})), false),
+    );
+    let stream = buffered_codex_texts(vec![
+        json!({"id":1,"result":{"data":[{"turnId":"turn","item":{"type":"userMessage","id":"item",
+            "clientId":"delivery","content":[{"type":"text","text":"Review"}]}}],"nextCursor":null}})
+        .to_string(),
+    ])
+    .await;
+    let (tx, mut replies) = mpsc::channel(4);
+    let (upstream, _forwarded) = mpsc::channel(4);
+    gateway
+        .codex_to_client_loop(
+            1,
+            NotificationOrigin::Client {
+                id: 1,
+                opened_after: 0,
+            },
+            stream,
+            super::super::tests::test_client(1, tx),
+            upstream,
+            pending,
+        )
+        .await;
+    let ClientCommand::Text(reply) = replies.recv().await.unwrap() else {
+        panic!("items response");
+    };
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(
+        reply["result"]["data"][0]["item"]["rcInput"]["agent"]["sender"],
+        json!({"hostId":"peer","threadId":"sender"})
+    );
+}
+
+#[tokio::test]
 async fn client_fork_waits_for_its_note_but_injection_failure_still_returns_the_fork() {
     use super::super::fork_note::{ForkEnd, fork_note};
     let source_thread = json!({"name":"Original title","preview":"Original preview","cwd":"/repo"});

@@ -62,7 +62,7 @@ export function HistorySidebar({
   const [undo, setUndo] = useState<Undo>();
   const [draftsRevealed, setDraftsRevealed] = useState(false);
   const [placement, setPlacement] = useState<Address>();
-  const [providerChoice, setProviderChoice] = useState<Address>();
+  const [providerChoice, setProviderChoice] = useState<ConversationSidebarRow>();
   useEffect(() => {
     if (!hidden) void workspace.refreshConversationProviders();
   }, [workspace, hidden]);
@@ -356,7 +356,7 @@ export function HistorySidebar({
       </ContextMenu>
       {placement && <AgentPlacementDialog agent={placement} close={() => setPlacement(undefined)} />}
       {providerChoice && (
-        <ConversationProviderDialog address={providerChoice} close={() => setProviderChoice(undefined)} />
+        <ConversationProviderDialog row={providerChoice} close={() => setProviderChoice(undefined)} />
       )}
       <ContextMenu surface={draftMenu.surface}>
         {draftMenu.subject && (

@@ -8,25 +8,22 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
 
     enum Action: String, Codable, Sendable, CaseIterable {
         case switchModel = "switch"
-        case start, steer, interrupt, queue, fork, compact, voice, rename, changes
+        case start, steer, interrupt, queue, fork, compact, voice, rename, changes, route
     }
 
     struct Selection: Codable, Equatable, Sendable {
         let provider: AgentProvider
         let model: String
         var effort: String?
-        var route: String?
         var serviceTier: String?
         var summary: String?
 
-        private enum CodingKeys: String, CodingKey { case provider, model, effort, route, serviceTier, summary }
+        private enum CodingKeys: String, CodingKey { case provider, model, effort, serviceTier, summary }
 
-        init(provider: AgentProvider, model: String, effort: String?, route: String?, serviceTier: String?,
-             summary: String?) {
+        init(provider: AgentProvider, model: String, effort: String?, serviceTier: String?, summary: String?) {
             self.provider = provider
             self.model = model
             self.effort = effort
-            self.route = route
             self.serviceTier = serviceTier
             self.summary = summary
         }
@@ -36,7 +33,6 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
             provider = try values.decode(AgentProvider.self, forKey: .provider)
             model = try values.decode(String.self, forKey: .model)
             effort = try values.decodeIfPresent(String.self, forKey: .effort)
-            route = try values.decodeIfPresent(String.self, forKey: .route)
             serviceTier = try values.decodeIfPresent(String.self, forKey: .serviceTier)
             summary = try values.decodeIfPresent(String.self, forKey: .summary)
         }
@@ -46,12 +42,13 @@ struct ConversationSwitchHeader: Codable, Equatable, Sendable {
             try values.encode(provider, forKey: .provider)
             try values.encode(model, forKey: .model)
             try values.encode(effort, forKey: .effort)
-            try values.encode(route, forKey: .route)
             try values.encode(serviceTier, forKey: .serviceTier)
             try values.encode(summary, forKey: .summary)
         }
 
         var speed: ConversationSpeed? { CodexAppServerV2.ServiceTier.speedSelection(for: serviceTier) }
+
+        var reasoning: ReasoningSelection { effort.flatMap(ReasoningEffort.init(rawValue:)).map(ReasoningSelection.effort) ?? .automatic }
     }
 
     struct Execution: Codable, Equatable, Sendable {
@@ -213,6 +210,18 @@ final class ConversationSwitchDirectory {
 
     var observationModes: [String: ConversationSwitchHeader.ObservationMode] {
         headers.mapValues(\.observationMode)
+    }
+}
+
+extension ConversationSwitchHeader.Selection {
+    init(_ settings: ConversationSettingsUpdate, model: ModelOption, replacing current: Self) {
+        let serviceTier: String? = switch settings.serviceTier {
+        case .set(let tier): tier.rawValue
+        case .clear: nil
+        case nil: current.serviceTier
+        }
+        self.init(provider: model.provider, model: model.id, effort: settings.effort, serviceTier: serviceTier,
+                  summary: model.provider == current.provider ? current.summary : nil)
     }
 }
 
