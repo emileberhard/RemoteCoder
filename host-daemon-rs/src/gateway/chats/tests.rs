@@ -1051,7 +1051,7 @@ async fn a_background_result_that_follows_a_reply_is_answered_before_the_next_mo
 }
 
 #[tokio::test]
-async fn a_claude_that_exits_with_an_unhandled_steer_releases_the_chat_and_says_so() {
+async fn a_claude_that_exits_with_an_unhandled_steer_releases_the_chat() {
     let (mut chat, turn) = FollowUp::after("first").await;
     chat.steer_late(&turn).await;
     chat.switch_while_claude_holds_work().await;
@@ -1066,18 +1066,44 @@ async fn a_claude_that_exits_with_an_unhandled_steer_releases_the_chat_and_says_
         handed.contains("final reply") && !handed.contains("late steer"),
         "{handed}"
     );
-    let steer = chat
-        .gateway
-        .chats
-        .store
-        .input(FollowUp::CLAUDE, "operator", "steer")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(steer.disposition, Disposition::Unknown);
-    assert_eq!(
-        steer.reason.as_deref(),
-        Some(crate::chats::store::INACTIVE_UNKNOWN)
-    );
     chat.agent.stop_all().await;
+}
+
+#[tokio::test]
+async fn only_a_steer_missing_from_the_transcript_becomes_unknown_while_claude_is_busy() {
+    for taken in [false, true] {
+        let (chat, turn) = FollowUp::after("first").await;
+        chat.steer_late(&turn).await;
+        if taken {
+            chat.agent
+                .side_question(FollowUp::CLAUDE, "answer")
+                .await
+                .unwrap();
+        } else {
+            let activity = chat.agent.input_activity(FollowUp::CLAUDE).await;
+            assert!(!activity.accepts_start(), "{activity:?}");
+        }
+        chat.gateway
+            .settle_unhandled(FollowUp::CLAUDE, FollowUp::CLAUDE, vec!["steer".into()])
+            .await
+            .unwrap();
+        let steer = chat
+            .gateway
+            .chats
+            .store
+            .input(FollowUp::CLAUDE, "operator", "steer")
+            .await
+            .unwrap()
+            .unwrap();
+        let expected = if taken {
+            (Disposition::Delivered, None)
+        } else {
+            (
+                Disposition::Unknown,
+                Some(crate::chats::store::INACTIVE_UNKNOWN),
+            )
+        };
+        assert_eq!((steer.disposition, steer.reason.as_deref()), expected);
+        chat.agent.stop_all().await;
+    }
 }

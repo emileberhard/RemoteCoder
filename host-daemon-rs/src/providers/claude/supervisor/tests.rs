@@ -801,6 +801,39 @@ async fn a_working_session_keeps_the_chat_busy_until_it_reports_idle() {
 }
 
 #[tokio::test]
+async fn an_ended_claude_names_the_input_it_never_took() {
+    let (tx, mut events) = mpsc::channel(16);
+    let (_home, agent) = isolated_agent(tx);
+    let (runtime, mut child) = placeholder_runtime(&request("claude_a", false)).await;
+    let (group, input) = (runtime.process_group_id, runtime.input.clone());
+    agent
+        .runtimes
+        .lock()
+        .await
+        .insert("claude_a".into(), runtime);
+    for id in ["taken", "steer"] {
+        input
+            .send_input(&ClaudeUserInput {
+                client_id: Some(id.into()),
+                ..ClaudeUserInput::text(id)
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(input.unconsumed().take(&["taken"]), ["taken"]);
+    let (_, reaped) = tokio::join!(
+        agent.fail_runtime("claude_a", group, "failed", Some("gone".into())),
+        child.wait()
+    );
+    reaped.unwrap();
+    assert!(matches!(
+        events.try_recv(),
+        Ok(ClaudeNotification::InputReleased { thread, unhandled })
+            if thread == "claude_a" && unhandled == ["steer"]
+    ));
+}
+
+#[tokio::test]
 async fn account_changes_require_a_new_claude_process() {
     let home = ClaudeSettings::isolated_for_test();
     let cwd = home.root_path().join("work");
