@@ -174,11 +174,12 @@ mod tests {
     #[test]
     fn command_boundaries_do_not_change_the_process_birth_or_parent() {
         let fields = "S 40 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1234";
+        let tricky = [b"42 (a ) \xff name) ", fields.as_bytes()].concat();
         assert_eq!(
-            parse_stat(42, format!("42 (a ) tricky name) {fields}").as_bytes()).unwrap(),
+            parse_stat(42, &tricky).unwrap(),
             Some(Stat {
                 parent: 40,
-                command: b"a ) tricky name".to_vec(),
+                command: b"a ) \xff name".to_vec(),
                 birth: birth_from_ticks(1234).unwrap()
             })
         );
@@ -192,16 +193,6 @@ mod tests {
             None
         );
         assert!(parse_stat(42, b"42 (name) S 40").is_err());
-    }
-
-    #[test]
-    fn non_utf8_commands_do_not_hide_a_live_process() {
-        let mut bytes = b"42 (".to_vec();
-        bytes.extend_from_slice(&[0xff, b')']);
-        bytes.extend_from_slice(b" S 40 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1234");
-        let stat = parse_stat(42, &bytes).unwrap().unwrap();
-        assert_eq!(stat.command, [0xff]);
-        assert_eq!(stat.birth, birth_from_ticks(1234).unwrap());
     }
 
     #[tokio::test]

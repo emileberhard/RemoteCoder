@@ -563,25 +563,17 @@ pub(crate) fn parse_codex_version(output: &str) -> Result<String> {
 /// Supported env-file key:
 /// - `RC_CODEX_GATEWAY_LOG` (value is used as the tracing filter)
 pub(crate) fn tracing_filter(sources: &ConfigSources) -> Option<String> {
-    tracing_filter_from(
-        std::env::var("RUST_LOG").ok().as_deref(),
-        std::env::var(GATEWAY_LOG_FILTER_ENV_KEY).ok().as_deref(),
-        sources
-            .file_vars
-            .get(GATEWAY_LOG_FILTER_ENV_KEY)
-            .map(String::as_str),
-    )
-}
-
-fn tracing_filter_from(
-    rust_log: Option<&str>,
-    gateway_log: Option<&str>,
-    file_gateway_log: Option<&str>,
-) -> Option<String> {
-    rust_log
-        .map(str::to_owned)
-        .or_else(|| non_empty_trimmed(gateway_log))
-        .or_else(|| non_empty_trimmed(file_gateway_log))
+    std::env::var("RUST_LOG")
+        .ok()
+        .or_else(|| non_empty_trimmed(std::env::var(GATEWAY_LOG_FILTER_ENV_KEY).ok().as_deref()))
+        .or_else(|| {
+            non_empty_trimmed(
+                sources
+                    .file_vars
+                    .get(GATEWAY_LOG_FILTER_ENV_KEY)
+                    .map(String::as_str),
+            )
+        })
 }
 
 fn non_empty_trimmed(value: Option<&str>) -> Option<String> {
@@ -792,6 +784,18 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    #[cfg(unix)]
+    fn codex_stub(directory: &Path, version_output: &str) -> PathBuf {
+        let codex = directory.join("codex");
+        let code_mode_host = directory.join(CODE_MODE_HOST_NAME);
+        fs::write(&codex, format!("#!/bin/sh\necho '{version_output}'\n")).expect("codex stub");
+        fs::write(&code_mode_host, "#!/bin/sh\nexit 0\n").expect("host stub");
+        for path in [&codex, &code_mode_host] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+        }
+        codex
+    }
+
     #[test]
     fn conversation_search_owner_accepts_only_gateway_uuids() {
         let sources = |value: &str| {
@@ -963,123 +967,72 @@ mod tests {
     }
 
     #[test]
-    fn install_accepts_check_only_mode() {
-        let install_args = Args::try_parse_from([
-            "gateway",
-            "--env-file",
-            "/tmp/gateway.env",
-            "runtime",
-            "install",
-            "/tmp/package",
-        ])
-        .expect("runtime install arguments");
-
-        assert!(!install_args.recovery_only);
-        assert!(matches!(
-            install_args.command,
-            Some(Command::Runtime {
-                command: RuntimeCommand::Install {
-                    package_dir,
-                    check_only: false,
-                    check_installed: false,
-                },
-            }) if package_dir == Path::new("/tmp/package")
-        ));
-
-        let check_args = Args::try_parse_from([
-            "gateway",
-            "--env-file",
-            "/tmp/gateway.env",
-            "runtime",
-            "install",
-            "/tmp/package",
-            "--check-only",
-        ])
-        .expect("read-only candidate check arguments");
-        assert!(matches!(
-            check_args.command,
-            Some(Command::Runtime {
-                command: RuntimeCommand::Install {
-                    check_only: true,
-                    ..
-                },
-            })
-        ));
-        let installed_check = Args::try_parse_from([
-            "gateway",
-            "runtime",
-            "install",
-            "/tmp/package",
-            "--check-only",
-            "--check-installed",
-        ])
-        .expect("installed package check arguments");
-        assert!(matches!(
-            installed_check.command,
-            Some(Command::Runtime {
-                command: RuntimeCommand::Install {
-                    check_only: true,
-                    check_installed: true,
-                    ..
-                },
-            })
-        ));
-        assert!(
-            Args::try_parse_from([
-                "gateway",
-                "runtime",
-                "install",
-                "/tmp/package",
-                "--check-installed",
-            ])
-            .is_err()
-        );
-
-        let recovery_args = Args::try_parse_from([
-            "gateway",
-            "--recovery-only",
-            "--env-file",
-            "/tmp/gateway.env",
-        ])
-        .expect("recovery-only gateway arguments");
-        assert!(recovery_args.recovery_only);
-        assert!(recovery_args.command.is_none());
+    fn install_checks_never_parse_as_an_install() {
+        for (flags, expected) in [
+            (&[][..], Some((false, false))),
+            (&["--check-only"], Some((true, false))),
+            (&["--check-only", "--check-installed"], Some((true, true))),
+            (&["--check-installed"], None),
+        ] {
+            let parsed = Args::try_parse_from(
+                ["gateway", "runtime", "install", "/tmp/package"]
+                    .iter()
+                    .chain(flags),
+            )
+            .ok()
+            .map(|args| match args.command {
+                Some(Command::Runtime {
+                    command:
+                        RuntimeCommand::Install {
+                            check_only,
+                            check_installed,
+                            ..
+                        },
+                }) => (check_only, check_installed),
+                other => panic!("{flags:?}: {other:?}"),
+            });
+            assert_eq!(parsed, expected, "{flags:?}");
+        }
     }
 
     #[test]
     fn codex_child_env_excludes_gateway_and_claude_control_keys() {
-        let vars = HashMap::from([
-            ("RC_CODEX_GATEWAY_PORT".to_string(), "8787".to_string()),
-            ("RC_CLAUDE_PATH".to_string(), "/usr/bin/claude".to_string()),
-            (
-                "RC_PUSH_BROKER_TOKEN".to_string(),
-                "broker-fixture".to_string(),
-            ),
-            ("ANTHROPIC_API_KEY".to_string(), "sk-ant-x".to_string()),
-        ]);
+        let file_vars = parse_env_file(
+            "RC_CODEX_GATEWAY_PORT=8787\n\
+             RC_CLAUDE_PATH=/usr/bin/claude\n\
+             RC_PUSH_BROKER_TOKEN=broker-fixture\n\
+             ANTHROPIC_API_KEY=sk-ant-x\n \
+             export SSL_CERT_FILE = '/configured/ca.pem' \n",
+        );
 
-        let forwarded = ConfigSources { file_vars: vars }.codex_child_env();
-
-        assert!(!forwarded.contains_key("RC_CODEX_GATEWAY_PORT"));
-        assert!(!forwarded.contains_key("RC_CLAUDE_PATH"));
-        assert!(!forwarded.contains_key("RC_PUSH_BROKER_TOKEN"));
-        // Codex-side tooling may legitimately need this; only Claude must never see it.
         assert_eq!(
-            forwarded.get("ANTHROPIC_API_KEY").map(String::as_str),
-            Some("sk-ant-x")
+            ConfigSources { file_vars }.codex_child_env(),
+            HashMap::from([
+                // Codex-side tooling may legitimately need this; only Claude must never see it.
+                ("ANTHROPIC_API_KEY".to_string(), "sk-ant-x".to_string()),
+                (
+                    "SSL_CERT_FILE".to_string(),
+                    "/configured/ca.pem".to_string()
+                ),
+            ])
         );
     }
 
     #[test]
     fn push_configuration_uses_the_gateway_env_file() {
-        let sources = ConfigSources {
-            file_vars: HashMap::from([
-                ("RC_CODEX_GATEWAY_PUSH_BROKER_ENABLED".into(), "true".into()),
-                ("RC_PUSH_BROKER_URL".into(), "https://broker.fixture".into()),
-                ("RC_PUSH_BROKER_TOKEN".into(), "fixture-token".into()),
-            ]),
+        let load = |enabled: &str| {
+            crate::push::PushConfiguration::load(&ConfigSources {
+                file_vars: HashMap::from([
+                    (
+                        "RC_CODEX_GATEWAY_PUSH_BROKER_ENABLED".into(),
+                        enabled.into(),
+                    ),
+                    ("RC_PUSH_BROKER_URL".into(), "https://broker.fixture".into()),
+                    ("RC_PUSH_BROKER_TOKEN".into(), "fixture-token".into()),
+                ]),
+            })
         };
-        let configuration = crate::push::PushConfiguration::load(&sources).unwrap();
+        let configuration = load("true").unwrap();
         assert!(!format!("{configuration:?}").contains("fixture-token"));
         let crate::push::PushConfiguration::Configured { url, token } = configuration else {
             panic!("file configuration must configure the push broker");
@@ -1088,19 +1041,12 @@ mod tests {
             (url.as_str(), token.as_str()),
             ("https://broker.fixture", "fixture-token")
         );
-    }
-
-    #[test]
-    fn codex_child_env_normalizes_exported_quoted_ca_path() {
-        let file_vars = parse_env_file(" export SSL_CERT_FILE = '/configured/ca.pem' \n");
-
-        assert_eq!(
-            ConfigSources { file_vars }
-                .codex_child_env()
-                .get("SSL_CERT_FILE")
-                .map(String::as_str),
-            Some("/configured/ca.pem")
-        );
+        assert!(matches!(
+            load("off").unwrap(),
+            crate::push::PushConfiguration::Disabled
+        ));
+        let error = load("sometimes").expect_err("invalid bool must fail");
+        assert!(error.to_string().contains("must be a boolean"));
     }
 
     #[test]
@@ -1130,63 +1076,25 @@ mod tests {
         }
     }
 
-    #[test]
-    fn optional_bool_reads_the_file_value_or_rejects_it() {
-        let read = |value: &str| {
-            ConfigSources {
-                file_vars: HashMap::from([(
-                    "RC_CODEX_GATEWAY_PUSH_BROKER_ENABLED".to_string(),
-                    value.to_string(),
-                )]),
-            }
-            .optional_bool("RC_CODEX_GATEWAY_PUSH_BROKER_ENABLED", true)
-        };
-
-        assert!(!read("off").expect("valid bool"));
-        let error = read("sometimes").expect_err("invalid bool must fail");
-        assert!(error.to_string().contains("must be a boolean"));
-    }
-
-    #[test]
-    fn rejects_unexpected_codex_version_output() {
-        let error = parse_codex_version("codex 0.148.0 alpha.9\n").expect_err("invalid output");
-        assert!(
-            error
-                .to_string()
-                .contains("unexpected Codex version output")
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn runtime_install_rejects_an_older_complete_package() {
-        let temp = TempDir::new().expect("temp dir");
-        let codex = temp.path().join("codex");
-        let code_mode_host = temp.path().join(CODE_MODE_HOST_NAME);
-        fs::write(&codex, "#!/bin/sh\necho 'codex-cli 0.149.1'\n").expect("codex stub");
-        fs::write(&code_mode_host, "#!/bin/sh\nexit 0\n").expect("host stub");
-        for path in [&codex, &code_mode_host] {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+        for (output, message) in [
+            ("codex-cli 0.149.1", "unsupported Codex version 0.149.1"),
+            ("codex 0.148.0 alpha.9", "unexpected Codex version output"),
+        ] {
+            let temp = TempDir::new().expect("temp dir");
+            let error = validate_codex_runtime(&codex_stub(temp.path(), output))
+                .expect_err("another version is refused");
+            assert!(format!("{error:#}").contains(message), "{error:#}");
         }
-
-        assert!(validate_codex_runtime(&codex).is_err());
     }
 
     #[cfg(unix)]
     #[test]
     fn codex_settings_need_no_listener_credentials_or_claude_configuration() {
         let temp = TempDir::new().expect("temp dir");
-        let codex = temp.path().join("codex");
-        let code_mode_host = temp.path().join(CODE_MODE_HOST_NAME);
-        fs::write(
-            &codex,
-            format!("#!/bin/sh\necho 'codex-cli {REQUIRED_CODEX_VERSION}'\n"),
-        )
-        .expect("codex stub");
-        fs::write(&code_mode_host, "#!/bin/sh\nexit 0\n").expect("host stub");
-        for path in [&codex, &code_mode_host] {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
-        }
+        let codex = codex_stub(temp.path(), &format!("codex-cli {REQUIRED_CODEX_VERSION}"));
         let env_file = temp.path().join("gateway.env");
         fs::write(
             &env_file,

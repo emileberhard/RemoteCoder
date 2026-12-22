@@ -631,8 +631,3 @@ async fn serve_http(
     }
     server_res
 }
-
-#[cfg(test)]
-mod tests {
-    use super::install_tls_provider;
-}
