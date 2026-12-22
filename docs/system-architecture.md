@@ -1473,36 +1473,30 @@ the window reaches the tail. Otherwise the opening publication waits
 at most 150 ms for those renders, with the same urgent queue reordering and
 cancellable deadline as the streaming tail. The session's authoritative
 snapshot and settings restore then replace the seed; an empty snapshot does not.
-Memory pressure keeps only the visible conversation's entry. iOS initially mounts
-a content-budgeted tail. A short latest exchange can reach back across user
-messages and steers within eight rows and the same 4,000-byte budget including
-row costs. This extension stops at missing renders, history edges, media,
-expanded activity or a second inline visual. The cached presentation includes
-the visual catalog so its rows can open before the next snapshot. Its boundary is
-fixed at the first render, so a send during the delay appends to it. The mounted
-window runs from one stable row ID to the end. Mac admits native hosts around
-the viewport while retaining bounded logical geometry for the loaded source.
+Memory pressure keeps only the visible conversation's entry. The cached presentation
+includes the visual catalog so its rows can open before the next snapshot.
 
-On iOS, earlier rows mount in idle batches of 25 turns
-(`HistoryEdgeReader.turnBatch`), capped at 80 rows or 160,000 bytes plus a per-row cost.
-The runway becomes short when the prefix above the first visible row has fewer
-than 12 turns, 80,000 bytes and 40 rows, or when it spans fewer than two viewports.
-The initial tail appears immediately. While the overlay drawer moves or stays open,
-the transcript pauses earlier-row work. A persistent sidebar never pauses it.
-When following the latest message, a partial batch stops as soon as the runway
-is sufficient. A reader browsing older messages can finish the batch.
-The first batch waits 350 ms;
-slices contain at most 16 rows, two turns or 8,000 bytes, a frame apart. Any user scroll
-or animation pauses mounting. A pending older page waits until the loaded
-backlog fills a batch unless the reader is within two viewports. Following
-mounts at most the latest batch and trims after growth to one and a half batches;
-at scroll rest, reading also trims an unused prefix after it exceeds that budget.
-It retains a full batch above the first visible row and restores the existing
-identity-based reading target. A pending page or unavailable
-identity alignment leaves the prefix intact. Trimming also requires measured
-geometry leaving at least two and a half viewports above the reader; missing
-geometry or a shorter retained batch leaves the prefix intact. This margin and
-the row budgets prevent repeated trim/remount cycles.
+Both apps place the complete loaded window as logical geometry and give only the rows
+near the viewport a hosting view. On iOS `TranscriptScrollContainer`, a `UIScrollView`,
+owns that. Each frame it mounts the missing visible rows, then the nearest rows inside a
+runway of 2.5 screens ahead of the motion and one behind, until 4 ms are spent while
+moving or 6 ms at rest. Hosts leave one screen beyond the runway; at most 96 exist. Rows
+whose message has no prepared render wait for it, and renders are prepared six screens
+ahead. None of this waits for scroll rest. While the overlay drawer moves or stays open,
+only visible rows mount.
+
+Rows above the reader extend the content into negative coordinates. The first placed
+visible row keeps its content coordinate through every insertion, measurement and fold,
+and `contentInset.top` opens the range above, so an insertion writes no offset and can
+land during a drag or a flick. One extra screen stays open above an older edge because a
+range that grows under a finger already past its end makes the content jump.
+
+The container asks for the next page while fewer than ten screens, or three seconds at the
+current speed, lie ahead of the reader (four screens while conserving energy). A page is
+requested, merged and saved without the transcript waiting for its renders or its disk
+write. Once the window is half full it pages only when the opposite side still has that
+runway, or when the reader is within one screen of the edge, so the far side is what
+`HistoryWindow` evicts. Following needs no earlier history and requests none.
 
 Mac receives the complete loaded logical source, bounded by `HistoryWindow`
 (2,000 entries/16 MiB, subject to page-granularity retention). Never-measured
@@ -1512,12 +1506,11 @@ A fast scroll or a find command can reach any loaded row without waiting for an
 incrementally revealed prefix. Idle work stops after preparing nearby rows;
 it does not mount or render the full loaded history.
 
-Both platforms prepare message renders before exposing their rows. iOS keeps
-its fractional reading target and rendered reveal slices. Mac uses native
+Both platforms prepare message renders before exposing their rows. Mac uses native
 visible-point preservation as measurements correct estimated geometry. A cold
 jump can show unhosted space until its desired render/measurement is available;
 an estimate is never emitted as visible message content. Older pages keep the
-stable older-edge identity. A reader inside the runway may prefetch one batch
+stable older-edge identity. On Mac a reader inside the runway may prefetch one batch
 while the history window is at most half full (`HistoryWindow.hasRoomToPrefetch`);
 after that only a visible edge pages. Speculative pages cannot evict the latest
 history. While the drawer covers the transcript (`TargetPresentation.coversTranscript`;
@@ -1597,12 +1590,11 @@ The Mac transcript view is keyed by `transcriptIdentity`. On iOS the content
 is keyed by the visit’s reading owner. Both change only on
 explicit switches (resume, fork, new chat) and never when a draft gains a
 session id mid-turn; a switch publishes identity and items in one main-actor
-tick. iOS stays eager, not a `LazyVStack`: SwiftUI lazy estimates previously
-stranded tall transcripts in blank space. Mac owns estimates, exact measurements
-and scroll correction in its native container. Each row uses its canonical ID:
-`ForEach` on iOS and a `TranscriptLogicalRow` with a separately admitted
-`TranscriptRowHost` on Mac, without a second inner identity. The bottom sentinel
-retains its explicit ID.
+tick. Neither app uses a `LazyVStack`: SwiftUI lazy estimates previously
+stranded tall transcripts in blank space. The native containers own estimates, exact
+measurements and scroll correction. Each row is a `TranscriptLogicalRow` under its
+canonical ID with a separately admitted `TranscriptRowHost`, without a second inner
+identity.
 
 The transcript owns the theme accent and the space between items. Native
 `rowView` applies `TranscriptRow.contentInsets` once around each content row,
@@ -1611,15 +1603,11 @@ outer inset across the header and events so their connectors stay continuous.
 In the browser, `.transcript-content` owns the row gap. Keep local padding
 inside the bubble, card or image frame.
 
-On iOS, `TranscriptLayout` shares measurements between
-sizing and placement, retaining at most two proposed widths. `updateCache`
-clears its measurements when the layout or any subview changes, including
-streaming renders, folding, image loading and zoom. On Mac,
 `TranscriptRowInputs` gates native root replacement, including fork and Edit as Fork availability,
 history-edge status and queued-message Send Now availability. The row factory
 runs only on admission or changed inputs/environment; retained roots hold concrete
 row content rather than a builder capturing a historical transcript snapshot.
-Each root contains `TranscriptRowLayout` with two cached widths. The native
+On Mac each root contains `TranscriptRowLayout` with two cached widths. The native
 container places admitted rows from cached logical geometry. `TranscriptRowProjection`
 memoizes the flat rows for the current items and rejects duplicate identities
 with a diagnostic while retaining the last valid projection.
@@ -1707,55 +1695,29 @@ rows and message actions retain selection and copying through their existing own
 On iOS a send requests the same animated bottom action as the down arrow,
 even when the user has scrolled into history. At scroll rest, it checks the
 measured gap once and smoothly closes any remainder. Touching the
-moving transcript cancels the correction before the first drag event. While following, the same correction handles layout growth that
-leaves the bottom behind. The transcript reserves no
+moving transcript cancels it. While following, a commit that changes the content's
+height also moves the offset to the new end. The transcript reserves no
 extra space under the sent turn. The Mac keeps its top-anchored send and
 uses `TranscriptLayout.tailPadding` to reserve the missing latest-turn height.
 
 When an iOS drag ends at the tail, the transcript follows immediately. If
 the down arrow is visible it stays in reading mode. Between these points,
 the viewport stays put until the last row grows or a new row extends the
-tail. The row’s bottom edge uses content coordinates, but growth uses
-`GeometryProxy.size.height`. Converting a frame to content coordinates can
-change its height by a rounding error as earlier rows push it down.
-A window with a newer edge never re-arms following on scroll alone.
+tail. A window with a newer edge never re-arms following on scroll alone.
 
-Row commands wait for their mounted target and a positive
-viewport. An iOS jump to an offscreen row pauses prefix inserts and page demand
-until the visibility callback sees the row. This prevents a measurement from
-before the jump superseding its destination. User scrolling, another command
-or removal of the row releases the wait.
+Row commands on Mac wait for their mounted target and a positive viewport. On iOS
+`reveal` and `showLatest` bring the target within half a screen, mount and measure what
+is around it, then animate or place the rest; the destination row stays the still row
+until the scroll ends. User scrolling, another command or removal of the row releases it.
 Find uses centered, immediate positioning; an anchorless timeline request
 minimally exposes its header. Newer explicit commands supersede older ones.
-On iOS the surface remains a SwiftUI `ScrollView`, one `scrollTargetLayout`,
-and `TranscriptPositionBinding`. The initial position targets the bottom
-sentinel. Following uses the bottom size-change anchor. Reading uses the top
-size-change anchor. Short content aligns at the bottom. The measured height of the status controls lives above the visit
-so a switch can reserve it immediately when controls are present. Position writebacks
-remain unobserved. One 1% target-visibility callback drives visible media, first
-content and history demand, rejecting unchanged membership before scanning rows.
-Four geometry projections report height, runway, viewport and bottom state.
-Reading rows supply frames in the content coordinate space and the last real
-row supplies its bottom edge. The jump button appears only when that real edge
-is more than half the unobscured viewport below its reading bottom. It stays
-outside `GlassEffectContainer` and is inserted/removed, not hidden with opacity.
-Each iOS visit has one main-actor `TranscriptPosition`. Explicit navigation
-chooses a destination. Automatic changes must preserve the visible line or
-the bottom, and yield to native input. Only this owner writes scroll requests
-and the mounted boundary. A pending row and a pending Latest correction are
-mutually exclusive. The down arrow stops native motion before requesting
-the bottom sentinel by identity.
 
-A SwiftUI idle report can arrive during an interrupted animation or persist
-until the first drag. UIKit is already tracking then and can hold the offset
-fixed while inserted rows displace the text. A longer delay only shifts this
-race. At the point of mutation, the owner also checks `TranscriptScrollInteraction`
-for native touch and motion. The existing view task can prepare older rows
-concurrently. If blocked by a touch, it observes UI updates passively until
-rest or cancellation and recomputes from the current projection. This also
-lets a stationary touch release without a SwiftUI phase change. The check,
-anchor choice, window change and position request run without suspension.
-There are no UIKit offset writes or per-delta SwiftUI scroll corrections.
+Safe areas reach the iOS container as insets, so a growing composer or the keyboard moves
+the end of the content without evaluating a row. The jump button appears only when the
+last row's end is more than half the unobscured viewport below its reading bottom. It stays
+outside `GlassEffectContainer` and is inserted/removed, not hidden with opacity.
+`TranscriptPager` keeps the pages of recent chats. A hidden page trims its hosts to the
+visible rows and one screen on either side.
 
 On Mac `AppKitTranscriptContainer` owns the native scroll/clip/document views,
 logical row records and height cache, the bounded host dictionary, rendering
@@ -1889,19 +1851,9 @@ before each row, so the first visible position yields runway policy without
 scanning the mounted rows. Ordinary visibility changes do not demand history;
 edge membership changes and runway-threshold crossings do.
 
-iOS preserves a reading target by canonical row ID and fractional `UnitPoint`.
-For an intersecting eligible row with top r and height h in a viewport with top
-v and height H, capture a = (r - v) / (H - h). Reject a nearly zero denominator
-and anchors outside ±2; the smallest absolute anchor wins. History edges and
-regroupable timeline headers do not qualify. A reader without a valid target
-gets no automatic slice. iOS reasserts the captured target after its page/reveal update.
-
-On iOS, `TranscriptReadingCapture` tracks only the current visit. A rendered
-row supplies its frame, while an evicted render's placeholder supplies none.
-The frame index is pruned with mounted membership. An idle capture allows a
-visual folding above a reader to preserve the same line. A new chat visit
-discards the prior view's saved point, so no restoration request can race
-the initial tail. A tracked touch pauses reveals. Only an interacting scroll
+iOS keeps the reader in place by content coordinates alone and stores no reading
+target. `captureReadingPosition` reads one from the index when a fixture or the
+performance harness asks for it. Only an interacting scroll
 can yield follow to reading or return to follow at the real end.
 
 The Mac container owns restoration and its one-second readiness bound. A
