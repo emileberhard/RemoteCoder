@@ -68,7 +68,12 @@ impl Gateway {
         members.sort();
         let mut hosts = vec![(self.job_host_name()?, identity.host_id.clone())];
         hosts.extend(members);
-        Ok(render(&identity.host_id, &hosts, thread))
+        let chat = self.switched_chat(thread);
+        Ok(render(
+            &identity.host_id,
+            &hosts,
+            chat.as_deref().unwrap_or(thread),
+        ))
     }
 
     pub(super) async fn add_conversation_links(&self, method: &str, params: &mut Value) -> bool {

@@ -765,6 +765,8 @@ mod tests {
         store.observe_turn(id, CODEX_COPY, "t9").await.unwrap();
         assert_eq!(note(CODEX_COPY).await, None);
         assert!(note(id).await.is_some());
+        let links = gateway.conversation_links(CODEX_COPY).await.unwrap();
+        assert!(links.ends_with(&format!("&thread={id}")), "{links}");
         responder.abort();
     }
 
