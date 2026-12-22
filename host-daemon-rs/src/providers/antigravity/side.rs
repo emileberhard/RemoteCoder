@@ -195,6 +195,30 @@ impl Antigravity {
             .map_err(|_| RpcError::new(RpcCode::Internal, "Gemini fork publication stopped"))?
     }
 
+    pub(crate) async fn cut_thread(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        item_id: Option<&str>,
+    ) -> Result<Value, RpcError> {
+        let mut record = self.snapshot(thread_id).await?;
+        record
+            .cut(turn_id, item_id)
+            .map_err(|error| invalid(error.to_string()))?;
+        record.thread_id = new_thread_id();
+        self.store
+            .set_fork_origin(&record.thread_id, thread_id)
+            .map_err(save_error)?;
+        let id = record.thread_id.clone();
+        match self.persist(record).await {
+            Ok(record) => self.resumed_thread_response(&record),
+            Err(error) => {
+                let _ = self.store.delete_fork_state(&id);
+                Err(error)
+            }
+        }
+    }
+
     pub(crate) async fn side_question(
         self: &Arc<Self>,
         thread_id: &str,
