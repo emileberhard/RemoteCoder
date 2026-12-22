@@ -85,30 +85,6 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         #expect(captured.matchesDisplayedPoint(captured))
     }
 
-    @Test func aCachedFollowerReturnsToLatestInsteadOfAnOldReadingAnchor() async throws {
-        let temporary = TemporaryHostStorage()
-        defer { temporary.cleanUp() }
-        let hostID = UUID()
-        let registry = ConversationSessions(hostID: hostID,
-            sessionIndex: ConversationIndex(hostID: hostID, storage: temporary.storage),
-            contentSubscriptions: RecordingContentSubscriptions(), storage: temporary.storage)
-        let original = await registry.session(threadID: "following")
-        let snapshot = await original.merge(.fixture(threadID: "following", wire: entries([.agentMessage(id: "answer", text: "Reply")], turnID: "turn")))
-        let anchor = try #require(TranscriptReadingAnchor(rowID: "answer",
-            frame: CGRect(x: 0, y: 100, width: 600, height: 800),
-            viewport: CGRect(x: 0, y: 200, width: 600, height: 500)))
-        original.readingPosition.record(isFollowingLatest: false, anchor: anchor)
-        var cache = RecentConversationCache(capacity: 8)
-        cache.record(snapshot, session: original)
-        original.readingPosition.record(isFollowingLatest: true, anchor: anchor)
-        _ = await registry.session(threadID: "away")
-        let restored = try #require(cache.presentation(threadID: "following")?.session?.readingPosition)
-        #expect(restored.isFollowingLatest)
-        #expect(restored.anchor == nil)
-        await registry.invalidate(threadID: "following")
-        await registry.invalidate(threadID: "away")
-    }
-
     @Test func anEvictedSessionReleasesItsReadingPositionEvenWhenTheSeedRemainsCached() async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
@@ -164,6 +140,9 @@ struct TranscriptReadingPositionTests: ConversationHistoryFixtures {
         #expect(position.anchor?.rowOffset == 700)
         #expect(first.captures == 1)
         #expect(second.captures == 2)
+        position.record(isFollowingLatest: true, anchor: firstAnchor)
+        #expect(position.isFollowingLatest)
+        #expect(position.anchor == nil)
     }
 
     private final class Capture: TranscriptReadingPositionCapturing {
