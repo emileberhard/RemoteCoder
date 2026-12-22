@@ -588,7 +588,7 @@ async fn dictation_native_and_routed_launches_use_their_own_audio_evidence() {
     let (address, server) = crate::test_support::serve(app).await;
     let router = Arc::new(Router::new(Some(RouterConfig::local_for_test(address, key))).unwrap());
     let uploads = UploadStore::open_in(root.join("uploads")).unwrap();
-    let wav: &[u8] = b"RIFF   WAVE";
+    let wav: &[u8] = b"RIFF\x04\0\0\0WAVE";
     let (clip, stored) = store_fixture(&uploads, wav).await;
     let mut harness =
         Harness::start_with(directory, root, "normal", Some(router), Some(uploads)).await;
