@@ -2,7 +2,7 @@ import datetime
 
 from remotecoder_tools.app_telemetry_builds import Build, RunSpan
 from remotecoder_tools.app_telemetry_moments import moment
-from remotecoder_tools.app_telemetry_waits import readings, slowdowns
+from remotecoder_tools.app_telemetry_waits import openings, slowdowns
 
 MONDAY = datetime.datetime(2026, 11, 2, tzinfo=datetime.UTC)
 
@@ -37,19 +37,20 @@ def test_a_barely_used_release_is_compared_with_older_ones_too():
     assert [slow.earlier_versions for slow in found] == [("4.87.0", "4.86.0")]
 
 
-def test_a_chat_that_was_left_before_its_content_has_no_reading():
+def test_only_the_waits_a_person_notices_are_read_from_the_logs():
     lines = [
-        ("2026-11-02T10:00:00.000Z", "transcript presents identity=HOST|thread-a"),
-        ("2026-11-02T10:00:00.050Z", "Conversation observation merged source=disk rows=3"),
-        ("2026-11-02T10:00:00.900Z", "Conversation observation merged source=gateway rows=3"),
-        ("2026-11-02T10:00:02.000Z", "transcript presents identity=HOST|thread-b"),
-        ("2026-11-02T10:00:03.000Z", "scenePhase -> background"),
-        ("2026-11-02T10:05:00.000Z", "Conversation observation merged source=gateway rows=9"),
-        ("2026-11-02T10:06:00.000Z", "from=open end=closed dragUs=33061 dragUpdates=4 dragGapUs=16700"),
-        ("2026-11-02T10:06:01.000Z", "from=closed end=open dragUs=48967 dragUpdates=4 dragGapUs=39800"),
-        ("2026-11-02T10:06:09.000Z", "dictation transcribed route=saved audio_ms=3996 stop_to_text_ms=353 characters=75"),
+        "from=open end=closed dragUs=33061 dragUpdates=4 dragGapUs=16700",
+        "from=closed end=open dragUs=48967 dragUpdates=4 dragGapUs=39800",
+        "dictation transcribed route=saved audio_ms=3996 stop_to_text_ms=353 characters=75",
+        "Conversation observation merged source=gateway rows=3",
     ]
-    moments = [(stamp, *found) for stamp, message in lines if (found := moment(message))]
+    assert [moment(line) for line in lines] == [None, ("drawerSwipe", 39.8), ("dictation", 353.0), None]
 
-    assert [(wait, milliseconds) for _, wait, milliseconds in readings(moments)] == [
-        ("chatOpen", 50.0), ("drawerSwipe", 39.8), ("dictation", 353.0)]
+
+def test_a_sample_gives_one_reading_for_the_chats_opened_in_it():
+    intervals = [
+        {"end": "2026-11-02T10:00:15.000Z", "historyOpens": {"completed": 2, "completedSeconds": 0.09}},
+        {"end": "2026-11-02T10:00:30.000Z", "historyOpens": {"completed": 0, "completedSeconds": 0.0}},
+        {"end": "2026-11-02T10:00:45.000Z", "historyOpens": None},
+    ]
+    assert list(openings(intervals)) == [("2026-11-02T10:00:15.000Z", "chatOpen", 45.0)]

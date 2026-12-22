@@ -8,7 +8,7 @@ from .app_telemetry_builds import RunSpan, parse_instant
 WAITS = {
     "drawerSwipe": "longest pause under the finger while swiping the drawer open",
     "dictation": "from stopping a dictation to its text",
-    "chatOpen": "from showing a chat to its content",
+    "chatOpen": "from choosing a chat to its messages on screen, averaged over the openings in one sample",
 }
 FEWEST_READINGS = 20
 FEWEST_EARLIER_READINGS = 40
@@ -38,24 +38,17 @@ class Slowdown:
                 "medianMs": round(self.median_ms, 1), "earlierMedianMs": round(self.earlier_median_ms, 1), "at": self.at}
 
 
-def readings(moments: Iterable[tuple[str, str, float | None]]) -> Iterator[tuple[str, str, float]]:
-    shown = None
-    for stamp, name, milliseconds in sorted(set(map(tuple, moments)), key=lambda moment: moment[0]):
-        if milliseconds is not None:
-            yield stamp, name, milliseconds
-        elif name == "chatShown":
-            shown = stamp
-        else:
-            if name == "chatFilled" and shown is not None:
-                yield shown, "chatOpen", (parse_instant(stamp) - parse_instant(shown)).total_seconds() * 1000
-            shown = None
+def openings(intervals: Iterable[dict]) -> Iterator[tuple[str, str, float]]:
+    for interval in intervals:
+        if (opens := interval["historyOpens"]) and opens["completed"]:
+            yield interval["end"], "chatOpen", opens["completedSeconds"] / opens["completed"] * 1000
 
 
-def slowdowns(spans: Iterable[RunSpan], moments: Iterable[tuple[str, str, float | None]]) -> list[Slowdown]:
+def slowdowns(spans: Iterable[RunSpan], moments: Iterable[tuple[str, str, float]]) -> list[Slowdown]:
     ordered = sorted(spans, key=lambda span: span.start)
     starts = [span.start for span in ordered]
     by_wait: dict[str, dict[str, list[tuple[str, float]]]] = {wait: {} for wait in WAITS}
-    for stamp, wait, milliseconds in readings(moments):
+    for stamp, wait, milliseconds in sorted(set(moments)):
         if position := bisect(starts, parse_instant(stamp)):
             version = ordered[position - 1].build.app_version
             by_wait[wait].setdefault(version, []).append((stamp, milliseconds))
