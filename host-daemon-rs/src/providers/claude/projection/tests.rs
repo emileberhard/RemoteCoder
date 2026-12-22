@@ -734,7 +734,7 @@ fn the_token_usage_replay_is_the_newest_request_attributed_to_its_turn() {
             .is_none()
     );
 
-    let turnless = json!({"type":"assistant","message":{"content":[],"usage":{"input_tokens":3}}});
+    let turnless = json!({"type":"assistant","message":{"content":[],"usage":{"input_tokens":3,"output_tokens":1}}});
     let turnless = write_session(home, CWD, "turnless", &[turnless]);
     let (projection, _) = project(home, "claude_turnless", &turnless, None);
     assert!(projection.turns.is_empty());
