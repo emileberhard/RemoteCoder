@@ -29,7 +29,7 @@ struct TranscriptPagerTests {
     @Test func aPageOfARemovedHostIsNotKept() async throws {
         let pager = try HostedPager()
         defer { pager.close() }
-        weak var removed = try await pager.open("first")
+        weak let removed = try await pager.open("first")
         pager.replaceStore()
         try await pager.open("second")
         #expect(await waitUntil { removed == nil })
