@@ -58,8 +58,7 @@ final class PerfJourneyRun {
                         self.arm = arm
                         try PerfBuild.apply(arm)
                         workspace.keyWindow.crossfade.pages?.releaseKeptPages()
-                        try await show(journey.threads[1])
-                        try await show(journey.threads[0])
+                        for thread in journey.threads.prefix(2).reversed() { try await show(thread) }
                     }
                     for step in journey.steps { try await perform(step) }
                 }
