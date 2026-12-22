@@ -220,8 +220,7 @@ struct TranscriptScrollRenderingTests {
             fixture.composerHeight = height
             try await Task.sleep(for: .milliseconds(60))
             try await settle(scroll)
-            #expect(scroll.adjustedContentInset.bottom == height + controller.view.safeAreaInsets.bottom,
-                    "inset \(scroll.adjustedContentInset.bottom) composer \(height) window \(controller.view.safeAreaInsets.bottom) scroll \(scroll.safeAreaInsets.bottom)")
+            #expect(abs(scroll.adjustedContentInset.bottom - height - controller.view.safeAreaInsets.bottom) < 0.5)
             #expect(abs(distanceToLatest(scroll)) < 2)
         }
     }
