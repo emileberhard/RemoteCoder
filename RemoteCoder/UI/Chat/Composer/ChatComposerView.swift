@@ -645,8 +645,8 @@ struct ChatComposerView: View {
                         }
                     }
                 }
+                .padding(.horizontal, 8)
             }
-            .contentMargins(.horizontal, 8, for: .scrollContent)
             .scrollIndicators(.hidden)
             .environment(\.chatImageSource, ChatImageSource(screen: screen))
             .defaultScrollAnchor(.trailing, for: .sizeChanges)

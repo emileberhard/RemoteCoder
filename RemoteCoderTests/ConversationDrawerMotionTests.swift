@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import Synchronization
 import Testing
+import UIKit
 @testable import RemoteCoder
 
 @MainActor
@@ -137,6 +138,31 @@ struct ConversationDrawerMotionTests {
         #expect(presentation.isSettledOpen && !presentation.isSettledClosed)
         presentation.isOpen = false
         #expect(!presentation.isSettledOpen && !presentation.isSettledClosed)
+    }
+
+    @Test func aDragReleasedAtTheClosedEdgeSettlesClosed() {
+        let presentation = DrawerPresentation(isOpen: true)
+        let motion = DrawerMotion(isOpen: true)
+        let drawer = DrawerViewController(presentation: presentation, motion: motion, content: UIViewController(), sidebar: UIViewController())
+        motion.beginTracking()
+        motion.track(by: -1)
+        #expect(motion.release(velocity: 0) == false)
+        presentation.isOpen = false
+        #expect(presentation.isSettledClosed)
+        withExtendedLifetime(drawer) {}
+    }
+
+    @Test func pressingARowThatIsStillPressedHoldsItStill() throws {
+        let surface = SurfaceStub()
+        let motion = surface.motion(isOpen: true)
+        motion.pressRow()
+        surface.slideElapsed = .infinity
+        motion.releaseRow()
+        motion.pressRow()
+        let held = try #require(surface.slides.last)
+        #expect(held.from == held.to)
+        #expect(held.relativeVelocity == 0)
+        #expect(held.duration.isFinite)
     }
 
     @Test func openingFromRestDoesNotNotifyReadersOfTheSettledOpenState() {

@@ -981,13 +981,11 @@ private struct ChatScreen: View {
     }
 
     private func startNewChat(onHostID hostID: UUID) {
-        guard !workspace.refusesSwitchWhileDictating else { return presentDictationRefusal() }
+        guard workspace.switchToNewConversation(onHostID: hostID, in: window) != .refusedWhileDictating else {
+            return presentDictationRefusal()
+        }
         dismissComposerFocus()
         closeHistoryDrawer()
-        Task { [workspace, window] in
-            window.drawer.handOffMotion()
-            workspace.startNewConversation(onHostID: hostID, in: window)
-        }
     }
 
     private func startNewChatInHome() {

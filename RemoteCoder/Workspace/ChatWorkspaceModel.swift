@@ -1167,15 +1167,12 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
               let screen = window.screen(for: address.target) else { return .unchanged }
         if isShowingUnsentDraft(address, in: window) { return .unchanged }
         if refusesSwitchWhileDictating || holdsDictatedDraft(address, besides: screen) { return .refusedWhileDictating }
-        supersedePendingNavigation()
-        conversationSwitch = Task { [weak self, weak screen, weak window] in
-            guard let self, let screen, let window, !Task.isCancelled else { return }
-            window.drawer.handOffMotion()
-            conversationSwitch = nil
-            guard !refusesSwitchWhileDictating, !holdsDictatedDraft(address, besides: screen) else { return }
-            for holder in screens(holding: address) where holder !== screen { holder.releaseNewChatDraft() }
+        commitSwitch(in: window) { [weak screen] workspace in
+            guard let screen, !workspace.refusesSwitchWhileDictating,
+                  !workspace.holdsDictatedDraft(address, besides: screen) else { return }
+            for holder in workspace.screens(holding: address) where holder !== screen { holder.releaseNewChatDraft() }
             screen.openUnsentDraft(address.draftID)
-            select(target: address.target)
+            workspace.select(target: address.target)
         }
         return .changed
     }
@@ -1496,25 +1493,40 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     func switchConversation(to address: ConversationAddress, opening: ConversationSearchOpening? = nil,
                             in window: ChatWindowModel? = nil, draft: DraftInsertion? = nil) -> ConversationSwitchOutcome {
         let targetWindow = window ?? keyWindow
-        let requiredAttachment = window?.attachmentGeneration
         let address = ConversationAddress(hostID: settings.canonicalHostID(address.hostID), threadID: address.threadID)
         let span = PerfBuild.span("switch.request"); defer { span.end() }
         let isShowing = isShowingConversation(at: address, on: targetWindow.selectedScreen)
         if (!isShowing || opening != nil || draft != nil), refusesSwitchWhileDictating(in: targetWindow) { return .refusedWhileDictating }
-        supersedePendingNavigation()
-        let committedGeneration = navigationGeneration
-        conversationSwitch = Task { [weak self, weak targetWindow] in
-            guard let self, let targetWindow, !Task.isCancelled,
-                  navigationIsCurrent(committedGeneration),
-                  attachmentIsCurrent(requiredAttachment, for: targetWindow) else { return }
-            targetWindow.drawer.handOffMotion()
-            let span = PerfBuild.span("switch.commit"); defer { span.end() }
-            conversationSwitch = nil
-            guard !refusesSwitchWhileDictating(in: targetWindow)
-                || (opening == nil && draft == nil && isShowingConversation(at: address, on: targetWindow.selectedScreen)) else { return }
-            selectConversation(at: address, opening: opening, in: targetWindow, draft: draft)
+        commitSwitch(in: targetWindow, requiredAttachment: window?.attachmentGeneration) { [weak targetWindow] workspace in
+            guard let targetWindow else { return }
+            guard !workspace.refusesSwitchWhileDictating(in: targetWindow)
+                || (opening == nil && draft == nil && workspace.isShowingConversation(at: address, on: targetWindow.selectedScreen)) else { return }
+            workspace.selectConversation(at: address, opening: opening, in: targetWindow, draft: draft)
         }
         return isShowing ? .unchanged : .changed
+    }
+
+    func switchToNewConversation(onHostID hostID: UUID, in window: ChatWindowModel) -> ConversationSwitchOutcome {
+        if refusesSwitchWhileDictating(in: window) { return .refusedWhileDictating }
+        commitSwitch(in: window, requiredAttachment: window.attachmentGeneration) { [weak window] workspace in
+            guard let window, !workspace.refusesSwitchWhileDictating(in: window) else { return }
+            workspace.startNewConversation(onHostID: hostID, in: window)
+        }
+        return .changed
+    }
+
+    private func commitSwitch(in window: ChatWindowModel, requiredAttachment: UUID? = nil,
+                              _ commit: @escaping @MainActor (ChatWorkspaceModel) -> Void) {
+        supersedePendingNavigation()
+        let generation = navigationGeneration
+        conversationSwitch = Task { [weak self, weak window] in
+            guard let self, let window, navigationIsCurrent(generation),
+                  attachmentIsCurrent(requiredAttachment, for: window) else { return }
+            window.drawer.handOffMotion()
+            let span = PerfBuild.span("switch.commit"); defer { span.end() }
+            conversationSwitch = nil
+            commit(self)
+        }
     }
 
     @discardableResult

@@ -50,10 +50,8 @@ private struct DrawerPanels<Content: View, Sidebar: View>: UIViewControllerRepre
 
     func updateUIViewController(_ drawer: DrawerViewController, context: Context) {
         let panels = context.coordinator
-        withTransaction(context.transaction) {
-            panels.content?.rootView = content
-            panels.sidebar?.rootView = sidebar(panels.motion)
-        }
+        panels.content?.rootView = content
+        panels.sidebar?.rootView = sidebar(panels.motion)
     }
 
     private func sidebar(_ motion: DrawerMotion) -> DrawerSidebar<Sidebar> {
@@ -72,6 +70,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
     private static let cornerRadius: CGFloat = 32
     private static let dimming: CGFloat = 0.12
     private static let sidebarTravel: CGFloat = 24
+    private static let tappableOffset: CGFloat = 8
     private static let slideKey = "drawer-slide"
 
     private let presentation: DrawerPresentation
@@ -120,6 +119,10 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         scrim.accessibilityLabel = "Close conversations"
         scrim.accessibilityIdentifier = "close-conversations"
         scrim.accessibilityTraits = .button
+        scrim.accessibilityActivateBlock = { [presentation] in
+            presentation.isOpen = false
+            return true
+        }
         scrim.addAction(UIAction { [presentation] _ in presentation.isOpen = false }, for: [.touchUpInside, .touchUpOutside])
         embed(sidebar, in: view)
         view.addSubview(card)
@@ -155,7 +158,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         if !isSliding {
             place(at: motion.progress)
         } else if width != previousWidth {
-            place(at: motion.headsOpen ? 1 : 0)
+            motion.move(open: motion.headsOpen, animated: false)
         }
     }
 
@@ -164,6 +167,11 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
         let center = CGPoint(x: frame.midX, y: frame.midY)
         if panel.bounds != bounds { panel.bounds = bounds }
         if panel.center != center { panel.center = center }
+    }
+
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        if let resting = motion.restingOpen { presentation.rest(open: resting) }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -191,7 +199,10 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
 
     func setOpen(_ open: Bool) {
         updateAccess(open: open)
-        guard open != motion.headsOpen else { return }
+        guard open != motion.headsOpen else {
+            if let resting = motion.restingOpen { presentation.rest(open: resting) }
+            return
+        }
         HapticService.shared.cancelInteraction(owner: hapticOwner)
         motion.move(open: open, animated: !UIAccessibility.isReduceMotionEnabled)
         UIAccessibility.post(notification: .screenChanged, argument: open ? sidebar.view : content.view)
@@ -220,7 +231,8 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
 
     var slideElapsed: TimeInterval {
         guard let animation = card.layer.animation(forKey: Self.slideKey) else { return .infinity }
-        return animation.beginTime == 0 ? 0 : card.layer.convertTime(CACurrentMediaTime(), from: nil) - animation.beginTime
+        guard animation.beginTime > 0 else { return 0 }
+        return max(0, card.layer.convertTime(CACurrentMediaTime(), from: nil) - animation.beginTime)
     }
 
     func place(at progress: CGFloat) {
@@ -246,7 +258,7 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
             animation.mass = slide.spring.mass
             animation.stiffness = slide.spring.stiffness
             animation.damping = slide.spring.damping
-            animation.initialVelocity = slide.velocity / (slide.to - slide.from)
+            animation.initialVelocity = slide.relativeVelocity
             animation.fromValue = from
             animation.toValue = to
             animation.duration = slide.duration
@@ -278,11 +290,15 @@ final class DrawerViewController: UIViewController, DrawerSurface, DrawerContain
 
     private func hitDuringSlide(at point: CGPoint, with event: UIEvent?) -> UIView? {
         guard isSliding, let drawn = card.layer.presentation() else { return nil }
-        if drawn.frame.contains(point) { return presentation.isOpen ? scrim : nil }
+        if drawn.frame.contains(point) {
+            if presentation.isOpen { return scrim }
+            return drawn.frame.minX > Self.tappableOffset ? card : nil
+        }
         return sidebar.view.hitTest(view.convert(point, to: sidebar.view), with: event)
     }
 
     @objc private func panned(_ pan: UIPanGestureRecognizer) {
+        if pan.state == .began, motion.restingOpen == nil { pan.setTranslation(.zero, in: view) }
         let translation = pan.translation(in: view).x / max(width, 1)
         switch pan.state {
         case .began:

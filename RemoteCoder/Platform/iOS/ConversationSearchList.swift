@@ -32,10 +32,8 @@ struct ConversationSearchList: View {
                 .accessibilityIdentifier("ask-conversation-search")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(EdgeInsets(top: 6, leading: 12, bottom: 20, trailing: 12))
         }
-        .contentMargins(.horizontal, 12, for: .scrollContent)
-        .contentMargins(.top, 6, for: .scrollContent)
-        .contentMargins(.bottom, 20, for: .scrollContent)
         .scrollIndicators(.hidden)
         .scrollEdgeEffectStyle(.soft, for: .top)
         .scrollDismissesKeyboard(.immediately)

@@ -32,6 +32,8 @@ struct DrawerSlide {
         duration = spring.settlingDuration(fromValue: from, toValue: to, initialVelocity: velocity, epsilon: Self.restingDistance)
     }
 
+    var relativeVelocity: CGFloat { from == to ? 0 : velocity / (to - from) }
+
     func progress(after elapsed: TimeInterval) -> CGFloat {
         elapsed < duration ? spring.value(fromValue: from, toValue: to, initialVelocity: velocity, time: elapsed) : to
     }
