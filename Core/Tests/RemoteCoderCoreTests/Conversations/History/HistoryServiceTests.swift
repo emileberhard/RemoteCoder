@@ -345,12 +345,15 @@ struct HistoryServiceTests {
             _ = try await service.refreshTail(threadID: gateway.header.id, base: paged.window, bypassCache: true)
             Issue.record("Expected failed read")
         } catch HistoryGatewayFixture.Failure.offline { }
-        let restored = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory), now: { date.addingTimeInterval(600) })
-        let cached = try #require(await restored.cachedConversation(header: gateway.header))
-        #expect(cached.fetchedAt == date)
-        #expect(cached.source == .storedTail)
-        #expect(cached.update == nil)
-        #expect(cached.window.items.pages.flatMap { $0.elements.map(\.id) } == paged.window.items.pages.flatMap { $0.elements.map(\.id) })
+        let pagedIDs = paged.window.items.pages.flatMap { $0.elements.map(\.id) }
+        #expect(await waitUntil {
+            let restored = GatewayHistoryService(gateway: gateway, cache: HistoryPageCache(directory: directory), now: { date.addingTimeInterval(600) })
+            guard let cached = await restored.cachedConversation(header: gateway.header) else { return false }
+            #expect(cached.fetchedAt == date)
+            #expect(cached.source == .storedTail)
+            #expect(cached.update == nil)
+            return cached.window.items.pages.flatMap { $0.elements.map(\.id) } == pagedIDs
+        })
     }
 
     @Test func anUnchangedReconciliationReusesFreshPages() async throws {
