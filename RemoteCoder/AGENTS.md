@@ -1498,8 +1498,7 @@ entrypoint linked above.
     conflict adopts the returned header, and header-managed chats write no
     picker metadata and ignore native `thread/settings/updated`. Voice Mode's
     picker offers the same switch for harnesses that support voice. The
-    composer names automations linked to the chat and can adopt every one that
-    does not follow it, overriding or only attached.
+    composer says how many automations run in the chat; each follows its model.
   - A switched chat sends through `conversation/input/submit` with the user
     message id as `inputId` and never opens a native session itself. A pending
     claim, or a submit whose acknowledgement was lost, is read again by the same

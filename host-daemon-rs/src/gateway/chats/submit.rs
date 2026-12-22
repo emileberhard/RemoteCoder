@@ -30,24 +30,12 @@ const VOICE_CONTEXT: &str = "remote_coder_voice";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(in crate::gateway) struct LegacySelection {
-    provider: Harness,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    effort: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::gateway) struct Constraints {
     access: String,
     #[serde(default)]
     cwd: Option<String>,
     #[serde(default)]
     account: Option<String>,
-    #[serde(default)]
-    legacy_selection: Option<LegacySelection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -183,12 +171,6 @@ impl SubmitRequest {
             .and_then(|constraints| constraints.account.as_deref())
     }
 
-    fn legacy(&self) -> Option<&LegacySelection> {
-        self.constraints
-            .as_ref()
-            .and_then(|constraints| constraints.legacy_selection.as_ref())
-    }
-
     fn codex_context(&self) -> Map<String, Value> {
         let mut context = self.additional_context.clone().unwrap_or_default();
         if self.voice {
@@ -238,7 +220,6 @@ fn delivery_message(disposition: Disposition, reason: &str) -> &'static str {
         "inputChanged" => "This message ID was already used for a different message.",
         "turnChanged" | "turnNotRunning" => "The original turn is no longer running.",
         "activityAmbiguous" => "More than one turn is running. Wait for them to finish.",
-        "legacySelectionIncompatible" => "This automation’s model no longer matches the chat.",
         "accessIncompatible" | "accessUnavailable" => {
             "The selected model can’t use the required access."
         }
@@ -328,7 +309,6 @@ pub(super) struct Target {
     origin: Harness,
     compat: Option<String>,
     pub(super) selection: Option<Selection>,
-    legacy: bool,
     pub(super) member: Option<Member>,
     applies_route: bool,
 }
@@ -517,9 +497,6 @@ impl Gateway {
             .find(|member| member.native == chat)
             .cloned()
             .ok_or_else(|| RpcError::conversation_unresolved(chat))?;
-        let retargeted = stored.as_ref().is_some_and(|chat| {
-            chat.switched && chat.target.as_deref() != origin.model_provider.as_deref()
-        });
         let mut record = InputRecord {
             chat: chat.to_owned(),
             producer: producer.to_owned(),
@@ -542,17 +519,6 @@ impl Gateway {
             account: request.account().map(str::to_owned),
             selection: None,
         };
-        if let Some(legacy) = request.legacy()
-            && (retargeted || legacy.provider != origin.harness)
-        {
-            let refusal = Refusal(
-                "legacySelectionIncompatible",
-                "the conversation no longer runs the rule's original harness".into(),
-            );
-            return self
-                .finish(record, Disposition::Blocked, refusal.reason())
-                .await;
-        }
         let mut running = Vec::new();
         let mut pending = false;
         let mut background = Vec::new();
@@ -823,50 +789,11 @@ impl Gateway {
         request: &SubmitRequest,
     ) -> Result<Target, Refusal> {
         let switched = stored.is_some_and(|chat| chat.switched);
-        if let Some(legacy) = request.legacy().cloned() {
-            if let Some(model) = &legacy.model
-                && !self.catalog_knows(legacy.provider, model).await
-            {
-                return Err(Refusal(
-                    "legacySelectionIncompatible",
-                    format!("{model} is not in this host's catalog"),
-                ));
-            }
-            let base = match stored.and_then(|chat| chat.selection.clone()) {
-                Some(selection) => Some(selection),
-                None => self.native_selection(origin.harness, chat).await,
-            };
-            let selection = match (legacy.model, base) {
-                (Some(model), base) => Some(Selection {
-                    provider: legacy.provider,
-                    model,
-                    effort: legacy.effort.or(base.and_then(|base| base.effort)),
-                    route: None,
-                    service_tier: None,
-                    summary: None,
-                }),
-                (None, Some(base)) => Some(Selection {
-                    effort: legacy.effort.or(base.effort.clone()),
-                    ..base
-                }),
-                (None, None) => None,
-            };
-            return Ok(Target {
-                harness: origin.harness,
-                compat: origin.model_provider.clone(),
-                selection,
-                legacy: true,
-                origin: origin.harness,
-                member: Some(origin.clone()),
-                applies_route: false,
-            });
-        }
         let Some(selection) = stored.and_then(|chat| chat.selection.clone()) else {
             return Ok(Target {
                 harness: origin.harness,
                 compat: origin.model_provider.clone(),
                 selection: None,
-                legacy: false,
                 origin: origin.harness,
                 member: Some(origin.clone()),
                 applies_route: false,
@@ -891,7 +818,6 @@ impl Gateway {
             applies_route: compat.as_deref().is_some_and(super::supports_chat_route),
             compat,
             selection: Some(selection),
-            legacy: false,
             origin: origin.harness,
             member,
         })
@@ -1387,14 +1313,13 @@ impl Gateway {
                 params["effort"] = json!(effort);
             }
         }
-        let full = target.selection.as_ref().filter(|_| !target.legacy);
         match member.harness {
             Harness::Codex => {
                 let context = request.codex_context();
                 if !context.is_empty() {
                     params["additionalContext"] = Value::Object(context);
                 }
-                if let Some(selection) = full {
+                if let Some(selection) = &target.selection {
                     params["serviceTier"] = json!(selection.service_tier);
                     if let Some(summary) = &selection.summary {
                         params["summary"] = json!(summary);
@@ -1440,7 +1365,11 @@ impl Gateway {
                 if let Some(account) = request.account() {
                     params["claudeAccount"] = json!(account);
                 }
-                if let Some(tier) = full.and_then(|selection| selection.service_tier.clone()) {
+                if let Some(tier) = target
+                    .selection
+                    .as_ref()
+                    .and_then(|selection| selection.service_tier.clone())
+                {
                     params["serviceTier"] = json!(tier);
                 }
                 let object = admission_request(record, &params);
@@ -1601,31 +1530,6 @@ impl Gateway {
             return Err("routeUnavailable: The router did not confirm the requested route".into());
         }
         Ok(())
-    }
-
-    async fn catalog_knows(&self, harness: Harness, model: &str) -> bool {
-        match harness {
-            Harness::Claude => {
-                crate::wire::gateway::validate_model_name(model).is_ok()
-                    && self.claude_model_provider(model).is_some()
-            }
-            Harness::Antigravity => self.antigravity().is_some_and(|_| {
-                crate::providers::antigravity::valid_model_id(
-                    model.strip_prefix("antigravity/").unwrap_or(model),
-                )
-            }),
-            Harness::Codex => self
-                .model_list(json!({"includeHidden": true}))
-                .await
-                .ok()
-                .and_then(|page| page["data"].as_array().cloned())
-                .is_some_and(|rows| {
-                    rows.iter().any(|row| {
-                        row["agentProvider"].as_str().unwrap_or("codex") == "codex"
-                            && (row["model"] == model || row["id"] == model)
-                    })
-                }),
-        }
     }
 
     pub(in crate::gateway) async fn chat_items(
@@ -1959,7 +1863,6 @@ mod tests {
             access: access.into(),
             cwd: cwd.map(str::to_owned),
             account: account.map(str::to_owned),
-            legacy_selection: None,
         });
         request
     }
@@ -2329,78 +2232,6 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let mut legacy = test_request("chat-1", "input-3");
-        legacy.constraints = Some(Constraints {
-            access: FULL_ACCESS.into(),
-            cwd: None,
-            account: None,
-            legacy_selection: Some(LegacySelection {
-                provider: Harness::Codex,
-                model: None,
-                effort: None,
-            }),
-        });
-        let blocked = submit(legacy.clone()).await;
-        assert_eq!(blocked["disposition"], "blocked");
-        assert!(
-            blocked["reason"]
-                .as_str()
-                .unwrap()
-                .starts_with("legacySelectionIncompatible")
-        );
-        assert_eq!(submit(legacy).await, blocked);
-    }
-
-    #[tokio::test]
-    async fn a_chat_switched_within_its_harness_still_admits_legacy_runs() {
-        let gateway = crate::test_support::TestGateway::new();
-        gateway
-            .chats
-            .store
-            .save_selection(crate::chats::store::SaveRequest {
-                chat: "chat-1".into(),
-                cwd: "/work".into(),
-                origin: Harness::Codex,
-                origin_model_provider: Some("codex:openai".into()),
-                request_id: "save-1".into(),
-                fingerprint: "save".into(),
-                expected_revision: 0,
-                selection: Selection {
-                    provider: Harness::Codex,
-                    model: "gpt-5.5".into(),
-                    effort: Some("high".into()),
-                    route: None,
-                    service_tier: None,
-                    summary: None,
-                },
-                target: Some("codex:openai".into()),
-                switched: true,
-            })
-            .await
-            .unwrap();
-        let mut legacy = test_request("chat-1", "input-1");
-        legacy.constraints = Some(Constraints {
-            access: FULL_ACCESS.into(),
-            cwd: None,
-            account: None,
-            legacy_selection: Some(LegacySelection {
-                provider: Harness::Codex,
-                model: None,
-                effort: None,
-            }),
-        });
-        let reply = gateway
-            .submit_input("chat-1", "operator", legacy)
-            .await
-            .unwrap()
-            .reply;
-        assert!(
-            !reply["reason"]
-                .as_str()
-                .unwrap_or_default()
-                .starts_with("legacySelectionIncompatible"),
-            "{reply}"
-        );
     }
 
     #[tokio::test]
@@ -2498,7 +2329,6 @@ mod tests {
             origin: Harness::Codex,
             compat: None,
             selection: Some(selection(harness, model)),
-            legacy: false,
             member: gateway
                 .chat_members(ORIGIN)
                 .await

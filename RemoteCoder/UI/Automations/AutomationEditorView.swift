@@ -192,7 +192,8 @@ struct AutomationEditorView: View {
                 Picker("Session", selection: text(agentPath + ["session"])) {
                     Text("Fresh").tag("fresh"); Text("Persistent").tag("persistent")
                 }
-                TextField("Existing thread ID (optional)", text: text(agentPath + ["session_id"], optional: true))
+                TextField("Existing thread ID (optional)", text: Binding(
+                    get: { session.draft.text(at: agentPath + ["session_id"]) }, set: { session.draft.chooseChat($0) }))
                 Picker("Access", selection: text(agentPath + ["access"])) {
                     Text("Full access").tag("full-access"); Text("Read only").tag("read-only")
                 }

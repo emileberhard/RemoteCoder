@@ -63,39 +63,19 @@ extension ChatWorkspaceModel {
         automationExecutionHost(name).flatMap { model(for: $0.id)?.switchDirectory.header(for: threadID) }
     }
 
-    func linkedAutomations(hostID: UUID, threadID: String) -> LinkedAutomations? {
-        guard let authority = automationAuthority else { return nil }
+    func linkedAutomationCount(hostID: UUID, threadID: String) -> Int {
+        guard let authority = automationAuthority else { return 0 }
         let cached = [AutomationInventoryFilter.all, .active, .paused].compactMap { authority.cachedInventory(for: $0)?.items }
-        var seen = Set<String>()
-        let items = cached.joined().filter { item in
-            guard let link = item.chat, link.threadID == threadID, seen.insert(item.id).inserted else { return false }
+        return Set(cached.joined().lazy.filter { [self] item in
+            guard let link = item.chat, link.threadID == threadID else { return false }
             return automationExecutionHost(link.gatewayHost)?.id == hostID
-        }
-        guard let link = items.first?.chat else { return nil }
-        return LinkedAutomations(authority: authority, link: link, following: items.filter { $0.chat?.followsChat == true }.count,
-                                 adoptable: items.adoptable(linkedTo: link))
+        }.map(\.id)).count
     }
 
     func automationConversation(_ run: AutomationRunDetail) -> ConversationAddress? {
         guard let route = AutomationExecutionRoute(receipt: run.receipt),
               let host = automationExecutionHost(route.host) else { return nil }
         return ConversationAddress(hostID: host.id, threadID: route.threadID)
-    }
-}
-
-struct LinkedAutomations {
-    let authority: AutomationManagement
-    let link: AutomationChatLink
-    let following: Int
-    let adoptable: [AutomationSummary]
-
-    var summary: String {
-        let overriding = adoptable.filter { $0.chat?.overridesChat == true }.count
-        let attached = adoptable.count - overriding
-        return [following > 0 ? "\(following) automation\(following == 1 ? "" : "s") follow\(following == 1 ? "s" : "") this chat" : nil,
-                overriding > 0 ? "\(overriding) keep\(overriding == 1 ? "s its" : " their") own model" : nil,
-                attached > 0 ? "\(attached) attached" : nil]
-            .compactMap { $0 }.joined(separator: " · ")
     }
 }
 

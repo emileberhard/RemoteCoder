@@ -436,8 +436,8 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
     private func install(_ model: ChatTargetModel) {
         model.agentHosts = { [weak self] in self?.conversationAgentHosts ?? [] }
         model.agentCoverage = { [weak self] in self?.agentCoverage ?? [] }
-        model.linkedAutomations = { [weak self, hostID = model.hostID] threadID in
-            self?.linkedAutomations(hostID: hostID, threadID: threadID)
+        model.linkedAutomationCount = { [weak self, hostID = model.hostID] threadID in
+            self?.linkedAutomationCount(hostID: hostID, threadID: threadID) ?? 0
         }
         model.availability.requestsPeerView = { [weak self] in self?.refreshPeerView() }
         for window in windows { installScreen(of: model, in: window) }

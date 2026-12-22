@@ -43,7 +43,6 @@ import {
   type PhotoGroup,
   type PlacedVisual,
   photoGroupAnchor,
-  type Segment,
   segmentAnchor,
   segmentTurn,
   timelineSegments,

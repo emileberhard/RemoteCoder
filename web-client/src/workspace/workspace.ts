@@ -100,7 +100,7 @@ import {
   threadProvider,
 } from "./host-services";
 import { KeyboardShortcuts, type ShortcutOverrides, type StoredShortcut } from "./keyboard-shortcuts";
-import { LinkedAutomationIndex, type LinkedAutomations, type LinkedRule } from "./linked-automations";
+import { LinkedAutomationIndex, type LinkedRule } from "./linked-automations";
 import { failure } from "./load-state";
 import { modelImpaired } from "./provider-health";
 import { editableRouteBudgets, type RouterSelection } from "./router-routes";
@@ -1316,13 +1316,9 @@ export class Workspace {
     this.automationLinks.record(owner, rules);
     this.publish();
   }
-  automationsFollowed(ids: readonly string[]) {
-    this.automationLinks.followed(ids);
-    this.publish();
-  }
-  get linkedAutomations(): LinkedAutomations | undefined {
+  get linkedAutomationCount() {
     const conversation = this.selectedConversation;
-    return conversation?.header.switching ? this.automationLinks.linked(conversation.address) : undefined;
+    return conversation?.header.switching ? this.automationLinks.count(conversation.address) : 0;
   }
   readonly claudeQueue = (hostId: string) =>
     this.directoryOwners.get(hostId)?.directories.claudeQueue === true;

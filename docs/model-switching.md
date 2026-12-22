@@ -61,7 +61,7 @@ Claude can accept new input on the same runtime while only background tasks rema
 
 For a steer, `skipped` or `notStarted` with `turnNotRunning`, and `conflict` with `turnChanged`, mean the named reply could no longer take it. Return that submission to its original draft with its attachments, preserving newer work. Never start or queue a replacement. An unknown outcome never authorizes this recovery.
 
-A bound scheduler submits a run ID as inputId. It includes the event and prompt in its existing ordered text input, plus `automation:{id,runId}` and `constraints:{access,cwd?,account?}`. Access is full-access or read-only. Account constrains Claude execution. A legacy pin uses constraints.legacySelection with provider and optional model and effort. It is valid only on its original unswitched destination and never changes the saved choice. Server authentication owns attribution. These fields cannot confer permissions. Incompatible targets are blocked. A worker cannot grant itself an automation identity.
+A bound scheduler submits a run ID as inputId. It includes the event and prompt in its existing ordered text input, plus `automation:{id,runId}` and `constraints:{access,cwd?,account?}`. Access is full-access or read-only. Account constrains Claude execution. A rule on an existing chat runs with the chat’s saved choice and never names a model. Server authentication owns attribution. These fields cannot confer permissions. Incompatible targets are blocked. A worker cannot grant itself an automation identity.
 
 `conversation/input/read` takes `{threadId,inputId}`. Both calls return `{threadId,inputId,disposition,attempt?,revision?,turnId?,provider?,mode?,reason?,message?,retryable?}`. Attempt is an integer. Mode is start or steer. Use public threadId and native turnId. Match duplicate inputs before checking revisions. Changed payload under the same ID conflicts.
 
@@ -82,7 +82,7 @@ Gather the conversation before creating a destination and deliver it before the 
 
 ## Observe
 
-`conversation/subscriptions/set` atomically replaces the whole set using `{threadIds:[...],cursors:[{threadId,epoch,afterSequence}]}`. Include cursors even when empty to opt into public addressing. Keep the old form for legacy Claude subscriptions. Limit 64 distinct IDs. Return `{subscriptions:[{threadId,epoch,watermark,resyncRequired}]}`. Use existing daemon/replayNotifications with threadId, epoch and afterSequence through the watermark, buffering newer events. Resync on gaps. Only live traffic contains text deltas. Keep public IDs in existing notification shapes, private exact execution identity at the gateway. Item ordinals are local to each native member, so a switched chat omits `startedAtOrdinal` from its public item pages and notifications. A single member supplies its own history pages. For mixed histories the public timeline owns order, member identity and switch markers. Read turn status, timestamps, errors and content from the exact native turns. Match by member and turn ID, fetching batches concurrently. A failed read or an exhausted scan budget fails the page. If the member history ends without an indexed turn, return its identity, position and marker separately in `rcUnavailableTurns` on the page or thread. Count it toward pagination and continue to older replies. An empty turn with no current activity produces an `rcHistoryUnavailable` status item. Never invent a terminal outcome or an assistant message. Completion notifications group and deduplicate by public chat ID and native turn ID. Clients keep page and arrival order even if older checkpoints contain member positions.
+`conversation/subscriptions/set` atomically replaces the whole set using `{threadIds:[...],cursors:[{threadId,epoch,afterSequence}]}`. Include cursors even when empty to opt into public addressing. Keep the old form for legacy Claude subscriptions. Limit 64 distinct IDs. Return `{subscriptions:[{threadId,epoch,watermark,resyncRequired}]}`. Use existing daemon/replayNotifications with threadId, epoch and afterSequence through the watermark, buffering newer events. Resync on gaps. Only live traffic contains text deltas. Keep public IDs in existing notification shapes, private exact execution identity at the gateway. Item ordinals are local to each native member, so a switched chat omits `startedAtOrdinal` from its public item pages and notifications. A single member supplies its own history pages. For mixed histories the public timeline owns order, member identity and switch markers. Read turn status, timestamps, errors and content from the exact native turns. Match by member and turn ID, fetching batches concurrently. A failed read or an exhausted scan budget fails the page. If the member history ends without an indexed turn, return its identity, position and marker separately in `rcUnavailableTurns` on the page or thread. Count it toward pagination and continue to older replies. An empty turn with no current activity produces an `rcHistoryUnavailable` status item. Never invent a terminal outcome or an assistant message. Completion notifications group and deduplicate by public chat ID and native turn ID. Clients keep the order of a page and place every other turn by its `startedAt`.
 
 Thread lists show a switched chat once, under its public ID. A secondary member never appears and never takes a page slot, so a page is empty only when no visible chat remains.
 
@@ -94,22 +94,4 @@ A generation of the Codex control connection owns live events for its observed m
 
 ## Automation editor
 
-Automation list entries include an optional `chat` projection with `{gateway_host,thread_id,follow_chat,override}`. An override is a legacy pin. Bound agent definitions use `agent.session_id`, `agent.gateway_host` and `agent.follow_chat: true`. Omit provider, model and effort. Resolve the header at the execution host for display and editing. Preserve constraints and the existing fresh/persistent distinction. Explicit adoption uses `automations/set`. The top-level `id` and `expectedRevision` identify the primary rule. The `revision` inside `follow_chat` identifies the saved chat selection. Include every rule the user agreed to adopt and its current definition revision in `rules`. Use a stable request ID on retries.
-
-```json
-{
-  "id": "morning",
-  "expectedRevision": 4,
-  "requestId": "adopt-42",
-  "data": {
-    "follow_chat": {
-      "gateway_host": "workstation",
-      "thread_id": "public-id",
-      "revision": 7,
-      "rules": {"morning": 4, "evening": 9}
-    }
-  }
-}
-```
-
-Submit after the user has chosen to replace conflicting overrides and saved the chat choice. Ordinary edits preserve references. Legacy rules keep their immutable run snapshots.
+Automation list entries include an optional `chat` projection with `{gateway_host,thread_id}` for a rule bound to a chat. It runs with that chat’s model. Bound agent definitions use `agent.session_id`, `agent.gateway_host` and `agent.follow_chat: true`. Omit provider, model and effort. Resolve the header at the execution host for display and editing. Preserve constraints and the existing fresh/persistent distinction. Ordinary edits preserve references.

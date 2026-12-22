@@ -211,7 +211,7 @@ struct ConversationSwitchingTests {
     @Test(arguments: [
         ("wait", "busy", ConversationInputReceipt.Outcome.notSent("The chat was busy, so this message wasn't sent.")),
         ("conflict", "revisionChanged", .notSent("The chat's model changed, so this message wasn't sent.")),
-        ("blocked", "legacySelectionIncompatible: the conversation no longer runs the rule's original harness",
+        ("blocked", "cwdMismatch: the conversation runs in another folder",
          .notSent("The gateway didn't send this message.")),
         ("notStarted", "{\"code\":-32603}", .notSent("The gateway didn't send this message.")),
         ("missing", "noEvidence", .uncertain("The gateway has no record of this message yet.")),
@@ -258,35 +258,5 @@ struct ConversationSwitchingTests {
         fields["reason"] = reason
         fields["message"] = message
         return try JSONDecoder().decode(ConversationInputReceipt.self, from: JSONEncoder().encode(fields))
-    }
-
-    private static let chat = #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":false,"override":true}"#
-
-    private func rule(_ id: String, revision: Int, chat: String = Self.chat) throws -> AutomationSummary {
-        try JSONDecoder().decode(AutomationSummary.self, from: Data(
-            #"{"id":"\#(id)","revision":\#(revision),"enabled":true,"chat":\#(chat)}"#.utf8))
-    }
-
-    @Test func aGroupAdoptionSendsTheWholeEnvelopeKeyedByThePrimaryRule() throws {
-        let link = try JSONDecoder().decode(AutomationChatLink.self, from: Data(Self.chat.utf8))
-        let rules = [try rule("nightly", revision: 3), try rule("weekly", revision: 7),
-                     try rule("other", revision: 1, chat: #"{"gateway_host":"host-b","thread_id":"chat-1","override":true}"#),
-                     try rule("follower", revision: 2, chat: #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":true}"#),
-                     try rule("legacy", revision: 5, chat: #"{"gateway_host":"host-a","thread_id":"chat-1","follow_chat":false,"override":false}"#)]
-        let adoptable = rules.adoptable(linkedTo: link)
-        #expect(link.overridesChat && !link.followsChat)
-        #expect(adoptable.map(\.id) == ["nightly", "weekly", "legacy"])
-        let request = try #require(AutomationChatLink.adoption(of: try decodeHeader(Self.header(revision: 9)), gatewayHost: "host-a",
-                                                               rules: adoptable, requestID: "adopt-1"))
-        let encoded = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(request))
-        #expect(encoded == .object([
-            "id": .string("nightly"), "expectedRevision": .number(3), "requestId": .string("adopt-1"),
-            "data": .object(["follow_chat": .object([
-                "thread_id": .string("chat-1"), "gateway_host": .string("host-a"), "revision": .number(9),
-                "rules": .object(["nightly": .number(3), "weekly": .number(7), "legacy": .number(5)])
-            ])])
-        ]))
-        #expect(AutomationChatLink.adoption(of: try decodeHeader(Self.header()), gatewayHost: "host-a", rules: [],
-                                            requestID: "adopt-2") == nil)
     }
 }

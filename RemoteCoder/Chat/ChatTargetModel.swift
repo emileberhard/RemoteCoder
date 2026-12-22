@@ -349,7 +349,7 @@ final class ChatTargetModel: GatewayEventSink, TranscriptRecoverySource, Convers
 
     @ObservationIgnored var agentHosts: @MainActor () -> [ConversationAgentsHost] = { [] }
     @ObservationIgnored var agentCoverage: @MainActor () -> [ClusterCoverage] = { [] }
-    @ObservationIgnored var linkedAutomations: @MainActor (String) -> LinkedAutomations? = { _ in nil }
+    @ObservationIgnored var linkedAutomationCount: @MainActor (String) -> Int = { _ in 0 }
 
     func agentPlacementChanged() {
         let visible = isOnScreen ? Set(presentingScreens.compactMap { $0.conversationAgents?.id }) : []

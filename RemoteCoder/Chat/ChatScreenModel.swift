@@ -2383,21 +2383,9 @@ final class ChatScreenModel: HistoryEdgeHost, RealtimeVoicePreparationHost {
         activeSessionID.flatMap { target.switchDirectory.header(for: $0)?.inputHold?.message }
     }
 
-    var linkedAutomations: LinkedAutomations? {
-        guard let threadID = activeSessionID, target.switchDirectory.header(for: threadID) != nil else { return nil }
-        return target.linkedAutomations(threadID)
-    }
-
-    func makeLinkedAutomationsFollow(_ linked: LinkedAutomations) async {
-        guard let threadID = activeSessionID else { return }
-        do {
-            guard let header = try await target.resolveSwitchHeader(threadID: threadID), activeSessionID == threadID,
-                  let request = AutomationChatLink.adoption(of: header, gatewayHost: linked.link.gatewayHost,
-                                                            rules: linked.adoptable, requestID: UUID().uuidString) else { return }
-            _ = try await linked.authority.mutate(AutomationMutation(operation: .save, request: request))
-        } catch {
-            present(.conversation(error.localizedDescription))
-        }
+    var linkedAutomationCount: Int {
+        guard let threadID = activeSessionID, target.switchDirectory.header(for: threadID) != nil else { return 0 }
+        return target.linkedAutomationCount(threadID)
     }
 
     var providerNotice: String? {

@@ -13,8 +13,7 @@ export type AutomationExecution = Readonly<{
   conversation(name: string, threadId: string): (() => void) | undefined;
   resolveChat(name: string, threadId: string): Promise<SwitchHeader>;
   cachedChat(name: string, threadId: string): SwitchHeader | undefined;
-  record(rules: readonly { id: string; revision: number; name?: string; chat?: AutomationChat }[]): void;
-  followed(ids: readonly string[]): void;
+  record(rules: readonly { id: string; chat?: AutomationChat }[]): void;
 }>;
 
 const record = (value: unknown) =>
@@ -81,6 +80,11 @@ const set = (definition: Definition, key: string, value: unknown) => {
   else next[key] = value;
   return next;
 };
+
+export function chooseChat(agent: Definition, threadId: string): Definition {
+  const { follow_chat: _reference, model: _model, effort: _effort, session_id: _thread, ...rest } = agent;
+  return threadId ? { ...rest, session_id: threadId } : rest;
+}
 
 function StringList({
   values,
@@ -412,7 +416,7 @@ export function ActionFields({
   const agentField = (key: string, value: unknown) =>
     change({ ...definition, run: { ...run, agent: set(agent ?? {}, key, value) } });
   const host = text(agent?.gateway_host);
-  const followsChat = agent?.follow_chat === true;
+  const followsChat = text(agent?.session_id) !== "";
   const provider = text(agent?.provider) || "codex";
   const models = execution.models(host, provider);
   const model = models.find((entry) => entry.id === agent?.model);
@@ -556,7 +560,9 @@ export function ActionFields({
             <input
               value={text(agent.session_id)}
               maxLength={512}
-              onChange={(event) => agentField("session_id", event.target.value || undefined)}
+              onChange={(event) =>
+                change({ ...definition, run: { ...run, agent: chooseChat(agent, event.target.value) } })
+              }
             />
           </label>
           {select("Access", "access", [
