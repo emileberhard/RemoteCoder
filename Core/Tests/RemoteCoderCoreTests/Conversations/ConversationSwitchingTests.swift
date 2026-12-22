@@ -103,7 +103,7 @@ struct ConversationSwitchingTests {
     }
 
     @MainActor @Test func aSavedCopilotChoiceIsReadBackFromTheModelListWithItsProvider() async throws {
-        let defaults = try #require(UserDefaults(suiteName: "ConversationSwitchingTests.\(UUID())"))
+        let defaults = InMemoryDefaults()
         var relay = CodexModelFixtures.wireModel("copilot/gpt-6.2-sol", name: "GPT-6.2 Sol", efforts: ["low", "medium", "high"])
         relay["modelProvider"] = "copilot"
         relay["modelProviderName"] = "Copilot"

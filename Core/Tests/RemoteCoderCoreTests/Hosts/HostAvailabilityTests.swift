@@ -79,9 +79,7 @@ private final class TestClock {
 @MainActor
 struct HostAvailabilityTrackerTests {
     private func withTracker(_ body: @MainActor (HostAvailabilityTracker, TestClock, () -> HostAvailabilityTracker) async throws -> Void) async throws {
-        let suiteName = "RemoteCoderCoreTests.HostAvailability.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryDefaults()
         let hostID = UUID()
         let clock = TestClock()
         var trackers: [HostAvailabilityTracker] = []

@@ -46,9 +46,8 @@ struct ConversationListDeferralTests {
 
     private func withList(_ body: (ConversationList, DeferralGateway) async throws -> Void) async throws {
         let temporary = TemporaryHostStorage()
-        let suiteName = "RemoteCoderCoreTests.Deferral.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { temporary.cleanUp(); defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryDefaults()
+        defer { temporary.cleanUp() }
         let target = ExecutionTarget(hostID: UUID())
         let directory = temporary.storage.directory(for: .target(hostID: target.hostID))
         let store = ConversationHeaderStore.scoped(to: target, storage: temporary.storage)

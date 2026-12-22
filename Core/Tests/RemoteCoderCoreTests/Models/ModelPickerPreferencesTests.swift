@@ -5,7 +5,7 @@ import Testing
 @MainActor
 struct ModelPickerPreferencesTests {
     private func defaults() throws -> UserDefaults {
-        try #require(UserDefaults(suiteName: "ModelPickerPreferencesTests.\(UUID())"))
+        InMemoryDefaults()
     }
 
     @Test func hidingAnEffortPersistsItAndNotifiesOnceWithTheUnchangedModelVisibility() throws {

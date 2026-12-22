@@ -41,9 +41,7 @@ struct ReasoningEffortVisibilityTests {
     }
 
     @Test func antigravityOffersTheProvidersEffortsWhateverCodexSettingsHide() throws {
-        let suite = "ReasoningEffortVisibilityTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         defaults.set("low", forKey: "reasoning.visibleLevels.codex")
         let preferences = ModelPickerPreferences(defaults: defaults)
         let neon = ModelOption(id: "antigravity/gemini-4-neon", displayName: "Gemini 4 Neon", reasoningEfforts: [.low, .medium, .high],
@@ -55,9 +53,7 @@ struct ReasoningEffortVisibilityTests {
     }
 
     @Test func preferencesRoundTripIndependentlyAndAnEmptySelectionIsNotTheDefault() throws {
-        let suite = "ReasoningEffortVisibilityTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         #expect(ReasoningEffortVisibility.load(for: .codex, defaults: defaults) == .defaultValue)
         var codex = ReasoningEffortVisibility.defaultValue
         codex.setVisible(.max, true)

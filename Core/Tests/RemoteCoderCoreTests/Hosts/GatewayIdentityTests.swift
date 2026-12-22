@@ -6,9 +6,7 @@ import Synchronization
 @MainActor
 struct GatewayIdentityTests: ConversationHistoryFixtures {
     @Test func verifiedAliasesMergeWithoutGuessingAnUnreachableHost() async throws {
-        let suite = "GatewayIdentityTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
         let migration = GatewayIdentityMigration(storage: temporary.storage)
@@ -18,7 +16,7 @@ struct GatewayIdentityTests: ConversationHistoryFixtures {
         let gateway = UUID()
         let credentials = MemoryGatewayCredentials()
         let store = HostStore(hosts: [first, second, unreachable], activeHostID: second.id,
-                              defaults: defaults, credentials: credentials, defaultsDomain: suite)
+                              defaults: defaults, credentials: credentials)
         defaults.set(["thread": "Pinned"], forKey: ConversationPinStore.storageKey(hostID: first.id))
         defaults.set(["host": first.id.uuidString, "thread": "thread"], forKey: "workspace.open-conversation.v1")
         let identity = GatewayIdentity(hostId: gateway, incarnation: UUID())
@@ -32,7 +30,7 @@ struct GatewayIdentityTests: ConversationHistoryFixtures {
         #expect(store.activeHostID == gateway)
         #expect(store.hosts.first { $0.id == unreachable.id }?.configuration.gatewayID == nil)
         #expect(ConversationPinStore.scoped(hostID: gateway, defaults: defaults).load() == ["thread": "Pinned"])
-        #expect(defaults.persistentDomain(forName: suite)?[ConversationPinStore.storageKey(hostID: first.id)] == nil)
+        #expect(defaults.persistentDomain(forName: "app")?[ConversationPinStore.storageKey(hostID: first.id)] == nil)
         #expect(defaults.dictionary(forKey: "workspace.open-conversation.v1")?["host"] as? String == gateway.uuidString)
         let saved = try HostStore.load(defaults: defaults, credentials: credentials)
         #expect(saved.hosts.first { $0.id == gateway }?.configuration.gatewayID == gateway)
@@ -116,12 +114,10 @@ struct GatewayIdentityTests: ConversationHistoryFixtures {
     }
 
     @Test func aFailedCredentialSaveLeavesIdentityUnchanged() async throws {
-        let suite = "GatewayIdentityTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let original = host("Original")
         let credentials = MemoryGatewayCredentials()
-        let store = HostStore(hosts: [original], activeHostID: original.id, defaults: defaults, credentials: credentials, defaultsDomain: suite)
+        let store = HostStore(hosts: [original], activeHostID: original.id, defaults: defaults, credentials: credentials)
         credentials.fail(with: -50)
         #expect(throws: (any Error).self) { try store.beginIdentityMigration(.init(hostId: UUID(), incarnation: UUID()), for: original) }
         #expect(store.identityMigrationHostIDs.contains(original.id))
@@ -154,41 +150,37 @@ struct GatewayIdentityTests: ConversationHistoryFixtures {
     }
 
     @Test func preferencesOnlyMigrateOwnedPersistentValuesAndRetireRenamedKeys() async throws {
-        let suite = "GatewayIdentityTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let source = UUID(), target = UUID()
         let oldKey = "pins.\(source)", newKey = "pins.\(target)"
         let registeredKey = "registered.\(source)"
         defaults.register(defaults: [registeredKey: ["host": source.uuidString]])
         defaults.set(["old": "retained", "same": "older"], forKey: oldKey)
         defaults.set(["same": "newer", "host": source.uuidString], forKey: newKey)
-        GatewayIdentityPreferences.migrate(from: source, to: target, in: defaults, domainName: suite)
-        let saved = try #require(defaults.persistentDomain(forName: suite))
+        GatewayIdentityPreferences.migrate(from: source, to: target, in: defaults, domainName: "app")
+        let saved = try #require(defaults.persistentDomain(forName: "app"))
         #expect(saved[oldKey] == nil)
         #expect(saved[newKey] as? [String: String] == ["old": "retained", "same": "newer", "host": target.uuidString])
         #expect(saved[registeredKey] == nil)
         #expect(saved["registered.\(target)"] == nil)
         #expect(defaults.dictionary(forKey: registeredKey)?["host"] as? String == source.uuidString)
         defaults.removeObject(forKey: newKey)
-        GatewayIdentityPreferences.migrate(from: source, to: target, in: defaults, domainName: suite)
-        #expect(defaults.persistentDomain(forName: suite)?[newKey] == nil)
+        GatewayIdentityPreferences.migrate(from: source, to: target, in: defaults, domainName: "app")
+        #expect(defaults.persistentDomain(forName: "app")?[newKey] == nil)
     }
 
     @Test(arguments: [IdentitySaveFailure.adoption, .completion])
     func journalResumesOfflineAcrossCredentialSaveFailures(failure: IdentitySaveFailure) async throws {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
-        let suite = "GatewayIdentityTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let source = host("Source"), target = UUID(), older = UUID()
         var duplicate = host("Duplicate")
         duplicate.gatewayID = target
         duplicate.legacyIDs = [older]
         let credentials = IdentityJournalCredentials(target: target, failure: failure)
         let before = HostStore(hosts: [source, duplicate], activeHostID: source.id,
-                               defaults: defaults, credentials: credentials, defaultsDomain: suite)
+                               defaults: defaults, credentials: credentials)
         let originalDirectory = temporary.storage.directory(for: .host(source.id))
         let drafts = ComposerDraftStore(directory: originalDirectory.appending(path: "drafts"))
         let draft = try #require(await drafts.draft(for: .thread("thread")))
@@ -214,7 +206,7 @@ struct GatewayIdentityTests: ConversationHistoryFixtures {
         #expect(before.identityMigration == journal)
         credentials.allowCompletion()
         let reopened = HostStore(defaults: defaults, credentials: credentials, sharedDirectory: MemoryGatewayCredentials(),
-            configuration: .success(LocalConfiguration()), defaultsDomain: suite)
+            configuration: .success(LocalConfiguration()))
         #expect(reopened.identityMigration == journal)
         #expect(reopened.identityMigrationHostIDs == [source.id, duplicate.id, older, target])
         #expect(!reopened.upsert(source))
@@ -224,7 +216,7 @@ struct GatewayIdentityTests: ConversationHistoryFixtures {
         #expect(reopened.identityMigrationHostIDs.isEmpty)
         #expect(reopened.hosts.map(\.id) == [target])
         #expect(ConversationPinStore.scoped(hostID: target, defaults: defaults).load() == ["thread": "Pinned"])
-        #expect(defaults.persistentDomain(forName: suite)?[ConversationPinStore.storageKey(hostID: source.id)] == nil)
+        #expect(defaults.persistentDomain(forName: "app")?[ConversationPinStore.storageKey(hostID: source.id)] == nil)
         #expect(defaults.dictionary(forKey: "workspace.open-conversation.v1")?["host"] as? String == target.uuidString)
         let destinationDrafts = ComposerDraftStore(directory: temporary.storage.directory(for: .host(target)).appending(path: "drafts"))
         let restoredDraft = try #require(await destinationDrafts.draft(for: .thread("thread")))

@@ -93,9 +93,7 @@ struct ConversationSettingsSelectionTests {
     }
 
     @Test func anOlderClientsSpeedChoiceOverridesTheUltrafastDefault() throws {
-        let suite = "remotecoder-test-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         NewChatDefaults.recordSpeed(.ultrafast, defaults: defaults)
         #expect(NewChatDefaults.speed(defaults: defaults) == .ultrafast)
         defaults.set(false, forKey: "codex.fastModeEnabled")

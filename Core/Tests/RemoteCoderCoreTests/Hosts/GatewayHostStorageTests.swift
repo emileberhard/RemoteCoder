@@ -22,9 +22,7 @@ struct GatewayHostStorageTests {
     }
 
     @MainActor @Test func invalidStoredHostSurvivesSavesUntilRepairedOrDeleted() throws {
-        let suiteName = "GatewayHostStorageTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryDefaults()
         let credentials = MemoryGatewayCredentials()
         let valid = GatewayHostConfiguration(id: UUID(), name: "Valid", hostname: "valid.example", port: 443,
             authToken: "fixture-token")
@@ -57,9 +55,7 @@ struct GatewayHostStorageTests {
     }
 
     @MainActor @Test func onlyACommittedHostDeletionReleasesItsDictationStorage() async throws {
-        let suiteName = "GatewayHostStorageTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryDefaults()
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
         let first = GatewayHostConfiguration(id: UUID(), name: "First", hostname: "first.example", port: 443,

@@ -107,7 +107,7 @@ struct AccountRetirementMigrationTests {
         try await HistoryPageCache(directory: pages).store(Data("owned cache".utf8), for: oldKey, startedAt: .now, readStartedAt: .now)
         let before = try FileManager.default.contentsOfDirectory(atPath: pages.path)
         var discovered: Set<UUID> = [], finished: [UUID] = []
-        let outcome = await AccountRetirementMigration.Ledger(defaults: try isolatedDefaults()).run(
+        let outcome = await AccountRetirementMigration.Ledger(defaults: InMemoryDefaults()).run(
             hosts: [admitted, pending], excluding: [admitted], storage: temporary.storage,
             discovered: { discovered = $0 }, finishedHost: { finished.append($0) })
         #expect(discovered == [pending])
@@ -145,7 +145,7 @@ struct AccountRetirementMigrationTests {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
         let host = UUID(), account = UUID(), orphan = UUID(), pinned = UUID(), conversation = UUID()
-        let defaults = try isolatedDefaults()
+        let defaults = InMemoryDefaults()
         let ledger = AccountRetirementMigration.Ledger(defaults: defaults)
         #expect(try await ledger.plan(hosts: [], storage: temporary.storage).candidates.isEmpty)
         let folder = temporary.storage.directory(for: .account(host: host, account: account))
@@ -342,7 +342,7 @@ struct AccountRetirementMigrationTests {
         try Data("broken metadata".utf8).write(to: folder.appending(path: "codex-session-metadata.json"))
         let sourceMarks = ConversationMarksReplica(acknowledged: ConversationMarks(schemaVersion: 2, revision: 1, readBaseline: 200, threads: [:]))
         try JSONEncoder().encode(sourceMarks).write(to: folder.appending(path: ConversationMarksStore.fileName))
-        let ledger = AccountRetirementMigration.Ledger(defaults: try isolatedDefaults())
+        let ledger = AccountRetirementMigration.Ledger(defaults: InMemoryDefaults())
         var released: [UUID] = []
         let first = await ledger.run(hosts: [host], excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { released.append($0) })
         #expect(!first.issues.isEmpty)
@@ -388,7 +388,7 @@ struct AccountRetirementMigrationTests {
         let host = UUID(), account = UUID(), conversation = UUID()
         let folder = temporary.storage.directory(for: .account(host: host, account: account))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let defaults = try isolatedDefaults()
+        let defaults = InMemoryDefaults()
         if useLedger {
             defaults.set([host.uuidString: [account.uuidString]], forKey: "accounts.claude-host-migration.completed.v1")
         } else { try Data().write(to: folder.appending(path: "claude-host-migrated-v1")) }
@@ -421,7 +421,7 @@ struct AccountRetirementMigrationTests {
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         let hostMarks = ConversationMarksReplica(acknowledged: .init(schemaVersion: 2, revision: 1, readBaseline: 100, threads: [:]))
         try JSONEncoder().encode(hostMarks).write(to: target.appending(path: ConversationMarksStore.fileName))
-        let ledger = AccountRetirementMigration.Ledger(defaults: try isolatedDefaults())
+        let ledger = AccountRetirementMigration.Ledger(defaults: InMemoryDefaults())
         let first = await ledger.run(hosts: [host], excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { _ in })
         #expect(!first.issues.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: checkpoints.appending(path: "\(conversation).sqlite").path))
@@ -445,7 +445,7 @@ struct AccountRetirementMigrationTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let bytes = Data("unreadable original checkpoint".utf8)
         try bytes.write(to: directory.appending(path: "\(conversation).json"))
-        let ledger = AccountRetirementMigration.Ledger(defaults: try isolatedDefaults())
+        let ledger = AccountRetirementMigration.Ledger(defaults: InMemoryDefaults())
         let outcome = await ledger.run(hosts: [host], excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { _ in })
         #expect(outcome.issues.isEmpty)
         #expect(outcome.migrated == [host: [account]])
@@ -492,7 +492,7 @@ struct AccountRetirementMigrationTests {
         let temporary = TemporaryHostStorage()
         defer { temporary.cleanUp() }
         let host = UUID(), account = UUID()
-        let defaults = try isolatedDefaults()
+        let defaults = InMemoryDefaults()
         let folder = temporary.storage.directory(for: .account(host: host, account: account))
         let target = temporary.storage.directory(for: .host(host))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -557,7 +557,7 @@ struct AccountRetirementMigrationTests {
         old.record(.markAllRead(through: 350))
         let id = try #require(old.pending.first?.id)
         try JSONEncoder().encode(old).write(to: file)
-        let defaults = try isolatedDefaults()
+        let defaults = InMemoryDefaults()
         let key = "codex.pinnedSessionNames.\(host)"
         defaults.set(["legacy-only": "Keep"], forKey: key)
         let ledger = AccountRetirementMigration.Ledger(defaults: defaults)
@@ -592,7 +592,7 @@ struct AccountRetirementMigrationTests {
         let file = source.appending(path: ConversationMarksStore.fileName)
         let bytes = try JSONEncoder().encode(sourceMarks)
         try bytes.write(to: file)
-        let ledger = AccountRetirementMigration.Ledger(defaults: try isolatedDefaults())
+        let ledger = AccountRetirementMigration.Ledger(defaults: InMemoryDefaults())
         let outcome = await ledger.run(hosts: [host], excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { _ in })
         #expect(!outcome.issues.isEmpty)
         #expect(outcome.migrated.isEmpty)
@@ -608,12 +608,7 @@ struct AccountRetirementMigrationTests {
     }
 
     private func run(_ temporary: TemporaryHostStorage, hosts: [UUID]) async -> AccountRetirementMigration.Outcome {
-        guard let defaults = UserDefaults(suiteName: "Retirement.\(UUID())") else { preconditionFailure("Missing defaults") }
-        return await AccountRetirementMigration.Ledger(defaults: defaults).run(hosts: hosts, excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { _ in })
-    }
-
-    private func isolatedDefaults() throws -> UserDefaults {
-        try #require(UserDefaults(suiteName: "AccountRetirement.\(UUID())"))
+        await AccountRetirementMigration.Ledger(defaults: InMemoryDefaults()).run(hosts: hosts, excluding: [], storage: temporary.storage, discovered: { _ in }, finishedHost: { _ in })
     }
 
     private func saveLegacyDraft(directory: URL, thread: String, attachments: [ComposerAttachment]) throws {

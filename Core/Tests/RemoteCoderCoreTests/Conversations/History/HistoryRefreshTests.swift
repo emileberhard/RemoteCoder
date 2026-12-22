@@ -238,9 +238,8 @@ struct HistoryRefreshTests {
 
     private func withList(_ body: (ConversationList, RefreshGateway, URL) async throws -> Void) async throws {
         let temporary = TemporaryHostStorage()
-        let suiteName = "HistoryRefreshTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { temporary.cleanUp(); defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryDefaults()
+        defer { temporary.cleanUp() }
         let directory = temporary.storage.root.appending(path: "headers")
         let gateway = RefreshGateway()
         let list = ConversationList(service: GatewayHistoryService(gateway: gateway, now: { gateway.now }), marksRemote: gateway,

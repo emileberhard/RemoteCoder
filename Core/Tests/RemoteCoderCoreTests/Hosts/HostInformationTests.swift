@@ -5,9 +5,7 @@ import Testing
 @MainActor
 struct HostInformationTests {
     @Test func capabilitiesRefreshWithTheRemoteHomeAfterReconnection() async throws {
-        let suite = "HostInformationTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let remote = InformationRemote(.init(homeDirectory: "/home/first", hostname: "workstation",
                                             automationsAuthority: "workstation", speechAvailable: true))
         let hostID = UUID()
@@ -31,9 +29,7 @@ struct HostInformationTests {
     }
 
     @Test func aReconnectDuringResolutionResolvesEveryCallerOnTheNewConnection() async throws {
-        let suite = "HostInformationTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let remote = HeldFirstReadRemote(homes: ["/home/before", "/home/after"])
         let directories = HostDirectories(gateway: remote, hostID: UUID(), hostLabel: "Test", defaults: defaults)
         let initiating = Task { try await directories.resolveHomePath() }
@@ -50,9 +46,7 @@ struct HostInformationTests {
     }
 
     @Test func aCancelledInitiatorStillPublishesTheSharedRead() async throws {
-        let suite = "HostInformationTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let remote = HeldFirstReadRemote(homes: ["/home/before"])
         let directories = HostDirectories(gateway: remote, hostID: UUID(), hostLabel: "Test", defaults: defaults)
         let initiating = Task { try await directories.resolveHomePath() }
@@ -67,9 +61,7 @@ struct HostInformationTests {
     }
 
     @Test func searchOwnerSurvivesDisconnectAndRefreshesWithHostInfo() async throws {
-        let suite = "HostInformationTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let hostID = UUID()
         let gatewayID = UUID()
         let ownerID = UUID()

@@ -26,9 +26,8 @@ struct ConversationHeaderRetentionTests {
 
     @MainActor @Test func onlyProtectedSubagentsStayAndASavedOneSurvivesTheNextLaunch() async throws {
         let temporary = TemporaryHostStorage()
-        let suiteName = "RemoteCoderCoreTests.Retention.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { temporary.cleanUp(); defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryDefaults()
+        defer { temporary.cleanUp() }
         let target = ExecutionTarget(hostID: UUID())
         let directory = temporary.storage.directory(for: .target(hostID: target.hostID))
         let gateway = ProjectReadGateway()

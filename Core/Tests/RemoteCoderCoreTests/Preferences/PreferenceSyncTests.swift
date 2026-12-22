@@ -7,8 +7,8 @@ struct PreferenceSyncTests {
     private static let keys: Set<String> = ["theme", "autoSpeak"]
 
     @Test func aChoiceOnOneDeviceReachesAnotherThroughTheHost() async throws {
-        let phone = try Device()
-        let mac = try Device()
+        let phone = Device()
+        let mac = Device()
         mac.defaults.set("dusk", forKey: "theme")
         let host = FakePreferenceHost()
 
@@ -39,7 +39,7 @@ struct PreferenceSyncTests {
     }
 
     @Test func aRelaunchedDeviceKeepsItsNewerChoiceOverAStaleHostValue() async throws {
-        let phone = try Device()
+        let phone = Device()
         let host = FakePreferenceHost()
         let store = SyncedPreferenceStore(defaults: phone.defaults, keys: Self.keys)
         phone.defaults.set("dawn", forKey: "theme")
@@ -54,7 +54,7 @@ struct PreferenceSyncTests {
     }
 
     @Test func aDeviceRelaysEachHostsChangeToTheOtherHosts() async throws {
-        let phone = try Device()
+        let phone = Device()
         let mini = FakePreferenceHost()
         let macBook = FakePreferenceHost()
         await mini.set("theme", PreferenceEntry(value: .string("dusk"), updatedAt: 6, device: "mac-a"))
@@ -80,8 +80,8 @@ struct PreferenceSyncTests {
     }
 
     @Test func drawerFoldsPersistLocallyAndCollapseAllIncludesAutomations() async throws {
-        let phone = try Device()
-        let mac = try Device()
+        let phone = Device()
+        let mac = Device()
         let drawer = ConversationDrawerPreferences(defaults: phone.defaults)
         #expect(!drawer.isAutomationsFolded)
         drawer.setAllFolded(true, projects: ["site"])
@@ -104,7 +104,7 @@ struct PreferenceSyncTests {
     }
 
     @Test func aResetFromAnotherDeviceShowsTheDefaultWithoutBecomingAChoice() throws {
-        let phone = try Device()
+        let phone = Device()
         let drawer = ConversationDrawerPreferences(defaults: phone.defaults)
         drawer.mode = .projects
         let keys = ConversationDrawerPreferences.syncedKeys
@@ -129,16 +129,7 @@ private extension SyncedPreferenceExchange {
 }
 
 private final class Device {
-    let defaults: UserDefaults
-    private let suite = "PreferenceSyncTests.\(UUID().uuidString)"
-
-    init() throws {
-        defaults = try #require(UserDefaults(suiteName: suite))
-    }
-
-    deinit {
-        defaults.removePersistentDomain(forName: suite)
-    }
+    let defaults: UserDefaults = InMemoryDefaults()
 }
 
 private actor FakePreferenceHost: SyncedPreferenceRemote {

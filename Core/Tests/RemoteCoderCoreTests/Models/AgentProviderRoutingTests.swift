@@ -13,7 +13,7 @@ struct AgentProviderRoutingTests {
         ("claude-haiku-4-5-20251001", "haiku"),
     ])
     func savedClaudeModelsFollowTheirFamily(id: String, alias: String) throws {
-        let defaults = try #require(UserDefaults(suiteName: "ModelAliasTests.\(UUID().uuidString)"))
+        let defaults = InMemoryDefaults()
         defer { defaults.removeObject(forKey: "codex.defaultModelID") }
         NewChatDefaults.recordModelSelection(id, defaults: defaults)
         let resolved = NewChatModelResolution.model(preferredID: NewChatDefaults.preferredModelID(defaults: defaults),

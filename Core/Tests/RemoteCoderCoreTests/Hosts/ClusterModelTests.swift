@@ -5,9 +5,7 @@ import Testing
 @MainActor
 struct ClusterModelTests {
     @Test func overlappingRefreshesShareOneRead() async throws {
-        let suite = "ClusterModelTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let id = UUID()
         let remote = MemberRemote(host: id)
         await remote.holdLists()
@@ -24,9 +22,7 @@ struct ClusterModelTests {
     }
 
     @Test func aLateReadCannotReplaceANewerGeneration() async throws {
-        let suite = "ClusterModelTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let id = UUID(), oldMember = UUID(), newMember = UUID()
         let old = MemberRemote(host: id), current = MemberRemote(host: id)
         await old.setMembers([member(oldMember, name: "Old")])
@@ -47,9 +43,7 @@ struct ClusterModelTests {
     }
 
     @Test func partialJoinResumesTheSameMembershipAndRejoinUsesANewOne() async throws {
-        let suite = "ClusterModelTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let first = UUID(), second = UUID()
         let left = MemberRemote(host: first), right = MemberRemote(host: second)
         await right.setAcceptFailure(true)
@@ -83,9 +77,7 @@ struct ClusterModelTests {
     }
 
     @Test func missingMembersRemainVisibleAsPendingPairs() async throws {
-        let suite = "ClusterModelTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let first = UUID(), second = UUID(), missing = UUID()
         let left = MemberRemote(host: first), right = MemberRemote(host: second)
         await left.setMembers([member(missing, name: "Missing")])
@@ -104,9 +96,7 @@ struct ClusterModelTests {
     }
 
     @Test func removalJournalsUnconfiguredEdgesAndPendingAcknowledgements() async throws {
-        let suite = "ClusterModelTests.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = InMemoryDefaults()
         let anchor = UUID(), target = UUID(), missing = UUID()
         let left = MemberRemote(host: anchor), right = MemberRemote(host: target), third = MemberRemote(host: missing)
         let anchorEdge = member(anchor, name: "Anchor"), missingEdge = member(missing, name: "Missing")

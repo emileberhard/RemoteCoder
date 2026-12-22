@@ -149,9 +149,8 @@ struct ConversationListMarksSyncTests {
     private func withList(_ gateway: FlakyMarksGateway, stored: ConversationMarksReplica?, headers: [ConversationHeader] = [],
                           _ body: (ConversationList) async throws -> Void) async throws {
         let temporary = TemporaryHostStorage()
-        let suiteName = "RemoteCoderCoreTests.MarksSync.\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { temporary.cleanUp(); defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = InMemoryDefaults()
+        defer { temporary.cleanUp() }
         let target = ExecutionTarget(hostID: UUID())
         let directory = temporary.storage.directory(for: .target(hostID: target.hostID))
         if let stored { try #require(await ConversationMarksStore(directory: directory).save(stored)) }

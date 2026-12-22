@@ -13,12 +13,8 @@ struct HostSyncTests {
     }
 
     private final class Device {
-        let defaults: UserDefaults
-        let suite = "HostSyncTests.\(UUID())"
+        let defaults: UserDefaults = InMemoryDefaults()
         let local = MemoryGatewayCredentials()
-
-        init() throws { defaults = try #require(UserDefaults(suiteName: suite)) }
-        deinit { defaults.removePersistentDomain(forName: suite) }
 
         @MainActor func savePreSyncHosts(_ hosts: [GatewayHostConfiguration]) throws {
             try HostStore.save(hosts: hosts, activeHostID: hosts.first?.id, directory: HostDirectory(), defaults: defaults,
@@ -40,8 +36,8 @@ struct HostSyncTests {
 
     @Test func aDeviceMissingAHostAddsItInsteadOfDeletingItElsewhere() async throws {
         let shared = MemoryGatewayCredentials()
-        let phone = try Device()
-        let mac = try Device()
+        let phone = Device()
+        let mac = Device()
         try mac.savePreSyncHosts([host(miniID, "Mini", token: "rc1.mac.mini")])
         try phone.savePreSyncHosts([host(miniID, "Mini", token: "rc1.phone.mini"), host(bookID, "Book", token: "rc1.phone.book")])
 
@@ -67,9 +63,9 @@ struct HostSyncTests {
 
     @Test func addingOnlyAnInstallationTokenEnrollsOtherDevicesWithoutSharingDeviceIdentity() async throws {
         let shared = MemoryGatewayCredentials()
-        let phone = try Device()
-        let mac = try Device()
-        let tablet = try Device()
+        let phone = Device()
+        let mac = Device()
+        let tablet = Device()
         let phoneStore = await phone.open(sharing: shared)
         #expect(phoneStore.upsert(host(miniID, "Mini", token: "rc1.phone.synthetic")))
         await phoneStore.synchronize()
@@ -96,7 +92,7 @@ struct HostSyncTests {
 
     @Test func aLateSharingCredentialCannotFollowAnEndpointEdit() async throws {
         let shared = MemoryGatewayCredentials()
-        let phone = try Device()
+        let phone = Device()
         let original = host(miniID, "Mini", token: "rc1.phone.synthetic")
         try phone.savePreSyncHosts([original])
         let store = await phone.open(sharing: shared)
@@ -115,7 +111,7 @@ struct HostSyncTests {
 
     @Test func changingAuthorityAfterAnUncertainEnrollmentUsesANewIdentityAndKeepsRetriesStable() async throws {
         let shared = MemoryGatewayCredentials()
-        let receiver = try Device()
+        let receiver = Device()
         let original = host(miniID, "Mini", token: "rcs1.original.synthetic")
         try receiver.savePreSyncHosts([original])
         let store = await receiver.open(sharing: shared)
@@ -141,7 +137,7 @@ struct HostSyncTests {
 
     @Test func replacingAnInstallationPublishesItsCapabilityAndStaleRenamesCannotRestoreTheOldOne() async throws {
         let shared = MemoryGatewayCredentials()
-        let phone = try Device()
+        let phone = Device()
         let original = host(miniID, "Mini", token: "rc1.original.synthetic")
         try phone.savePreSyncHosts([original])
         let store = await phone.open(sharing: shared)
@@ -170,15 +166,15 @@ struct HostSyncTests {
         #expect(published.entries.first?.enrollmentToken == "rcs1.replacement.synthetic")
         #expect(published.merged(with: staleRename).entries.first?.enrollmentToken == "rcs1.replacement.synthetic")
         #expect(staleRename.merged(with: published).entries.first?.enrollmentToken == "rcs1.replacement.synthetic")
-        let receiver = await (try Device()).open(sharing: shared)
+        let receiver = await (Device()).open(sharing: shared)
         await receiver.enrollInstallationCredentials(using: SyntheticEnrollment()) { _ in true }
         #expect(receiver.hosts.first?.configuration.usesInstallationCredential == true)
     }
 
     @Test func anOperatorCredentialSyncsSoEachDeviceEnrollsItsOwnInstallation() async throws {
         let shared = MemoryGatewayCredentials()
-        let phone = try Device()
-        let mac = try Device()
+        let phone = Device()
+        let mac = Device()
         try phone.savePreSyncHosts([host(bookID, "Book", token: "rc1.phone.book")])
         try mac.savePreSyncHosts([host(miniID, "Mini", token: "rc1.mac.mini")])
         let phoneStore = await phone.open(sharing: shared)
@@ -188,7 +184,7 @@ struct HostSyncTests {
         repaired.authToken = "synthetic-operator"
         #expect(macStore.upsert(repaired))
         await macStore.synchronize()
-        let tabletStore = await (try Device()).open(sharing: shared)
+        let tabletStore = await (Device()).open(sharing: shared)
         await phoneStore.synchronize()
 
         #expect(tokens(tabletStore) == [miniID: "", bookID: "synthetic-operator"])
@@ -202,14 +198,14 @@ struct HostSyncTests {
 
     @Test func anEndpointChangeNeverCarriesACredentialToTheNewEndpoint() async throws {
         let shared = MemoryGatewayCredentials()
-        let phone = try Device()
-        let mac = try Device()
+        let phone = Device()
+        let mac = Device()
         try phone.savePreSyncHosts([host(miniID, "Mini", token: "rc1.phone.mini")])
         try mac.savePreSyncHosts([host(miniID, "Mini", token: "synthetic-operator")])
         let phoneStore = await phone.open(sharing: shared)
         let macStore = await mac.open(sharing: shared)
 
-        let tabletStore = await (try Device()).open(sharing: shared)
+        let tabletStore = await (Device()).open(sharing: shared)
         #expect(tokens(tabletStore) == [miniID: "synthetic-operator"])
 
         var moved = try #require(phoneStore.hosts.first).configuration
@@ -225,9 +221,9 @@ struct HostSyncTests {
 
     @Test func onlyAnExplicitDeletionRemovesAHostAndLateDevicesCannotRestoreIt() async throws {
         let shared = MemoryGatewayCredentials()
-        let phone = try Device()
-        let mac = try Device()
-        let lagging = try Device()
+        let phone = Device()
+        let mac = Device()
+        let lagging = Device()
         let hosts = [host(miniID, "Mini", token: "rc1.mini"), host(bookID, "Book", token: "rc1.book")]
         try phone.savePreSyncHosts(hosts)
         try mac.savePreSyncHosts(hosts)
@@ -272,7 +268,7 @@ struct HostSyncTests {
         let shared = MemoryGatewayCredentials()
         let newer = Data(#"{"version":2,"entries":[],"deletions":[]}"#.utf8)
         try shared.write(newer)
-        let phone = try Device()
+        let phone = Device()
         try phone.savePreSyncHosts([host(miniID, "Mini", token: "rc1.phone.mini")])
 
         let store = await phone.open(sharing: shared)
@@ -301,13 +297,13 @@ struct HostSyncTests {
         let configuration = LocalConfiguration(macMiniHostname: "mini.example", codexGatewayPort: 8787,
             codexGatewayAuthToken: "synthetic-operator")
         let seed = try #require(GatewayHostConfiguration.builtInDefaults(from: configuration).first)
-        let tablet = try Device()
+        let tablet = Device()
         var enrolled = seed
         enrolled.authToken = "rc1.tablet.mini"
         try tablet.savePreSyncHosts([enrolled])
 
         _ = await tablet.open(sharing: shared, configuration: configuration)
-        let macStore = await (try Device()).open(sharing: shared)
+        let macStore = await (Device()).open(sharing: shared)
 
         #expect(tokens(macStore) == [seed.id: "synthetic-operator"])
     }

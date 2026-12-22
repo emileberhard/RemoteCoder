@@ -7,7 +7,7 @@ struct TargetModelCatalogTests {
     private let defaults: UserDefaults
 
     init() throws {
-        defaults = try #require(UserDefaults(suiteName: "TargetModelCatalogTests.\(UUID())"))
+        defaults = InMemoryDefaults()
     }
 
     @Test func anUnreadCodexChoiceDoesNotClaimClaudeModelsAreHidden() async throws {
