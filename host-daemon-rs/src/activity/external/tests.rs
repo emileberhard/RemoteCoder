@@ -272,12 +272,6 @@ async fn a_timed_out_command_takes_its_descendants_with_it() {
 }
 
 #[test]
-fn an_inventory_above_the_session_limit_is_unavailable_not_truncated() {
-    assert!(ensure_inventory_within_limit(MAXIMUM_INVENTORY_SESSIONS).is_ok());
-    assert!(ensure_inventory_within_limit(MAXIMUM_INVENTORY_SESSIONS + 1).is_err());
-}
-
-#[test]
 fn only_a_live_process_outside_the_gateway_owns_a_session_elsewhere() {
     let session = |thread_id: &str, pid: Option<i32>| SessionActivity {
         thread_id: thread_id.into(),

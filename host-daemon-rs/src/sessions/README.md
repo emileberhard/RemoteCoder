@@ -120,10 +120,6 @@ newly discovered skills are excluded from claims about an earlier unused period.
 The idle-cost decision keeps native events rather than directory-mtime polling:
 resuming an old conversation appends without changing its parent directory mtime.
 A bounded hot set covers writers that retain open files; no debouncer is needed.
-The manual corpus probe also accepts
-`RC_SESSIONS_MEASURE_IDLE=after` to measure a quiet minute and cold-append/new-file
-latency on a prepared private full-history catalog. Full reconcile CPU is
-reported separately and amortized over its ten-minute interval.
 
 Schema 4 rebuilds earlier development catalogs with origin-indexed dependencies
 and persisted provider roots. Mirror listings perform cursor seeks and limit in

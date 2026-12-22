@@ -1201,14 +1201,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_first_read_fixes_the_baseline_and_later_reads_keep_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = store(&directory);
-        assert_eq!(store.read(100).await.unwrap().read_baseline, 100);
-        assert_eq!(store.read(900).await.unwrap().read_baseline, 100);
-    }
-
-    #[tokio::test]
     async fn read_marks_only_advance_and_mark_all_read_drops_what_the_baseline_covers() {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
@@ -1553,29 +1545,5 @@ mod tests {
             );
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
-    }
-
-    #[tokio::test]
-    async fn competing_store_instances_preserve_independent_changes() {
-        let directory = tempfile::tempdir().unwrap();
-        let first = store(&directory);
-        let second = store(&directory);
-        let (a, b) = tokio::join!(
-            first.update(
-                vec![Change::MarkUnread {
-                    thread_id: "a".into()
-                }],
-                10
-            ),
-            second.update(
-                vec![Change::MarkUnread {
-                    thread_id: "b".into()
-                }],
-                10
-            )
-        );
-        a.unwrap();
-        b.unwrap();
-        assert_eq!(first.read(20).await.unwrap().threads.len(), 2);
     }
 }

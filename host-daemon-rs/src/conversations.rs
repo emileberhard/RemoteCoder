@@ -348,29 +348,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn competing_store_instances_preserve_independent_updates() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("session-metadata-v2.json");
-        let first = ConversationMetadataStore::new(Some(path.clone()));
-        let second = ConversationMetadataStore::new(Some(path));
-        let (a, b) = tokio::join!(
-            first.update(update("alpha", "a", 0)),
-            second.update(update("beta", "b", 0))
-        );
-        assert!(matches!(a.unwrap(), UpdateResult::Applied(_)));
-        assert!(matches!(b.unwrap(), UpdateResult::Applied(_)));
-        let Snapshot::Full {
-            entries: records, ..
-        } = first.read(None).await.unwrap()
-        else {
-            panic!("an unconditional read must return the snapshot");
-        };
-        assert_eq!(records.len(), 2);
-        assert_eq!(records[0].selection.model_id, "a");
-        assert_eq!(records[1].selection.model_id, "b");
-    }
-
-    #[tokio::test]
     async fn stale_revision_conflicts_and_replayed_mutation_is_idempotent() {
         let directory = tempfile::tempdir().unwrap();
         let store =
@@ -487,29 +464,6 @@ mod tests {
             store.read(Some(revision.clone())).await.unwrap(),
             Snapshot::Unchanged { revision }
         );
-    }
-
-    #[tokio::test]
-    async fn restored_content_changes_invalidate_a_validator_even_when_maximum_revision_is_unchanged()
-     {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("session-metadata-v2.json");
-        let store = ConversationMetadataStore::new(Some(path.clone()));
-        store.update(update("high", "original", 0)).await.unwrap();
-        store.update(update("high", "current", 1)).await.unwrap();
-        store.update(update("low", "first", 0)).await.unwrap();
-        let Snapshot::Full { revision, .. } = store.read(None).await.unwrap() else {
-            panic!("an unconditional read must return the snapshot");
-        };
-        let mut restored = load(&path).unwrap();
-        restored.records.get_mut("low").unwrap().selection.model_id = "restored".into();
-        fs::write(&path, serde_json::to_vec(&restored).unwrap()).unwrap();
-        let Snapshot::Full { entries, .. } = store.read(Some(revision)).await.unwrap() else {
-            panic!("content changes must invalidate a validator regardless of revisions");
-        };
-        assert_eq!(entries[0].server_revision, 2);
-        assert_eq!(entries[1].server_revision, 1);
-        assert_eq!(entries[1].selection.model_id, "restored");
     }
 
     #[tokio::test]

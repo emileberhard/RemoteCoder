@@ -89,14 +89,6 @@ impl Discovery {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub fn directory_count(&self, origin: &Origin) -> usize {
-        self.directories
-            .range(origin.path()..)
-            .take_while(|(path, _)| path.starts_with(origin.path()))
-            .count()
-    }
-
     fn forget(&mut self, path: &PathBuf) {
         let end = self
             .directories

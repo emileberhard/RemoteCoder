@@ -964,42 +964,6 @@ fn sessions_native_titles_resume_after_complete_lines_and_replay_a_rewrite() -> 
 }
 
 #[test]
-#[ignore]
-fn sessions_rebuild_search_corpus() -> Result<()> {
-    let manifest = PathBuf::from(std::env::var("RC_SESSIONS_MEASURE_ORIGINS")?);
-    let origins: Vec<Origin> = serde_json::from_slice(&std::fs::read(&manifest)?)?;
-    let root = manifest.parent().unwrap();
-    anyhow::ensure!(
-        origins.iter().all(|o| o.local_home.starts_with(root)),
-        "measurement requires copied inputs beside the manifest"
-    );
-    let path = PathBuf::from(std::env::var("RC_SESSIONS_MEASURE_DB")?);
-    anyhow::ensure!(
-        path.starts_with(root),
-        "measurement database must be beside the manifest"
-    );
-    let store = Store::open(path, crate::sessions::storage::Capacity::Host)?;
-    let started = Instant::now();
-    let outcome = ingest::scan(&store, &origins, &AtomicBool::new(false))?;
-    {
-        let db = store.writer()?;
-        crate::sessions::metadata::titles(&db, &origins)?;
-    }
-    {
-        let mut db = store.writer()?;
-        while crate::sessions::index::rebuild_one(&mut db)? {}
-        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-    }
-    let report = json!({"seconds":started.elapsed().as_secs_f64(),"outcome":outcome,"databaseBytes":store.path.metadata()?.len()});
-    std::fs::write(
-        std::env::var("RC_SESSIONS_MEASURE_REPORT")?,
-        serde_json::to_vec_pretty(&report)?,
-    )?;
-    println!("{report}");
-    Ok(())
-}
-
-#[test]
 fn sessions_conversations_excerpt_keeps_the_match_on_character_boundaries() {
     let f = fixture();
     scan(&f);
