@@ -191,8 +191,19 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
                 for model in models { group.addTask { await model.browserDictationDidDrain(revision: revision) } }
             }
         }
-        startAccountMigration()
+        if savedStateIsSettled {
+            isDiscoveringRetiredState = false
+            splitStateAcrossHosts()
+        } else {
+            startAccountMigration()
+        }
         reconcileHosts()
+    }
+
+    private var savedStateIsSettled: Bool {
+        settings.identityMigration == nil
+            && settings.hosts.allSatisfy { $0.configuration.gatewayID == $0.id }
+            && AccountRetirementMigration.Ledger.isSettled(hosts: settings.hosts.map(\.id), defaults: defaults)
     }
 
     private func startAccountMigration() {
@@ -266,6 +277,10 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
                 throw error
             }
         }
+        splitStateAcrossHosts()
+    }
+
+    private func splitStateAcrossHosts() {
         // Before the first model exists: the session index, pin store and
         // working-directory default are all read once at construction, so a
         // migration that ran later would be overwritten by its own consumers.
@@ -507,6 +522,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
 
     func attachMainWindow() -> ChatWindowModel {
         let window = primaryWindow
+        if accountMigration == nil { launchRestore.restore(using: self) }
         window.attach()
         applyVisibility()
         logger.notice("window attached \(self.windowDiagnostics(window))")
@@ -910,6 +926,7 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         let pass = beginScenePhasePass()
         notificationSceneGeneration = UUID()
         notifications.dismiss()
+        launchRestore.rememberHeader(of: self)
         liveActivity.sceneChanged(.inactive)
         for model in models {
             guard scenePhasePass == pass else { return }
@@ -1904,6 +1921,11 @@ final class ChatWorkspaceModel: LaunchRestoreHost {
         guard let visible = selectedScreen, !visible.isRetired else { return nil }
         if let address = visible.openAddress { return .conversation(address) }
         return visible.shownNewChatDraft.map { .newChat(UnsentDraftAddress(target: visible.executionTarget, draftID: $0)) }
+    }
+
+    var openHeader: ConversationHeader? {
+        guard let visible = selectedScreen, !visible.isRetired, let threadID = visible.openAddress?.threadID else { return nil }
+        return visible.target.conversationList.header(id: threadID) ?? visible.activeConversation
     }
 
     private func openConversationDidChange() {

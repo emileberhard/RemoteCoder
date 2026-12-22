@@ -828,6 +828,28 @@ struct ChatWorkspaceLifecycleTests {
             #expect(relaunched.selectedHostID == fixture.book.id)
         }
 
+        @Test func aRelaunchShowsTheOpenConversationBeforeAnythingLoads() async throws {
+            let fixture = await WorkspaceFixture()
+            defer { await fixture.cleanUp() }
+            let book = try #require(fixture.workspace.screen(for: fixture.book.id))
+            await book.target.conversationList.record(try fixture.thread("open", updatedAt: 2))
+            fixture.workspace.selectConversation(at: ConversationAddress(hostID: fixture.book.id, threadID: "open"))
+            try #require(await waitUntil { fixture.workspace.selectedScreen?.activeSessionID == "open" })
+            await fixture.workspace.handleScenePhaseInactive()
+            await fixture.workspace.retireEverything()
+
+            let requested = TestFlag()
+            let relaunched = await relaunch(fixture) { owner, id in
+                requested.value = true
+                return try await owner.conversationHeader(threadID: id)
+            }
+            defer { await relaunched.retireEverything() }
+            let window = relaunched.attachMainWindow()
+            #expect(window.selectedScreen?.activeSessionID == "open")
+            #expect(relaunched.selectedHostID == fixture.book.id)
+            #expect(!requested.value)
+        }
+
         @Test func aRelaunchAfterStartingANewChatStaysOnTheNewChat() async throws {
             let fixture = await WorkspaceFixture()
             defer { await fixture.cleanUp() }
