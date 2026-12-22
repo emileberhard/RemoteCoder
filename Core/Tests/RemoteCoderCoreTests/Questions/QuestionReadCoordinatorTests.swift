@@ -79,11 +79,14 @@ struct QuestionReadCoordinatorTests {
         let republished = Mutex(false)
         withObservationTracking { _ = replica.pendingAskTimesByThreadID } onChange: { republished.withLock { $0 = true } }
         replica.requestAddedScopes(["listed"])
-        #expect(await waitUntil { await remote.count >= 3 })
-        let stopped = replica.stop()
+        #expect(await waitUntil { await remote.count == 3 })
+        replica.changed(.init(threadID: "listed", epoch: "e", revision: 3, itemIDs: []))
         await remote.completeWithPendingQuestions(askedAtMs: 2_000, revision: 2)
-        await stopped?.value
+        #expect(await waitUntil { await remote.count == 4 })
         #expect(!republished.withLock { $0 })
+        let stopped = replica.stop()
+        await remote.completeWithPendingQuestions(askedAtMs: 2_000, revision: 3)
+        await stopped?.value
 
         replica.resume()
         await replica.invalidate()

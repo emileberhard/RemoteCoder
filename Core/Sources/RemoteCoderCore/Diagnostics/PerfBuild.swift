@@ -84,14 +84,28 @@ enum PerfBuild {
     private static let variant = Mutex(launchVariant)
 
     /// Switches variants inside one launch: `mountCap=16,reveal`, or empty for the launch variant.
-    nonisolated static func apply(_ arm: String) {
+    nonisolated static func apply(_ arm: String) throws(ArmFailure) {
         var next = launchVariant
         for part in arm.split(separator: ",") {
             if part.hasPrefix("mountCap=") { next.mountCap = Int(part.dropFirst("mountCap=".count)) }
             else { next.disabled.insert(String(part)) }
         }
+        let added = next.disabled.subtracting(launchVariant.disabled).subtracting([controlArm])
+        let fixed = added.intersection(launchOnly)
+        guard fixed.isEmpty else { throw .launchOnlySwitches(fixed.sorted()) }
+        let unknown = added.subtracting(switchable)
+        guard unknown.isEmpty else { throw .unknownSwitches(unknown.sorted()) }
         variant.withLock { $0 = next }
     }
+
+    enum ArmFailure: Error { case unknownSwitches([String]), launchOnlySwitches([String]) }
+
+    private static let controlArm = "control"
+    private static let launchOnly: Set = ["resourceSampler"]
+    private static let switchable: Set = [
+        "reveal", "readingFrames", "geometryProjections", "visibility", "scrollTargets", "scrollPosition",
+        "geometryGroup", "latestEdge", "contextMenu", "textSelection", "tooltips",
+    ]
 
     /// Named event counts reported as deltas per measurement window.
     nonisolated static var counters: [String: Int] { counterState.withLock { $0.values } }

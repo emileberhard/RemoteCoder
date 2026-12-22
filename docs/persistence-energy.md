@@ -106,8 +106,9 @@ and an explicit unavailable-image state.
 A restore reads only its own conversation's files. The complete index, which
 decodes every stored conversation to account for the budgets, runs afterwards as
 one owned utility task; a failed run is logged and the next operation that needs
-the totals retries it. Saves, admission, inventory and identity listing still
-wait for the complete index, because their totals must be exact. The index also
+the totals retries it. Saves, admission and identity listing still wait for the
+complete index, because their totals must be exact. Inventory is unavailable
+until the index completes. The index also
 owns the set of conversations with submission folders, so a save does not check
 the disk once per stored conversation.
 
