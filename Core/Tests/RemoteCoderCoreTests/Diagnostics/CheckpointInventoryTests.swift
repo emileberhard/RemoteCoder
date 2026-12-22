@@ -18,6 +18,7 @@ struct CheckpointInventoryTests: ConversationHistoryFixtures {
             _ = try await observer.load(state.conversationID)
             _ = try await observer.conversationIDs()
         }
+        await observer.retire()
         let before = try #require(await observer.inventory(threadIDs: [:]))
         let entry = try #require(before.entries.first)
         #expect(before.hostID == host)
@@ -26,7 +27,6 @@ struct CheckpointInventoryTests: ConversationHistoryFixtures {
         #expect(entry.contents?.turnCount == 1)
         #expect(entry.protected == true)
         #expect(entry.primaryPayloadBytes > 0)
-        await observer.retire()
         try FileManager.default.removeItem(at: directory)
         let after = try #require(await observer.inventory(threadIDs: [:]))
         #expect(after.totals.physicalFileBytes == before.totals.physicalFileBytes)
