@@ -936,16 +936,17 @@ async fn completion_alerts_respect_mute_and_the_call_at_completion() {
 async fn stalled_ancestry_is_bounded_and_cannot_authorize_an_alert() {
     let gateway = gateway();
     let _control = crate::test_support::FakeControl::attach(&gateway, 1).await;
-    assert_eq!(
-        gateway
-            .check_user_alert_ownership(
-                Some("11111111-2222-4333-8444-555555555555"),
-                "alert",
-                Some("event"),
-            )
-            .await,
-        Err("ancestryTimeout")
-    );
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        gateway.check_user_alert_ownership(
+            Some("11111111-2222-4333-8444-555555555555"),
+            "alert",
+            Some("event"),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, Err("ancestryTimeout"));
 }
 
 #[tokio::test]
