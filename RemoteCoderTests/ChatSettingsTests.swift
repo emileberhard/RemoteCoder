@@ -760,7 +760,8 @@ struct ChatSettingsTests {
         thread.model = CodexModelFixtures.astraID
         thread.extra = .init(serviceTier: nil)
         model.resumeConversation(thread)
-        #expect(model.isLoadingConversationSettings)
+        #expect(!model.areConversationSettingsReady)
+        #expect(model.selectedModel?.id == thread.model)
         await model.target.apply(gatewayEvent: try settingsEvent(threadID: "unrelated-b",
             model: CodexModelFixtures.solID, effort: "high", tier: "fast"))
         #expect(await waitUntil { model.areConversationSettingsReady })
@@ -785,7 +786,8 @@ struct ChatSettingsTests {
                 reasoningSelectionID: "automatic", fastModeEnabled: savedFast, source: .selection, updatedAt: .now)
         ]))
         model.resumeConversation(thread)
-        #expect(model.isLoadingConversationSettings)
+        #expect(!model.areConversationSettingsReady)
+        #expect(model.selectedModel?.id == astra.id)
         #expect(model.fastModeSelection == nil)
         #expect(model.speedState.remembered == nil)
         try #require(await waitUntil { model.loadingTranscriptID == nil && model.areConversationSettingsReady })

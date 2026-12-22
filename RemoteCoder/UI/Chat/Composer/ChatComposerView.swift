@@ -177,9 +177,11 @@ struct ChatComposerView: View {
     private var composerSurface: some View {
         VStack(spacing: 0) {
             if screen.isLoadingConversationSettings {
-                ProgressView("Loading conversation settings…")
-                    .scaledFont(.subheadline)
-                    .frame(maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget)
+                LateContent {
+                    ProgressView("Loading conversation settings…").scaledFont(.subheadline)
+                }
+                .frame(maxWidth: .infinity, minHeight: ControlMetrics.minimumTarget)
+                .id(screen.transcriptIdentity)
             } else if let reason = screen.newChatModelUnavailableReason {
                 UnresolvedModelControls(
                     reason: reason,
@@ -188,7 +190,7 @@ struct ChatComposerView: View {
                     retry: canRetryCodexModels ? { Task { await screen.target.refreshCodexModels() } } : nil
                 )
                 .padding(.horizontal, 12)
-            } else if screen.areConversationSettingsReady, let selectedModel = screen.selectedModel {
+            } else if screen.showsConversationSettings, let selectedModel = screen.selectedModel {
                 if showsSettings { settingsControls(selectedModel) }
             } else {
                 Button("Retry conversation settings") {
@@ -707,17 +709,20 @@ struct ChatComposerView: View {
     private var unlockedComposerBar: some View {
         VStack(spacing: 0) {
             if let block = screen.currentConversationDispatchBlock {
-                HStack {
-                    if let activity = screen.currentConversationActivity {
-                        ConversationActivityIndicator(state: activity, style: .labeled)
+                LateContent(after: .seconds(1)) {
+                    HStack {
+                        if let activity = screen.currentConversationActivity {
+                            ConversationActivityIndicator(state: activity, style: .labeled)
+                        }
+                        Spacer()
+                        Text(block.label)
+                            .scaledFont(.caption2)
+                            .foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    Text(block.label)
-                        .scaledFont(.caption2)
-                        .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .id(screen.transcriptIdentity)
             }
             ComposerSlashCommandArea(screen: screen, focus: focus)
             if let document = screen.composerDocument {

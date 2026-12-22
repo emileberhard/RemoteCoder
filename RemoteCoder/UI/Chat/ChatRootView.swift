@@ -36,7 +36,9 @@ struct ChatRootView: View {
                 } else if let failure, failure.target == window?.selectedTarget {
                     draftFailureNotice(failure)
                 } else if workspace.selectedHost != nil {
-                    ProgressView("Loading workspace…")
+                    LateContent { ProgressView("Loading workspace…") }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background { ThemedAppBackground() }
                 } else {
                     GatewayHostsSettings(settings: workspace.settings, workspace: workspace) { hosts in
                         NavigationStack {
