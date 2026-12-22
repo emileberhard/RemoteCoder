@@ -605,9 +605,10 @@ async fn alert_gateway(
         )
         .with_state(broker_tx);
     let (address, _) = crate::test_support::serve(app).await;
+    let journal = Journal::open_in(directory.join("journal"), 1);
     let notifier = crate::push::PushService::fixture_broker(
         format!("http://{address}"),
-        Journal::disabled(),
+        journal.clone(),
         None,
     )
     .await;
@@ -618,7 +619,7 @@ async fn alert_gateway(
             user_name: None,
             codex: Arc::new(CodexAppServer::new_for_test_socket(home)),
             claude_settings: claude_test.settings.clone(),
-            journal: Journal::disabled(),
+            journal,
             session_catalog: super::super::sessions::CatalogConfig::fixture(
                 directory.join("catalog-fixture"),
             ),
@@ -771,13 +772,6 @@ async fn user_alert_gate_preserves_roots_and_silences_all_child_events() {
         if root {
             expected.insert(format!("agent-notify:{thread}"));
         }
-        assert_eq!(
-            gateway
-                .check_user_alert_ownership(Some(thread), "alert", None)
-                .await,
-            alert,
-            "{thread}"
-        );
     }
     assert_eq!(
         gateway
@@ -797,6 +791,29 @@ async fn user_alert_gate_preserves_roots_and_silences_all_child_events() {
     assert_eq!(actual, expected);
     responder.abort();
     let _ = responder.await;
+    gateway.journal.drain(Duration::from_secs(30)).await;
+    let journal: String = std::fs::read_dir(directory.path().join("journal"))
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    let suppressed: Vec<Value> = journal
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|row: &Value| row["outcome"] == "suppressed")
+        .collect();
+    assert_eq!(suppressed.len(), 41);
+    let recorded = |thread: Option<&str>, reason: &str| {
+        suppressed
+            .iter()
+            .filter(|row| row["sessionId"] == json!(thread) && row["reason"] == reason)
+            .count()
+    };
+    for (thread, _, alert) in cases {
+        if let Err(reason) = alert {
+            assert_eq!(recorded(Some(thread), reason), 5, "{thread}: {reason}");
+        }
+    }
+    assert_eq!(recorded(None, "missingThreadIdentity"), 1);
 }
 
 #[tokio::test]
