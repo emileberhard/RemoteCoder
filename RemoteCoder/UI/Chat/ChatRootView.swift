@@ -458,13 +458,26 @@ private struct ChatScreen: View {
     private func openNewChatWithKeyboard() -> ChatScreenModel? {
         dismissNewChatOverlays()
         guard let destination = workspace.startNewConversation(onHostID: screen.hostID, in: window) else { return nil }
+        requestKeyboard(for: destination)
+        return destination
+    }
 
+    private func askSearch() {
+        let query = window.search.query
+        let outcome = workspace.switchToNewConversation(onHostID: screen.hostID, in: window) { destination in
+            requestKeyboard(for: destination)
+            destination.askConversationSearch(query)
+        }
+        guard outcome != .refusedWhileDictating else { return presentDictationRefusal() }
+        dismissNewChatOverlays()
+    }
+
+    private func requestKeyboard(for destination: ChatScreenModel) {
         // If we were in voice mode, give the cover a moment to dismiss before focusing.
         window.requestComposerFocus(for: destination) {
             guard !blocksComposerFocus else { return }
             inputFocused = true
         }
-        return destination
     }
 
     #if os(iOS)
@@ -768,10 +781,7 @@ private struct ChatScreen: View {
             focusComposer: { inputFocused = true },
             selectConversation: { selectConversation($0, feedback: $1) },
             selectSearchResult: selectSearchResult,
-            askSearch: {
-                let query = window.search.query
-                openNewChatWithKeyboard()?.askConversationSearch(query)
-            },
+            askSearch: askSearch,
             openDraft: openUnsentDraft,
             startNewChat: startNewChat(onHostID:),
             showSettings: openSettingsFromDrawer,
