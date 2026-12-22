@@ -2256,9 +2256,9 @@ The gateway side is in `host-daemon-rs/AGENTS.md`; both paths are in
   down reliably so repeated taps work. Its private `CaptureEngine` actor owns
   the engine and tap. Neither its work nor the permission read, activation,
   input choice and release of the session runs on the main actor, because each can
-  wait for the audio server. Field data showed the main thread waiting 50 ms or
-  more at half of all dictation starts; these calls are the suspected cause, not a
-  measured one. The recorder reserves each start before suspension and orders complete
+  wait for the audio server. On the main actor they froze the screen for
+  100 ms or more at 74 of 231 dictation starts in the field, and at 1 of the first
+  19 once moved. The recorder reserves each start before suspension and orders complete
   starts, interruption and route changes and teardown through one task chain. Stop
   detaches the sink synchronously and cancels a pending start; session release
   and the next start wait for teardown. For dictation that output appends each
