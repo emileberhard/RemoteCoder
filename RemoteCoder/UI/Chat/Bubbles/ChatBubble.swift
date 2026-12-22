@@ -464,6 +464,19 @@ private struct DeliveryLabel: View {
     }
 }
 
+private struct ContextPreviewLayout: Layout {
+    static let limit = CGSize(width: 260, height: 320)
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let content = subviews[0].sizeThatFits(ProposedViewSize(width: Self.limit.width, height: nil))
+        return CGSize(width: content.width, height: min(content.height, Self.limit.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: Self.limit.width, height: nil))
+    }
+}
+
 private struct ChatBubbleContextPreview: View {
     let messageID: UUID
     let text: String
@@ -471,6 +484,21 @@ private struct ChatBubbleContextPreview: View {
     let renderedMessages: RenderedMessageStore
 
     var body: some View {
+        ContextPreviewLayout {
+            message
+        }
+        .clipped()
+        .mask(alignment: .top) {
+            VStack(spacing: 0) {
+                Color.black
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 28)
+            }
+            .frame(height: ContextPreviewLayout.limit.height)
+        }
+        .padding(12)
+    }
+
+    private var message: some View {
         Group {
             if let inline {
                 Text(inline.contextPreview).lineLimit(8)
@@ -480,11 +508,8 @@ private struct ChatBubbleContextPreview: View {
                 Text(text).lineLimit(8)
             }
         }
-            .scaledFont(.callout)
-            .foregroundStyle(.primary)
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: 260, maxHeight: 320, alignment: .topLeading)
-            .clipped()
-            .padding(12)
+        .scaledFont(.callout)
+        .foregroundStyle(.primary)
+        .multilineTextAlignment(.leading)
     }
 }
