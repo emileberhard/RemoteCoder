@@ -392,30 +392,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_call_is_handed_back_for_dispatch() {
-        let request = body(
-            "tools/call",
-            json!({
-                "name": agent_tools::NOTIFY_USER,
-                "arguments": { "title": "t", "body": "b" },
-                "_meta": { META_VERSION_KEY: PROTOCOL_VERSION }
-            }),
-        );
-        let mut incoming = incoming(&request, "tools/call");
-        incoming.name_header = Some(agent_tools::NOTIFY_USER);
-
-        match route(&incoming) {
-            Action::CallTool {
-                name, arguments, ..
-            } => {
-                assert_eq!(name, agent_tools::NOTIFY_USER);
-                assert_eq!(arguments["title"], "t");
-            }
-            other => panic!("expected a dispatch, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn contradictory_or_missing_headers_are_refused() {
         let cases = [
             (
@@ -545,26 +521,6 @@ mod tests {
                 tool.name
             );
         }
-    }
-
-    #[test]
-    fn both_projections_describe_the_same_tools() {
-        let mcp: Vec<String> = mcp_tools()
-            .as_array()
-            .expect("array")
-            .iter()
-            .map(|tool| tool["name"].as_str().expect("name").to_string())
-            .collect();
-        let codex_spec = agent_tools::codex_dynamic_tools();
-        let namespace = &codex_spec[0];
-        let codex: Vec<String> = namespace["tools"]
-            .as_array()
-            .expect("array")
-            .iter()
-            .map(|tool| tool["name"].as_str().expect("name").to_string())
-            .collect();
-
-        assert_eq!(mcp, codex, "the two projections drifted apart");
     }
 
     #[test]

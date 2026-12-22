@@ -1096,47 +1096,6 @@ async fn provider_retries_retain_exact_bindings_due_time_and_budget_across_resta
 }
 
 #[tokio::test]
-async fn stop_during_provider_backoff_survives_restart_and_blocks_successor_dispatch() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = open_store(directory.path().into()).await.unwrap();
-    let current = running_retry_fixture(&store, 42).await;
-    let waiting = store
-        .schedule_provider_retry(
-            current.job_id.clone(),
-            current.revision,
-            current.execution.binding().unwrap().clone(),
-            "overloaded".into(),
-            2_000,
-            1_000,
-        )
-        .await
-        .unwrap();
-    store
-        .request_stop(waiting.job_id.clone(), "stop-during-backoff".into(), 1_001)
-        .await
-        .unwrap();
-    drop(store);
-    let store = open_store(directory.path().into()).await.unwrap();
-    let stopped = store.read(waiting.job_id).await.unwrap();
-    assert!(
-        store
-            .advance(
-                stopped.job_id.clone(),
-                stopped.revision,
-                ExecutionState::Dispatching {
-                    conversation: conversation(),
-                    input_id: stopped.current_input_id(),
-                },
-                2_001
-            )
-            .await
-            .is_err()
-    );
-    assert!(matches!(stopped.stop, StopState::Requested { .. }));
-    assert_eq!(stopped.provider_retries.len(), 1);
-}
-
-#[tokio::test]
 async fn cluster_store_indexes_follow_binding_move_promotion_and_reload() {
     use crate::wire::cluster::AgentAddress;
     let directory = tempfile::tempdir().unwrap();

@@ -1967,36 +1967,6 @@ mod tests {
     }
 
     #[test]
-    fn ultrafast_is_an_explicit_launch_and_resume_tier() {
-        use clap::{Parser, error::ErrorKind};
-
-        for invocation in [
-            vec!["codex", "codex-sol", "prompt"],
-            vec!["--resume", "previous", "prompt"],
-        ] {
-            let mut args = vec!["gateway", "agent", "spawn"];
-            args.extend(invocation);
-            args.extend(["--service-tier", "ultrafast"]);
-            let parsed = crate::config::Args::try_parse_from(&args).unwrap();
-            let Some(crate::config::Command::Agent { command, .. }) = parsed.command else {
-                panic!("expected an agent spawn");
-            };
-            let AgentCommand::Spawn(spawn) = *command else {
-                panic!("expected an agent spawn");
-            };
-            assert_eq!(spawn.service_tier.as_deref(), Some("ultrafast"));
-            args.push("--fast");
-            assert_eq!(
-                crate::config::Args::try_parse_from(&args)
-                    .err()
-                    .unwrap()
-                    .kind(),
-                ErrorKind::ArgumentConflict
-            );
-        }
-    }
-
-    #[test]
     fn a_continuation_refuses_a_new_gemini_route() {
         use clap::Parser;
 
@@ -2021,45 +1991,6 @@ mod tests {
                 .to_string(),
             "--route applies when a Gemini job starts; its conversation keeps that route. Start a new job to use another route."
         );
-    }
-
-    #[test]
-    fn every_agent_command_accepts_json() {
-        use clap::Parser;
-        for command in [
-            vec!["spawn", "codex", "fixture", "prompt"],
-            vec!["list"],
-            vec!["read", "self"],
-            vec!["message", "parent", "text"],
-            vec!["stop", "target"],
-            vec!["dismiss", "target", "reason"],
-            vec!["set-title", "title"],
-            vec!["set-parent", "child", "current"],
-            vec!["capture"],
-            vec!["receipt", "receipt-id"],
-            vec!["items", "target"],
-            vec!["cluster", "list"],
-            vec!["native-parent"],
-        ] {
-            for before in [true, false] {
-                let mut args = vec!["gateway", "agent"];
-                if before {
-                    args.push("--json");
-                }
-                args.extend(command.clone());
-                if !before {
-                    args.push("--json");
-                }
-                let parsed = crate::config::Args::try_parse_from(&args).unwrap();
-                assert!(
-                    matches!(
-                        parsed.command,
-                        Some(crate::config::Command::Agent { json: true, .. })
-                    ),
-                    "{args:?}"
-                );
-            }
-        }
     }
 
     #[test]

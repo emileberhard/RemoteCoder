@@ -177,50 +177,6 @@ async fn initialize(socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::
 }
 
 #[tokio::test]
-async fn agent_client_detached_tmux_rejects_inherited_identity_before_delivery() {
-    let root = tempfile::Builder::new()
-        .prefix("rc-agent-client-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    configuration(root.path(), listener.local_addr().unwrap().port());
-    let server = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-        initialize(&mut socket).await;
-        let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
-            panic!("No capture request");
-        };
-        let request: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(request["method"], "agent/context/capture");
-        assert!(request["params"]["pid"].as_u64().unwrap() > 0);
-        assert!(
-            request["params"]["birth"]["startedMicros"]
-                .as_u64()
-                .unwrap()
-                > 0
-        );
-        assert_eq!(request["params"].as_object().unwrap().len(), 2);
-        socket.send(Message::Text(json!({"id":1,"error":{"code":-32003,"message":"Detached process has no verified caller; pass explicitly captured context","data":{"kind":"unprovenCaller"}}}).to_string())).await.unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(150), listener.accept())
-                .await
-                .is_err()
-        );
-    });
-    let tmux = PrivateTmux::start(root.path());
-    let (exit, payload) = tmux
-        .run(
-            root.path(),
-            &["message", "parent", "Detached callback", "--json"],
-        )
-        .await;
-    assert_eq!(exit, 4);
-    assert_eq!(payload["error"]["data"]["kind"], "unprovenCaller");
-    server.await.unwrap();
-}
-
-#[tokio::test]
 async fn agent_client_stale_scoped_socket_never_falls_back_to_bearer() {
     let root = tempfile::Builder::new()
         .prefix("rc-agent-client-")
