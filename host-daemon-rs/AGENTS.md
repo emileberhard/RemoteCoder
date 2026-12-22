@@ -1782,7 +1782,9 @@ Claude. The `RC_CLAUDE_*` settings are in
     best-effort `wakeReason` (`{kind, name}`, peer wakes only).
   - Dispatching during an agent-initiated turn folds in: the wake turn completes
     at the fold, and the dispatched turn takes over the stream and closes like
-    any dispatched turn.
+    any dispatched turn. A wake turn that has published no item becomes the
+    dispatched turn under its own id instead, so an empty turn is never
+    completed or announced.
   - A dispatched turn skips only a `result` that positively answers other
     work: an `origin.kind` other than `unclassified` (stdin input) or `human`,
     or a non-empty `user_message_uuids` without the dispatched input. Any

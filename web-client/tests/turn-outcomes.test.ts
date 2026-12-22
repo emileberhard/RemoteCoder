@@ -99,3 +99,40 @@ test("a superseded metadata read cannot report an outcome", async () => {
   expect(workspace.selectedConversation?.turns.size).toBe(0);
   expect(outcomes(workspace)).toEqual({});
 });
+
+test("a reply above the loaded page is not reported missing", async () => {
+  const { workspace, harness } = await setup();
+  let older: string | null = null;
+  harness.handler = (method) =>
+    method === "thread/items/list"
+      ? {
+          data: [
+            {
+              turnId: "long",
+              isComplete: true,
+              item: { type: "reasoning", id: "r1", summary: ["Checking"], content: [] },
+            },
+          ],
+          nextCursor: older,
+        }
+      : undefined;
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  harness.emit("turn/completed", { threadId: "shared", turn: { id: "long", status: "completed" } });
+  expect(outcomes(workspace)).toEqual({
+    long: { kind: "noReply", text: "The agent finished without a reply." },
+  });
+  older = "before-r1";
+  await workspace.loadConversation({ hostId: "mini", threadId: "shared" });
+  expect(outcomes(workspace)).toEqual({});
+});
+
+test("a completed turn without rows shows nothing below the running turn", async () => {
+  const { workspace, harness } = await setup();
+  harness.handler = (method) =>
+    method === "thread/items/list" ? { data: [agent("running", "a1")], nextCursor: "before" } : undefined;
+  await workspace.selectConversation({ hostId: "mini", threadId: "shared" });
+  harness.emit("turn/started", { threadId: "shared", turn: { id: "silent" } });
+  harness.emit("turn/completed", { threadId: "shared", turn: { id: "silent", status: "completed" } });
+  expect(workspace.selectedConversation?.rows.map((row) => row.entry.turnId)).toEqual(["running"]);
+  expect(outcomes(workspace)).toEqual({});
+});

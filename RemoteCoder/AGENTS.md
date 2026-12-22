@@ -656,11 +656,14 @@ entrypoint linked above.
     their turn and must not pay a whole-turn comparison per delta.
 - Codex item notifications and native pages share `startedAtOrdinal`. Completion
   updates content without moving an item's first position; older
-  completed-only recordings fall back to recorded order. A positioned turn's
-  place in `ConversationState.order` follows its earliest item ordinal, never
-  arrival, so a late replay or a stale checkpoint cannot put an older
-  positioned turn after the live one. A turn without ordinals stays after the
-  highest-ordinal turn that preceded it.
+  completed-only recordings fall back to recorded order.
+- A turn's place in `ConversationState.order` follows the start time the gateway
+  gives it, never its items or its arrival; switched chats and turns without
+  items have no ordinals. `placeTurns` is the only owner: the loaded window keeps
+  its own order, every other turn goes by its start, a local send follows the
+  turn before it, and queued sends stay last. `trim` drops a turn older than the
+  window. "Finished without a reply" is claimed only for a turn that holds an
+  item and is not cut by a window edge.
   Claude joins gateway identities with provider UUID/message-block ids through
   its durable index. Both adapters feed the same owner.
 - Timeline liveness comes only from runtime gateway and processing state.
