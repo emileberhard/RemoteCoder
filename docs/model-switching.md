@@ -51,7 +51,7 @@ Use native preferences until a real change. An unchanged pick retains its revisi
 
 The copy of the original member names the new chat, or the first copy when the original had no turn by then. A fork from the latest reply keeps the chat's saved choice. A fork from an older reply continues with the model that wrote it, also when a later choice was saved. The next input hands over only what its target missed, and a Gemini history copy starts a new session with the whole chat. That input also tells each model once that the chat is a fork, by the wording ordinary forks use.
 
-The copies become a chat in one transaction after all of them exist. When one fails, the gateway deletes the Codex and Gemini copies already made and reports the failure. A Claude copy is made last and is the only kind that can stay behind, as a transcript no chat uses.
+The copies become a chat in one transaction after all of them exist. When one fails, the gateway deletes the Codex and Gemini copies already made and reports the failure. A Claude copy is made last, right before the transaction, and is the only kind that cannot be deleted: if that transaction fails or the gateway stops just before it, the copy stays and lists as an ordinary Claude chat.
 
 ## Submit and reconcile
 

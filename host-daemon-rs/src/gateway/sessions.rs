@@ -429,17 +429,16 @@ impl Gateway {
 
     pub(super) async fn codex_turn_selection(
         &self,
-        thread: &str,
         turn: &str,
     ) -> Result<Option<(String, Option<String>)>> {
         let runtime = self.sessions_runtime().await?;
         let permit = runtime.readers.clone().acquire_owned().await?;
         let store = runtime.store.clone();
         let host = self.host_identity().await?.host_id;
-        let (thread, turn) = (thread.to_owned(), turn.to_owned());
+        let turn = turn.to_owned();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            query::codex_turn_selection(&store.reader()?, &host, &thread, &turn)
+            query::codex_turn_selection(&store.reader()?, &host, &turn)
         })
         .await?
     }

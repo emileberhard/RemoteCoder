@@ -218,15 +218,14 @@ pub(crate) fn match_thread_suffix(
 pub(crate) fn codex_turn_selection(
     db: &super::store::Reader,
     host: &str,
-    thread: &str,
     turn: &str,
 ) -> Result<Option<(String, Option<String>)>> {
     Ok(db
         .query_row(
             "SELECT turn.model,turn.effort FROM session JOIN turn USING(session_key)
-             WHERE session.thread_id=?1 AND session.origin_host=?2 AND session.provider='codex'
-             AND turn.turn_id=?3 AND turn.model IS NOT NULL",
-            params![thread, host, turn],
+             WHERE session.origin_host=?1 AND session.provider='codex'
+             AND turn.turn_id=?2 AND turn.model IS NOT NULL",
+            params![host, turn],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?)

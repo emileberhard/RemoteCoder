@@ -754,19 +754,17 @@ impl ChatStore {
             if members.iter().any(|member| member.native != id) {
                 admit_mixed(&tx)?;
             }
-            let (revision, accepted): (i64, i64) = if selects_author {
-                let marked = tx.query_row(
-                    "SELECT coalesce(max(json_extract(switch,'$.revision')),0) FROM timeline WHERE chat=? AND position<=?",
-                    params![source, position],
-                    |row| row.get(0),
-                )?;
-                (marked, marked)
+            let accepted: i64 = tx.query_row(
+                "SELECT coalesce(max(json_extract(switch,'$.revision')),0) FROM timeline WHERE chat=? AND position<=?",
+                params![source, position],
+                |row| row.get(0),
+            )?;
+            let revision = if selects_author {
+                accepted
             } else {
-                tx.query_row(
-                    "SELECT revision,accepted_revision FROM chats WHERE id=?",
-                    [&source],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
+                tx.query_row("SELECT revision FROM chats WHERE id=?", [&source], |row| {
+                    row.get(0)
+                })
                 .optional()?
                 .unwrap_or_default()
             };
@@ -1803,9 +1801,18 @@ mod tests {
         store.fork(fork("c", "older", 1, true)).await.unwrap();
         store.fork(fork("c", "latest", 2, false)).await.unwrap();
         store.fork(fork("older", "again", 1, true)).await.unwrap();
+        store
+            .update_input(&start("c", "i3", "t3", 2))
+            .await
+            .unwrap();
+        store.fork(fork("c", "during", 2, false)).await.unwrap();
         store.forget("older").await.unwrap();
         assert_eq!(store.forked("older").await.unwrap(), None);
-        for (chat, revision, kept, marked) in [("again", 1, 1, false), ("latest", 2, 2, true)] {
+        for (chat, revision, kept, marked) in [
+            ("again", 1, 1, false),
+            ("latest", 2, 2, true),
+            ("during", 2, 2, true),
+        ] {
             assert_eq!(store.chat(chat).await.unwrap().unwrap().revision, revision);
             store
                 .update_input(&start(chat, "next", "t9", revision))
@@ -1823,7 +1830,7 @@ mod tests {
                 .await
                 .unwrap()
                 .len(),
-            2
+            3
         );
     }
 

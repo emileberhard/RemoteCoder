@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -96,6 +96,13 @@ impl Gateway {
             .map_err(|_| RpcError::conversation_unresolved(chat))?;
         let cwd = self.chat_cwd(chat, stored.as_ref()).await?;
         let note = fork_note(&source["thread"], ForkEnd::AfterTurn)?;
+        let mut coverage = HashMap::with_capacity(cuts.len());
+        for cut in &cuts {
+            coverage.insert(
+                cut.member.native.clone(),
+                self.forked_coverage(&cut.member, point.position).await?,
+            );
+        }
         let (copies, inside_turn) = self.copy_members(&cuts).await?;
         let id = copies
             .iter()
@@ -103,36 +110,33 @@ impl Gateway {
             .or(copies.first())
             .map(|copy| copy.native.clone())
             .ok_or_else(|| invalid("this conversation has no finished turn to fork"))?;
-        let committed = async {
-            let mut forked = Vec::with_capacity(copies.len());
-            for copy in &copies {
-                forked.push(ForkedMember {
-                    source: copy.source.native.clone(),
-                    native: copy.native.clone(),
-                    harness: copy.source.harness,
-                    model_provider: copy.model_provider.clone(),
-                    coverage: self.forked_coverage(&copy.source, point.position).await?,
-                });
-            }
-            self.chats
-                .store
-                .fork(ForkRequest {
-                    source: chat.to_owned(),
-                    id: id.clone(),
-                    cwd,
-                    selection: author.unwrap_or(current),
-                    target,
-                    selects_author,
-                    members: forked,
-                    fork: Fork {
-                        position: point.position,
-                        note,
-                        inside_turn,
-                    },
-                })
-                .await
-        }
-        .await;
+        let committed = self
+            .chats
+            .store
+            .fork(ForkRequest {
+                source: chat.to_owned(),
+                id: id.clone(),
+                cwd,
+                selection: author.unwrap_or(current),
+                target,
+                selects_author,
+                members: copies
+                    .iter()
+                    .map(|copy| ForkedMember {
+                        source: copy.source.native.clone(),
+                        native: copy.native.clone(),
+                        harness: copy.source.harness,
+                        model_provider: copy.model_provider.clone(),
+                        coverage: coverage[&copy.source.native],
+                    })
+                    .collect(),
+                fork: Fork {
+                    position: point.position,
+                    note,
+                    inside_turn,
+                },
+            })
+            .await;
         if let Err(error) = committed {
             self.discard_copies(&copies).await;
             return Err(store_error(error));
@@ -165,7 +169,11 @@ impl Gateway {
             }),
         );
         let response = self
-            .chat_history_rpc(&id, "thread/resume", &json!({"threadId": id}))
+            .chat_history_rpc(
+                &id,
+                "thread/resume",
+                &json!({"threadId": id, "excludeTurns": true}),
+            )
             .await?;
         self.announce_fork(&response["thread"]);
         Ok(response)
@@ -479,7 +487,7 @@ impl Gateway {
             return marked;
         }
         let recorded = match member.harness {
-            Harness::Codex => self.codex_turn_selection(&member.native, turn).await,
+            Harness::Codex => self.codex_turn_selection(turn).await,
             Harness::Claude => self
                 .claude_history
                 .turn_selection(&member.native, turn)
