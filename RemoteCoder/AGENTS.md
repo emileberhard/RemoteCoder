@@ -1623,6 +1623,8 @@ entrypoint linked above.
   checks it on the test iPhone before each release: from 4.88.0 to 4.91.0 the
   drawer stood still for 25 to 40 ms as a drag began
   ([#2079](https://github.com/emileberhard/tracker/issues/2079)).
+  - The journey puts the list out of date before each opening swipe, because an
+    unchanged list hides the cost of applying one.
   - A drag's start calls only `leaveClosed`. The sidebar's safe areas, the
     keyboard and the list's live observation wait for `isOpen` after the release.
   - `DrawerViewController` moves the panels' layers, never the views' `transform`.
@@ -1637,9 +1639,9 @@ entrypoint linked above.
   `Observations` loop. A closed or occluded drawer keeps its last snapshot and
   invalidates its captured layout; returning reads current state before awaiting
   observed changes. Its `body` reads live sidebar state
-  only while open with no snapshot yet. Leaving the closed rest prepares one, so
-  the first drag after launch shows the chats loaded since. Apart from the sort, the projection stays linear
-  in the row count. It builds a row only for a chat that is shown and formats each
+  only while open with no snapshot yet. Restoring a host's chats prepares one
+  again, so the first drag after launch has its rows. Apart from the sort, the
+  projection stays linear in the row count. It builds a row only for a chat that is shown and formats each
   per-host working directory once per path.
   It emits one flat list with the Pinned, Automations, Chats, project and Settled headers and
   "Show N more" items as items, so a row keeps its `ForEach` identity when a pin moves it
@@ -1791,11 +1793,12 @@ entrypoint linked above.
     opening, closing or resting never runs that body. Only the container, the
     `DrawerOpenChange` modifier and the history list react to `isOpen`.
     `ConversationHistoryView` prepares its rows once each time the drawer comes
-    to rest closed and once as a drag leaves that rest (`leaveClosed`), each one
-    snapshot without live observation. A drag's snapshot follows its first moved
-    frame, is computed off the main actor and never animates, so rows that
-    changed while the drawer was closed are in place as it appears. Its rank and
-    live observation start with `isOpen`, one main-actor turn behind the slide.
+    to rest closed, again when a host's chats have been restored, and once in a
+    drag that is still held after 120 ms, each one snapshot without live
+    observation. Applying a changed list takes 15 to 30 ms, so a swipe never does
+    it: nearly every opening swipe ends within 100 ms. Its rank, its current
+    rows and live observation start with `isOpen`, one main-actor turn behind the
+    slide.
     It animates its surface only once the drawer rests open. Then
     `HistoryCoverEffects` covers the chat (its `SurfaceVisibility` and composer
     block) and marks the window's drawer open for refresh, warming and the

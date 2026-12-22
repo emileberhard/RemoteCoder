@@ -87,6 +87,9 @@ struct ConversationHistoryView: View {
                 for await _ in Observations({ @MainActor [workspace, drawer = cover.drawer] in
                     (drawer.isSettledClosed, workspace.models.map(\.conversationList.isRestoring))
                 }) where !cover.drawer.isOpen {
+                    if !cover.drawer.isSettledClosed {
+                        guard await dragOutlastsSwipe() else { continue }
+                    }
                     await prepareForOpening()
                 }
             }
@@ -99,6 +102,11 @@ struct ConversationHistoryView: View {
 
     private var canSearch: Bool {
         isVisible && scenePhase != .background
+    }
+
+    private func dragOutlastsSwipe() async -> Bool {
+        do { try await Task.sleep(for: .milliseconds(120)) } catch { return false }
+        return !cover.drawer.isOpen && !cover.drawer.isSettledClosed
     }
 
     private func prepareForOpening() async {
