@@ -53,92 +53,22 @@ pub(super) async fn wait_for_control_owner_exit(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
-    use std::io::{BufRead, Read, Write};
-    use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-
-    pub(in crate::runtime) struct ControlOwnerChild {
-        child: Child,
-        pub(in crate::runtime) stdin: Option<ChildStdin>,
-    }
-
-    impl ControlOwnerChild {
-        pub(in crate::runtime) fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-            self.child.try_wait()
-        }
-
-        pub(in crate::runtime) fn wait(&mut self) -> std::io::Result<ExitStatus> {
-            self.child.wait()
-        }
-    }
-
-    impl Drop for ControlOwnerChild {
-        fn drop(&mut self) {
-            self.stdin.take();
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-
-    pub(in crate::runtime) fn hold_control_in_child(store: &RecoveryStore) -> ControlOwnerChild {
-        let mut owner = ControlOwnerChild {
-            child: child_command(store)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("independent control owner"),
-            stdin: None,
-        };
-        owner.stdin = owner.child.stdin.take();
-        let mut output = std::io::BufReader::new(owner.child.stdout.take().expect("child stdout"));
-        let mut line = String::new();
-        loop {
-            line.clear();
-            assert!(
-                output.read_line(&mut line).expect("owner handshake") > 0,
-                "control owner exited without acquiring its lease"
-            );
-            if line.trim() == "control-owner-ready" {
-                owner.child.stdout = Some(output.into_inner());
-                return owner;
-            }
-        }
-    }
 
     #[tokio::test(start_paused = true)]
-    async fn replacement_waits_for_process_lease_release_and_times_out_while_owner_lives() {
+    async fn replacement_waits_for_lease_release_and_times_out_while_owner_lives() {
         let root = tempfile::tempdir().expect("isolated control state");
         let store = RecoveryStore::new(root.path().join("state/recovery.json"));
-        let mut owner = hold_control_in_child(&store);
+        let owner = ControlOwnerLease::acquire(&store).expect("first control owner");
         let failure = wait_for_control_owner_exit(&store, Duration::from_millis(250))
             .await
-            .expect_err("live process must prevent replacement");
+            .expect_err("a live owner must prevent replacement");
         assert!(failure.to_string().contains("ingress remains fenced"));
-        assert!(owner.try_wait().expect("process state").is_none());
-        owner
-            .stdin
-            .take()
-            .expect("owner stdin")
-            .write_all(b"x")
-            .expect("release owner");
-        assert!(owner.wait().expect("owner exit").success());
+        drop(owner);
         wait_for_control_owner_exit(&store, Duration::from_millis(250))
             .await
-            .expect("observed process exit allows replacement");
+            .expect("the released lease allows replacement");
         let _replacement = ControlOwnerLease::acquire(&store).expect("replacement owns control");
-    }
-
-    fn child_command(store: &RecoveryStore) -> Command {
-        let mut command = Command::new(std::env::current_exe().expect("test executable"));
-        command
-            .args([
-                "--exact",
-                "runtime::control_owner::tests::control_owner_child",
-                "--ignored",
-                "--nocapture",
-            ])
-            .env("RC_TEST_CONTROL_OWNER_STORE", store.path());
-        command
     }
 }

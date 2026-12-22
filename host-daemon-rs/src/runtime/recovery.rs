@@ -498,19 +498,20 @@ mod tests {
         }
     }
 
+    fn journal(tasks: Vec<RecoveryTask>) -> Result<RecoveryJournal> {
+        RecoveryJournal::new(
+            "generation-1".to_string(),
+            "0123456789abcdef0123456789abcdef".to_string(),
+            tasks,
+        )
+    }
+
     #[test]
     fn update_rejects_a_different_generation() {
         let directory = tempfile::tempdir().expect("tempdir");
         let store = RecoveryStore::new(directory.path().join("recovery.json"));
         store
-            .write(
-                &RecoveryJournal::new(
-                    "generation-1".to_string(),
-                    "0123456789abcdef0123456789abcdef".to_string(),
-                    vec![task()],
-                )
-                .expect("journal"),
-            )
+            .write(&journal(vec![task()]).expect("journal"))
             .expect("write journal");
 
         assert!(store.update("generation-2", |_| Ok(())).is_err());
@@ -519,69 +520,32 @@ mod tests {
     #[test]
     fn duplicate_targets_fail_validation() {
         let task = task();
-        assert!(
-            RecoveryJournal::new(
-                "generation-1".to_string(),
-                "0123456789abcdef0123456789abcdef".to_string(),
-                vec![task.clone(), task],
-            )
-            .is_err()
-        );
+        assert!(journal(vec![task.clone(), task]).is_err());
     }
 
     #[test]
-    fn only_nonterminal_tasks_are_pending() {
-        let statuses = [
-            RecoveryTaskStatus::Captured,
-            RecoveryTaskStatus::Suspended,
-            RecoveryTaskStatus::Retryable,
-            RecoveryTaskStatus::Running,
-            RecoveryTaskStatus::Completed,
-            RecoveryTaskStatus::Failed,
-        ];
-        let tasks = statuses
-            .into_iter()
-            .enumerate()
-            .map(|(index, status)| RecoveryTask {
-                thread_id: format!("thread-{index}"),
-                turn_id: format!("turn-{index}"),
-                parent_thread_id: None,
-                depth: 0,
-                recovery_attempts: 0,
-                status,
-                error: None,
-            })
-            .collect();
-        let journal = RecoveryJournal::new(
-            "generation-1".to_string(),
-            "0123456789abcdef0123456789abcdef".to_string(),
-            tasks,
-        )
-        .expect("journal");
-
-        assert_eq!(
-            journal
-                .pending_tasks()
-                .map(|task| task.thread_id.as_str())
-                .collect::<Vec<_>>(),
-            ["thread-0", "thread-1", "thread-2", "thread-3"]
-        );
-    }
-
-    #[test]
-    fn prepared_handoff_requires_stopped_recoverable_tasks() {
-        let mut journal = RecoveryJournal::new(
-            "generation-1".to_string(),
-            "0123456789abcdef0123456789abcdef".to_string(),
-            vec![task()],
-        )
-        .expect("recovery journal");
+    fn task_status_decides_pending_work_and_a_prepared_handoff() {
+        let mut journal = journal(vec![task()]).expect("recovery journal");
         journal.phase = RecoveryPhase::DaemonStopped;
-        journal.tasks[0].status = RecoveryTaskStatus::Suspended;
-        assert!(journal.is_prepared_handoff());
+        for (status, pending, prepared) in [
+            (RecoveryTaskStatus::Captured, true, false),
+            (RecoveryTaskStatus::Suspended, true, true),
+            (RecoveryTaskStatus::Retryable, true, false),
+            (RecoveryTaskStatus::Running, true, false),
+            (RecoveryTaskStatus::Completed, false, true),
+            (RecoveryTaskStatus::Failed, false, false),
+        ] {
+            journal.tasks[0].status = status;
+            assert_eq!(
+                (
+                    journal.pending_tasks().count() == 1,
+                    journal.is_prepared_handoff()
+                ),
+                (pending, prepared),
+                "{status:?}"
+            );
+        }
 
-        journal.tasks[0].status = RecoveryTaskStatus::Running;
-        assert!(!journal.is_prepared_handoff());
         journal.tasks[0].status = RecoveryTaskStatus::Suspended;
         journal.phase = RecoveryPhase::Completed;
         assert!(!journal.is_prepared_handoff());
@@ -662,12 +626,7 @@ mod tests {
         let mut previous = task();
         previous.thread_id = "previous-thread".to_owned();
         previous.status = RecoveryTaskStatus::Running;
-        let mut journal = RecoveryJournal::new(
-            "generation-1".to_owned(),
-            "0123456789abcdef0123456789abcdef".to_owned(),
-            vec![failed, previous],
-        )
-        .unwrap();
+        let mut journal = journal(vec![failed, previous]).unwrap();
         journal.phase = RecoveryPhase::Completed;
         let original = journal.clone();
 
@@ -679,12 +638,7 @@ mod tests {
     fn shutdown_marker_names_the_stopped_generation() {
         let directory = tempfile::tempdir().expect("tempdir");
         let store = RecoveryStore::new(directory.path().join("recovery.json"));
-        let mut journal = RecoveryJournal::new(
-            "generation-1".to_string(),
-            "0123456789abcdef0123456789abcdef".to_string(),
-            vec![task()],
-        )
-        .expect("journal");
+        let mut journal = journal(vec![task()]).expect("journal");
         journal.phase = RecoveryPhase::DaemonStopped;
         store.write(&journal).expect("write journal");
 
